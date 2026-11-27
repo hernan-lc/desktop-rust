@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict'
-import { describe, it } from 'vitest'
-import {
-  nodeCompatibleMethod,
-  nodeCompatibleFn,
-} from '../helpers/node-compatible-mock'
+import { describe, it, vi } from 'vitest'
 import type {
   AssistantMessageEvent,
   MessageOptions,
@@ -25,7 +21,7 @@ describe('awaitCancellableCopilotOperation', () => {
   it('does not start an already-cancelled operation', async t => {
     const controller = new AbortController()
     controller.abort()
-    const operation = nodeCompatibleFn(async () => 'value')
+    const operation = vi.fn(async () => 'value')
     await assert.rejects(
       awaitCancellableCopilotOperation(operation, {
         signal: controller.signal,
@@ -33,18 +29,15 @@ describe('awaitCancellableCopilotOperation', () => {
       }),
       /Synthetic cancellation/
     )
-    assert.equal(operation.mock.callCount(), 0)
+    assert.equal(operation.mock.calls.length, 0)
   })
 
   for (const withSignal of [false, true]) {
     it(`returns success without disposing caller-owned results (signal=${withSignal})`, async t => {
       const controller = new AbortController()
-      const disposeLateValue = nodeCompatibleFn(async () => {})
-      const remove = nodeCompatibleMethod(
-        t,
-        controller.signal,
-        'removeEventListener'
-      )
+      const disposeLateValue = vi.fn(async () => {})
+      const remove = vi.spyOn(controller.signal, 'removeEventListener')
+      t.onTestFinished(() => remove.mockRestore())
       const value = {}
       assert.equal(
         await awaitCancellableCopilotOperation(async () => value, {
@@ -55,19 +48,16 @@ describe('awaitCancellableCopilotOperation', () => {
         value
       )
       controller.abort()
-      assert.equal(disposeLateValue.mock.callCount(), 0)
-      assert.equal(remove.mock.callCount(), withSignal ? 1 : 0)
+      assert.equal(disposeLateValue.mock.calls.length, 0)
+      assert.equal(remove.mock.calls.length, withSignal ? 1 : 0)
     })
   }
 
   for (const synchronous of [false, true]) {
     it(`preserves setup failure and removes the abort listener (sync=${synchronous})`, async t => {
       const controller = new AbortController()
-      const remove = nodeCompatibleMethod(
-        t,
-        controller.signal,
-        'removeEventListener'
-      )
+      const remove = vi.spyOn(controller.signal, 'removeEventListener')
+      t.onTestFinished(() => remove.mockRestore())
       const failure = new Error('Synthetic setup failure')
       await assert.rejects(
         awaitCancellableCopilotOperation(
@@ -81,7 +71,7 @@ describe('awaitCancellableCopilotOperation', () => {
         ),
         error => error === failure
       )
-      assert.equal(remove.mock.callCount(), 1)
+      assert.equal(remove.mock.calls.length, 1)
     })
   }
 
@@ -89,12 +79,9 @@ describe('awaitCancellableCopilotOperation', () => {
     it(`disposes a late result once, including abort during setup (sync=${synchronous})`, async t => {
       const controller = new AbortController()
       const pending = deferred<object>()
-      const disposeLateValue = nodeCompatibleFn((_value: object) => {})
-      const remove = nodeCompatibleMethod(
-        t,
-        controller.signal,
-        'removeEventListener'
-      )
+      const disposeLateValue = vi.fn((_value: object) => {})
+      const remove = vi.spyOn(controller.signal, 'removeEventListener')
+      t.onTestFinished(() => remove.mockRestore())
       const value = {}
       const operation = awaitCancellableCopilotOperation(
         () => {
@@ -107,13 +94,13 @@ describe('awaitCancellableCopilotOperation', () => {
       )
       controller.abort()
       await assert.rejects(operation, /Synthetic cancellation/)
-      assert.equal(disposeLateValue.mock.callCount(), 0)
+      assert.equal(disposeLateValue.mock.calls.length, 0)
       pending.resolve(value)
       await new Promise(resolve => setImmediate(resolve))
       controller.abort()
-      assert.equal(disposeLateValue.mock.callCount(), 1)
-      assert.equal(disposeLateValue.mock.calls[0].arguments[0], value)
-      assert.equal(remove.mock.callCount(), 1)
+      assert.equal(disposeLateValue.mock.calls.length, 1)
+      assert.equal(disposeLateValue.mock.calls[0][0], value)
+      assert.equal(remove.mock.calls.length, 1)
     })
   }
 
@@ -122,7 +109,8 @@ describe('awaitCancellableCopilotOperation', () => {
       const controller = new AbortController()
       const pending = deferred<object>()
       const failure = new Error('Synthetic cleanup failure')
-      const logged = nodeCompatibleMethod(t, log, 'error', () => {})
+      const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+      t.onTestFinished(() => logged.mockRestore())
       const operation = awaitCancellableCopilotOperation(
         () => pending.promise,
         {
@@ -140,8 +128,8 @@ describe('awaitCancellableCopilotOperation', () => {
       await assert.rejects(operation, /Synthetic cancellation/)
       pending.resolve({})
       await new Promise(resolve => setImmediate(resolve))
-      assert.equal(logged.mock.callCount(), 1)
-      assert.equal(logged.mock.calls[0].arguments[1], failure)
+      assert.equal(logged.mock.calls.length, 1)
+      assert.equal(logged.mock.calls[0][1], failure)
     })
   }
 
@@ -149,7 +137,7 @@ describe('awaitCancellableCopilotOperation', () => {
     const controller = new AbortController()
     const pending = deferred<never>()
     const failure = new Error('Synthetic late setup failure')
-    const onLateError = nodeCompatibleFn()
+    const onLateError = vi.fn()
     const cancelled = new Error('Caller cancellation')
     const operation = awaitCancellableCopilotOperation(() => pending.promise, {
       signal: controller.signal,
@@ -160,8 +148,8 @@ describe('awaitCancellableCopilotOperation', () => {
     await assert.rejects(operation, error => error === cancelled)
     pending.reject(failure)
     await new Promise(resolve => setImmediate(resolve))
-    assert.equal(onLateError.mock.callCount(), 1)
-    assert.equal(onLateError.mock.calls[0].arguments[0], failure)
+    assert.equal(onLateError.mock.calls.length, 1)
+    assert.equal(onLateError.mock.calls[0][0], failure)
   })
 
   it('cancels one waiter without cancelling shared metadata or another waiter', async () => {
@@ -212,7 +200,7 @@ function createMessageSession(
 describe('sendCopilotMessageRequest', () => {
   for (const response of [undefined, assistantMessage('Synthetic response')]) {
     it(`preserves SDK response ${response?.data.content} and request timeout`, async t => {
-      const send = nodeCompatibleFn(async () => response)
+      const send = vi.fn(async () => response)
       const fake = createMessageSession(send)
       const options = { prompt: 'Synthetic prompt' }
       assert.equal(
@@ -221,7 +209,7 @@ describe('sendCopilotMessageRequest', () => {
         }),
         response
       )
-      assert.deepEqual(send.mock.calls[0].arguments, [options, 123])
+      assert.deepEqual(send.mock.calls[0], [options, 123])
       assert.equal(fake.listenerCount(), 0)
     })
   }
@@ -229,7 +217,8 @@ describe('sendCopilotMessageRequest', () => {
   for (const statusCode of [401, 402]) {
     for (const succeeds of [false, true]) {
       it(`preserves commit-message error policy (status=${statusCode}, success=${succeeds})`, async t => {
-        const logged = nodeCompatibleMethod(t, log, 'error', () => {})
+        const logged = vi.spyOn(log, 'error').mockImplementation(() => {})
+        t.onTestFinished(() => logged.mockRestore())
         const failure = new Error('Synthetic SDK rejection')
         const response = assistantMessage('Synthetic response')
         const fake = createMessageSession(async () => {
@@ -263,7 +252,7 @@ describe('sendCopilotMessageRequest', () => {
             return true
           })
         }
-        assert.equal(logged.mock.callCount(), statusCode === 402 ? 0 : 1)
+        assert.equal(logged.mock.calls.length, statusCode === 402 ? 0 : 1)
         assert.equal(fake.listenerCount(), 0)
       })
     }
@@ -272,13 +261,10 @@ describe('sendCopilotMessageRequest', () => {
   for (const alreadyAborted of [false, true]) {
     it(`releases listeners on cancellation and observes late SDK rejection (pre-abort=${alreadyAborted})`, async t => {
       const controller = new AbortController()
-      const remove = nodeCompatibleMethod(
-        t,
-        controller.signal,
-        'removeEventListener'
-      )
+      const remove = vi.spyOn(controller.signal, 'removeEventListener')
+      t.onTestFinished(() => remove.mockRestore())
       const pending = deferred<never>()
-      const send = nodeCompatibleFn(() => pending.promise)
+      const send = vi.fn(() => pending.promise)
       const fake = createMessageSession(send)
       if (alreadyAborted) {
         controller.abort()
@@ -292,8 +278,8 @@ describe('sendCopilotMessageRequest', () => {
       controller.abort()
       await assert.rejects(operation, /Synthetic cancellation/)
       assert.equal(fake.listenerCount(), 0)
-      assert.equal(send.mock.callCount(), alreadyAborted ? 0 : 1)
-      assert.equal(remove.mock.callCount(), alreadyAborted ? 0 : 1)
+      assert.equal(send.mock.calls.length, alreadyAborted ? 0 : 1)
+      assert.equal(remove.mock.calls.length, alreadyAborted ? 0 : 1)
       if (!alreadyAborted) {
         pending.reject(new Error('Synthetic late SDK rejection'))
       }
@@ -323,11 +309,8 @@ describe('sendCopilotPlanningRequest ordering remains planner-specific', () => {
         },
       }
       const controller = new AbortController()
-      const remove = nodeCompatibleMethod(
-        t,
-        controller.signal,
-        'removeEventListener'
-      )
+      const remove = vi.spyOn(controller.signal, 'removeEventListener')
+      t.onTestFinished(() => remove.mockRestore())
       let completed = false
       const operation = sendCopilotPlanningRequest(
         session,
@@ -357,7 +340,7 @@ describe('sendCopilotPlanningRequest ordering remains planner-specific', () => {
       }
       assert.equal(await operation, primary)
       assert.equal(messages.size + idle.size + fake.listenerCount(), 0)
-      assert.equal(remove.mock.callCount(), 1)
+      assert.equal(remove.mock.calls.length, 1)
     })
   }
 })
