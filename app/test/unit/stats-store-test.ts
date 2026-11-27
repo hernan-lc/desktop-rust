@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
-import { nodeCompatibleMethod } from '../helpers/node-compatible-mock'
 import assert from 'node:assert'
 import { hostIpc } from '../../src/web/host-bridge'
 import { TestStatsDatabase } from '../helpers/databases'
@@ -294,11 +293,7 @@ describe('StatsStore', () => {
           throw new Error('Permission lookup failed')
         },
       })
-      const invoke = hostIpc.invoke
-      nodeCompatibleMethod(
-        t,
-        hostIpc,
-        'invoke',
+      vi.mocked(hostIpc.invoke).mockImplementation(
         async (channel: string, ...args: unknown[]) => {
           if (channel === 'get-notifications-permission') {
             if (permission !== null) {
@@ -306,25 +301,32 @@ describe('StatsStore', () => {
             }
             throw new Error('Permission lookup failed')
           }
-          return invoke(channel, ...args)
+          if (channel === 'get-app-architecture') {
+            return 'x64'
+          }
+          if (channel === 'get-guid') {
+            return '00000000-0000-4000-8000-000000000000'
+          }
+          throw new Error(`Unexpected test IPC channel: ${channel}`)
         }
       )
-      const warn = nodeCompatibleMethod(t, log, 'warn')
+      const warn = vi.spyOn(log, 'warn')
+      t.onTestFinished(() => warn.mockRestore())
       let requestBody: string | undefined
-      nodeCompatibleMethod(
-        t,
-        globalThis,
-        'fetch',
-        async (_input: string | URL | Request, init?: RequestInit) => {
-          requestBody = typeof init?.body === 'string' ? init.body : undefined
-          return new Response(null, { status: 200 })
-        }
-      )
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(
+          async (_input: string | URL | Request, init?: RequestInit) => {
+            requestBody = typeof init?.body === 'string' ? init.body : undefined
+            return new Response(null, { status: 200 })
+          }
+        )
+      t.onTestFinished(() => fetchSpy.mockRestore())
       const store = new StatsStore(statsDb, new TestActivityMonitor())
       await store.increment('commits')
 
       assert.strictEqual(await store.sendStats([], []), true)
-      assert.strictEqual(warn.mock.callCount(), permission === null ? 1 : 0)
+      assert.strictEqual(warn.mock.calls.length, permission === null ? 1 : 0)
       assert.ok(requestBody)
       const payload = JSON.parse(requestBody)
       assert.strictEqual(
@@ -352,16 +354,16 @@ describe('StatsStore', () => {
       }
     })
 
-    nodeCompatibleMethod(
-      t,
-      globalThis,
-      'fetch',
-      async (input: string | URL | Request, init?: RequestInit) => {
-        requestUrl = String(input)
-        requestBody = typeof init?.body === 'string' ? init.body : undefined
-        return new Response(null, { status: 200 })
-      }
-    )
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          requestUrl = String(input)
+          requestBody = typeof init?.body === 'string' ? init.body : undefined
+          return new Response(null, { status: 200 })
+        }
+      )
+    t.onTestFinished(() => fetchSpy.mockRestore())
 
     const store = new StatsStore(statsDb, activityMonitor)
     await store.increment('commits')
@@ -429,16 +431,16 @@ describe('StatsStore', () => {
       }
     })
 
-    nodeCompatibleMethod(
-      t,
-      globalThis,
-      'fetch',
-      async (_input: string | URL | Request, init?: RequestInit) => {
-        requestBody = typeof init?.body === 'string' ? init.body : undefined
-        resolveRequest?.()
-        return new Response(null, { status: 200 })
-      }
-    )
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async (_input: string | URL | Request, init?: RequestInit) => {
+          requestBody = typeof init?.body === 'string' ? init.body : undefined
+          resolveRequest?.()
+          return new Response(null, { status: 200 })
+        }
+      )
+    t.onTestFinished(() => fetchSpy.mockRestore())
 
     new StatsStore(statsDb, activityMonitor)
     await requestReceived
