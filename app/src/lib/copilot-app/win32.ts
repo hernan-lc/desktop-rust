@@ -3,7 +3,7 @@ import {
   joinWindowsHostPath,
   platformPathBasename,
 } from '../path-basename'
-import { enumerateValues, HKEY } from 'registry-js'
+import { backend } from '../../backend/client'
 
 type RegistryValues = ReadonlyArray<
   | {
@@ -111,9 +111,18 @@ export function getWindowsCopilotAppCandidates(
 export async function findCopilotAppCandidates(): Promise<
   ReadonlyArray<string>
 > {
+  const metadata = await backend().windowsCopilotInstallMetadata()
+  const values = [
+    { name: 'DisplayName', data: metadata.displayName },
+    { name: 'Publisher', data: metadata.publisher },
+    { name: 'InstallLocation', data: metadata.installLocation },
+    { name: 'MainBinaryName', data: metadata.mainBinaryName },
+    { name: 'DisplayIcon', data: metadata.displayIcon },
+  ]
   return getWindowsCopilotAppCandidates(
     {
-      readValues: key => enumerateValues(HKEY.HKEY_CURRENT_USER, key),
+      readValues: key =>
+        key.toLowerCase() === copilotUninstallKey.toLowerCase() ? values : [],
     },
     process.env
   )

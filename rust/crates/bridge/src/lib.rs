@@ -329,6 +329,7 @@ enum ManagementOperation {
         bundle_id: String,
     },
     GitForWindowsInstallPath,
+    WindowsCopilotInstallMetadata,
     ReleaseChangelog {
         #[serde(default)]
         channel: Option<desktop_core::ReleaseNotesChannel>,
@@ -797,6 +798,9 @@ async fn execute(
         )),
         ApplicationOperation::Management(GitForWindowsInstallPath) => {
             desktop_core::git_for_windows_install_path().await
+        }
+        ApplicationOperation::Management(WindowsCopilotInstallMetadata) => {
+            desktop_core::windows_copilot_install_metadata().await
         }
         ApplicationOperation::Management(ReleaseChangelog { channel, limit }) => {
             anyhow::ensure!(

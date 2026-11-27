@@ -96,73 +96,117 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(windows)]
+fn registry_string(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+    value: &str,
+) -> Result<Option<String>> {
+    use windows_sys::Win32::{
+        Foundation::ERROR_SUCCESS,
+        System::Registry::{REG_SZ, RRF_RT_REG_SZ, RegGetValueW},
+    };
+    let subkey = wide(subkey);
+    let value = wide(value);
+    let mut value_type = 0;
+    let mut byte_len = 0_u32;
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            &mut value_type,
+            std::ptr::null_mut(),
+            &mut byte_len,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Ok(None);
+    }
+    anyhow::ensure!(value_type == REG_SZ, "invalid registry string type");
+    anyhow::ensure!(
+        byte_len >= 2 && byte_len <= 8192 && byte_len % 2 == 0,
+        "invalid registry string data"
+    );
+    let mut data = vec![0_u16; byte_len as usize / 2];
+    let mut actual_len = byte_len;
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            &mut value_type,
+            data.as_mut_ptr().cast(),
+            &mut actual_len,
+        )
+    };
+    anyhow::ensure!(status == ERROR_SUCCESS, "could not read registry string");
+    anyhow::ensure!(
+        actual_len >= 2 && actual_len <= byte_len && actual_len % 2 == 0,
+        "invalid registry string data"
+    );
+    data.truncate(actual_len as usize / 2);
+    while data.last() == Some(&0) {
+        data.pop();
+    }
+    let value = String::from_utf16(&data)?;
+    anyhow::ensure!(
+        value.len() <= 4096 && !value.contains('\0'),
+        "invalid registry string"
+    );
+    Ok(Some(value))
+}
+
 /// Read Git for Windows' install location without exposing registry access to the renderer.
 pub async fn git_for_windows_install_path() -> Result<Value> {
     crate::cancellation::blocking(|| {
         #[cfg(windows)]
         {
-            use windows_sys::Win32::{
-                Foundation::ERROR_SUCCESS,
-                System::Registry::{HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ, RegGetValueW},
-            };
-            let subkey = wide("SOFTWARE\\GitForWindows");
-            let value = wide("InstallPath");
-            let mut value_type = 0;
-            let mut byte_len = 0_u32;
-            let status = unsafe {
-                RegGetValueW(
-                    HKEY_LOCAL_MACHINE,
-                    subkey.as_ptr(),
-                    value.as_ptr(),
-                    RRF_RT_REG_SZ,
-                    &mut value_type,
-                    std::ptr::null_mut(),
-                    &mut byte_len,
-                )
-            };
-            if status != ERROR_SUCCESS {
-                return Ok(Value::Null);
-            }
-            anyhow::ensure!(
-                value_type == REG_SZ,
-                "invalid Git install path registry type"
-            );
-            anyhow::ensure!(
-                byte_len >= 2 && byte_len <= 8192 && byte_len % 2 == 0,
-                "invalid Git install path registry data"
-            );
-            let mut data = vec![0_u16; byte_len as usize / 2];
-            let mut actual_len = byte_len;
-            let status = unsafe {
-                RegGetValueW(
-                    HKEY_LOCAL_MACHINE,
-                    subkey.as_ptr(),
-                    value.as_ptr(),
-                    RRF_RT_REG_SZ,
-                    &mut value_type,
-                    data.as_mut_ptr().cast(),
-                    &mut actual_len,
-                )
-            };
-            anyhow::ensure!(status == ERROR_SUCCESS, "could not read Git install path");
-            anyhow::ensure!(
-                actual_len >= 2 && actual_len <= byte_len && actual_len % 2 == 0,
-                "invalid Git install path registry data"
-            );
-            let chars = actual_len as usize / 2;
-            data.truncate(chars);
-            while data.last() == Some(&0) {
-                data.pop();
-            }
-            let path = String::from_utf16(&data)?;
-            anyhow::ensure!(
-                !path.is_empty() && path.len() <= 4096 && !path.contains('\0'),
-                "invalid Git install path"
-            );
-            return Ok(Value::String(path));
+            use windows_sys::Win32::System::Registry::HKEY_LOCAL_MACHINE;
+            return Ok(registry_string(
+                HKEY_LOCAL_MACHINE,
+                "SOFTWARE\\GitForWindows",
+                "InstallPath",
+            )?
+            .filter(|path| !path.is_empty())
+            .map_or(Value::Null, Value::String));
         }
         #[cfg(not(windows))]
         Ok(Value::Null)
+    })
+    .await
+}
+
+/// Read the fixed Copilot uninstall metadata used for Windows installation discovery.
+pub async fn windows_copilot_install_metadata() -> Result<Value> {
+    crate::cancellation::blocking(|| {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Registry::HKEY_CURRENT_USER;
+            const KEY: &str =
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GitHub Copilot";
+            let read = |name: &str| -> Result<Value> {
+                Ok(registry_string(HKEY_CURRENT_USER, KEY, name)?
+                    .map_or(Value::Null, Value::String))
+            };
+            return Ok(serde_json::json!({
+                "display_name": read("DisplayName")?,
+                "publisher": read("Publisher")?,
+                "install_location": read("InstallLocation")?,
+                "main_binary_name": read("MainBinaryName")?,
+                "display_icon": read("DisplayIcon")?,
+            }));
+        }
+        #[cfg(not(windows))]
+        Ok(serde_json::json!({
+            "display_name": null,
+            "publisher": null,
+            "install_location": null,
+            "main_binary_name": null,
+            "display_icon": null,
+        }))
     })
     .await
 }

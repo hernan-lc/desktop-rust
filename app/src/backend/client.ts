@@ -2613,6 +2613,51 @@ export class BackendClient {
     return value
   }
 
+  /** Read the fixed Copilot uninstall metadata used for Windows discovery. */
+  async windowsCopilotInstallMetadata(): Promise<{
+    readonly displayName: string | null
+    readonly publisher: string | null
+    readonly installLocation: string | null
+    readonly mainBinaryName: string | null
+    readonly displayIcon: string | null
+  }> {
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: { type: 'windows_copilot_install_metadata' },
+          })
+        : await this.request('windows_copilot_install_metadata', {})
+    const validString = (entry: unknown) =>
+      entry === null ||
+      (typeof entry === 'string' &&
+        entry.length <= 4096 &&
+        !entry.includes('\0'))
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      Array.isArray(value) ||
+      !validString((value as Record<string, unknown>).display_name) ||
+      !validString((value as Record<string, unknown>).publisher) ||
+      !validString((value as Record<string, unknown>).install_location) ||
+      !validString((value as Record<string, unknown>).main_binary_name) ||
+      !validString((value as Record<string, unknown>).display_icon)
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid Copilot install metadata response',
+        retryable: false,
+      })
+    }
+    const record = value as Record<string, unknown>
+    return {
+      displayName: record.display_name as string | null,
+      publisher: record.publisher as string | null,
+      installLocation: record.install_location as string | null,
+      mainBinaryName: record.main_binary_name as string | null,
+      displayIcon: record.display_icon as string | null,
+    }
+  }
+
   /** Open a repository in GitHub Copilot through scoped host process execution. */
   async openCopilotApp(
     executable: string,
