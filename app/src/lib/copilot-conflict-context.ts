@@ -1,4 +1,4 @@
-import { extname } from 'path'
+import { gitPathExtension } from './path-basename'
 
 import { Repository } from '../models/repository'
 import { Commit } from '../models/commit'
@@ -666,7 +666,7 @@ function truncateBody(body: string): string {
 
 /** Extract a language identifier from a file path for use in code fences. */
 function getLangFromPath(filePath: string): string {
-  const ext = extname(filePath)
+  const ext = gitPathExtension(filePath)
   const lang = ext.startsWith('.') ? ext.slice(1) : ''
   // Only allow safe alphanumeric language tags
   return /^[a-zA-Z0-9]+$/.test(lang) ? lang : ''

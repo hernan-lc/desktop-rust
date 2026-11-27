@@ -69,3 +69,18 @@ export function platformPathBasename(
     ? result.slice(0, result.length - suffix.length)
     : result
 }
+
+/**
+ * Return the extension of a repository-relative Git path.
+ *
+ * Git paths use `/` on every host. This intentionally implements only that
+ * slash-separated form; it is not a host filesystem path parser.
+ */
+export function gitPathExtension(path: string): string {
+  const basename = path.slice(path.lastIndexOf('/') + 1)
+  if (basename === '.' || basename === '..') {
+    return ''
+  }
+  const dot = basename.lastIndexOf('.')
+  return dot <= 0 ? '' : basename.slice(dot)
+}

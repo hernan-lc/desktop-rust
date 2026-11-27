@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import path from 'node:path'
-import { platformPathBasename } from '../../src/lib/path-basename'
+import {
+  gitPathExtension,
+  platformPathBasename,
+} from '../../src/lib/path-basename'
 
 const samples = [
   '',
@@ -77,5 +80,25 @@ describe('platformPathBasename', () => {
         path.win32.basename(value)
       )
     }
+  })
+})
+
+describe('gitPathExtension', () => {
+  it.each([
+    ['', ''],
+    ['.', ''],
+    ['..', ''],
+    ['.gitignore', ''],
+    ['..txt', '.txt'],
+    ['foo', ''],
+    ['foo.', '.'],
+    ['foo.txt', '.txt'],
+    ['a..b', '.b'],
+    ['dir/file.txt', '.txt'],
+    ['dir.with.dot/file', ''],
+    ['dir/.gitignore', ''],
+    ['dir\with-backslash.ts', '.ts'],
+  ])('returns %j for %j', (value, expected) => {
+    expect(gitPathExtension(value)).toBe(expected)
   })
 })
