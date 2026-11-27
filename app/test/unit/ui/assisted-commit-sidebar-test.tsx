@@ -1,5 +1,6 @@
 import assert from 'node:assert'
-import { before, describe, it } from '../../helpers/node-test-compat'
+import { beforeAll as before, describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { hostIpc } from '../../../src/web/host-bridge'
 import * as React from 'react'
 import { writeFile } from 'fs/promises'
@@ -26,7 +27,11 @@ describe('real assisted Changes sidebar wiring', () => {
     const repository = await h.register(source)
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    const invoke = t.mock.method(h.dispatcher, 'createCopilotAssistedCommits')
+    const invoke = nodeCompatibleMethod(
+      t,
+      h.dispatcher,
+      'createCopilotAssistedCommits'
+    )
     h.propose.mock.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
@@ -86,7 +91,7 @@ describe('real assisted Changes sidebar wiring', () => {
         view.rerender(element())
       }
     })
-    t.after(() => {
+    t.onTestFinished(() => {
       mounted = false
       subscription.dispose()
       view.unmount()

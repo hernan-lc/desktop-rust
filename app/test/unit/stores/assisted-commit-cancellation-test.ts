@@ -1,4 +1,4 @@
-import { it, describe } from '../../helpers/node-test-compat'
+import { it, describe } from 'vitest'
 import { seed, count } from '../../helpers/assisted-commit'
 import { writeFile, chmod } from 'fs/promises'
 import { join } from 'path'
@@ -65,7 +65,7 @@ describe('AppStore assisted commit cancellation', () => {
         cancellationObserved.resolve()
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const operation = h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -90,7 +90,7 @@ describe('AppStore assisted commit cancellation', () => {
           shown.resolve()
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const operation = h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -172,7 +172,7 @@ describe('AppStore assisted commit cancellation', () => {
         h.cancel(repository)
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -211,7 +211,7 @@ describe('AppStore assisted commit cancellation', () => {
         throw new Error('Synthetic Cancel observer failure')
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     assert.throws(() => h.cancel(repository), /Cancel observer failure/)
     const aborted = owned.controller.signal.aborted
     finish.resolve()
@@ -274,7 +274,7 @@ describe('AppStore assisted commit cancellation', () => {
           shown.resolve()
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const operation = h.dispatcher.createCopilotAssistedCommits(
         repository,
         selected
@@ -329,7 +329,7 @@ describe('AppStore assisted commit cancellation', () => {
           throw new Error('Synthetic first idle notification failure')
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const shown = deferred<void>()
       const popupSubscription = h.appStore.onDidUpdate(() => {
         if (
@@ -339,7 +339,7 @@ describe('AppStore assisted commit cancellation', () => {
           shown.resolve()
         }
       })
-      t.after(() => popupSubscription.dispose())
+      t.onTestFinished(() => popupSubscription.dispose())
       const operation = h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)

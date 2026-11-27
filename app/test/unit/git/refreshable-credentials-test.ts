@@ -1,4 +1,5 @@
-import { describe, it, TestContext } from '../../helpers/node-test-compat'
+import { describe, it, TestContext } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import assert from 'node:assert/strict'
 import { createServer, IncomingMessage, ServerResponse } from 'http'
 import { AddressInfo } from 'net'
@@ -126,7 +127,9 @@ async function serveRepositories(
     await runReceivePack(root, req, res)
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise(resolve => server.close(resolve)))
+  t.onTestFinished(
+    () => new Promise<void>(resolve => server.close(() => resolve()))
+  )
   return (server.address() as AddressInfo).port
 }
 
@@ -190,7 +193,7 @@ describe('Refreshable credentials in Git', () => {
       undefined,
       account.login
     )
-    t.mock.method(repositories, 'getAll', async () => [assigned])
+    nodeCompatibleMethod(t, repositories, 'getAll', async () => [assigned])
     trampolineServer.registerCommandHandler(
       TrampolineCommandIdentifier.CredentialHelper,
       createCredentialHelperTrampolineHandler(store, repositories)

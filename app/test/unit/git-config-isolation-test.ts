@@ -1,6 +1,11 @@
 import assert from 'node:assert'
 import { readFile } from 'node:fs/promises'
-import { describe, it } from '../helpers/node-test-compat'
+import {
+  describe,
+  it,
+  type TestContext,
+  type OnTestFinishedHandler,
+} from 'vitest'
 import { isolateGitConfig } from '../helpers/git-config'
 
 describe('Git configuration isolation', () => {
@@ -12,7 +17,7 @@ describe('Git configuration isolation', () => {
         'GIT_CONFIG_NOSYSTEM',
       ]
       const original = names.map(name => ({ name, value: process.env[name] }))
-      t.after(() => {
+      t.onTestFinished(() => {
         for (const { name, value } of original) {
           if (value === undefined) {
             delete process.env[name]
@@ -31,21 +36,25 @@ describe('Git configuration isolation', () => {
       }
       const inherited = names.map(name => process.env[name])
 
-      await t.test(
-        'isolates configuration and permits fixture overrides',
-        async t => {
-          await isolateGitConfig(t)
-          const globalConfig = process.env.GIT_CONFIG_GLOBAL
-          assert(globalConfig !== undefined)
-          assert.strictEqual(await readFile(globalConfig, 'utf8'), '')
-          assert.strictEqual(process.env.GIT_CONFIG_SYSTEM, globalConfig)
-          assert.strictEqual(process.env.GIT_CONFIG_NOSYSTEM, '1')
+      const nestedCleanups: OnTestFinishedHandler[] = []
+      const nestedContext: Pick<TestContext, 'onTestFinished'> = {
+        onTestFinished: fn => {
+          nestedCleanups.push(fn)
+        },
+      }
+      await isolateGitConfig(nestedContext)
+      const globalConfig = process.env.GIT_CONFIG_GLOBAL
+      assert(globalConfig !== undefined)
+      assert.strictEqual(await readFile(globalConfig, 'utf8'), '')
+      assert.strictEqual(process.env.GIT_CONFIG_SYSTEM, globalConfig)
+      assert.strictEqual(process.env.GIT_CONFIG_NOSYSTEM, '1')
 
-          process.env.GIT_CONFIG_GLOBAL = 'test-global-override'
-          process.env.GIT_CONFIG_SYSTEM = 'test-system-override'
-          process.env.GIT_CONFIG_NOSYSTEM = '0'
-        }
-      )
+      process.env.GIT_CONFIG_GLOBAL = 'test-global-override'
+      process.env.GIT_CONFIG_SYSTEM = 'test-system-override'
+      process.env.GIT_CONFIG_NOSYSTEM = '0'
+      for (const cleanup of nestedCleanups.reverse()) {
+        await cleanup(nestedContext as TestContext)
+      }
 
       assert.deepStrictEqual(
         names.map(name => process.env[name]),

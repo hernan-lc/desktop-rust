@@ -1,10 +1,5 @@
 import assert from 'node:assert'
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  it,
-} from '../../helpers/node-test-compat'
+import { afterEach, beforeEach, describe, it } from 'vitest'
 import * as React from 'react'
 import {
   render,
@@ -967,9 +962,9 @@ describe('CopilotPreferences', () => {
 
   it('shows usage billing below the selected model picker', async t => {
     enableTestTimers(['setTimeout'])
-    t.after(resetTestTimers)
+    t.onTestFinished(resetTestTimers)
     const previousNumberFormat = localStorage.getItem('numberFormat')
-    t.after(() => {
+    t.onTestFinished(() => {
       if (previousNumberFormat === null) {
         localStorage.removeItem('numberFormat')
       } else {

@@ -1,4 +1,5 @@
-import { describe, it, beforeEach } from '../helpers/node-test-compat'
+import { describe, it, beforeEach } from 'vitest'
+import { nodeCompatibleMethod } from '../helpers/node-compatible-mock'
 import assert from 'node:assert'
 import {
   SignInStore,
@@ -335,7 +336,7 @@ describe('SignInStore', () => {
 
     it('opens OAuth with the required login and signup disabled', async t => {
       const openedURLs: string[] = []
-      t.mock.method(shell, 'openExternal', async (url: string) => {
+      nodeCompatibleMethod(t, shell, 'openExternal', async (url: string) => {
         openedURLs.push(url)
       })
       signInStore.beginSignInForAccount(getDotComAPIEndpoint(), 'mona+work')
