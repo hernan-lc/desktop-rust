@@ -1,11 +1,8 @@
 import assert from 'node:assert'
 import { mkdir, realpath, writeFile } from 'fs/promises'
 import * as Path from 'path'
-import { describe, it, TestContext } from 'vitest'
-import {
-  nodeCompatibleMethod,
-  nodeCompatibleFn,
-} from '../../helpers/node-compatible-mock'
+import { afterEach, describe, it, TestContext, vi } from 'vitest'
+import { mockMethod } from '../../helpers/mock-method'
 import * as React from 'react'
 
 import { API, IAPIRepositoryCloneInfo } from '../../../src/lib/api'
@@ -22,6 +19,8 @@ import {
 import { createTempDirectory } from '../../helpers/temp'
 import { fireEvent, render, screen, waitFor } from '../../helpers/ui/render'
 import { protectAssistedCommitResources } from '../../../src/lib/git/repository-operation'
+
+afterEach(() => vi.restoreAllMocks())
 
 const applicationPathError =
   'The local path cannot end in .app on macOS. Choose a different folder name to avoid creating an application bundle.'
@@ -49,22 +48,22 @@ async function renderCloneDialog(
 
   const directory = await createTempDirectory(t)
   setDefaultDir(directory)
-  const clone = nodeCompatibleFn<Dispatcher['clone']>()
+  const clone = vi.fn<Dispatcher['clone']>()
   const dispatcher: Pick<Dispatcher, 'clone' | 'closeFoldout'> = {
     clone,
-    closeFoldout: nodeCompatibleFn<Dispatcher['closeFoldout']>(),
+    closeFoldout: vi.fn<Dispatcher['closeFoldout']>(),
   }
   const element = (
     <CloneRepository
       dispatcher={dispatcher as Dispatcher}
-      onDismissed={nodeCompatibleFn()}
+      onDismissed={vi.fn()}
       accounts={[]}
       initialURL={initialURL}
       selectedTab={CloneRepositoryTab.Generic}
       selectedAccount={null}
-      onTabSelected={nodeCompatibleFn()}
+      onTabSelected={vi.fn()}
       apiRepositories={new Map()}
-      onRefreshRepositories={nodeCompatibleFn()}
+      onRefreshRepositories={vi.fn()}
       isTopMost={true}
     />
   )
@@ -169,15 +168,10 @@ describe('CloneRepository path validation', () => {
     const { directory, pathInput, cloneButton } = await renderCloneDialog(t)
     const path = Path.join(directory, 'chosen.app')
     const hostBridge = await import('../../../src/web/host-bridge')
-    nodeCompatibleMethod(
-      t,
-      hostBridge.hostIpc,
-      'invoke',
-      async (channel: string) => {
-        assert.strictEqual(channel, 'show-save-dialog')
-        return path
-      }
-    )
+    mockMethod(hostBridge.hostIpc, 'invoke', async (channel: string) => {
+      assert.strictEqual(channel, 'show-save-dialog')
+      return path
+    })
 
     fireEvent.click(
       screen.getByRole('button', { name: 'Choose…', hidden: true })
@@ -202,7 +196,7 @@ describe('CloneRepository path validation', () => {
       assert.ok(screen.getByText(applicationPathError))
       assert.strictEqual(container.querySelector('.dialog-header .spin'), null)
     })
-    assert.strictEqual(clone.mock.callCount(), 0)
+    assert.strictEqual(clone.mock.calls.length, 0)
   })
 
   it('preserves existing non-empty directory validation', async t => {
@@ -242,7 +236,7 @@ describe('CloneRepository path validation', () => {
         true
       )
     )
-    assert.strictEqual(view.clone.mock.callCount(), 0)
+    assert.strictEqual(view.clone.mock.calls.length, 0)
     protection.release()
     view.rerender(React.cloneElement(view.element))
     await waitFor(() =>
@@ -264,8 +258,8 @@ describe('CloneRepository path validation', () => {
     assert.ok(form)
     fireEvent.submit(form)
 
-    await waitFor(() => assert.strictEqual(clone.mock.callCount(), 1))
-    assert.deepStrictEqual(clone.mock.calls[0].arguments, [
+    await waitFor(() => assert.strictEqual(clone.mock.calls.length, 1))
+    assert.deepStrictEqual(clone.mock.calls[0], [
       url,
       path,
       { defaultBranch: undefined },
@@ -289,7 +283,7 @@ describe('CloneRepository path validation', () => {
 
 describe('CloneRepository URL tab without an accessible account', () => {
   function mockInaccessibleRepository(t: TestContext) {
-    nodeCompatibleMethod(t, API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({ fetchRepositoryCloneInfo: async () => null })
     )
   }
@@ -306,8 +300,8 @@ describe('CloneRepository URL tab without an accessible account', () => {
     assert.ok(form)
     fireEvent.submit(form)
 
-    await waitFor(() => assert.strictEqual(clone.mock.callCount(), 1))
-    assert.deepStrictEqual(clone.mock.calls[0].arguments, [
+    await waitFor(() => assert.strictEqual(clone.mock.calls.length, 1))
+    assert.deepStrictEqual(clone.mock.calls[0], [
       url,
       pathInput.value,
       { defaultBranch: undefined },
@@ -330,7 +324,7 @@ describe('CloneRepository URL tab without an accessible account', () => {
     await waitFor(() =>
       assert.ok(screen.getByText(/We couldn't find that repository/))
     )
-    assert.strictEqual(clone.mock.callCount(), 0)
+    assert.strictEqual(clone.mock.calls.length, 0)
   })
 })
 
@@ -399,20 +393,20 @@ describe('CloneRepository GitHub tab account changes', () => {
       Object.assign(window, { ResizeObserver: originalResizeObserver })
       hostBridge.hostIpc.send = originalSend
     })
-    nodeCompatibleMethod(t, API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({ fetchRepositoryCloneInfo })
     )
     setDefaultDir(await createTempDirectory(t))
 
-    const clone = nodeCompatibleFn<Dispatcher['clone']>()
+    const clone = vi.fn<Dispatcher['clone']>()
     const changeCloneRepositoriesAccount =
-      nodeCompatibleFn<Dispatcher['changeCloneRepositoriesAccount']>()
+      vi.fn<Dispatcher['changeCloneRepositoriesAccount']>()
     const dispatcher: Pick<
       Dispatcher,
       'clone' | 'closeFoldout' | 'changeCloneRepositoriesAccount'
     > = {
       clone,
-      closeFoldout: nodeCompatibleFn<Dispatcher['closeFoldout']>(),
+      closeFoldout: vi.fn<Dispatcher['closeFoldout']>(),
       changeCloneRepositoriesAccount,
     }
     const element = (
@@ -421,14 +415,14 @@ describe('CloneRepository GitHub tab account changes', () => {
     ) => (
       <CloneRepository
         dispatcher={dispatcher as Dispatcher}
-        onDismissed={nodeCompatibleFn()}
+        onDismissed={vi.fn()}
         accounts={accounts}
         initialURL={null}
         selectedTab={CloneRepositoryTab.GitHub}
-        onTabSelected={nodeCompatibleFn()}
+        onTabSelected={vi.fn()}
         selectedAccount={selectedAccount}
         apiRepositories={apiRepositories}
-        onRefreshRepositories={nodeCompatibleFn()}
+        onRefreshRepositories={vi.fn()}
         isTopMost={true}
       />
     )
@@ -526,7 +520,7 @@ describe('CloneRepository GitHub tab account changes', () => {
       screen.getByRole('option', { name: /@bob/, hidden: true })
     )
     fireEvent.click(bobItem)
-    assert.strictEqual(changeCloneRepositoriesAccount.mock.callCount(), 1)
+    assert.strictEqual(changeCloneRepositoriesAccount.mock.calls.length, 1)
 
     await waitFor(() => {
       const input = screen.getByPlaceholderText('Filter your repositories')
@@ -583,8 +577,8 @@ describe('CloneRepository GitHub tab account changes', () => {
       defaultBranch: 'main',
     })
 
-    await waitFor(() => assert.strictEqual(clone.mock.callCount(), 1))
-    const [url, , options] = clone.mock.calls[0].arguments
+    await waitFor(() => assert.strictEqual(clone.mock.calls.length, 1))
+    const [url, , options] = clone.mock.calls[0]
     assert.strictEqual(url, 'https://github.com/alice/a.git')
     assert.deepStrictEqual(options, {
       defaultBranch: 'main',

@@ -1,9 +1,6 @@
 import assert from 'node:assert'
-import { describe, it, TestContext, vi } from 'vitest'
-import {
-  nodeCompatibleMethod,
-  nodeCompatibleFn,
-} from '../helpers/node-compatible-mock'
+import { afterEach, describe, it, TestContext, vi } from 'vitest'
+import { mockMethod } from '../helpers/mock-method'
 import { setImmediate } from 'node:timers/promises'
 import {
   API,
@@ -21,6 +18,8 @@ import {
 } from '../../src/lib/stores/sign-in-store'
 import { Account } from '../../src/models/account'
 import { InMemoryStore, AsyncInMemoryStore } from '../helpers/stores'
+
+afterEach(() => vi.restoreAllMocks())
 
 const endpoint = getDotComAPIEndpoint()
 const oauthResponse = {
@@ -81,14 +80,8 @@ async function createAuthentication(
     disposeUpdates.dispose()
     signInStore.reset()
   })
-  const openExternal = nodeCompatibleMethod(
-    t,
-    shell,
-    'openExternal',
-    async () => true
-  )
-  const fetchMock = nodeCompatibleMethod(
-    t,
+  const openExternal = mockMethod(shell, 'openExternal', async () => true)
+  const fetchMock = mockMethod(
     globalThis,
     'fetch',
     async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -154,7 +147,7 @@ async function createAuthentication(
     )
   }
   await signInStore.authenticateWithBrowser()
-  fetchMock.mock.resetCalls()
+  fetchMock.mockClear()
   const state = signInStore.getState()
   assert.ok(state?.kind === SignInStep.Authentication)
   assert.ok(state.oauthState)
@@ -218,18 +211,13 @@ describe('OAuth API integration', () => {
     t.onTestFinished(() => {
       vi.useRealTimers()
     })
-    nodeCompatibleMethod(
-      t,
-      globalThis,
-      'fetch',
-      async (input: RequestInfo | URL) => {
-        assert.strictEqual(
-          input,
-          'https://enterprise.example.com/login/oauth/access_token'
-        )
-        return Response.json(oauthResponse)
-      }
-    )
+    mockMethod(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+      assert.strictEqual(
+        input,
+        'https://enterprise.example.com/login/oauth/access_token'
+      )
+      return Response.json(oauthResponse)
+    })
     assert.deepStrictEqual(
       await exchangeOAuthToken(
         getHTMLURL('https://enterprise.example.com/api/v3'),
@@ -247,20 +235,17 @@ describe('OAuth API integration', () => {
 
   it('resolves the current token for every request made by a long-lived client', async t => {
     const suppliedTokens = ['first-current-token', 'second-current-token']
-    const provider = nodeCompatibleFn(
-      async (actualEndpoint: string, token: string) => {
-        assert.strictEqual(actualEndpoint, endpoint)
-        assert.strictEqual(token, 'stale-snapshot')
-        const resolved = suppliedTokens.shift()
-        assert.ok(resolved)
-        return resolved
-      }
-    )
+    const provider = vi.fn(async (actualEndpoint: string, token: string) => {
+      assert.strictEqual(actualEndpoint, endpoint)
+      assert.strictEqual(token, 'stale-snapshot')
+      const resolved = suppliedTokens.shift()
+      assert.ok(resolved)
+      return resolved
+    })
     const cleanup = API.setTokenProvider(provider)
     t.onTestFinished(cleanup)
     const authorization: Array<string | null> = []
-    nodeCompatibleMethod(
-      t,
+    mockMethod(
       globalThis,
       'fetch',
       async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -271,7 +256,7 @@ describe('OAuth API integration', () => {
     const api = new API(endpoint, 'stale-snapshot')
     await api.fetchAccount()
     await api.fetchAccount()
-    assert.strictEqual(provider.mock.callCount(), 2)
+    assert.strictEqual(provider.mock.calls.length, 2)
     assert.deepStrictEqual(authorization, [
       'Bearer first-current-token',
       'Bearer second-current-token',
@@ -279,17 +264,14 @@ describe('OAuth API integration', () => {
   })
 
   it('invalidates the token actually sent on 401 without replaying the request', async t => {
-    const provider = nodeCompatibleFn(async () => 'current-token')
+    const provider = vi.fn(async () => 'current-token')
     t.onTestFinished(API.setTokenProvider(provider))
-    const invalidated = nodeCompatibleFn(
-      (_endpoint: string, _token: string) => {}
-    )
+    const invalidated = vi.fn((_endpoint: string, _token: string) => {})
     const removeInvalidatedListener = API.onTokenInvalidated(invalidated)
     t.onTestFinished(() => {
       removeInvalidatedListener()
     })
-    const fetchMock = nodeCompatibleMethod(
-      t,
+    const fetchMock = mockMethod(
       globalThis,
       'fetch',
       async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -307,10 +289,10 @@ describe('OAuth API integration', () => {
       new API(endpoint, 'stale-snapshot').fetchAccount(),
       /Bad credentials/
     )
-    assert.strictEqual(provider.mock.callCount(), 1)
-    assert.strictEqual(fetchMock.mock.callCount(), 1)
-    assert.strictEqual(invalidated.mock.callCount(), 1)
-    assert.deepStrictEqual(invalidated.mock.calls[0].arguments, [
+    assert.strictEqual(provider.mock.calls.length, 1)
+    assert.strictEqual(fetchMock.mock.calls.length, 1)
+    assert.strictEqual(invalidated.mock.calls.length, 1)
+    assert.deepStrictEqual(invalidated.mock.calls[0], [
       endpoint,
       'current-token',
     ])
@@ -341,7 +323,7 @@ describe('OAuth API integration', () => {
     const invalidated = new Promise<Account>(resolve =>
       store.onTokenInvalidated(resolve)
     )
-    nodeCompatibleMethod(t, globalThis, 'fetch', async () =>
+    mockMethod(globalThis, 'fetch', async () =>
       Response.json(
         { message: 'Bad credentials' },
         { status: 401, headers: { 'X-GitHub-Request-Id': 'test-request' } }
@@ -362,14 +344,14 @@ describe('OAuth API integration', () => {
         throw new Error('Sign in required')
       })
     )
-    const fetchMock = nodeCompatibleMethod(t, globalThis, 'fetch', async () =>
+    const fetchMock = mockMethod(globalThis, 'fetch', async () =>
       Response.json(userResponse)
     )
     await assert.rejects(
       new API(endpoint, 'stale-snapshot').fetchAccount(),
       /Sign in required/
     )
-    assert.strictEqual(fetchMock.mock.callCount(), 0)
+    assert.strictEqual(fetchMock.mock.calls.length, 0)
   })
 
   for (const headers of [
@@ -381,22 +363,20 @@ describe('OAuth API integration', () => {
   ]) {
     it('does not invalidate credentials for proxy or OTP-required 401 responses', async t => {
       t.onTestFinished(API.setTokenProvider(async () => 'current-token'))
-      const invalidated = nodeCompatibleFn(
-        (_endpoint: string, _token: string) => {}
-      )
+      const invalidated = vi.fn((_endpoint: string, _token: string) => {})
       const removeInvalidatedListener = API.onTokenInvalidated(invalidated)
       t.onTestFinished(() => {
         removeInvalidatedListener()
       })
-      const fetchMock = nodeCompatibleMethod(t, globalThis, 'fetch', async () =>
+      const fetchMock = mockMethod(globalThis, 'fetch', async () =>
         Response.json({ message: 'Not authorized' }, { status: 401, headers })
       )
       await assert.rejects(
         new API(endpoint, 'stale-snapshot').fetchAccount(),
         /Not authorized/
       )
-      assert.strictEqual(fetchMock.mock.callCount(), 1)
-      assert.strictEqual(invalidated.mock.callCount(), 0)
+      assert.strictEqual(fetchMock.mock.calls.length, 1)
+      assert.strictEqual(invalidated.mock.calls.length, 0)
     })
   }
 
@@ -407,8 +387,7 @@ describe('OAuth API integration', () => {
       async () => 'temporary-provider'
     )
     const authorization: Array<string | null> = []
-    nodeCompatibleMethod(
-      t,
+    mockMethod(
       globalThis,
       'fetch',
       async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -433,7 +412,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
       const harness = await createAuthentication(t, {
         featureFlag: async () => Response.json({ enabled }),
       })
-      const path = harness.openExternal.mock.calls[0].arguments[0]
+      const path = harness.openExternal.mock.calls[0][0]
       assert.ok(path)
       const url = new URL(path)
       assert.strictEqual(
@@ -449,7 +428,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
         throw new Error('Central unavailable')
       },
     })
-    const path = harness.openExternal.mock.calls[0].arguments[0]
+    const path = harness.openExternal.mock.calls[0][0]
     assert.ok(path)
     const url = new URL(path)
     assert.deepStrictEqual(url.searchParams.get('scope')?.split(' '), [
@@ -471,16 +450,11 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
       t.onTestFinished(() => store.reset())
       const response = deferred<Response>()
       const started = deferred<void>()
-      nodeCompatibleMethod(t, globalThis, 'fetch', async () => {
+      mockMethod(globalThis, 'fetch', async () => {
         started.resolve()
         return response.promise
       })
-      const openExternal = nodeCompatibleMethod(
-        t,
-        shell,
-        'openExternal',
-        async () => true
-      )
+      const openExternal = mockMethod(shell, 'openExternal', async () => true)
       store.beginDotComSignIn()
       const pending = store.authenticateWithBrowser()
       await started.promise
@@ -493,7 +467,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
       response.resolve(Response.json({ enabled: true }))
       await pending
       assert.strictEqual(store.getState(), state)
-      assert.strictEqual(openExternal.mock.callCount(), 0)
+      assert.strictEqual(openExternal.mock.calls.length, 0)
     })
   }
 
@@ -502,8 +476,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     const started = deferred<void>()
     const release = deferred<void>()
     const save = harness.secureStore.setItem.bind(harness.secureStore)
-    const storage = nodeCompatibleMethod(
-      t,
+    const storage = mockMethod(
       harness.secureStore,
       'setItem',
       async (key: string, login: string, value: string) => {
@@ -529,13 +502,13 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     assert.strictEqual(harness.results.length, 1)
     assert.strictEqual(harness.results[0].kind, 'success')
     assert.strictEqual(harness.signInStore.getState()?.kind, SignInStep.Success)
-    assert.strictEqual(storage.mock.callCount(), 1)
-    const [key, login, value] = storage.mock.calls[0].arguments
+    assert.strictEqual(storage.mock.calls.length, 1)
+    const [key, login, value] = storage.mock.calls[0]
     assert.ok(value !== undefined)
     assert.strictEqual(await harness.secureStore.getItem(key, login), value)
     assert.ok(value.includes(oauthResponse.refresh_token))
     assert.ok(value.includes(oauthResponse.access_token))
-    assert.strictEqual(harness.fetchMock.mock.callCount(), 5)
+    assert.strictEqual(harness.fetchMock.mock.calls.length, 5)
     assert.deepStrictEqual(harness.revoked, [])
 
     for (const publicState of [
@@ -556,7 +529,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
 
   it('reports storage failure without emitting authentication success', async t => {
     const harness = await createAuthentication(t)
-    nodeCompatibleMethod(t, harness.secureStore, 'setItem', async () => {
+    mockMethod(harness.secureStore, 'setItem', async () => {
       throw new Error(
         `Secure storage unavailable: ${oauthResponse.refresh_token}`
       )
@@ -615,14 +588,14 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     })
     const first = harness.signInStore.resolveOAuthRequest(harness.action)
     await harness.signInStore.resolveOAuthRequest(harness.action)
-    assert.strictEqual(harness.fetchMock.mock.callCount(), 1)
+    assert.strictEqual(harness.fetchMock.mock.calls.length, 1)
     response.resolve(Response.json(oauthResponse))
     await first
     await setImmediate()
     await harness.signInStore.resolveOAuthRequest(harness.action)
     assert.strictEqual(harness.authenticated.length, 1)
     assert.strictEqual(harness.results.length, 1)
-    assert.strictEqual(harness.fetchMock.mock.callCount(), 5)
+    assert.strictEqual(harness.fetchMock.mock.calls.length, 5)
   })
 
   it('does not save or authenticate after cancellation during code exchange', async t => {
@@ -630,7 +603,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     const harness = await createAuthentication(t, {
       exchange: () => response.promise,
     })
-    const storage = nodeCompatibleMethod(t, harness.secureStore, 'setItem')
+    const storage = mockMethod(harness.secureStore, 'setItem')
     const completion = harness.signInStore.resolveOAuthRequest(harness.action)
     harness.signInStore.reset()
     response.resolve(Response.json(oauthResponse))
@@ -639,8 +612,8 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     assert.strictEqual(harness.signInStore.getState(), null)
     assert.deepStrictEqual(harness.results, [{ kind: 'cancelled' }])
     assert.deepStrictEqual(harness.authenticated, [])
-    assert.strictEqual(storage.mock.callCount(), 0)
-    assert.strictEqual(harness.fetchMock.mock.callCount(), 2)
+    assert.strictEqual(storage.mock.calls.length, 0)
+    assert.strictEqual(harness.fetchMock.mock.calls.length, 2)
     assert.deepStrictEqual(harness.revoked, [oauthResponse.access_token])
   })
 
@@ -649,8 +622,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     const started = deferred<void>()
     const release = deferred<void>()
     const save = harness.secureStore.setItem.bind(harness.secureStore)
-    const storage = nodeCompatibleMethod(
-      t,
+    const storage = mockMethod(
       harness.secureStore,
       'setItem',
       async (key: string, login: string, value: string) => {
@@ -665,7 +637,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     release.resolve()
     await completion
     await setImmediate()
-    const [key, login] = storage.mock.calls[0].arguments
+    const [key, login] = storage.mock.calls[0]
     assert.notStrictEqual(await harness.secureStore.getItem(key, login), null)
     assert.deepStrictEqual(
       (await harness.accountsStore.getAll()).map(a => a.token),
@@ -725,7 +697,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     assert.ok(state.error)
     assert.strictEqual(state.loading, false)
     assert.deepStrictEqual(harness.revoked, [])
-    assert.strictEqual(harness.fetchMock.mock.callCount(), 1)
+    assert.strictEqual(harness.fetchMock.mock.calls.length, 1)
   })
 
   it('does not revoke installed credentials when publication cancels the sign-in flow', async t => {
@@ -791,7 +763,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     t.onTestFinished(() => {
       vi.useRealTimers()
     })
-    const warnings = nodeCompatibleMethod(t, log, 'warn')
+    const warnings = mockMethod(log, 'warn')
     await harness.signInStore.resolveOAuthRequest(harness.action)
     await setImmediate()
     const state = harness.signInStore.getState()
@@ -807,8 +779,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
     assert.strictEqual(harness.signInStore.getState(), state)
     assert.strictEqual(
       warnings.mock.calls.filter(
-        call =>
-          call.arguments[0] === 'Unable to revoke unused OAuth credentials.'
+        call => call[0] === 'Unable to revoke unused OAuth credentials.'
       ).length,
       1
     )
@@ -824,8 +795,8 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
           return new Response(null, { status: 503 })
         },
       })
-      const warnings = nodeCompatibleMethod(t, log, 'warn')
-      nodeCompatibleMethod(t, harness.secureStore, 'setItem', async () => {
+      const warnings = mockMethod(log, 'warn')
+      mockMethod(harness.secureStore, 'setItem', async () => {
         throw new Error('Keychain locked')
       })
       await harness.signInStore.resolveOAuthRequest(harness.action)
@@ -837,7 +808,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
       assert.deepStrictEqual(harness.revoked, [oauthResponse.access_token])
       assert.deepStrictEqual(harness.authenticated, [])
       assert.deepStrictEqual(
-        warnings.mock.calls.map(call => call.arguments),
+        warnings.mock.calls.map(call => [...call]),
         [['Unable to revoke unused OAuth credentials.']]
       )
     })
@@ -849,7 +820,7 @@ describe('OAuth sign-in integration', { timeout: 10_000 }, () => {
       ...harness.action,
       state: 'another-session',
     })
-    assert.strictEqual(harness.fetchMock.mock.callCount(), 0)
+    assert.strictEqual(harness.fetchMock.mock.calls.length, 0)
     assert.deepStrictEqual(harness.results, [])
     assert.deepStrictEqual(harness.authenticated, [])
   })
