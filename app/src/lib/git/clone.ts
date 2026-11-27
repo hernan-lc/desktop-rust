@@ -7,7 +7,7 @@ import { backend, type ICloneTrampolineEnvironment } from '../../backend/client'
 import { getDefaultBranch } from '../helpers/default-branch'
 import { backendRemoteProxy, envForProxy } from './environment'
 import { withTrampolineEnv } from '../trampoline/trampoline-environment'
-import * as Path from 'path'
+import { normalizePosixPath } from '../path-basename'
 import { Repository } from '../../models/repository'
 import { getRepositoryType } from './rev-parse'
 import { listWorktrees } from './worktree'
@@ -56,23 +56,113 @@ function decodeFilePath(value: string): string {
   return output
 }
 
+const windowsSeparator = String.fromCharCode(92)
+
+function isWindowsSeparator(character: string | undefined): boolean {
+  return character === '/' || character === windowsSeparator
+}
+
+function win32Root(
+  path: string
+): { readonly root: string; readonly rest: string } | null {
+  if (/^[a-zA-Z]:/.test(path) && isWindowsSeparator(path[2])) {
+    return {
+      root: `${path.slice(0, 2)}${windowsSeparator}`,
+      rest: path.slice(3),
+    }
+  }
+  if (!isWindowsSeparator(path[0]) || !isWindowsSeparator(path[1])) {
+    return null
+  }
+  let index = 2
+  while (index < path.length && isWindowsSeparator(path[index])) index++
+  const serverStart = index
+  while (index < path.length && !isWindowsSeparator(path[index])) index++
+  const server = path.slice(serverStart, index)
+  while (index < path.length && isWindowsSeparator(path[index])) index++
+  const shareStart = index
+  while (index < path.length && !isWindowsSeparator(path[index])) index++
+  const share = path.slice(shareStart, index)
+  if (server.length === 0 || share.length === 0) {
+    return null
+  }
+  return {
+    root: `${windowsSeparator}${windowsSeparator}${server}${windowsSeparator}${share}${windowsSeparator}`,
+    rest: path.slice(index + (index < path.length ? 1 : 0)),
+  }
+}
+
+function normalizeResolvedWin32Path(path: string): string {
+  const parsed = win32Root(path)
+  if (parsed === null) {
+    return path
+  }
+  const parts: string[] = []
+  for (const part of parsed.rest.split(/[\\/]/)) {
+    if (part.length === 0 || part === '.') {
+      continue
+    }
+    if (part === '..') {
+      parts.pop()
+    } else {
+      parts.push(part)
+    }
+  }
+  return `${parsed.root}${parts.join(windowsSeparator)}`
+}
+
+function resolveWin32ClonePath(cwd: string, path: string): string {
+  if (/^[a-zA-Z]:/.test(path) && isWindowsSeparator(path[2])) {
+    return normalizeResolvedWin32Path(path)
+  }
+  if (win32Root(path) !== null) {
+    return normalizeResolvedWin32Path(path)
+  }
+  if (/^[a-zA-Z]:/.test(path)) {
+    const drive = path.slice(0, 2)
+    const remainder = path.slice(2)
+    const combined =
+      cwd.slice(0, 2).toLowerCase() === drive.toLowerCase()
+        ? `${cwd}${windowsSeparator}${remainder}`
+        : `${drive}${windowsSeparator}${remainder}`
+    return normalizeResolvedWin32Path(combined)
+  }
+  if (isWindowsSeparator(path[0])) {
+    const cwdRoot =
+      win32Root(cwd)?.root ?? `${cwd.slice(0, 2)}${windowsSeparator}`
+    return normalizeResolvedWin32Path(
+      `${cwdRoot}${path.replace(/^[\\/]+/, '')}`
+    )
+  }
+  return normalizeResolvedWin32Path(`${cwd}${windowsSeparator}${path}`)
+}
+
+function resolvePosixClonePath(cwd: string, path: string): string {
+  return normalizePosixPath(path.startsWith('/') ? path : `${cwd}/${path}`)
+}
+
+function resolveCloneHostPath(cwd: string, path: string): string {
+  return __WIN32__
+    ? resolveWin32ClonePath(cwd, path)
+    : resolvePosixClonePath(cwd, path)
+}
+
 /** Resolve the filesystem source read by Git's local and file transports. */
 export function getLocalCloneSourcePath(
   url: string,
   platform: 'posix' | 'win32' = __WIN32__ ? 'win32' : 'posix',
   cwd: string = __dirname
 ): string | null {
-  const paths = platform === 'win32' ? Path.win32 : Path.posix
   if (url.startsWith('file://')) {
     // Git decodes before parsing; unlike a browser URL, #, ? and + stay in the path.
     const source = decodeFilePath(url.slice('file://'.length))
     if (platform === 'win32') {
       if (/^[a-z]:/i.test(source)) {
-        return paths.resolve(cwd, source)
+        return resolveWin32ClonePath(cwd, source)
       }
       if (!source.startsWith('/') && /[\\/]/.test(source)) {
         // Git for Windows retains authorities (including localhost) as UNC servers.
-        return paths.resolve(cwd, `//${source}`)
+        return resolveWin32ClonePath(cwd, `//${source}`)
       }
     }
     const start = source.indexOf('/')
@@ -81,10 +171,12 @@ export function getLocalCloneSourcePath(
     }
     // POSIX Git ignores authorities; a Windows /C:/ root denotes the local drive.
     const path = source.slice(start)
-    return paths.resolve(
-      cwd,
-      platform === 'win32' && /^\/[a-z]:/i.test(path) ? path.slice(1) : path
-    )
+    return platform === 'win32'
+      ? resolveWin32ClonePath(
+          cwd,
+          /^\/[a-z]:/i.test(path) ? path.slice(1) : path
+        )
+      : resolvePosixClonePath(cwd, path)
   }
   const colon = url.indexOf(':')
   const slash = url.indexOf('/')
@@ -95,7 +187,9 @@ export function getLocalCloneSourcePath(
   ) {
     return null
   }
-  return paths.resolve(cwd, url)
+  return platform === 'win32'
+    ? resolveWin32ClonePath(cwd, url)
+    : resolvePosixClonePath(cwd, url)
 }
 
 async function withLocalCloneSourceRead(
@@ -168,7 +262,7 @@ export async function clone(
     )
   }
 
-  const operationPath = Path.resolve(__dirname, path)
+  const operationPath = resolveCloneHostPath(__dirname, path)
   return withRepositoryGitResourceMutation([operationPath], async () => {
     const destination = await canonicalMutationPath(operationPath)
     return withRepositoryGitResourceMutation([destination], () => {
