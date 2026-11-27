@@ -1,6 +1,5 @@
-import * as Path from 'path'
-
 import { getBlobContents } from './show'
+import { gitPathExtension, joinRepositoryFilePath } from '../path-basename'
 
 import { Repository } from '../../models/repository'
 import {
@@ -629,7 +628,7 @@ export async function convertDiff(
   oldestCommitish: string,
   lineEndingsChange?: LineEndingsChange
 ): Promise<IDiff> {
-  const extension = Path.extname(file.path).toLowerCase()
+  const extension = gitPathExtension(file.path).toLowerCase()
 
   if (diff.isBinary) {
     // some extension we don't know how to parse, never mind
@@ -739,7 +738,7 @@ async function buildSubmoduleDiff(
   status: SubmoduleStatus
 ): Promise<IDiff> {
   const path = file.path
-  const fullPath = Path.join(repository.path, path)
+  const fullPath = joinRepositoryFilePath(repository.path, path)
   const url = await backend().repositorySubmoduleDisplayUrl(
     repository.path,
     path
@@ -834,7 +833,7 @@ export async function getBlobImage(
   path: string,
   commitish: string
 ): Promise<Image> {
-  const extension = Path.extname(path).toLowerCase()
+  const extension = gitPathExtension(path).toLowerCase()
   const contents = await getBlobContents(repository, commitish, path)
   return new Image(
     Uint8Array.from(contents).buffer,
@@ -876,7 +875,7 @@ export async function getWorkingDirectoryImage(
   return new Image(
     rawContents,
     contents.toString('base64'),
-    getMediaType(Path.extname(file.path).toLowerCase()),
+    getMediaType(gitPathExtension(file.path).toLowerCase()),
     contents.length
   )
 }
