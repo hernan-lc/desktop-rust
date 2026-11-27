@@ -1,6 +1,6 @@
 import { Repository } from '../../models/repository'
 import { mkdir } from '../../web/fs-promises'
-import { dirname } from 'path'
+import { hostPathParentDirectory } from '../path-basename'
 import { backend } from '../../backend/client'
 import { withRepositoryGitOperation } from './repository-operation'
 import {
@@ -91,7 +91,7 @@ export async function withRefLock(
   try {
     for (const name of paths) {
       const path = `${name}.lock`
-      await mkdir(dirname(path), { recursive: true })
+      await mkdir(hostPathParentDirectory(path), { recursive: true })
       const owned = await acquireOwnedFileLock(path, undefined, onLockAcquired)
       locks.push(owned)
     }
