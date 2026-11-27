@@ -7,7 +7,6 @@ import {
   it,
 } from 'vitest'
 import { vi } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { promises as FileSystem } from 'fs'
 import ChildProcess from 'child_process'
 
@@ -240,10 +239,11 @@ describe('AppStore owned temporary cleanup retry', () => {
       'busy'
     )
     const reader = h.appStore._loadStatus(h.repository)
-    const native = nodeCompatibleMethod(t, ChildProcess, 'spawn')
+    const native = vi.spyOn(ChildProcess, 'spawn')
+    t.onTestFinished(() => native.mockRestore())
     await h.dispatcher.retryCopilotAssistedCommitRecovery(h.repository, run.id)
     assert.equal(
-      native.mock.callCount(),
+      native.mock.calls.length,
       0,
       'Failed temporary-only retry must not invoke Git'
     )
@@ -256,7 +256,7 @@ describe('AppStore owned temporary cleanup retry', () => {
     h.faults.failCleanup = false
     h.faults.beforeRemove = () => {
       assert.equal(
-        native.mock.callCount(),
+        native.mock.calls.length,
         0,
         'Cleanup must precede repository reconciliation'
       )
@@ -266,9 +266,7 @@ describe('AppStore owned temporary cleanup retry', () => {
     assert.ok(h.faults.attempts > attempts)
     assert.ok(
       native.mock.calls.every(
-        call =>
-          Array.isArray(call.arguments[1]) &&
-          isReadOnlyGitCommand(call.arguments[1])
+        call => Array.isArray(call[1]) && isReadOnlyGitCommand(call[1])
       ),
       'Post-cleanup reconciliation must be read-only'
     )
@@ -424,12 +422,13 @@ describe('AppStore owned temporary cleanup retry', () => {
         'CURRENT unrelated edit\n'
       )
       const currentIndex = await optionalBytes(h.index)
-      const native = nodeCompatibleMethod(t, ChildProcess, 'spawn')
+      const native = vi.spyOn(ChildProcess, 'spawn')
+      t.onTestFinished(() => native.mockRestore())
       await h.dispatcher.retryCopilotAssistedCommitRecovery(
         h.repository,
         run.id
       )
-      assert.equal(native.mock.callCount(), 0)
+      assert.equal(native.mock.calls.length, 0)
       assert.equal(run.cleanupToken, token)
       assert.equal(h.failure().retry, 'recovery')
       h.faults.failCleanup = false
@@ -466,9 +465,7 @@ describe('AppStore owned temporary cleanup retry', () => {
       )
       assert.ok(
         native.mock.calls.every(
-          call =>
-            Array.isArray(call.arguments[1]) &&
-            isReadOnlyGitCommand(call.arguments[1])
+          call => Array.isArray(call[1]) && isReadOnlyGitCommand(call[1])
         )
       )
       assert.equal(h.commits.mock.callCount(), 0)
@@ -594,10 +591,11 @@ describe('AppStore owned temporary cleanup retry', () => {
     assert.strictEqual(run.cleanupToken, cleanup)
     assert.strictEqual(h.failure().recovery?.retryToken, full)
     h.faults.failCleanup = false
-    const native = nodeCompatibleMethod(t, ChildProcess, 'spawn')
+    const native = vi.spyOn(ChildProcess, 'spawn')
+    t.onTestFinished(() => native.mockRestore())
     h.faults.beforeRemove = () => {
       assert.ok(
-        native.mock.callCount() > 0,
+        native.mock.calls.length > 0,
         'Full rollback verification must precede temporary-only cleanup'
       )
     }
