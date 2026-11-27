@@ -8,7 +8,8 @@ import { TipState } from '../../../src/models/tip'
 import { hostIpc } from '../../../src/web/host-bridge'
 import { UncommittedChangesStrategy } from '../../../src/models/uncommitted-changes-strategy'
 import assert from 'node:assert'
-import { describe, it } from '../../helpers/node-test-compat'
+import { describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { realpath, symlink, writeFile, mkdir, rename } from 'fs/promises'
 import { join, parse, resolve, relative } from 'path'
 import { git } from '../../../src/lib/git/core'
@@ -50,7 +51,7 @@ describe('assisted repository Git coordination', () => {
     const source = await seed(t, { source: 'Source\n' })
     const foreign = await seed(t, { foreign: 'Foreign\n' })
     const lease = await acquireAssistedCommitGitLease(foreign.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     const refusal = new Error('Original execution alias changed')
     let stale = false
     let timer: NodeJS.Timeout | undefined
@@ -99,14 +100,14 @@ describe('assisted repository Git coordination', () => {
     await symlink(original.path, alias, 'junction')
     const paths = await getAssistedCommitProtectedPaths(alias)
     const protection = protectAssistedCommitResources(alias, paths)
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     const { unlink } = await import('fs/promises')
     await unlink(alias)
     await symlink(foreign.path, alias, 'junction')
     await getAssistedCommitProtectedPaths(alias)
     const renewed = protectAssistedCommitResources(alias, paths, protection)
     protection.release()
-    t.after(() => renewed.release())
+    t.onTestFinished(() => renewed.release())
     await assert.rejects(
       acquireAssistedCommitGitLease(foreign.path, [
         foreign.path,
@@ -118,7 +119,7 @@ describe('assisted repository Git coordination', () => {
       await realpath(original.path),
       paths
     )
-    t.after(() => cleanup.release())
+    t.onTestFinished(() => cleanup.release())
   })
   it('admits the same owner through a certified canonical alias while its readers remain protected', async t => {
     const source = await seed(t, { source: 'Source\n' })
@@ -126,12 +127,12 @@ describe('assisted repository Git coordination', () => {
     await symlink(source.path, alias, 'junction')
     const resources = await getAssistedCommitProtectedPaths(alias)
     const protection = protectAssistedCommitResources(alias, resources)
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     const lease = await acquireAssistedCommitGitLease(
       await realpath(alias),
       resources
     )
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     await lease.run(async () => {
       await git(['rev-parse', 'HEAD'], source.path, 'same-owner-alias')
     })
@@ -143,20 +144,20 @@ describe('assisted repository Git coordination', () => {
       foreign.path,
       await getAssistedCommitProtectedPaths(foreign.path)
     )
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     const config = join(foreign.path, '.git', 'config')
     await assert.rejects(
       acquireAssistedCommitGitLease(source.path, [source.path, config]),
       error => error instanceof AssistedCommitError && error.code === 'busy'
     )
     const own = protectAssistedCommitResources(source.path, [source.path])
-    t.after(() => own.release())
+    t.onTestFinished(() => own.release())
     protection.release()
     const lease = await acquireAssistedCommitGitLease(source.path, [
       source.path,
       config,
     ])
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     assert.strictEqual(isRepositoryGitPaused(source.path), true)
   })
   it('refuses additional metadata under a foreign lease without partially acquiring protection', async t => {
@@ -168,7 +169,7 @@ describe('assisted repository Git coordination', () => {
       foreign.path,
       await getAssistedCommitProtectedPaths(foreign.path)
     )
-    t.after(() => foreignLease.release())
+    t.onTestFinished(() => foreignLease.release())
     await assert.rejects(
       acquireAssistedCommitGitLease(source.path, paths),
       error => error instanceof AssistedCommitError && error.code === 'busy'
@@ -177,7 +178,7 @@ describe('assisted repository Git coordination', () => {
     assert.strictEqual(isRepositoryGitPaused(foreign.path), true)
     foreignLease.release()
     const lease = await acquireAssistedCommitGitLease(source.path, paths)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     await lease.run(async () => {
       await git(['rev-parse', 'HEAD'], source.path, 'accepted-extra-metadata')
     })
@@ -286,7 +287,7 @@ describe('assisted repository Git coordination', () => {
     continueOperation.resolve()
     await operation
     const lease = await acquiring
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     assert.strictEqual(acquired, true)
     await lease.run(async () => {
       await git(['rev-parse', 'HEAD'], repository.path, 'capture')
@@ -297,7 +298,7 @@ describe('assisted repository Git coordination', () => {
     const repository = await seed(t, { 'file.txt': 'before\n' })
     const originalHead = await tip(repository)
     const lease = await acquireAssistedCommitGitLease(repository.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     let started = false
     const status = git(
       ['status', '--porcelain'],
@@ -366,7 +367,7 @@ describe('assisted repository Git coordination', () => {
     const repository = await seed(t, { 'file.txt': 'before\n' })
     const environment = process.env.GIT_OPTIONAL_LOCKS
     const lease = await acquireAssistedCommitGitLease(repository.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     await lease.run(async () => {
       assert.strictEqual(isRepositoryGitPaused(repository.path), false)
       assert.deepStrictEqual(getRepositoryGitReadEnvironment(), {
@@ -393,7 +394,7 @@ describe('assisted repository Git coordination', () => {
     const alias = join(directory, 'alias')
     await symlink(repository.path, alias, __WIN32__ ? 'junction' : 'dir')
     const lease = await acquireAssistedCommitGitLease(repository.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     await assert.rejects(acquireAssistedCommitGitLease(alias), /already owns/)
     await assert.rejects(
       git(['commit', '--allow-empty', '-m', 'Alias'], alias, 'alias-write'),
@@ -436,7 +437,7 @@ describe('assisted repository Git coordination', () => {
       directory,
       await realpath(directory),
     ])
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     assert.ok(late !== undefined)
     const outcome = late.then(
       () => undefined,
@@ -474,7 +475,7 @@ describe('assisted repository Git coordination', () => {
     await rawGit(first, ['clone', '--shared', '--', first.path, secondPath])
     const paths = await getAssistedCommitProtectedPaths(secondPath)
     const protection = protectAssistedCommitResources(secondPath, paths)
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     const sourcePath = await realpath(source.path)
     assert.throws(
       () => assertRepositoryGitDestructionAvailable(sourcePath),
@@ -509,7 +510,7 @@ describe('assisted repository Git coordination', () => {
     const alternate = JSON.stringify(alias)
     const previous = process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES
     process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES = alternate
-    t.after(() => {
+    t.onTestFinished(() => {
       if (previous === undefined) {
         delete process.env.GIT_ALTERNATE_OBJECT_DIRECTORIES
       } else {
@@ -518,7 +519,7 @@ describe('assisted repository Git coordination', () => {
     })
     const paths = await getAssistedCommitProtectedPaths(repository.path)
     const protection = protectAssistedCommitResources(repository.path, paths)
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     const sourcePath = await realpath(source.path)
     assert.throws(
       () => assertRepositoryGitDestructionAvailable(sourcePath),
@@ -538,7 +539,7 @@ describe('assisted repository Git coordination', () => {
         repository.path,
         await realpath(repository.path),
       ])
-      t.after(() => protection.release())
+      t.onTestFinished(() => protection.release())
       await assert.rejects(
         git(
           ['config', '--global', 'user.name', '--', value],
@@ -635,7 +636,7 @@ describe('AppStore assisted repository operation admission', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     const lease = await acquireAssistedCommitGitLease(repository.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     const access: boolean[] = []
     const gitStore = h.appStore['gitStoreCache'].get(repository)
     const update = gitStore.onDidUpdate(() =>
@@ -644,7 +645,7 @@ describe('AppStore assisted repository operation admission', () => {
     const error = h.appStore.onDidError(() =>
       access.push(hasRepositoryGitOperationAccess(repository.path))
     )
-    t.after(() => {
+    t.onTestFinished(() => {
       update.dispose()
       error.dispose()
     })
@@ -673,7 +674,7 @@ describe('AppStore assisted repository operation admission', () => {
       const h = await createAssistedCommitRunHarness(t)
       const repository = await h.register(source)
       const lease = await acquireAssistedCommitGitLease(target.path)
-      t.after(() => lease.release())
+      t.onTestFinished(() => lease.release())
       let entered = false
       h.appStore['deleteWorktreeCore'] = async () => {
         entered = true
@@ -748,7 +749,7 @@ describe('AppStore assisted repository operation admission', () => {
         childPath,
         protectedPaths
       )
-      t.after(() => lease.release())
+      t.onTestFinished(() => lease.release())
       let entered = false
       h.appStore['deleteWorktreeCore'] = async () => {
         entered = true
@@ -787,7 +788,7 @@ describe('AppStore assisted repository operation admission', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     const lease = await acquireAssistedCommitGitLease(nested.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     let entered = false
     h.appStore['discardChangesCore'] = async () => {
       entered = true
@@ -811,7 +812,7 @@ describe('AppStore assisted repository operation admission', () => {
     const nested = join(source.path, 'nested')
     await mkdir(nested)
     const lease = await acquireAssistedCommitGitLease(nested)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     const branch = h.state(repository).branchesState.tip
     assert.ok(branch.kind === TipState.Valid)
     let entered = false
@@ -904,7 +905,7 @@ describe('AppStore assisted repository operation admission', () => {
     const repository = await h.register(source)
     const moved = join(await createTempDirectory(t), 'moved')
     await rename(repository.path, moved)
-    const dialog = t.mock.method(hostIpc, 'invoke', async () => null)
+    const dialog = nodeCompatibleMethod(t, hostIpc, 'invoke', async () => null)
     try {
       await h.appStore._relocateRepository(repository)
       assert.strictEqual(dialog.mock.callCount(), 1)
@@ -1002,7 +1003,7 @@ describe('AppStore assisted repository operation admission', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(other)
     const lease = await acquireAssistedCommitGitLease(source.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     let entered = false
     h.appStore['moveWorktreeCore'] = async () => {
       entered = true
@@ -1024,7 +1025,7 @@ describe('AppStore assisted repository operation admission', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(other)
     const lease = await acquireAssistedCommitGitLease(source.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     await assert.rejects(
       h.appStore._addWorktreeAndSwitch(
         repository,
@@ -1043,7 +1044,7 @@ describe('AppStore assisted repository operation admission', () => {
     const source = await seed(t, { file: 'before\n' })
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    t.mock.method(h.appStore, '_selectRepository', async () => {})
+    nodeCompatibleMethod(t, h.appStore, '_selectRepository', async () => {})
     const target = join(await createTempDirectory(t), 'linked')
     const entered = deferred<void>()
     const finish = deferred<void>()
@@ -1097,7 +1098,7 @@ describe('AppStore assisted repository operation admission', () => {
         )
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     h.propose.mock.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise

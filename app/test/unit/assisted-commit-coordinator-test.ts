@@ -1,5 +1,6 @@
 import assert from 'node:assert'
-import { describe, it } from '../helpers/node-test-compat'
+import { describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../helpers/node-compatible-mock'
 import { AssistedCommitCoordinator } from '../../src/lib/assisted-commit/coordinator'
 import { IAssistedCommitRepository } from '../../src/lib/assisted-commit/types'
 import { readAssistedCommitHead } from '../../src/lib/git/assisted-commit'
@@ -23,7 +24,7 @@ describe('standalone assisted coordinator', () => {
     it(`owns native empty-commit acceptance without AppStore (cancel=${cancel})`, async t => {
       const previousPreview = process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
       process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = '1'
-      t.after(() => {
+      t.onTestFinished(() => {
         if (previousPreview === undefined) {
           delete process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
         } else {
@@ -36,12 +37,17 @@ describe('standalone assisted coordinator', () => {
       const account = await credentials.addAccount(makeCopilotAccount())
       assert.ok(account !== null)
       const planner = createMockPlanner(t)
-      t.mock.method(
+      nodeCompatibleMethod(
+        t,
         planner.store,
         'isAssistedCommitRuntimeAvailable',
         async () => true
       )
-      const tokenGetter = t.mock.method(credentials, 'createTokenGetter')
+      const tokenGetter = nodeCompatibleMethod(
+        t,
+        credentials,
+        'createTokenGetter'
+      )
       const finalRefresh = deferred<void>()
       const releaseRefresh = deferred<void>()
       const failures: Error[] = []

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
-import { it, TestContext } from '../helpers/node-test-compat'
+import { it, TestContext } from 'vitest'
+import {
+  nodeCompatibleMethod,
+  nodeCompatibleFn,
+} from '../helpers/node-compatible-mock'
 import { createServer } from 'http'
 import { dirname } from 'path'
 import {
@@ -79,7 +83,7 @@ it('acquires refreshable credentials before creating a Copilot runtime session',
   })
   const provider = createCopilotTokenProvider(accountsStore, account)
   assert.ok(provider)
-  const tokenProvider = t.mock.fn((args: GitHubTokenProviderArgs) =>
+  const tokenProvider = nodeCompatibleFn((args: GitHubTokenProviderArgs) =>
     provider(args)
   )
 
@@ -107,7 +111,7 @@ it('acquires refreshable credentials before creating a Copilot runtime session',
 
 it('passes a fractional Desktop token lifetime through native runtime validation', async t => {
   const now = 1_800_000_000_000
-  t.mock.method(Date, 'now', () => now)
+  nodeCompatibleMethod(t, Date, 'now', () => now)
   const requests: string[] = []
   const server = createServer((request, response) => {
     requests.push(request.headers.authorization ?? '')
@@ -115,7 +119,9 @@ it('passes a fractional Desktop token lifetime through native runtime validation
     response.end(JSON.stringify({ message: 'Test credentials rejected' }))
   })
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
+  t.onTestFinished(
+    () => new Promise<void>(resolve => server.close(() => resolve()))
+  )
   const address = server.address()
   assert.ok(address !== null && typeof address !== 'string')
   const { client, directory } = await createClient(t, {

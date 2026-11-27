@@ -1,4 +1,5 @@
-import { TestContext, it, describe } from '../../helpers/node-test-compat'
+import { TestContext, it, describe } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import {
   partialSelectionFixture,
   createAssistedCommitRunHarness,
@@ -28,7 +29,8 @@ async function rolledBackRefreshFixture(t: TestContext) {
   const originalIndex = await optionalBytes(await indexPath(repository))
   const refresh = h.assisted.recovery.refresh.bind(h.assisted.recovery)
   let failedRefresh = false
-  t.mock.method(
+  nodeCompatibleMethod(
+    t,
     h.assisted.recovery,
     'refresh',
     async (...args: Parameters<typeof refresh>) => {
@@ -127,7 +129,8 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
       h.assisted.selections
     )
     let changed = false
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       h.assisted.selections,
       'getRecoveryDiff',
       async (...args: Parameters<typeof getDiff>) => {
@@ -344,7 +347,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
         throw new Error('Synthetic successful retry notification failure')
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     await h.dispatcher.retryCopilotAssistedCommitRecovery(
       repository,
       state.runId
@@ -406,7 +409,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
           )
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       if (action === 'retry') {
         await h.dispatcher.retryCopilotAssistedCommitRecovery(
           repository,

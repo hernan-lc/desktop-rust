@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
-import { describe, it } from '../../helpers/node-test-compat'
+import { describe, it } from 'vitest'
+import {
+  nodeCompatibleMethod,
+  nodeCompatibleFn,
+} from '../../helpers/node-compatible-mock'
 import * as React from 'react'
 import { join } from 'path'
 import { AddWorktreeDialog } from '../../../src/ui/worktrees/add-worktree-dialog'
@@ -15,8 +19,9 @@ describe('add worktree dialog settlement', () => {
     const h = await createAssistedCommitRunHarness(t)
     RepositoryPath.setDefaultPath(repository.path)
     const finish = deferred<void>()
-    t.after(() => finish.resolve())
-    const create = t.mock.method(
+    t.onTestFinished(() => finish.resolve())
+    const create = nodeCompatibleMethod(
+      t,
       h.appStore,
       '_addWorktreeAndSwitch',
       () => finish.promise
@@ -48,7 +53,7 @@ describe('add worktree dialog settlement', () => {
     )
     const component = ref.current
     assert.ok(component)
-    const updates = t.mock.method(component, 'setState')
+    const updates = nodeCompatibleMethod(t, component, 'setState')
     const creating = component['onSubmit']()
     await waitFor(() => assert.equal(create.mock.callCount(), 1))
     assert.equal(component.state.creating, true)
@@ -79,14 +84,19 @@ describe('add worktree dialog settlement', () => {
     const h = await createAssistedCommitRunHarness(t)
     RepositoryPath.setDefaultPath(repository.path)
     const finish = deferred<void>()
-    t.after(() => finish.resolve())
+    t.onTestFinished(() => finish.resolve())
     const failure = new Error('Worktree creation failed')
-    t.mock.method(h.appStore, '_addWorktreeAndSwitch', async () => {
+    nodeCompatibleMethod(t, h.appStore, '_addWorktreeAndSwitch', async () => {
       await finish.promise
       throw failure
     })
-    const postError = t.mock.method(h.dispatcher, 'postError', () => {})
-    const dismissed = t.mock.fn()
+    const postError = nodeCompatibleMethod(
+      t,
+      h.dispatcher,
+      'postError',
+      () => {}
+    )
+    const dismissed = nodeCompatibleFn()
     const ref = React.createRef<AddWorktreeDialog>()
     render(
       <AddWorktreeDialog

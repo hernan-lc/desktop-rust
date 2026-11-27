@@ -1,5 +1,6 @@
 import assert from 'node:assert'
-import { describe, it, TestContext } from '../../helpers/node-test-compat'
+import { describe, it, TestContext } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
 import { hostIpc } from '../../../src/web/host-bridge'
@@ -67,15 +68,15 @@ async function previewFixture(t: TestContext) {
   h.appStore['repositories'] = [repository]
   const merge = h.appStore['setupPRMergeTreePromise']
   h.appStore['setupPRMergeTreePromise'] = () => {}
-  t.after(() => {
+  t.onTestFinished(() => {
     h.appStore['setupPRMergeTreePromise'] = merge
   })
   const { tip, defaultBranch } = h.state(repository).branchesState
   assert.ok(tip.kind === TipState.Valid && defaultBranch !== null)
   const errors: Error[] = []
   const subscription = h.appStore.onDidError(error => errors.push(error))
-  t.after(() => subscription.dispose())
-  const read = t.mock.method(gitStore, 'getCommitsBetweenBranches')
+  t.onTestFinished(() => subscription.dispose())
+  const read = nodeCompatibleMethod(t, gitStore, 'getCommitsBetweenBranches')
   const preview = () =>
     h.appStore['_initializePullRequestPreview'](
       repository,
@@ -84,7 +85,7 @@ async function previewFixture(t: TestContext) {
     )
   const menuEnabled = (enabled: boolean) => {
     const ipc = new MockIPC()
-    const send = t.mock.method(hostIpc, 'send', ipc.send.bind(ipc))
+    const send = nodeCompatibleMethod(t, hostIpc, 'send', ipc.send.bind(ipc))
     try {
       updateMenuState(
         {
@@ -177,7 +178,7 @@ describe('assisted commit pull request preview admission', () => {
     const { repository, menuEnabled, preview, read, errors } =
       await previewFixture(t)
     const lease = await acquireAssistedCommitGitLease(repository.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     menuEnabled(false)
     await preview()
     assert.strictEqual(read.mock.callCount(), 0)
@@ -203,7 +204,11 @@ describe('assisted commit pull request preview admission', () => {
     try {
       menuEnabled(false)
       await preview()
-      const readDiff = t.mock.method(gitStore, 'performFailableOperation')
+      const readDiff = nodeCompatibleMethod(
+        t,
+        gitStore,
+        'performFailableOperation'
+      )
       await h.dispatcher.changePullRequestFileSelection(repository, file)
       assert.strictEqual(readDiff.mock.callCount(), 0)
       readDiff.mock.restore()

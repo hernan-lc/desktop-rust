@@ -1,5 +1,6 @@
 import assert from 'node:assert'
-import { describe, it } from '../helpers/node-test-compat'
+import { describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../helpers/node-compatible-mock'
 import { chmod, mkdir, readFile, readdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
@@ -159,7 +160,7 @@ describe('assisted planner actual SDK instruction and model-tool contract', () =
             __WIN32__ ? 'windows' : 'posix'
           ),
         })
-        t.after(() => client.forceStop())
+        t.onTestFinished(() => client.forceStop())
         let pid: number | undefined
         let forced = false
         let pendingSettled = false
@@ -254,11 +255,11 @@ describe('assisted planner actual SDK instruction and model-tool contract', () =
       ),
       requestHandler: new PendingSyntheticModel(() => started.resolve()),
     })
-    t.after(() => client.forceStop())
-    const scheduled = t.mock.method(globalThis, 'setTimeout')
-    const cleared = t.mock.method(globalThis, 'clearTimeout')
+    t.onTestFinished(() => client.forceStop())
+    const scheduled = nodeCompatibleMethod(t, globalThis, 'setTimeout')
+    const cleared = nodeCompatibleMethod(t, globalThis, 'clearTimeout')
     const timeoutMs = 2147483647
-    t.after(() => {
+    t.onTestFinished(() => {
       for (const call of scheduled.mock.calls) {
         if (call.arguments[1] === timeoutMs) {
           clearTimeout(call.result)
@@ -435,31 +436,36 @@ describe('assisted planner actual SDK instruction and model-tool contract', () =
       ),
       requestHandler: model,
     })
-    t.after(async () => {
+    t.onTestFinished(async () => {
       assert.deepStrictEqual(await client.stop(), [])
     })
     const fileSystems: SessionFsProvider[] = []
     const createSession = client.createSession.bind(client)
-    t.mock.method(client, 'createSession', async (supplied: SessionConfig) => {
-      assert.strictEqual(supplied.configDirectory, undefined)
-      assert.strictEqual(supplied.skipCustomInstructions, false)
-      assert.strictEqual(supplied.systemMessage?.mode, 'append')
-      const session = await createSession({
-        ...supplied,
-        createSessionFsProvider: sdkSession => {
-          const fs = supplied.createSessionFsProvider?.(sdkSession)
-          assert.ok(fs)
-          fileSystems.push(fs)
-          return fs
-        },
-      })
-      await session.rpc.tools.initializeAndValidate()
-      assert.deepStrictEqual(await session.rpc.tools.getCurrentMetadata(), {
-        tools: [],
-      })
-      assert.strictEqual(session.workspacePath, undefined)
-      return session
-    })
+    nodeCompatibleMethod(
+      t,
+      client,
+      'createSession',
+      async (supplied: SessionConfig) => {
+        assert.strictEqual(supplied.configDirectory, undefined)
+        assert.strictEqual(supplied.skipCustomInstructions, false)
+        assert.strictEqual(supplied.systemMessage?.mode, 'append')
+        const session = await createSession({
+          ...supplied,
+          createSessionFsProvider: sdkSession => {
+            const fs = supplied.createSessionFsProvider?.(sdkSession)
+            assert.ok(fs)
+            fileSystems.push(fs)
+            return fs
+          },
+        })
+        await session.rpc.tools.initializeAndValidate()
+        assert.deepStrictEqual(await session.rpc.tools.getCurrentMetadata(), {
+          tools: [],
+        })
+        assert.strictEqual(session.workspacePath, undefined)
+        return session
+      }
+    )
     const planningClient = getCopilotPlanningClient(client)
     const store = createPlannerStore(async () => planningClient)
     const request = syntheticBYOKRequest(10000)

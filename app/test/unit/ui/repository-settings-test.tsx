@@ -1,6 +1,10 @@
 import { deferred } from '../../helpers/copilot-assisted-commit'
 import assert from 'node:assert/strict'
-import { describe, it, TestContext } from '../../helpers/node-test-compat'
+import { describe, it, TestContext } from 'vitest'
+import {
+  nodeCompatibleMethod,
+  nodeCompatibleFn,
+} from '../../helpers/node-compatible-mock'
 import * as React from 'react'
 import { rm, writeFile } from 'fs/promises'
 import { join } from 'path'
@@ -40,7 +44,7 @@ async function setup(t: TestContext) {
   for (const key of identities) {
     delete process.env[key]
   }
-  t.after(() => {
+  t.onTestFinished(() => {
     for (const { key, value } of previous) {
       if (value === undefined) {
         delete process.env[key]
@@ -50,18 +54,24 @@ async function setup(t: TestContext) {
     }
   })
   const h = await createAssistedCommitRunHarness(t)
-  t.mock.method(
+  nodeCompatibleMethod(
+    t,
     h.dispatcher,
     'updateRepositoryWorkflowPreferences',
     async () => {}
   )
   const repository = await h.register(source)
   await h.dispatcher.refreshAuthor(repository)
-  const refresh = t.mock.method(h.dispatcher, 'refreshAuthor')
-  const update = t.mock.method(h.dispatcher, 'updateRepositoryCommitter')
-  const dismissed = t.mock.fn()
+  const refresh = nodeCompatibleMethod(t, h.dispatcher, 'refreshAuthor')
+  const update = nodeCompatibleMethod(
+    t,
+    h.dispatcher,
+    'updateRepositoryCommitter'
+  )
+  const dismissed = nodeCompatibleFn()
   const ref = React.createRef<RepositorySettings>()
-  const mounting = t.mock.method(
+  const mounting = nodeCompatibleMethod(
+    t,
     RepositorySettings.prototype,
     'componentWillMount'
   )
@@ -84,7 +94,7 @@ async function setup(t: TestContext) {
   assert.equal(name.value, 'Original User')
   const component = ref.current
   assert.ok(component)
-  const submitting = t.mock.fn(component['onSubmit'])
+  const submitting = nodeCompatibleFn(component['onSubmit'])
   component['onSubmit'] = submitting
   view.rerender(React.cloneElement(element))
   const save = async () => {
@@ -110,7 +120,7 @@ describe('repository settings Git identity refresh', () => {
     it(`refreshes the author after a real partial config write failure (${label})`, async t => {
       const h = await setup(t)
       const lockPath = join(h.repository.path, '.git', 'config.lock')
-      t.after(() => rm(lockPath, { force: true }))
+      t.onTestFinished(() => rm(lockPath, { force: true }))
       const updateValue = h.appStore['updateRepositoryCommitterValue'].bind(
         h.appStore
       )

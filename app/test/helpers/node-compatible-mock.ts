@@ -81,27 +81,36 @@ function createMock<T extends AnyFunction>(
 }
 
 /** Create a standalone legacy-shaped mock. */
-export function nodeCompatibleFn<T extends AnyFunction>(implementation: T) {
-  return createMock(implementation, () => {})
-}
-
-export function nodeCompatibleMethod<T extends AnyFunction>(
-  t: TestCleanupContext,
-  object: object,
-  method: string,
+export function nodeCompatibleFn(): NodeCompatibleMock<
+  (...args: any[]) => undefined
+>
+export function nodeCompatibleFn<T extends AnyFunction>(
   implementation: T
 ): NodeCompatibleMock<T>
-export function nodeCompatibleMethod(
+export function nodeCompatibleFn<T extends AnyFunction>(implementation?: T) {
+  return createMock((implementation ?? (() => undefined)) as T, () => {})
+}
+
+type ObjectMethod<T, K> = K extends keyof T
+  ? T[K] extends AnyFunction
+    ? T[K]
+    : AnyFunction
+  : AnyFunction
+
+/**
+ * Replace a method while preserving the legacy mock call shape. The
+ * implementation is deliberately loose here; the returned mock keeps the
+ * object method's type so legacy call assertions remain type-checked.
+ */
+export function nodeCompatibleMethod<
+  T extends object,
+  K extends keyof T & string,
+>(
   t: TestCleanupContext,
-  object: object,
-  method: string
-): NodeCompatibleMock<AnyFunction>
-export function nodeCompatibleMethod(
-  t: TestCleanupContext,
-  object: object,
-  method: string,
+  object: T,
+  method: K,
   implementation?: AnyFunction
-) {
+): NodeCompatibleMock<ObjectMethod<T, K>> {
   const descriptorOwner = (() => {
     let owner: object | null = object
     while (owner !== null && !Object.hasOwn(owner, method)) {
@@ -123,7 +132,7 @@ export function nodeCompatibleMethod(
     }
   }
   const mocked = createMock(
-    (implementation ?? original) as AnyFunction,
+    (implementation ?? original) as ObjectMethod<T, K>,
     restore
   )
   Object.defineProperty(object, method, {

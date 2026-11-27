@@ -1,10 +1,6 @@
 import assert from 'node:assert'
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  it,
-} from '../../helpers/node-test-compat'
+import { afterEach, beforeEach, describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import * as React from 'react'
 
 import type {
@@ -106,7 +102,7 @@ describe('welcome and sign-in wrappers', () => {
       PopupType.SignIn,
     ]
     const closedTypes: Array<PopupType | undefined> = []
-    t.mock.method(dispatcher, 'closePopup', (type?: PopupType) => {
+    nodeCompatibleMethod(t, dispatcher, 'closePopup', (type?: PopupType) => {
       closedTypes.push(type)
       if (popupStack[popupStack.length - 1] === type) {
         popupStack.pop()
@@ -152,7 +148,7 @@ describe('welcome and sign-in wrappers', () => {
     const dispatcher = new TestDispatcher()
     const closedTypes: Array<PopupType | undefined> = []
     let dismissed = 0
-    t.mock.method(dispatcher, 'closePopup', (type?: PopupType) => {
+    nodeCompatibleMethod(t, dispatcher, 'closePopup', (type?: PopupType) => {
       closedTypes.push(type)
     })
     const onDismissed = () => dismissed++
