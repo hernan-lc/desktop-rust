@@ -359,7 +359,10 @@ export async function withRepositoryGitDestruction<T>(
 
 /** A not-yet-existing checkout target still belongs to its canonical existing parent. */
 export async function canonicalMutationPath(path: string): Promise<string> {
-  return backend().canonicalMutationPath(resolveHostPath(process.cwd(), path))
+  const absolute = isHostPathAbsolute(path)
+    ? path
+    : resolveHostPath(process.cwd(), path)
+  return backend().canonicalMutationPath(absolute)
 }
 /** Resolve working directory and both linked/common Git metadata without reading selected content. */
 export async function getAssistedCommitProtectedPaths(
