@@ -13,7 +13,7 @@
   "imports.net": 1,
   "imports.stream": 0,
   "imports.stream_promises": 0,
-  "imports.path": 29,
+  "imports.path": 27,
   "imports.desktop_trampoline": 0,
   "imports.registry_js": 3,
   "imports.desktop_notifications": 0,

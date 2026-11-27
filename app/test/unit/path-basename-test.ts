@@ -3,6 +3,7 @@ import path from 'node:path'
 import {
   gitPathBasename,
   gitPathExtension,
+  gitPathToHostPath,
   isHostPathAbsolute,
   joinPosixPath,
   joinRepositoryFilePath,
@@ -213,6 +214,16 @@ describe('joinRepositoryFilePath', () => {
       process.platform === 'win32' ? String.fromCharCode(92) : '/'
     expect(joinRepositoryFilePath('/repo/', 'file.txt')).toBe(
       `/repo${separator}file.txt`
+    )
+  })
+})
+
+describe('gitPathToHostPath', () => {
+  it('uses the host separator for normalized Git paths', () => {
+    const separator =
+      process.platform === 'win32' ? String.fromCharCode(92) : '/'
+    expect(gitPathToHostPath('src/nested/file.txt')).toBe(
+      `src${separator}nested${separator}file.txt`
     )
   })
 })

@@ -1,5 +1,4 @@
 import * as React from 'react'
-import * as Path from 'path'
 
 import { Dispatcher } from '../dispatcher'
 import { IMenuItem } from '../../lib/menu-item'
@@ -40,6 +39,12 @@ import { IAutocompletionProvider } from '../autocompletion'
 import { showContextualMenu } from '../../lib/menu-item'
 import { arrayEquals } from '../../lib/equality'
 import { writeClipboardText } from '../main-process-proxy'
+import {
+  gitPathBasename,
+  gitPathExtension,
+  gitPathToHostPath,
+  joinRepositoryFilePath,
+} from '../../lib/path-basename'
 import { basename } from 'path'
 import { Commit, ICommitContext } from '../../models/commit'
 import {
@@ -602,7 +607,10 @@ export class FilterChangesList extends React.Component<
     return {
       label: CopyFilePathLabel,
       action: () => {
-        const fullPath = Path.join(this.props.repository.path, file.path)
+        const fullPath = joinRepositoryFilePath(
+          this.props.repository.path,
+          file.path
+        )
         writeClipboardText(fullPath)
       },
     }
@@ -613,7 +621,7 @@ export class FilterChangesList extends React.Component<
   ): IMenuItem => {
     return {
       label: CopyRelativeFilePathLabel,
-      action: () => writeClipboardText(Path.normalize(file.path)),
+      action: () => writeClipboardText(gitPathToHostPath(file.path)),
     }
   }
 
@@ -624,7 +632,7 @@ export class FilterChangesList extends React.Component<
       label: CopySelectedPathsLabel,
       action: () => {
         const fullPaths = files.map(file =>
-          Path.join(this.props.repository.path, file.path)
+          joinRepositoryFilePath(this.props.repository.path, file.path)
         )
         writeClipboardText(fullPaths.join(__WIN32__ ? '\r\n' : '\n'))
       },
@@ -637,7 +645,7 @@ export class FilterChangesList extends React.Component<
     return {
       label: CopySelectedRelativePathsLabel,
       action: () => {
-        const paths = files.map(file => Path.normalize(file.path))
+        const paths = files.map(file => gitPathToHostPath(file.path))
         writeClipboardText(paths.join(__WIN32__ ? '\r\n' : '\n'))
       },
     }
@@ -677,7 +685,7 @@ export class FilterChangesList extends React.Component<
   ): ReadonlyArray<IMenuItem> {
     const { id, path, status } = file
 
-    const extension = Path.extname(path)
+    const extension = gitPathExtension(path)
     const isSafeExtension = isSafeFileExtension(extension)
 
     const { workingDirectory, selectedFileIDs } = this.props
@@ -692,7 +700,7 @@ export class FilterChangesList extends React.Component<
         selectedFiles.push(newFile)
         paths.push(newFile.path)
 
-        const extension = Path.extname(newFile.path)
+        const extension = gitPathExtension(newFile.path)
         if (extension.length) {
           extensions.add(extension)
         }
@@ -714,7 +722,7 @@ export class FilterChangesList extends React.Component<
       { type: 'separator' },
     ]
     if (paths.length === 1) {
-      const enabled = Path.basename(path) !== GitIgnoreFileName
+      const enabled = gitPathBasename(path) !== GitIgnoreFileName
       items.push({
         label: __DARWIN__
           ? 'Ignore File (Add to .gitignore)'
@@ -754,12 +762,14 @@ export class FilterChangesList extends React.Component<
           // Filter out any .gitignores that happens to be selected, ignoring
           // those doesn't make sense.
           this.props.onIgnoreFile(
-            paths.filter(path => Path.basename(path) !== GitIgnoreFileName)
+            paths.filter(path => gitPathBasename(path) !== GitIgnoreFileName)
           )
         },
         // Enable this action as long as there's something selected which isn't
         // a .gitignore file.
-        enabled: paths.some(path => Path.basename(path) !== GitIgnoreFileName),
+        enabled: paths.some(
+          path => gitPathBasename(path) !== GitIgnoreFileName
+        ),
       })
     }
     // Five menu items should be enough for everyone
@@ -825,7 +835,7 @@ export class FilterChangesList extends React.Component<
   ): ReadonlyArray<IMenuItem> {
     const { path, status } = file
 
-    const extension = Path.extname(path)
+    const extension = gitPathExtension(path)
     const isSafeExtension = isSafeFileExtension(extension)
 
     const items = new Array<IMenuItem>()

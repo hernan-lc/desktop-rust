@@ -192,3 +192,8 @@ export function joinRepositoryFilePath(
   const child = __WIN32__ ? path.replaceAll('/', String.fromCharCode(92)) : path
   return joinUserHostPath(repositoryPath, child)
 }
+
+/** Convert a normalized repository-relative Git path to host display form. */
+export function gitPathToHostPath(path: string): string {
+  return __WIN32__ ? path.replaceAll('/', String.fromCharCode(92)) : path
+}

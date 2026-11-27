@@ -1,6 +1,5 @@
 import * as React from 'react'
 import { writeClipboardText } from '../main-process-proxy'
-import * as Path from 'path'
 
 import { Repository } from '../../models/repository'
 import { CommittedFileChange } from '../../models/status'
@@ -11,6 +10,11 @@ import { encodePathAsUrl } from '../../lib/path'
 import { revealInFileManager } from '../../lib/app-shell'
 
 import { openFile } from '../lib/open-file'
+import {
+  gitPathExtension,
+  gitPathToHostPath,
+  joinRepositoryFilePath,
+} from '../../lib/path-basename'
 import {
   isSafeFileExtension,
   CopyFilePathLabel,
@@ -290,7 +294,7 @@ export class SelectedCommits extends React.Component<
    * @param path The path of the file relative to the root of the repository
    */
   private onOpenItem = (path: string) => {
-    const fullPath = Path.join(this.props.repository.path, path)
+    const fullPath = joinRepositoryFilePath(this.props.repository.path, path)
     openFile(fullPath, this.props.dispatcher)
   }
 
@@ -381,7 +385,7 @@ export class SelectedCommits extends React.Component<
       externalEditorLabel,
     } = this.props
 
-    const fullPath = Path.join(repository.path, file.path)
+    const fullPath = joinRepositoryFilePath(repository.path, file.path)
     const fileExistsOnDisk = await pathExists(fullPath)
     if (!fileExistsOnDisk) {
       showContextualMenu([
@@ -395,7 +399,7 @@ export class SelectedCommits extends React.Component<
       return
     }
 
-    const extension = Path.extname(file.path)
+    const extension = gitPathExtension(file.path)
 
     const isSafeExtension = isSafeFileExtension(extension)
     const openInExternalEditor = externalEditorLabel
@@ -425,7 +429,7 @@ export class SelectedCommits extends React.Component<
       },
       {
         label: CopyRelativeFilePathLabel,
-        action: () => writeClipboardText(Path.normalize(file.path)),
+        action: () => writeClipboardText(gitPathToHostPath(file.path)),
       },
       { type: 'separator' },
     ]
