@@ -1,4 +1,4 @@
-import * as Path from 'path'
+import { platformPathBasename } from '../lib/path-basename'
 
 /**
  * A sufficiently large number that it's unlikely it'll ever collide with the id
@@ -17,7 +17,7 @@ export class CloningRepository {
   ) {}
 
   public get name(): string {
-    return Path.basename(this.url, '.git')
+    return platformPathBasename(this.url, '.git')
   }
 
   /**

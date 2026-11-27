@@ -1,0 +1,71 @@
+export type PathBasenamePlatform = 'posix' | 'win32'
+
+function isWin32Separator(value: string): boolean {
+  return value === '/' || value === '\\'
+}
+
+/**
+ * Return the final component of a host path for display and naming.
+ *
+ * This intentionally implements the small platform-sensitive basename subset
+ * the renderer needs without depending on Node's `path` module. It supports
+ * the host path forms Desktop displays (POSIX paths, Windows drive paths, and
+ * UNC paths) and preserves Node's treatment of trailing separators,
+ * drive-relative paths, and an exact extension suffix.
+ */
+export function platformPathBasename(
+  path: string,
+  suffix?: string,
+  platform: PathBasenamePlatform = __WIN32__ ? 'win32' : 'posix'
+): string {
+  if (platform === 'posix') {
+    let end = path.length
+    while (end > 0 && path[end - 1] === '/') {
+      end--
+    }
+    let start = end
+    while (start > 0 && path[start - 1] !== '/') {
+      start--
+    }
+    const result = path.slice(start, end)
+    return suffix !== undefined && result.endsWith(suffix)
+      ? result.slice(0, result.length - suffix.length)
+      : result
+  }
+
+  let end = path.length
+  while (end > 0 && isWin32Separator(path[end - 1])) {
+    end--
+  }
+  if (end === 0) {
+    return ''
+  }
+
+  // A drive root such as `C:` or `C:\` has no basename, while a
+  // drive-relative path such as `C:repo` has `repo` as its basename.
+  if (
+    end === 2 &&
+    path[1] === ':' &&
+    ((path[0] >= 'a' && path[0] <= 'z') || (path[0] >= 'A' && path[0] <= 'Z'))
+  ) {
+    return ''
+  }
+
+  let start = end
+  while (start > 0 && !isWin32Separator(path[start - 1])) {
+    start--
+  }
+  if (
+    start === 0 &&
+    end > 2 &&
+    path[1] === ':' &&
+    ((path[0] >= 'a' && path[0] <= 'z') || (path[0] >= 'A' && path[0] <= 'Z'))
+  ) {
+    start = 2
+  }
+
+  const result = path.slice(start, end)
+  return suffix !== undefined && result.endsWith(suffix)
+    ? result.slice(0, result.length - suffix.length)
+    : result
+}

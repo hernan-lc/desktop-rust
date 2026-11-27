@@ -1,4 +1,5 @@
 import * as Path from 'path'
+import { platformPathBasename } from '../lib/path-basename'
 
 import { GitHubRepository, ForkedGitHubRepository } from './github-repository'
 import { IAheadBehind } from './branch'
@@ -11,7 +12,7 @@ import { createEqualityHash } from './equality-hash'
 import { IAccountIdentity } from './account'
 
 function getBaseName(path: string): string {
-  const baseName = Path.basename(path)
+  const baseName = platformPathBasename(path)
 
   if (baseName.length === 0) {
     // the repository is at the root of the drive

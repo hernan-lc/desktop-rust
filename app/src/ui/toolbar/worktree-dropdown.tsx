@@ -1,5 +1,5 @@
 import * as React from 'react'
-import * as Path from 'path'
+import { platformPathBasename } from '../../lib/path-basename'
 import type { Dispatcher } from '../dispatcher'
 import * as octicons from '../octicons/octicons.generated'
 import type { Repository } from '../../models/repository'
@@ -164,7 +164,7 @@ export class WorktreeDropdown extends React.Component<
     const currentState: DropdownState = isOpen ? 'open' : 'closed'
     const currentWorktree = this.getCurrentWorktree()
     const title = currentWorktree
-      ? Path.basename(currentWorktree.path)
+      ? platformPathBasename(currentWorktree.path)
       : this.props.repository.name
     const description = __DARWIN__ ? 'Current Worktree' : 'Current worktree'
 

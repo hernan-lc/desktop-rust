@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest'
+import path from 'node:path'
+import { platformPathBasename } from '../../src/lib/path-basename'
+
+const samples = [
+  '',
+  '/',
+  '///',
+  '/repo',
+  '/repo/',
+  '/owner/repo',
+  '/owner/repo/',
+  'repo',
+  'repo/',
+  '.',
+  '..',
+  '.git',
+  'repo.git',
+  'repo.git/',
+  'a//b///',
+  'a\\b\\',
+  'C:',
+  'C:/',
+  'C:\\',
+  'C:repo',
+  'C:repo/',
+  'C:repo\\nested',
+  'C:/repo/',
+  'C:\\repo\\',
+  '\\\\',
+  '\\\\server',
+  '\\\\server\\',
+  '\\\\server\\share',
+  '\\\\server\\share\\',
+  '\\\\server\\share\\repo\\',
+  '//server/share/repo/',
+  '\\\\?\\C:\\repo\\',
+  '\\\\?\\UNC\\server\\share\\repo\\',
+]
+
+describe('platformPathBasename', () => {
+  it.each(samples)('matches Node posix basename for %j', value => {
+    expect(platformPathBasename(value, undefined, 'posix')).toBe(
+      path.posix.basename(value)
+    )
+    expect(platformPathBasename(value, '.git', 'posix')).toBe(
+      path.posix.basename(value, '.git')
+    )
+  })
+
+  it.each(samples)('matches Node win32 basename for %j', value => {
+    expect(platformPathBasename(value, undefined, 'win32')).toBe(
+      path.win32.basename(value)
+    )
+    expect(platformPathBasename(value, '.git', 'win32')).toBe(
+      path.win32.basename(value, '.git')
+    )
+  })
+
+  it('matches Node basename for deterministic mixed separator inputs', () => {
+    const alphabet = ['a', 'b', '.', '/', '\\', ':']
+    let state = 0x2f6e2b1
+    const next = () => {
+      state = (state * 1103515245 + 12345) >>> 0
+      return state
+    }
+    for (let iteration = 0; iteration < 500; iteration++) {
+      const length = next() % 9
+      let value = ''
+      for (let index = 0; index < length; index++) {
+        value += alphabet[next() % alphabet.length]
+      }
+      expect(platformPathBasename(value, undefined, 'posix')).toBe(
+        path.posix.basename(value)
+      )
+      expect(platformPathBasename(value, undefined, 'win32')).toBe(
+        path.win32.basename(value)
+      )
+    }
+  })
+})
