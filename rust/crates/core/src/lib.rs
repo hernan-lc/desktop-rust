@@ -140,7 +140,7 @@ mod process;
 mod push_error;
 mod stream_redaction;
 pub use copilot_app::open_copilot_app;
-pub use executable::resolve_executable;
+pub use executable::{git_for_windows_install_path, resolve_executable};
 pub use github::{GitHubAction, GitHubRequest, execute_github};
 pub use shell_env::renderer_shell_env;
 mod protocol;

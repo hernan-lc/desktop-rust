@@ -2589,6 +2589,30 @@ export class BackendClient {
     return value
   }
 
+  /** Read Git for Windows' install location through the host registry. */
+  async gitForWindowsInstallPath(): Promise<string | null> {
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: { type: 'git_for_windows_install_path' },
+          })
+        : await this.request('git_for_windows_install_path', {})
+    if (
+      value !== null &&
+      (typeof value !== 'string' ||
+        value.length === 0 ||
+        value.length > 4096 ||
+        value.includes('\0'))
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid Git install path response',
+        retryable: false,
+      })
+    }
+    return value
+  }
+
   /** Open a repository in GitHub Copilot through scoped host process execution. */
   async openCopilotApp(
     executable: string,

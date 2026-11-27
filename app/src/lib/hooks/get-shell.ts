@@ -4,7 +4,7 @@ import { which } from '../executable-path'
 import { bash, cmd, powershell } from './shell-escape'
 import type { SupportedHooksEnvShell } from './config'
 import { assertNever } from '../fatal-error'
-import { enumerateValues, HKEY, RegistryValueType } from 'registry-js'
+import { backend } from '../../backend/client'
 
 type Shell = {
   shell: string
@@ -23,12 +23,9 @@ export const findGitBash = async () => {
   } else if (gitPath?.toLowerCase().endsWith('\\mingw64\\bin\\git.exe')) {
     bashPath = joinUserHostPath(gitPath, '../../../usr/bin/bash.exe')
   } else {
-    const HKLM = HKEY.HKEY_LOCAL_MACHINE
-    const values = enumerateValues(HKLM, 'SOFTWARE\\GitForWindows')
-    const installPath = values.find(v => v.name === 'InstallPath')
-
-    if (installPath?.type === RegistryValueType.REG_SZ) {
-      bashPath = joinUserHostPath(installPath.data, 'usr/bin/bash.exe')
+    const installPath = await backend().gitForWindowsInstallPath()
+    if (installPath !== null) {
+      bashPath = joinUserHostPath(installPath, 'usr/bin/bash.exe')
     }
   }
 

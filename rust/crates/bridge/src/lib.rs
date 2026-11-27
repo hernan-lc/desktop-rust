@@ -328,6 +328,7 @@ enum ManagementOperation {
     ResolveMacosAppPath {
         bundle_id: String,
     },
+    GitForWindowsInstallPath,
     ReleaseChangelog {
         #[serde(default)]
         channel: Option<desktop_core::ReleaseNotesChannel>,
@@ -794,6 +795,9 @@ async fn execute(
         ApplicationOperation::Management(ResolveMacosAppPath { bundle_id }) => Ok(json!(
             desktop_core::resolve_macos_app_path(bundle_id).await?
         )),
+        ApplicationOperation::Management(GitForWindowsInstallPath) => {
+            desktop_core::git_for_windows_install_path().await
+        }
         ApplicationOperation::Management(ReleaseChangelog { channel, limit }) => {
             anyhow::ensure!(
                 expected_repository.is_none(),
