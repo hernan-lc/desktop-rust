@@ -5,7 +5,10 @@ import * as Win32 from './win32'
 import * as Linux from './linux'
 import { ShellError } from './error'
 import { pathExists } from '../path-exists'
-import type { ICustomIntegration } from '../custom-integration'
+import {
+  parseCustomIntegrationArgumentsForRuntime,
+  type ICustomIntegration,
+} from '../custom-integration'
 import { backend } from '../../backend/client'
 
 export type Shell = Darwin.Shell | Win32.Shell | Linux.Shell
@@ -144,39 +147,20 @@ export async function launchShell(
   }
 }
 
-/** Launch custom shell at the path. */
+/** Launch a custom shell at a directory confined to its repository. */
 export async function launchCustomShell(
   customShell: ICustomIntegration,
-  path: string,
-  onError: (error: Error) => void
+  repositoryPath: string,
+  path: string
 ): Promise<void> {
-  // We have to manually cast the wider `Shell` type into the platform-specific
-  // type. This is less than ideal, but maybe the best we can do without
-  // platform-specific build targets.
-  const exists = await pathExists(customShell.path)
-  if (!exists) {
-    const label = __DARWIN__ ? 'Settings' : 'Options'
-    throw new ShellError(
-      `Could not find executable for custom shell at path '${customShell.path}'.  Please open ${label} and select an available shell.`
-    )
-  }
-
-  let cp: IChildProcess | null = null
-
-  if (__DARWIN__) {
-    cp = Darwin.launchCustomShell(customShell, path)
-  } else if (__WIN32__) {
-    cp = await Win32.launchCustomShell(customShell, path)
-  }
-
-  if (cp != null) {
-    addErrorTracing('Custom Shell', cp, onError)
-    return Promise.resolve()
-  } else {
-    return Promise.reject(
-      `Platform not currently supported for launching shells: ${process.platform}`
-    )
-  }
+  const args = await parseCustomIntegrationArgumentsForRuntime(
+    customShell.arguments
+  )
+  await backend().openCustomRepositoryTerminal(repositoryPath, path, {
+    program: customShell.path,
+    args,
+    bundleID: customShell.bundleID,
+  })
 }
 
 function addErrorTracing(

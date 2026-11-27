@@ -1,7 +1,5 @@
 import { parseArgsStringToArgv } from './string-argv'
-import { spawn, type ISpawnOptions } from '../web/child_process'
 import { backend } from '../backend/client'
-import type { IChildProcess } from './process/child-process'
 
 /**
  * File extensions that can be invoked directly by `spawn` on Windows. Other
@@ -62,32 +60,6 @@ export function parseCustomIntegrationArgumentsForInput(
     return [args]
   }
   return parseCustomIntegrationArguments(args)
-}
-
-/**
- * Replace the target path placeholder in the custom integration arguments with
- * the actual target path.
- *
- * @param args The custom integration arguments
- * @param repoPath The target path to replace the placeholder with
- */
-export function expandTargetPathArgument(
-  args: ReadonlyArray<string>,
-  repoPath: string
-): ReadonlyArray<string> {
-  // Only strip quotes when the entire argument is the quoted placeholder.
-  // Otherwise preserve any user-provided quoting and replace the placeholder
-  // in place.
-  return args.map(arg => {
-    if (
-      arg === `'${TargetPathArgument}'` ||
-      arg === `"${TargetPathArgument}"`
-    ) {
-      return repoPath
-    }
-
-    return arg.replaceAll(TargetPathArgument, repoPath)
-  })
 }
 
 /**
@@ -179,25 +151,3 @@ export function migratedCustomIntegration(
     arguments: customIntegration.arguments.join(' '),
   }
 }
-
-/**
- * This helper function will use spawn to launch an integration (editor or shell).
- * Its main purpose is to do some platform-specific argument handling, for example
- * on Windows, where we need to wrap the command and arguments in quotes when
- * the shell option is enabled.
- *
- * @param cmd Command to spawn
- * @param args Arguments to pass to the command
- * @param options Options to pass to spawn (optional)
- * @returns The ChildProcess object returned by spawn
- */
-export const spawnCustomIntegration = (
-  cmd: string,
-  args: readonly string[],
-  opts?: Pick<ISpawnOptions, 'cwd' | 'env'>
-): IChildProcess =>
-  spawn(cmd, args, {
-    stdio: 'ignore',
-    detached: true,
-    ...opts,
-  }) as unknown as IChildProcess

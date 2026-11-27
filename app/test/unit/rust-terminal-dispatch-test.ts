@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   gitVersion: vi.fn(),
   terminals: vi.fn(),
   launch: vi.fn(),
+  customLaunch: vi.fn(),
   transport: 'ws' as 'ws' | 'wry',
 }))
 vi.mock('../../src/backend/client', async importOriginal => ({
@@ -15,6 +16,7 @@ vi.mock('../../src/backend/client', async importOriginal => ({
     gitVersion: mocks.gitVersion,
     availableRustTerminals: mocks.terminals,
     openRepositoryTerminal: mocks.launch,
+    openCustomRepositoryTerminal: mocks.customLaunch,
   }),
 }))
 import { Dispatcher } from '../../src/ui/dispatcher/dispatcher'
@@ -27,6 +29,7 @@ describe('Rust terminal dispatch', () => {
     mocks.transport = 'ws'
     mocks.terminals.mockReset()
     mocks.launch.mockReset().mockResolvedValue(undefined)
+    mocks.customLaunch.mockReset().mockResolvedValue(undefined)
   })
   afterEach(() => vi.unstubAllGlobals())
 
@@ -70,6 +73,35 @@ describe('Rust terminal dispatch', () => {
     await dispatcher.openShell('/repo')
     expect(mocks.gitVersion).toHaveBeenCalledOnce()
     expect(store._openShell).toHaveBeenCalledWith('/repo', undefined)
+  })
+
+  it('passes custom terminals to the host with their repository root', async () => {
+    vi.stubGlobal('__LINUX__', false)
+    vi.stubGlobal('__DARWIN__', true)
+    const repository = new Repository('/repo', 1, null, false)
+    const emitError = vi.fn()
+    const store = Object.assign(Object.create(AppStore.prototype), {
+      statsStore: { increment: vi.fn() },
+      selectedRepository: repository,
+      selectedShell: 'iTerm2',
+      getState: () => ({
+        useCustomShell: true,
+        customShell: {
+          path: '/Applications/Custom.app',
+          arguments: '--open %TARGET_PATH%',
+          bundleID: 'com.example.terminal',
+        },
+      }),
+      emitError,
+    }) as AppStore
+    await store._openShell('/repo/nested', repository)
+    expect(mocks.customLaunch).toHaveBeenCalledWith('/repo', '/repo/nested', {
+      program: '/Applications/Custom.app',
+      args: ['--open', '%TARGET_PATH%'],
+      bundleID: 'com.example.terminal',
+    })
+    expect(mocks.launch).not.toHaveBeenCalled()
+    expect(emitError).not.toHaveBeenCalled()
   })
 
   it('opens macOS terminals through the host', async () => {

@@ -290,7 +290,7 @@ pub async fn parse_windows_integration_arguments(arguments: String) -> Result<Ve
     anyhow::bail!("Windows integration arguments are only available on Windows")
 }
 /// Custom integrations resolve the exact name and never try shell wrappers.
-fn locate_custom_in(program: &OsStr, search: &OsStr) -> Option<PathBuf> {
+pub(crate) fn locate_custom_in(program: &OsStr, search: &OsStr) -> Option<PathBuf> {
     let path = Path::new(program);
     if path.components().count() > 1 || path.is_absolute() {
         return executable(path)
@@ -307,7 +307,7 @@ fn locate_custom_in(program: &OsStr, search: &OsStr) -> Option<PathBuf> {
 }
 
 #[cfg(any(windows, test))]
-fn windows_direct_executable(path: &Path) -> bool {
+pub(crate) fn windows_direct_executable(path: &Path) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
         .is_some_and(|ext| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"))
@@ -480,7 +480,7 @@ fn editor_target(repository: &Path, path: Option<GitPath>) -> Result<PathBuf> {
     Ok(canonical)
 }
 
-fn substitute_desktop_target(template: &str, target: &Path) -> OsString {
+pub(crate) fn substitute_desktop_target(template: &str, target: &Path) -> OsString {
     if matches!(template, "'%TARGET_PATH%'" | "\"%TARGET_PATH%\"") {
         return target.as_os_str().to_owned();
     }
@@ -496,7 +496,7 @@ fn substitute_desktop_target(template: &str, target: &Path) -> OsString {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn resolved_macos_application(path: &Path) -> Result<PathBuf> {
+pub(crate) fn resolved_macos_application(path: &Path) -> Result<PathBuf> {
     anyhow::ensure!(
         path.extension() == Some(OsStr::new("app"))
             && path

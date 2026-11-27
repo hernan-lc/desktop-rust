@@ -144,6 +144,35 @@ describe('backend Copilot session cleanup', () => {
     })
   })
 
+  it('requests a custom terminal through Wry', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce({ launched: true })
+    installWryBridge({ invoke })
+    await new BackendClient().openCustomRepositoryTerminal(
+      '/repo',
+      '/repo/nested',
+      {
+        program: '/opt/custom-terminal',
+        args: ['--open', '%TARGET_PATH%'],
+        bundleID: 'com.example.terminal',
+      }
+    )
+    expect(invoke).toHaveBeenCalledWith(
+      'desktop.backend.git_info',
+      expect.objectContaining({
+        operation: {
+          type: 'open_custom_terminal',
+          repository_path: '/repo',
+          directory: '/repo/nested',
+          terminal: {
+            program: '/opt/custom-terminal',
+            args: ['--open', '%TARGET_PATH%'],
+            bundle_id: 'com.example.terminal',
+          },
+        },
+      })
+    )
+  })
+
   it('reports an interrupted terminal launch as uncertain and non-retryable', async () => {
     const invoke = vi.fn().mockRejectedValue({
       code: 'cancelled',

@@ -4,14 +4,14 @@ const client = vi.hoisted(() => ({
   transportKind: 'wry',
   parseWindowsIntegrationArguments: vi.fn(),
   validateCustomIntegrationPath: vi.fn(),
+  openCustomRepositoryTerminal: vi.fn(),
 }))
 vi.mock('../../src/backend/client', () => ({ backend: () => client }))
 
-import { launchCustomShell } from '../../src/lib/shells/win32'
+import { launchCustomShell } from '../../src/lib/shells/shared'
 import {
   parseCustomIntegrationArgumentsForInput,
   parseCustomIntegrationArgumentsForRuntime,
-  spawnCustomIntegration,
   validateCustomIntegrationPath,
 } from '../../src/lib/custom-integration'
 
@@ -57,79 +57,53 @@ describe('native custom integration settings', () => {
     )
   })
 
-  it('parses Windows custom shell arguments on the host before launch', async () => {
+  it('passes parsed Windows custom shell arguments to the host before launch', async () => {
     vi.stubGlobal('__WIN32__', true)
     client.parseWindowsIntegrationArguments.mockResolvedValueOnce([
       '--open',
       '%TARGET_PATH%',
     ])
-    const calls: Array<{ channel: string; options: any }> = []
-    vi.stubGlobal('__desktop', {
-      invoke: vi.fn((channel: string, options: any) => {
-        calls.push({ channel, options })
-        return Promise.resolve({ id: 1, pid: 1001 })
-      }),
-      send: vi.fn(),
-      on: vi.fn(),
-      encodeBase64: (bytes: Uint8Array) =>
-        Buffer.from(bytes).toString('base64'),
-      decodeBase64: (text: string) =>
-        new Uint8Array(Buffer.from(text, 'base64')),
-    })
 
     await launchCustomShell(
-      { path: 'C:\\tools\\shell.exe', arguments: '--open %TARGET_PATH%' },
-      'C:\\work\\repo'
+      { path: 'C:\tools\shell.exe', arguments: '--open %TARGET_PATH%' },
+      'C:\work\repo',
+      'C:\work\repo\nested'
     )
 
     expect(client.parseWindowsIntegrationArguments).toHaveBeenCalledWith(
       '--open %TARGET_PATH%'
     )
-    expect(calls[0]).toMatchObject({
-      channel: 'desktop.io.process-spawn',
-      options: {
-        command: 'C:\\tools\\shell.exe',
-        args: ['--open', 'C:\\work\\repo'],
-        cwd: 'C:\\work\\repo',
-      },
-    })
+    expect(client.openCustomRepositoryTerminal).toHaveBeenCalledWith(
+      'C:\work\repo',
+      'C:\work\repo\nested',
+      {
+        program: 'C:\tools\shell.exe',
+        args: ['--open', '%TARGET_PATH%'],
+        bundleID: undefined,
+      }
+    )
   })
 
-  it('launches custom integrations through the host process bridge', () => {
-    const calls: Array<{ channel: string; options: any }> = []
-    vi.stubGlobal('__desktop', {
-      invoke: vi.fn((channel: string, options: any) => {
-        calls.push({ channel, options })
-        return Promise.resolve({ id: 1, pid: 1001 })
-      }),
-      send: vi.fn(),
-      on: vi.fn(),
-      encodeBase64: (bytes: Uint8Array) =>
-        Buffer.from(bytes).toString('base64'),
-      decodeBase64: (text: string) =>
-        new Uint8Array(Buffer.from(text, 'base64')),
-    })
-
-    const child = spawnCustomIntegration(
-      '/opt/custom/editor',
-      ['/repository'],
-      { cwd: '/repository' }
+  it('passes macOS bundle identifiers to the host terminal launcher', async () => {
+    vi.stubGlobal('__WIN32__', false)
+    await launchCustomShell(
+      {
+        path: '/Applications/Custom.app',
+        arguments: '--open %TARGET_PATH%',
+        bundleID: 'com.example.terminal',
+      },
+      '/work/repo',
+      '/work/repo/nested'
     )
 
-    expect(child.stdout).toBeNull()
-    expect(child.stderr).toBeNull()
-    expect(calls).toEqual([
+    expect(client.openCustomRepositoryTerminal).toHaveBeenCalledWith(
+      '/work/repo',
+      '/work/repo/nested',
       {
-        channel: 'desktop.io.process-spawn',
-        options: {
-          command: '/opt/custom/editor',
-          args: ['/repository'],
-          cwd: '/repository',
-          env: undefined,
-          stdio: ['ignore', 'ignore', 'ignore'],
-          detached: true,
-        },
-      },
-    ])
+        program: '/Applications/Custom.app',
+        args: ['--open', '%TARGET_PATH%'],
+        bundleID: 'com.example.terminal',
+      }
+    )
   })
 })

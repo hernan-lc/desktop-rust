@@ -2033,6 +2033,50 @@ export class BackendClient {
     }
   }
 
+  /** Launch a validated custom terminal in a directory inside the requested repository. */
+  async openCustomRepositoryTerminal(
+    repositoryPath: string,
+    directory: string,
+    command: {
+      readonly program: string
+      readonly args: ReadonlyArray<string>
+      readonly bundleID?: string
+    }
+  ): Promise<void> {
+    const terminal = {
+      program: command.program,
+      args: command.args,
+      ...(command.bundleID === undefined
+        ? {}
+        : { bundle_id: command.bundleID }),
+    }
+    try {
+      if (this.transport === 'wry') {
+        await this.request('git_info', {
+          operation: {
+            type: 'open_custom_terminal',
+            repository_path: repositoryPath,
+            directory,
+            terminal,
+          },
+        })
+      } else {
+        await this.request('open_custom_terminal', {
+          repository_path: repositoryPath,
+          directory,
+          terminal,
+        })
+      }
+    } catch (error) {
+      const rewritten = rewriteUncertainSideEffectError(
+        error,
+        'The terminal may have launched; check before retrying.'
+      )
+      if (rewritten === undefined) throw error
+      throw rewritten
+    }
+  }
+
   /** Reveal a saved repository with the host's fixed file manager command. */
   async revealRegisteredRepository(
     repositoryPath: string,

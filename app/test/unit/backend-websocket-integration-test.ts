@@ -1138,6 +1138,23 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         })
       ).rejects.toThrow('require a repository binding')
       expect(existsSync(path.join(repository, 'injected'))).toBe(false)
+
+      const nested = path.join(repository, 'terminal directory')
+      await mkdir(nested)
+      await client.openCustomRepositoryTerminal(repository, nested, {
+        program: custom.program,
+        args: ['--open=%TARGET_PATH%', '$(touch terminal-injected)'],
+      })
+      expect(await readFile(capture, 'utf8')).toBe(
+        `--open=${nested}\n$(touch terminal-injected)\n`
+      )
+      await expect(
+        client.openCustomRepositoryTerminal(repository, directory, {
+          program: custom.program,
+          args: ['%TARGET_PATH%'],
+        })
+      ).rejects.toThrow()
+      expect(existsSync(path.join(repository, 'terminal-injected'))).toBe(false)
     }, 90_000)
 
     it('reads last fetch time from the selected repository', async () => {

@@ -1,8 +1,10 @@
 //! Launch known graphical terminals at a repository root without a shell command.
 use crate::{Registry, Repository, cancellation};
 use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::Stdio,
 };
@@ -130,6 +132,118 @@ const TERMINALS: &[Terminal] = &[
 ];
 #[cfg(not(target_os = "linux"))]
 const TERMINALS: &[Terminal] = &[];
+
+/// A user-selected custom terminal command. Arguments are parsed before they
+/// cross the host boundary; the host performs validation, target substitution,
+/// repository confinement, and process creation without a shell.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopCustomTerminal {
+    pub program: String,
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub bundle_id: Option<String>,
+}
+
+impl DesktopCustomTerminal {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.program.is_empty() && self.program.len() <= 4096 && !self.program.contains('\0'),
+            "custom terminal program must be a nonempty path"
+        );
+        ensure!(
+            self.args.len() <= 64
+                && self.args.iter().map(String::len).sum::<usize>() <= 65536
+                && self.args.iter().all(|arg| !arg.contains('\0')),
+            "custom terminal arguments exceed limits or contain NUL"
+        );
+        if let Some(bundle_id) = &self.bundle_id {
+            ensure!(
+                bundle_id.len() <= 256
+                    && !bundle_id.is_empty()
+                    && bundle_id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'),
+                "invalid macOS terminal bundle identifier"
+            );
+        }
+        Ok(())
+    }
+}
+
+fn custom_terminal_invocation(
+    terminal: &DesktopCustomTerminal,
+) -> Result<(PathBuf, Vec<OsString>)> {
+    terminal.validate()?;
+    if let Some(bundle_id) = &terminal.bundle_id {
+        #[cfg(target_os = "macos")]
+        {
+            let _app = crate::editors::resolved_macos_application(Path::new(&terminal.program))?;
+            return Ok((
+                PathBuf::from("/usr/bin/open"),
+                vec![OsString::from("-b"), OsString::from(bundle_id)],
+            ));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = bundle_id;
+            anyhow::bail!("macOS application terminals can only be launched on macOS")
+        }
+    }
+    #[cfg(windows)]
+    ensure!(
+        crate::editors::windows_direct_executable(Path::new(&terminal.program)),
+        "custom terminal must be an executable, not a shell script"
+    );
+    let program = crate::editors::locate_custom_in(
+        OsStr::new(&terminal.program),
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )
+    .context("Configured terminal executable was not found or is not executable")?;
+    #[cfg(windows)]
+    ensure!(
+        crate::editors::windows_direct_executable(&program),
+        "resolved custom terminal must be an executable, not a shell script"
+    );
+    Ok((program, Vec::new()))
+}
+
+async fn launch_custom_terminal(
+    terminal: DesktopCustomTerminal,
+    directory: PathBuf,
+) -> Result<Value> {
+    let (program, mut args) = custom_terminal_invocation(&terminal)?;
+    args.extend(
+        terminal
+            .args
+            .iter()
+            .map(|arg| crate::editors::substitute_desktop_target(arg, &directory)),
+    );
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    command.current_dir(&directory);
+    #[cfg(unix)]
+    command.process_group(0);
+    cancellation::Cancellation::current().check()?;
+    let mut child = command.spawn().context("launch custom terminal")?;
+    match tokio::time::timeout(std::time::Duration::from_millis(200), child.wait()).await {
+        Ok(Ok(status)) if !status.success() => {
+            bail!("Terminal exited unsuccessfully. Check its installation and settings.")
+        }
+        Ok(Err(error)) => return Err(error).context("wait for custom terminal launch"),
+        Ok(Ok(_)) => return Ok(json!({"launched": true})),
+        Err(_) => {}
+    }
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(json!({"launched": true}))
+}
 
 #[cfg(target_os = "macos")]
 #[derive(Clone, Copy)]
@@ -407,6 +521,37 @@ pub async fn open_registered_terminal(
     repository.open_terminal(name, directory).await
 }
 
+/// Launch a validated custom terminal from a repository saved in the native registry.
+pub async fn open_registered_custom_terminal(
+    registry: Registry,
+    repository_path: PathBuf,
+    terminal: DesktopCustomTerminal,
+    directory: PathBuf,
+) -> Result<Value> {
+    ensure!(
+        repository_path.is_absolute(),
+        "repository path must be absolute"
+    );
+    let canonical = cancellation::blocking(move || {
+        repository_path
+            .canonicalize()
+            .context("resolve repository root")
+    })
+    .await?;
+    let root = canonical.clone();
+    let saved = cancellation::blocking(move || registry.record_for_path(&root)).await?;
+    ensure!(
+        saved.is_some(),
+        "Repository is not saved in the native registry; add it before opening a terminal"
+    );
+    let repository = Repository::open(&canonical).await?;
+    ensure!(
+        repository.path() == canonical,
+        "select a repository root, not a nested path"
+    );
+    repository.open_custom_terminal(terminal, directory).await
+}
+
 impl Repository {
     /// Open a known terminal in an existing directory within the repository.
     pub async fn open_terminal(&self, name: String, directory: PathBuf) -> Result<Value> {
@@ -414,11 +559,13 @@ impl Repository {
             !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control),
             "invalid terminal name"
         );
+        #[cfg(not(target_os = "macos"))]
         let terminal = TERMINALS
             .iter()
             .copied()
             .find(|item| item.name == name)
             .context("Unknown terminal")?;
+        #[cfg(not(target_os = "macos"))]
         ensure!(
             executable(Path::new(terminal.program)),
             "Selected terminal was not found"
@@ -430,6 +577,18 @@ impl Repository {
         return launch_mac_terminal(name, directory).await;
         #[cfg(not(target_os = "macos"))]
         launch_terminal(terminal, directory).await
+    }
+
+    /// Open a validated custom terminal in an existing directory within the repository.
+    pub async fn open_custom_terminal(
+        &self,
+        terminal: DesktopCustomTerminal,
+        directory: PathBuf,
+    ) -> Result<Value> {
+        let root = self.path().to_owned();
+        let directory =
+            cancellation::blocking(move || confined_directory(&root, &directory)).await?;
+        launch_custom_terminal(terminal, directory).await
     }
 }
 
@@ -509,6 +668,75 @@ mod tests {
         assert!(confined_directory(&repository, &outside).is_err());
         assert!(confined_directory(&repository, &repository.join("link-out")).is_err());
         assert!(confined_directory(&repository, &repository.join("file")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn custom_terminal_receives_literal_confined_target_arguments() {
+        let root =
+            std::env::temp_dir().join(format!("desktop-custom-terminal-{}", uuid::Uuid::new_v4()));
+        let repository = root.join("repo with spaces");
+        let nested = repository.join("nested directory");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(&repository)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let script = root.join("custom terminal");
+        let output = root.join("arguments");
+        let marker = root.join("injected");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+                output.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let repo = Repository::open(&repository).await.unwrap();
+        repo.open_custom_terminal(
+            DesktopCustomTerminal {
+                program: script.to_str().unwrap().into(),
+                args: vec![
+                    "literal".into(),
+                    "--open=%TARGET_PATH%".into(),
+                    format!("$(touch {})", marker.display()),
+                    "before%TARGET_PATH%after%TARGET_PATH%".into(),
+                    "\"%TARGET_PATH%\"".into(),
+                ],
+                bundle_id: None,
+            },
+            nested.clone(),
+        )
+        .await
+        .unwrap();
+        let target = nested.canonicalize().unwrap();
+        let target = target.to_str().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&output).unwrap(),
+            format!(
+                "literal\n--open={target}\n$(touch {})\nbefore{target}after{target}\n{target}\n",
+                marker.display()
+            )
+        );
+        assert!(!marker.exists());
+        assert!(
+            repo.open_custom_terminal(
+                DesktopCustomTerminal {
+                    program: script.to_str().unwrap().into(),
+                    args: vec!["%TARGET_PATH%".into()],
+                    bundle_id: None,
+                },
+                root.clone(),
+            )
+            .await
+            .is_err()
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 

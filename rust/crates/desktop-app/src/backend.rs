@@ -189,6 +189,11 @@ enum GitInfoOperation {
         name: String,
         directory: String,
     },
+    OpenCustomTerminal {
+        repository_path: String,
+        terminal: desktop_backend::DesktopCustomTerminal,
+        directory: String,
+    },
     RevealRepository {
         repository_path: String,
     },
@@ -2998,6 +3003,10 @@ impl Backend {
                                 let repo = Repository::open(&canonical).await.map_err(|error| AppError::msg(error.to_string()))?;
                                 if repo.path() != canonical { return Err(AppError::msg("select a repository root, not a nested path")); }
                                 repo.open_terminal(name, directory.into()).await
+                            }
+                            GitInfoOperation::OpenCustomTerminal { repository_path, terminal, directory } => {
+                                let repo = self.open_exact_repository(&repository_path).await?;
+                                repo.open_custom_terminal(terminal, directory.into()).await
                             }
                             GitInfoOperation::RevealRepository { repository_path } => {
                                 let registry = self.registry.clone().ok_or_else(|| AppError::msg("Repository registry is unavailable"))?;

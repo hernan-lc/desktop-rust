@@ -24,7 +24,10 @@ mod repo_rules;
 pub use repo_rules::{NameRuleFailure, NameRulesActor, NameRulesPolicy};
 mod branch_policy;
 mod terminals;
-pub use terminals::{available_terminals, open_registered_terminal};
+pub use terminals::{
+    DesktopCustomTerminal, available_terminals, open_registered_custom_terminal,
+    open_registered_terminal,
+};
 mod assisted_head;
 mod assisted_objects;
 mod file_manager;

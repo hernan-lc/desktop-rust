@@ -9547,9 +9547,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
             'Custom terminals are not supported by the native backend. Select an available terminal in Options.'
           )
         }
-        await launchCustomShell(customShell, path, error =>
-          this._pushError(error)
-        )
+        if (
+          !(repository instanceof Repository) ||
+          !isHostPathAbsolute(path) ||
+          !isHostPathAbsolute(repository.path)
+        ) {
+          throw new Error('Select a repository before opening a terminal.')
+        }
+        await launchCustomShell(customShell, repository.path, path)
       } else {
         const match = await findShellOrDefault(this.selectedShell)
         if (__LINUX__ || __DARWIN__) {

@@ -339,6 +339,10 @@ enum ManagementOperation {
         name: String,
         directory: String,
     },
+    OpenCustomTerminal {
+        terminal: desktop_core::DesktopCustomTerminal,
+        directory: String,
+    },
     OpenGlobalGitConfigEditor {
         editor_name: String,
     },
@@ -648,6 +652,22 @@ async fn execute(
                 )
                 .await;
             }
+            ApplicationOperation::Management(OpenCustomTerminal {
+                terminal,
+                directory,
+            }) => {
+                anyhow::ensure!(
+                    expected_repository.is_none(),
+                    "explicit terminal requests cannot use a selected-repository binding"
+                );
+                return desktop_core::open_registered_custom_terminal(
+                    state.registry.clone(),
+                    path.into(),
+                    terminal,
+                    directory.into(),
+                )
+                .await;
+            }
             ApplicationOperation::Management(OpenEditor {
                 path: target,
                 editor_name,
@@ -785,6 +805,9 @@ async fn execute(
             anyhow::bail!("explicit file manager requests require a repository path")
         }
         ApplicationOperation::Management(OpenTerminal { .. }) => {
+            anyhow::bail!("explicit terminal requests require a repository path")
+        }
+        ApplicationOperation::Management(OpenCustomTerminal { .. }) => {
             anyhow::bail!("explicit terminal requests require a repository path")
         }
         ApplicationOperation::Management(OpenGlobalGitConfigEditor { editor_name }) => {

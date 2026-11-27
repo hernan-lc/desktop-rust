@@ -16,13 +16,6 @@ import type { IChildProcess } from '../process/child-process'
 
 const spawnShell = (...args: Parameters<typeof spawn>) =>
   spawn(...args) as unknown as IChildProcess
-import {
-  expandTargetPathArgument,
-  type ICustomIntegration,
-  parseCustomIntegrationArgumentsForRuntime,
-  spawnCustomIntegration,
-} from '../custom-integration'
-
 export enum Shell {
   Cmd = 'Command Prompt',
   PowerShell = 'PowerShell',
@@ -595,18 +588,4 @@ export function launch(
     default:
       return assertNever(shell, `Unknown shell: ${shell}`)
   }
-}
-
-export async function launchCustomShell(
-  customShell: ICustomIntegration,
-  path: string
-): Promise<IChildProcess> {
-  log.info(`launching custom shell at path: ${customShell.path}`)
-  const argv = await parseCustomIntegrationArgumentsForRuntime(
-    customShell.arguments
-  )
-  const args = expandTargetPathArgument(argv, path)
-  return spawnCustomIntegration(customShell.path, args, {
-    cwd: path,
-  })
 }
