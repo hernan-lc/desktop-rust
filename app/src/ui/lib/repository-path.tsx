@@ -1,5 +1,4 @@
 import * as React from 'react'
-import * as Path from 'path'
 
 import { TextBox } from './text-box'
 import { Button } from './button'
@@ -7,6 +6,7 @@ import { Row } from './row'
 import { getDefaultDir, setDefaultDir } from './default-dir'
 import { showOpenDialog } from '../main-process-proxy'
 import { InputWarning } from './input-description/input-warning'
+import { joinUserHostPath } from '../../lib/path-basename'
 
 // We use this instead of sanitizedRepositoryName because it deals with
 // valid repository names on GitHub.com but here we only care about whether
@@ -14,7 +14,7 @@ import { InputWarning } from './input-description/input-warning'
 // creates a repository with a name that GitHub.com doesn't like here it'll
 // get sanitized in the Publish dialog later on.
 //
-// Note that we don't sanitize `\` or `/` here since we use `Path.join` to
+// Note that we don't sanitize `\` or `/` here since we use `joinUserHostPath` to
 // create the full path and that will handle those characters appropriately
 // letting users type something like OrgA\RepoB and have the new repo be
 // created in the OrgA folder.
@@ -36,7 +36,7 @@ interface IRepositoryPathProps {
 
   /**
    * Called whenever the resolved full path changes. The full path is
-   * `Path.join(path, safeDirectoryName(name))`, or `null` when the name
+   * `joinUserHostPath(path, safeDirectoryName(name))`, or `null` when the name
    * is empty or the path has not yet loaded.
    */
   readonly onFullPathChanged: (fullPath: string | null) => void
@@ -125,7 +125,7 @@ export class RepositoryPath extends React.Component<
     if (path === null || path.length === 0 || name.trim().length === 0) {
       return null
     }
-    return Path.join(path, safeDirectoryName(name))
+    return joinUserHostPath(path, safeDirectoryName(name))
   }
 
   private emitFullPath = () => {

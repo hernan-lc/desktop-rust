@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import path from 'node:path'
 import {
   gitPathExtension,
+  joinUserHostPath,
   platformPathBasename,
 } from '../../src/lib/path-basename'
 
@@ -100,5 +101,22 @@ describe('gitPathExtension', () => {
     ['dir\with-backslash.ts', '.ts'],
   ])('returns %j for %j', (value, expected) => {
     expect(gitPathExtension(value)).toBe(expected)
+  })
+})
+
+describe('joinUserHostPath', () => {
+  it('joins a base and child with the current host separator', () => {
+    const separator = process.platform === 'win32' ? '\\' : '/'
+    expect(joinUserHostPath(`${process.cwd()}base`, 'child')).toBe(
+      `${process.cwd()}base${separator}child`
+    )
+  })
+
+  it('does not duplicate an existing trailing slash', () => {
+    expect(joinUserHostPath('/base/', 'child')).toBe('/base/child')
+  })
+
+  it('returns the child for an empty base', () => {
+    expect(joinUserHostPath('', 'child')).toBe('child')
   })
 })

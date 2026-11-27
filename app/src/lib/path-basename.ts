@@ -84,3 +84,20 @@ export function gitPathExtension(path: string): string {
   const dot = basename.lastIndexOf('.')
   return dot <= 0 ? '' : basename.slice(dot)
 }
+
+/**
+ * Join a user-entered host directory and child path for validation.
+ *
+ * This intentionally only concatenates using the host separator. The Rust host
+ * remains responsible for normalization, canonicalization, and rejecting unsafe
+ * destinations before the path is used.
+ */
+export function joinUserHostPath(base: string, child: string): string {
+  if (base.length === 0) {
+    return child
+  }
+  if (base.endsWith('/') || (__WIN32__ && base.endsWith('\\'))) {
+    return `${base}${child}`
+  }
+  return `${base}${__WIN32__ ? '\\' : '/'}${child}`
+}
