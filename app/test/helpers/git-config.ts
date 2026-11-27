@@ -32,11 +32,7 @@ export async function isolateGitConfig(t: TestCleanupContext): Promise<void> {
       }
     }
   }
-  if ('after' in t) {
-    t.after(restore)
-  } else {
-    t.onTestFinished(restore)
-  }
+  t.onTestFinished(restore)
 
   for (const [name, value] of Object.entries(environment)) {
     process.env[name] = value
