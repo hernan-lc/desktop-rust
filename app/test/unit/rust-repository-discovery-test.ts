@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   transport: 'ws',
   type: vi.fn(),
@@ -6,29 +6,39 @@ const mocks = vi.hoisted(() => ({
   directory: vi.fn(),
   git: vi.fn(),
 }))
-vi.mock('../../src/backend/client', () => ({
-  backend: () => ({
-    transportKind: mocks.transport,
-    repositoryType: mocks.type,
-    trustRepository: mocks.trust,
-  }),
-}))
 vi.mock('../../src/lib/directory-exists', () => ({
   directoryExists: mocks.directory,
 }))
 vi.mock('../../src/lib/git/core', () => ({ git: mocks.git }))
 import { getRepositoryType } from '../../src/lib/git/rev-parse'
 import { addSafeDirectory } from '../../src/lib/git/config'
+import {
+  BackendClient,
+  overrideBackendForTests,
+} from '../../src/backend/client'
 
 describe('repository discovery routing', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.transport = 'ws'
+    overrideBackendForTests({
+      transportKind: mocks.transport,
+      repositoryType: mocks.type,
+      trustRepository: mocks.trust,
+    } as unknown as BackendClient)
+  })
+  afterEach(() => {
+    overrideBackendForTests(null)
   })
   it.each(['ws', 'wry'])(
     'uses %s for repository discovery',
     async transport => {
       mocks.transport = transport
+      overrideBackendForTests({
+        transportKind: mocks.transport,
+        repositoryType: mocks.type,
+        trustRepository: mocks.trust,
+      } as unknown as BackendClient)
       mocks.type.mockResolvedValue({ kind: 'unsafe', path: '/repo' })
       await expect(getRepositoryType('/repo/nested')).resolves.toEqual({
         kind: 'unsafe',
@@ -50,6 +60,11 @@ describe('repository discovery routing', () => {
     'routes explicit trust through %s',
     async transport => {
       mocks.transport = transport
+      overrideBackendForTests({
+        transportKind: mocks.transport,
+        repositoryType: mocks.type,
+        trustRepository: mocks.trust,
+      } as unknown as BackendClient)
       mocks.trust.mockResolvedValue(undefined)
       await addSafeDirectory('/repo')
       expect(mocks.trust).toHaveBeenCalledWith('/repo')
