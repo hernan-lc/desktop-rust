@@ -127,7 +127,7 @@ describe('real assisted Changes sidebar wiring', () => {
       assert.strictEqual(h.state(repository).isCommitting, false)
     )
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
     assert.strictEqual(
       h.state(repository).changesState.assistedCommit.kind,
       'idle'

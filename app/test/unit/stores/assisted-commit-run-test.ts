@@ -98,8 +98,8 @@ describe('AppStore assisted commit runs', () => {
     )
     assert.strictEqual(result.kind, 'local-ready')
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
     assert.strictEqual(h.state(repository).isCommitting, false)
     assert.strictEqual(
       h.state(repository).changesState.assistedCommit.kind,
@@ -157,7 +157,7 @@ describe('AppStore assisted commit runs', () => {
     )
     assert.strictEqual(result.kind, 'local-ready')
     assert.strictEqual(await count(repository), 3)
-    assert.strictEqual(h.commits.mock.callCount(), 2)
+    assert.strictEqual(h.commits.mock.calls.length, 2)
     if (result.kind === 'local-ready') {
       for (const sha of result.result.commits) {
         const message = await rawGit(repository, [
@@ -207,8 +207,8 @@ describe('AppStore assisted commit runs', () => {
       await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
       'Empty commit'
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
-    assert.strictEqual(h.planner.createClient.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
+    assert.strictEqual(h.planner.createClient.mock.calls.length, 0)
     assert.strictEqual(
       h.appStore['popupManager'].areTherePopupsOfType(
         PopupType.AssistedCommitDisclaimer
@@ -289,7 +289,7 @@ describe('AppStore assisted commit runs', () => {
     stop.resolve()
     assert.strictEqual((await run).kind, 'cancelled')
     assert.strictEqual(await count(repository), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     assert.strictEqual(h.state(repository).isCommitting, false)
   })
 
@@ -328,7 +328,7 @@ describe('AppStore assisted commit runs', () => {
       await optionalBytes(await indexPath(repository)),
       originalIndex
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     assert.strictEqual(
       h.state(repository).changesState.assistedCommit.kind,
       'idle'
@@ -371,7 +371,7 @@ describe('AppStore assisted commit runs', () => {
       await optionalBytes(await indexPath(repository)),
       originalIndex
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     assert.strictEqual(h.request(repository).files.length, 1)
   })
 
@@ -400,7 +400,7 @@ describe('AppStore assisted commit runs', () => {
       await readFile(join(repository.path, 'file'), 'utf8'),
       'CURRENT user edit\n'
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('accepts assisted-specific consent, then performs the correct action without ordinary message generation', async t => {
@@ -420,7 +420,7 @@ describe('AppStore assisted commit runs', () => {
       h.state(repository).changesState.assistedCommit.kind,
       'awaiting-consent'
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(isRepositoryGitPaused(repository.path), false)
     assert.strictEqual(await count(repository), 1)
     const popup = h.appStore['popupManager'].currentPopup
@@ -428,7 +428,7 @@ describe('AppStore assisted commit runs', () => {
     popup.onAccepted()
     const result = await operation
     assert.strictEqual(result.kind, 'local-ready')
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
     assert.strictEqual(await count(repository), 2)
     assert.strictEqual(
       h.appStore['commitMessageGenerationDisclaimerLastSeen'],
@@ -491,7 +491,7 @@ describe('AppStore assisted commit runs', () => {
             ? 'cancelled'
             : 'error'
       )
-      assert.strictEqual(h.propose.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
       assert.strictEqual(await count(repository), 1)
       assert.deepStrictEqual(
         await optionalBytes(await indexPath(repository)),
@@ -520,7 +520,7 @@ describe('AppStore assisted commit runs', () => {
     popup.onAccepted()
     const result = await operation
     assert.strictEqual(result.kind, 'error')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
     assert.strictEqual(
       await readFile(join(repository.path, 'file'), 'utf8'),
@@ -623,7 +623,7 @@ describe('AppStore assisted commit runs', () => {
     await writeFile(join(source.path, 'replaced', 'child'), 'new child\n')
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.propose.mock.restore()
+    h.propose.mockRestore()
     h.planner.send.mock.mockImplementation(async options => {
       const analysis = h.assisted.state['runs'].get(repository.id)?.snapshot
         ?.analysis
@@ -636,7 +636,7 @@ describe('AppStore assisted commit runs', () => {
       )
       assert.ok(addition && deletion)
       const content =
-        h.planner.send.mock.callCount() === 0
+        h.planner.send.mock.calls.length === 0
           ? {
               kind: 'plan',
               snapshotId: analysis.snapshotId,
@@ -664,7 +664,7 @@ describe('AppStore assisted commit runs', () => {
       )
     }
     assert.strictEqual(result.kind, 'local-ready')
-    assert.strictEqual(h.planner.send.mock.callCount(), 2)
+    assert.strictEqual(h.planner.send.mock.calls.length, 2)
     assert.strictEqual(await count(repository), 2)
     assert.strictEqual(
       await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -691,7 +691,7 @@ describe('AppStore assisted commit runs', () => {
       ).kind,
       'error'
     )
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
     const payment = new CopilotError('Quota reached', 402, {
       paymentRequiredErrorCode: 'quota_exceeded',
       retryAfter: '60',
@@ -746,7 +746,7 @@ describe('AppStore assisted commit runs', () => {
       await optionalBytes(await indexPath(repository)),
       originalIndex
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('reconciles changed selected text by original content anchors, never stale line offsets', async t => {
@@ -910,7 +910,7 @@ describe('AppStore assisted commit runs', () => {
       h.request(repository)
     )
     await new Promise(resolve => setImmediate(resolve))
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual((await run).kind, 'busy')
     finish.resolve()
     await writer
@@ -1028,7 +1028,7 @@ describe('AppStore assisted commit runs', () => {
       }
       assert.strictEqual(await count(repository), 1)
       assert.strictEqual(h.state(repository).isCommitting, false)
-      assert.strictEqual(h.commits.mock.callCount(), 0)
+      assert.strictEqual(h.commits.mock.calls.length, 0)
     })
   }
 
@@ -1111,8 +1111,8 @@ describe('AppStore assisted commit runs', () => {
       h.state(repository).changesState.assistedCommit.kind,
       'idle'
     )
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('preserves externally changed index bytes and reports retained recovery instead of overwriting them', async t => {
@@ -1178,7 +1178,7 @@ describe('AppStore assisted commit runs', () => {
       h.state(repository).changesState.assistedCommit.kind,
       'idle'
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('retains newer manual drafts edited during analysis and clears filters only on accepted success', async t => {
@@ -1283,7 +1283,7 @@ describe('AppStore assisted commit runs', () => {
       'error'
     )
     assert.strictEqual(await tip(repository), original)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     rules.commitMessagePatterns.push({
       enforced: true,
       rulesetId: 2,
@@ -1378,7 +1378,7 @@ describe('AppStore assisted commit runs', () => {
       h.request(repository)
     )
     assert.strictEqual(result.kind, 'error')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
     assert.strictEqual(isRepositoryGitPaused(repository.path), false)
     assert.strictEqual(h.appStore['popupManager'].currentPopup, null)
@@ -1413,7 +1413,7 @@ describe('AppStore assisted commit first-click and message validation', () => {
     popup.onAccepted()
     const result = await operation
     assert.strictEqual(result.kind, 'error')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
   })
 
@@ -1437,7 +1437,7 @@ describe('AppStore assisted commit first-click and message validation', () => {
       h.request(repository)
     )
     assert.strictEqual(outcome.kind, 'error')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
   })
 
@@ -1465,7 +1465,7 @@ describe('AppStore assisted commit first-click and message validation', () => {
         prepared
       )
       assert.strictEqual(outcome.kind, 'error')
-      assert.strictEqual(h.propose.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
       assert.strictEqual(await count(repository), 1)
     })
   }
@@ -1556,8 +1556,8 @@ describe('AppStore assisted commit first-click and message validation', () => {
     )
     assert.strictEqual(outcome.kind, 'error')
     assert.strictEqual(await count(repository), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
     assert.ok(checkedMessages.length > 0)
     for (const message of checkedMessages) {
       assert.match(
@@ -1718,6 +1718,6 @@ describe('AppStore assisted commit first-click and message validation', () => {
       await optionalBytes(await indexPath(repository)),
       index
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 })

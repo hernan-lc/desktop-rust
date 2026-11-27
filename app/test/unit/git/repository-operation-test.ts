@@ -962,7 +962,7 @@ describe('AppStore assisted repository operation admission', () => {
       'earlier-branch'
     )
     assert.strictEqual(assistedOutcome.kind, 'busy')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
   })
 
   it('allows ordinary manual commits during a background fetch reservation when no assisted run exists', async t => {
@@ -1075,7 +1075,7 @@ describe('AppStore assisted repository operation admission', () => {
     finish.resolve()
     await operation
     assert.strictEqual(assisted.kind, 'busy')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     const targetRepo = new Repository(target, -1, null, false)
     assert.strictEqual(
       await rawGit(targetRepo, ['symbolic-ref', '--short', 'HEAD']),

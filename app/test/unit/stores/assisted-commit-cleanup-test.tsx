@@ -287,8 +287,8 @@ describe('AppStore owned temporary cleanup retry', () => {
         .changesState.workingDirectory.files[0].selection.getSelectionType(),
       DiffSelectionType.All
     )
-    assert.equal(h.propose.mock.callCount(), 0)
-    assert.equal(h.commits.mock.callCount(), 0)
+    assert.equal(h.propose.mock.calls.length, 0)
+    assert.equal(h.commits.mock.calls.length, 0)
     await assert.rejects(FileSystem.lstat(h.faults.directory), {
       code: 'ENOENT',
     })
@@ -375,8 +375,8 @@ describe('AppStore owned temporary cleanup retry', () => {
         h.state(h.repository).changesState.assistedCommit.kind,
         'idle'
       )
-      assert.equal(h.propose.mock.callCount(), 1)
-      assert.equal(h.commits.mock.callCount(), 0)
+      assert.equal(h.propose.mock.calls.length, 1)
+      assert.equal(h.commits.mock.calls.length, 0)
       await h.unchanged()
     })
   }
@@ -448,7 +448,7 @@ describe('AppStore owned temporary cleanup retry', () => {
             file => file.selection.getSelectionType() === DiffSelectionType.None
           )
       )
-      assert.equal(h.propose.mock.callCount(), captured ? 1 : 0)
+      assert.equal(h.propose.mock.calls.length, captured ? 1 : 0)
       assert.equal(
         await rawGit(h.repository, ['symbolic-ref', 'HEAD']),
         'refs/heads/external'
@@ -468,7 +468,7 @@ describe('AppStore owned temporary cleanup retry', () => {
           call => Array.isArray(call[1]) && isReadOnlyGitCommand(call[1])
         )
       )
-      assert.equal(h.commits.mock.callCount(), 0)
+      assert.equal(h.commits.mock.calls.length, 0)
       await assert.rejects(FileSystem.lstat(h.faults.directory), {
         code: 'ENOENT',
       })
@@ -502,7 +502,7 @@ describe('AppStore owned temporary cleanup retry', () => {
     await h.dispatcher.retryCopilotAssistedCommitRecovery(h.repository, run.id)
     assert.equal(h.state(h.repository).changesState.assistedCommit.kind, 'idle')
     assert.equal(run.cleanupPending, false)
-    assert.equal(h.propose.mock.callCount(), 0)
+    assert.equal(h.propose.mock.calls.length, 0)
     await h.unchanged()
   })
 
@@ -619,7 +619,7 @@ describe('AppStore owned temporary cleanup retry', () => {
       await rawGit(h.repository, ['rev-parse', 'refs/heads/external']),
       externalTip
     )
-    assert.equal(h.propose.mock.callCount(), 1)
+    assert.equal(h.propose.mock.calls.length, 1)
     await h.unchanged()
   })
 })

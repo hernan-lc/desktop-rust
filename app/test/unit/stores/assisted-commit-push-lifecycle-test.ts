@@ -86,8 +86,8 @@ describe('assisted push lifecycle ownership', () => {
         change === 'rotation' ? accepted : remote.originalTip
       )
       assert.equal(await count(repository), 2)
-      assert.equal(h.propose.mock.callCount(), 1)
-      assert.equal(h.commits.mock.callCount(), 1)
+      assert.equal(h.propose.mock.calls.length, 1)
+      assert.equal(h.commits.mock.calls.length, 1)
     })
   }
 
@@ -168,8 +168,8 @@ describe('assisted push lifecycle ownership', () => {
       assert.equal(await tip(repository), accepted)
       assert.equal(await remote.tip(), remote.originalTip)
       assert.equal(await count(repository), 2)
-      assert.equal(h.propose.mock.callCount(), 1)
-      assert.equal(h.commits.mock.callCount(), 1)
+      assert.equal(h.propose.mock.calls.length, 1)
+      assert.equal(h.commits.mock.calls.length, 1)
       assert.equal(nativeEntries, timing === 'native-entry' ? 1 : 0)
     })
   }
@@ -235,8 +235,8 @@ describe('assisted push lifecycle ownership', () => {
         )
         assert.strictEqual(await count(source), 2)
         assert.strictEqual(await remote.tip(), remote.originalTip)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
-        assert.strictEqual(h.commits.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
+        assert.strictEqual(h.commits.mock.calls.length, 1)
       } finally {
         lease?.release()
       }
@@ -299,8 +299,8 @@ describe('assisted push lifecycle ownership', () => {
     assert.strictEqual(await remote.tip(), remote.originalTip)
     assert.strictEqual(await count(source), 2)
     assert.strictEqual(await count(foreign), 1)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
   })
 
   it('fences the actual execution symlink as well as a requested canonical alias on retry', async t => {
@@ -343,7 +343,7 @@ describe('assisted push lifecycle ownership', () => {
       await tip(new Repository(replacement, -1, null, false)),
       fullTip
     )
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('retry targets repository A after switching UI to repository B, leaving B history, files and preference untouched', async t => {
@@ -387,7 +387,7 @@ describe('assisted push lifecycle ownership', () => {
       await rawGit(repositoryB, ['diff', '--name-only', '--']),
       'file'
     )
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   for (const change of ['extra-commit', 'other-branch'] as const) {
@@ -435,8 +435,8 @@ describe('assisted push lifecycle ownership', () => {
         change === 'extra-commit' ? 3 : 2
       )
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
-      assert.strictEqual(h.commits.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
+      assert.strictEqual(h.commits.mock.calls.length, 1)
     })
   }
 
@@ -505,7 +505,7 @@ describe('assisted push lifecycle ownership', () => {
     assert.strictEqual(await tip(repository), fullTip)
     assert.strictEqual(await count(repository), 2)
     assert.strictEqual(await count(new Repository(saved, -1, null, false)), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('rejects ordinary Push at admission instead of waiting on its own metadata read behind an assisted lease', async t => {
@@ -577,7 +577,7 @@ describe('assisted push lifecycle ownership', () => {
     )
     assert.strictEqual(h.assisted.state['runs'].has(repository.id), false)
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('certifies a physical path alias without rebinding the original push destination or tip', async t => {
@@ -615,6 +615,6 @@ describe('assisted push lifecycle ownership', () => {
     assert.strictEqual(await remote.tip(), fullTip)
     assert.strictEqual(await tip(repository), fullTip)
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 })

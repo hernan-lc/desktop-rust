@@ -118,7 +118,7 @@ describe('assisted runs with repository-assigned accounts', () => {
       h.request(h.repository)
     )
     assert.equal(result.kind, 'local-ready')
-    assert.equal(h.propose.mock.calls[0].arguments[0], h.other)
+    assert.equal(h.propose.mock.calls[0][0], h.other)
     assert.deepEqual(
       h.appStore['gitStoreCache'].get(h.repository).repository,
       updated
@@ -138,7 +138,7 @@ describe('assisted runs with repository-assigned accounts', () => {
       request
     )
     assert.equal(result.kind, 'error')
-    assert.equal(h.propose.mock.callCount(), 0)
+    assert.equal(h.propose.mock.calls.length, 0)
     assert.equal(await count(h.repository), 1)
   })
 
@@ -170,7 +170,7 @@ describe('assisted runs with repository-assigned accounts', () => {
     assert.equal(result.kind, 'error')
     assert.equal(h.appStore['accounts'].length, 2)
     assert.equal(await count(h.repository), 1)
-    assert.equal(h.commits.mock.callCount(), 0)
+    assert.equal(h.commits.mock.calls.length, 0)
   })
 
   it('rolls back earlier native commits after its repository is assigned to another signed-in account', async t => {
@@ -212,7 +212,7 @@ describe('assisted runs with repository-assigned accounts', () => {
       await readFile(join(h.repository.path, 'two'), 'utf8'),
       'selected two\n'
     )
-    assert.equal(h.commits.mock.callCount(), 0)
+    assert.equal(h.commits.mock.calls.length, 0)
   })
 
   it('refreshes background deferred work with the current assigned repository snapshot', async t => {
@@ -270,7 +270,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
       assert.equal(result.kind, 'local-ready')
       assert.equal(h.renewals(), 1)
       assert.equal(h.appStore['accounts'][0].token, 'rotated-access-1')
-      assert.equal(h.propose.mock.callCount(), 1)
+      assert.equal(h.propose.mock.calls.length, 1)
       assert.equal(await count(repository), 2)
       assert.equal(h.state(repository).changesState.assistedCommit.kind, 'idle')
     })
@@ -365,8 +365,8 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
         )
       }
       assert.equal(await count(repository), 1)
-      assert.equal(h.commits.mock.callCount(), 0)
-      assert.equal(h.propose.mock.callCount(), phase === 'first-click' ? 0 : 1)
+      assert.equal(h.commits.mock.calls.length, 0)
+      assert.equal(h.propose.mock.calls.length, phase === 'first-click' ? 0 : 1)
     })
   }
 
@@ -387,7 +387,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
     )
     assert.equal(result.kind, 'local-ready')
     assert.equal(bind.mock.calls.length, 0)
-    assert.equal(h.propose.mock.callCount(), 0)
+    assert.equal(h.propose.mock.calls.length, 0)
     assert.equal(
       await rawGit(repository, ['log', '-1', '--format=%s']),
       'Empty commit'
@@ -528,7 +528,7 @@ describe('assisted run account and BYOK authorization', () => {
         request
       )
       assert.strictEqual(outcome.kind, 'error')
-      assert.strictEqual(h.propose.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
       assert.strictEqual(await count(repository), 1)
     })
   }
@@ -644,6 +644,6 @@ describe('assisted run account and BYOK authorization', () => {
       await optionalBytes(await indexPath(repository)),
       index
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 })

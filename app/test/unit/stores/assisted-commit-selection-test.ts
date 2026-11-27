@@ -72,8 +72,8 @@ describe('AppStore assisted commit selection authority', () => {
       await optionalBytes(await indexPath(repository)),
       index
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('rejects a stale initial partial basis before preparing its first-click intent', async t => {
@@ -88,7 +88,7 @@ describe('AppStore assisted commit selection authority', () => {
       ),
       /partial|selected/i
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
   })
 
@@ -101,7 +101,7 @@ describe('AppStore assisted commit selection authority', () => {
       request
     )
     assert.strictEqual(outcome.kind, 'error')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
   })
 
@@ -119,7 +119,7 @@ describe('AppStore assisted commit selection authority', () => {
     )
     assert.strictEqual(outcome.kind, 'error')
     assert.strictEqual(await count(repository), 1)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.ok(
       h
         .state(repository)
@@ -171,7 +171,7 @@ describe('AppStore assisted commit selection authority', () => {
         h.request(repository)
       )
       assert.strictEqual(stopped.kind, 'error')
-      assert.strictEqual(h.propose.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
       assert.strictEqual(await count(repository), 1)
       const failure = h.state(repository).changesState.assistedCommit
       if (failure.kind === 'error' && failure.retry === 'refresh') {
@@ -219,7 +219,7 @@ describe('AppStore assisted commit selection authority', () => {
       h.request(repository)
     )
     assert.strictEqual(outcome.kind, 'error')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
   })
 
@@ -436,7 +436,7 @@ describe('AppStore assisted commit selection authority', () => {
       state.kind === 'error' &&
         (state.retry === 'refresh' || state.selectionNeedsReview)
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
   })
 
   it('excludes an unchanged partial selection when unselected attributes change its display basis', {
@@ -638,7 +638,7 @@ describe('AppStore assisted commit selection authority', () => {
       'local-ready'
     )
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
   })
 
   it('consumes restored partial authority only after a successful Manual commit', async t => {
@@ -676,7 +676,7 @@ describe('AppStore assisted commit selection authority', () => {
     }
     assert.deepStrictEqual(errors, [])
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
   })
 
   it('retains restored partial authority when a native Manual commit fails', async t => {
@@ -713,7 +713,7 @@ describe('AppStore assisted commit selection authority', () => {
       await unlink(lock)
     }
     assert.strictEqual(await count(repository), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     assert.ok(h.assisted.selections['restored'].has(selected.selection))
   })
 
@@ -781,7 +781,7 @@ describe('AppStore assisted commit selection authority', () => {
       await optionalBytes(await indexPath(repository)),
       index
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     assert.strictEqual(
       (await optionalBytes(join(repository.path, 'file')))?.toString(),
       changed.join('')
@@ -831,7 +831,7 @@ describe('AppStore assisted commit selection authority', () => {
     assert.doesNotMatch(committed, /NEW unauthorized after certification/)
     assert.doesNotMatch(committed, /selected suffix/)
     assert.strictEqual(await count(repository), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     assert.strictEqual(
       (await optionalBytes(join(repository.path, 'file')))?.toString(),
       changed.join('')

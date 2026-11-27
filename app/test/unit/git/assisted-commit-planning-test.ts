@@ -470,7 +470,7 @@ describe('snapshot-only assisted commit planning', () => {
     await started.promise
     controller.abort()
     await assert.rejects(operation, assertPlanningError('cancelled'))
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
     assert.strictEqual(mock.listenerCount(), 0)
     assert.strictEqual(await tip(repository), originalTip)
     assert.deepStrictEqual(await readFile(index), originalIndex)

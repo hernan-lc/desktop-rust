@@ -98,7 +98,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
       h.assisted.state['runs'].get(repository.id)?.finished,
       true
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
   })
 
   it('completes mandatory settlement even when teardown error notification throws', async t => {
@@ -165,7 +165,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
         h.request(repository)
       )
       assert.strictEqual(outcome.kind, 'local-ready')
-      assert.strictEqual(h.commits.mock.callCount(), 1)
+      assert.strictEqual(h.commits.mock.calls.length, 1)
       assert.strictEqual(await count(repository), 2)
       assert.strictEqual(h.state(repository).isCommitting, false)
     })
@@ -276,7 +276,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
           assert.strictEqual(h.assisted.state['runs'].has(repository.id), false)
         }
         assert.strictEqual(await count(repository), 1)
-        assert.strictEqual(h.commits.mock.callCount(), 0)
+        assert.strictEqual(h.commits.mock.calls.length, 0)
         assert.strictEqual(h.state(repository).isCommitting, false)
       })
     }

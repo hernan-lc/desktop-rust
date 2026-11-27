@@ -222,6 +222,6 @@ describe('repository identity update admission', () => {
       await rawGit(repository, ['config', '--local', '--get', 'user.email']),
       'new@example.invalid'
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
   })
 })

@@ -149,14 +149,14 @@ describe('AppStore assisted runs with real hook interception', () => {
       )
       if (action === 'ignore') {
         assert.strictEqual(await fixtures.count(repository), 3)
-        assert.strictEqual(h.commits.mock.callCount(), 2)
+        assert.strictEqual(h.commits.mock.calls.length, 2)
       } else {
         assert.strictEqual(await fixtures.tip(repository), originalHead)
         assert.deepStrictEqual(
           await fixtures.optionalBytes(await fixtures.indexPath(repository)),
           originalIndex
         )
-        assert.strictEqual(h.commits.mock.callCount(), 0)
+        assert.strictEqual(h.commits.mock.calls.length, 0)
       }
     })
   }
@@ -244,8 +244,8 @@ describe('AppStore assisted runs with real hook interception', () => {
     assert.strictEqual(result.kind, 'error')
     assert.strictEqual(await fixtures.tip(repository), original)
     assert.strictEqual(h.state(repository).allowEmptyCommit, true)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('checks actual native committer-email rules after a hook changes the private commit', async t => {
@@ -307,7 +307,7 @@ describe('AppStore assisted runs with real hook interception', () => {
       await fixtures.optionalBytes(await fixtures.indexPath(repository)),
       index
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('does not invalidate restored partial masks while a successful Manual post-commit hook is still running', async t => {
@@ -389,7 +389,7 @@ describe('AppStore assisted runs with real hook interception', () => {
     }
     assert.deepStrictEqual(errors, [])
     assert.strictEqual(await fixtures.count(repository), 2)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
   })
 })
 

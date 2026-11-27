@@ -101,7 +101,7 @@ describe('repository creation during assisted runs', () => {
       await creating
     }
     assert.strictEqual(admission, 'busy')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
     assert.match(
       (await optionalBytes(join(root, 'README.md')))?.toString() ?? '',

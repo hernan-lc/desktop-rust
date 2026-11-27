@@ -242,8 +242,8 @@ describe('AppStore assisted push with real local remotes', () => {
       )
       assert.strictEqual(await count(source), 1)
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), 0)
-      assert.strictEqual(h.commits.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
+      assert.strictEqual(h.commits.mock.calls.length, 0)
       assert.strictEqual(
         h.state(repository).changesState.commitMessage.summary,
         'Preserved manual draft'
@@ -335,7 +335,7 @@ describe('AppStore assisted push with real local remotes', () => {
         )
       }
       assert.strictEqual(renewals, change === 'rotation' ? 1 : 0)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
       assert.strictEqual(
         await readFile(join(source.path, 'one'), 'utf8'),
         'ONE\n'
@@ -429,7 +429,7 @@ describe('AppStore assisted push with real local remotes', () => {
           assert.strictEqual(outcome.attempted, false)
           assert.strictEqual(await count(source), 2)
           assert.strictEqual(await remote.tip(), remote.originalTip)
-          assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+          assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
           if (empty) {
             assert.strictEqual(
               await rawGit(source, ['show', '-s', '--format=%s', 'HEAD']),
@@ -504,7 +504,7 @@ describe('AppStore assisted push with real local remotes', () => {
           assert.strictEqual(outcome.attempted, false)
           assert.strictEqual(await count(repository), 2)
           assert.strictEqual(await remote.tip(), remote.originalTip)
-          assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+          assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
           if (empty) {
             assert.strictEqual(
               await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -580,7 +580,7 @@ describe('AppStore assisted push with real local remotes', () => {
         assert.strictEqual(outcome.attempted, false)
         assert.strictEqual(await count(repository), 2)
         assert.strictEqual(await remote.tip(), remote.originalTip)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         assert.match(
           assistedCommitErrorCauses(outcome.error)
             .map(error =>
@@ -639,7 +639,7 @@ describe('AppStore assisted push with real local remotes', () => {
       assert.strictEqual(outcome.attempted, false)
       assert.strictEqual(await count(repository), 2)
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+      assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
       if (empty) {
         assert.strictEqual(
           await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -687,7 +687,7 @@ describe('AppStore assisted push with real local remotes', () => {
       assert.match(outcome.error.message, /configuration|normal Push/)
       assert.strictEqual(await count(repository), 2)
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+      assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
       if (empty) {
         assert.strictEqual(
           await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -757,7 +757,7 @@ describe('AppStore assisted push with real local remotes', () => {
           assert.strictEqual(outcome.attempted, false)
           assert.match(outcome.error.message, /remote|normal Push/)
           assert.strictEqual(await count(repository), 2)
-          assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+          assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
           if (empty) {
             assert.strictEqual(
               await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -899,7 +899,7 @@ describe('AppStore assisted push with real local remotes', () => {
       assert.match(outcome.error.message, /invalid.*upstream|upstream.*invalid/)
       assert.strictEqual(await count(repository), 2)
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+      assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
       if (empty) {
         assert.strictEqual(
           await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -944,7 +944,7 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.match(outcome.error.message, /prefix|included configuration/)
     assert.strictEqual(await count(repository), 2)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('defaults off, creates local commits, and does not enter a pre-push hook or update the remote', async t => {
@@ -991,7 +991,7 @@ describe('AppStore assisted push with real local remotes', () => {
     await Promise.all(refresh.mock.results.map(result => result.value))
     assert.strictEqual(await count(repository), 2)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(
       h.state(repository).changesState.pushAfterAssistedCommit,
       true
@@ -1016,7 +1016,7 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.strictEqual(outcome.kind, 'error')
     assert.strictEqual(await count(repository), 1)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
   })
 
   for (const phase of [
@@ -1065,7 +1065,7 @@ describe('AppStore assisted push with real local remotes', () => {
         originalIndex
       )
       assert.strictEqual(h.request(repository).files.length, 2)
-      assert.strictEqual(h.commits.mock.callCount(), 0)
+      assert.strictEqual(h.commits.mock.calls.length, 0)
       assert.strictEqual(h.state(repository).isPushPullFetchInProgress, false)
       assert.strictEqual(isRepositoryGitPaused(repository.path), false)
       assert.strictEqual(
@@ -1098,7 +1098,7 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.ok(assistedCommitErrorCauses(outcome.error).includes(failure))
     assert.strictEqual(await count(repository), 1)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('does not inherit mirror, forced wildcard refspecs, or annotated follow-tags configuration', async t => {
@@ -1233,7 +1233,7 @@ describe('AppStore assisted push with real local remotes', () => {
         explicit ? pushRemote.originalTip : accepted
       )
       assert.strictEqual(await count(repository), 2)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
     })
   }
 
@@ -1312,7 +1312,7 @@ describe('AppStore assisted push with real local remotes', () => {
       await replacement.read(['for-each-ref', '--format=%(refname)']),
       ''
     )
-    assert.strictEqual(h.commits.mock.callCount(), 2)
+    assert.strictEqual(h.commits.mock.calls.length, 2)
   })
 
   it('retains all local commits and refuses automatic push to multiple destinations', async t => {
@@ -1404,8 +1404,8 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.strictEqual(await remote.tip(), await tip(repository))
     assert.strictEqual(await remote.count(), 3)
     assert.strictEqual(await count(repository), 3)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 2)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 2)
     assert.deepStrictEqual(
       (
         await remote.read([
@@ -1486,8 +1486,8 @@ describe('AppStore assisted push with real local remotes', () => {
       await remote.read(['show', '-s', '--format=%s', remote.remoteRef]),
       'Empty commit'
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
-    assert.strictEqual(h.planner.createClient.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
+    assert.strictEqual(h.planner.createClient.mock.calls.length, 0)
     assert.deepStrictEqual(
       h.state(repository).changesState.commitMessage,
       draft
@@ -1585,7 +1585,7 @@ describe('AppStore assisted push with real local remotes', () => {
       state.runId
     )
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('keeps all local commits after remote rejection and retry pushes the same SHAs with no new model or commits', async t => {
@@ -1635,8 +1635,8 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.strictEqual(await tip(repository), fullTip)
     assert.strictEqual(await remote.tip(), fullTip)
     assert.strictEqual(await count(repository), 3)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 2)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 2)
     assert.strictEqual(
       h.state(repository).changesState.assistedCommit.kind,
       'idle'
@@ -1717,6 +1717,6 @@ describe('AppStore assisted push with real local remotes', () => {
       state.runId
     )
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 })

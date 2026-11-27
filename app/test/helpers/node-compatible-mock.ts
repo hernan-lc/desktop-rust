@@ -30,27 +30,38 @@ function createMock<T extends AnyFunction>(
 ): NodeCompatibleMock<T> {
   let implementation: T = initial
   const once = new Map<number, T>()
-  const calls: Array<{
-    readonly arguments: Parameters<T>
-    result: ReturnType<T> | undefined
-    error: unknown
-    readonly this: unknown
-  }> = []
+  const calls: Array<
+    Parameters<T> & {
+      readonly arguments: Parameters<T>
+      result: ReturnType<T> | undefined
+      value: ReturnType<T> | undefined
+      error: unknown
+      readonly this: unknown
+    }
+  > = []
   const mocked = function (this: unknown, ...args: Parameters<T>) {
     const index = calls.length
     const run = once.get(index) ?? implementation
     once.delete(index)
-    const call = {
+    const call = Object.assign([...args], {
       arguments: args,
       result: undefined as ReturnType<T> | undefined,
+      value: undefined as ReturnType<T> | undefined,
       error: undefined as unknown,
       this: this,
+    }) as unknown as Parameters<T> & {
+      readonly arguments: Parameters<T>
+      result: ReturnType<T> | undefined
+      value: ReturnType<T> | undefined
+      error: unknown
+      readonly this: unknown
     }
     // Like node:test, a call is recorded once it has run: inside the
     // implementation, `callCount()` does not yet include the current call.
     try {
       const result = run.apply(this, args)
       call.result = result
+      call.value = result
       calls.push(call)
       return result
     } catch (error) {
@@ -60,6 +71,25 @@ function createMock<T extends AnyFunction>(
     }
   } as NodeCompatibleMock<T>
 
+  const mockApi = {
+    mockImplementation: (next: T) => {
+      implementation = next
+      return mocked
+    },
+    mockImplementationOnce: (next: T, onCall?: number) => {
+      once.set(onCall ?? calls.length, next)
+      return mocked
+    },
+    mockClear: () => {
+      calls.length = 0
+      return mocked
+    },
+    mockRestore: () => {
+      restore()
+      return mocked
+    },
+  }
+  Object.assign(mocked, mockApi)
   Object.defineProperty(mocked, 'mock', {
     value: {
       calls,

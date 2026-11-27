@@ -2333,7 +2333,7 @@ describe('assisted native push boundary', () => {
         )
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(pushArguments.length, 0)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         assert.strictEqual(releasedForTimeout, false)
       } finally {
         clearTimeout(timer)
@@ -2389,7 +2389,7 @@ describe('assisted native push boundary', () => {
             error => errors.assistedCommitErrorCauses(error).includes(failure)
           )
           assert.strictEqual(await fixtures.count(source), 1)
-          assert.strictEqual(h.propose.mock.callCount(), 0)
+          assert.strictEqual(h.propose.mock.calls.length, 0)
         } else {
           const outcome = await h.dispatcher.createCopilotAssistedCommits(
             repository,
@@ -2399,7 +2399,7 @@ describe('assisted native push boundary', () => {
           assert.strictEqual(outcome.attempted, false)
           assert.strictEqual(pushArguments.length, 0)
           assert.strictEqual(await fixtures.count(source), 2)
-          assert.strictEqual(h.propose.mock.callCount(), 1)
+          assert.strictEqual(h.propose.mock.calls.length, 1)
         }
         assert.strictEqual(await remote.tip(), remote.originalTip)
       } finally {
@@ -2603,8 +2603,8 @@ describe('assisted native push boundary', () => {
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(await remote.tip(), remote.originalTip)
         assert.strictEqual(pushArguments.length, 0)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
-        assert.strictEqual(h.commits.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
+        assert.strictEqual(h.commits.mock.calls.length, 1)
         assert.ok(
           errors
             .assistedCommitErrorCauses(outcome.error)
@@ -2908,7 +2908,7 @@ describe('assisted native push boundary', () => {
         assert.strictEqual(await remote.tip(), remote.originalTip)
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(pushArguments.length, 0)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         if (empty) {
           assert.strictEqual(
             await fixtures.rawGit(source, [
@@ -3177,7 +3177,7 @@ describe('assisted native push boundary', () => {
           ),
           'commit'
         )
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         assert.strictEqual(pushArguments.length, 1)
         await assert.rejects(FileSystem.lstat(defaultObjects), {
           code: 'ENOENT',
@@ -3333,7 +3333,7 @@ describe('assisted native push boundary', () => {
         assert.strictEqual(await remote.tip(), outcome.result.head.sha)
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(pushArguments.length, 1)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
       } finally {
         clearTimeout(timer)
         lease?.release()
@@ -3428,7 +3428,7 @@ describe('assisted native push boundary', () => {
           '2'
         )
         assert.strictEqual(pushArguments.length, 1)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
         assert.strictEqual(
           await FileSystem.readFile(join(source.path, 'file'), 'utf8'),
           'after\n'
@@ -3576,7 +3576,7 @@ describe('assisted native push boundary', () => {
               true
             )
             assert.strictEqual(pushArguments.length, 1)
-            assert.strictEqual(h.propose.mock.callCount(), 1)
+            assert.strictEqual(h.propose.mock.calls.length, 1)
             assert.strictEqual(
               await FileSystem.readFile(join(source.path, 'file'), 'utf8'),
               'after\n'
@@ -3675,7 +3675,7 @@ describe('assisted native push boundary', () => {
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(await remote.tip(), remote.originalTip)
         assert.strictEqual(pushArguments.length, 0)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         if (empty) {
           assert.strictEqual(
             await fixtures.rawGit(source, [
@@ -4070,7 +4070,7 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(await fixtures.count(source), 3)
     assert.strictEqual(await fixtures.count(foreign), 1)
     assert.strictEqual(pushArguments.length, 1)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   for (const variable of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const) {
@@ -4110,7 +4110,7 @@ describe('assisted native push boundary', () => {
           ),
           error => errors.assistedCommitErrorCauses(error).includes(failure)
         )
-        assert.strictEqual(h.propose.mock.callCount(), 0)
+        assert.strictEqual(h.propose.mock.calls.length, 0)
         assert.strictEqual(await remote.tip(), remote.originalTip)
         assert.strictEqual(await fixtures.count(source), 1)
       } finally {
@@ -4683,7 +4683,7 @@ describe('assisted native push boundary', () => {
         assert.strictEqual(await remote.tip(), outcome.result.head.sha)
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(pushArguments.length, 1)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
         assert.strictEqual(
           h.assisted.state['selectionReaders'].has(repository.id),
           false
@@ -4768,7 +4768,7 @@ describe('assisted native push boundary', () => {
       )
       assert.strictEqual(await remote.tip(), outcome.result.head.sha)
       assert.strictEqual(pushArguments.length, 1)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
     } finally {
       clearTimeout(timer)
       subscription.dispose()
@@ -4861,7 +4861,7 @@ describe('assisted native push boundary', () => {
         assert.ok(settled.kind === 'push-error' || settled.kind === 'error')
         assert.strictEqual(settled.settling, false)
         assert.strictEqual(pushArguments.length, 1)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
       } finally {
         clearTimeout(timer)
         subscription.dispose()
@@ -5073,7 +5073,7 @@ describe('assisted native push boundary', () => {
       assert.strictEqual(await remote.tip(), outcome.result.head.sha)
       assert.strictEqual(await fixtures.count(source), 2)
       assert.strictEqual(pushArguments.length, retry ? 2 : 1)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
       await h.dispatcher.retryCopilotAssistedCommitRecovery(
         repository,
         error.runId
@@ -5256,7 +5256,7 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(refused.retry, null)
     assert.strictEqual(await remote.tip(), outcome.result.head.sha)
     assert.strictEqual(await fixtures.count(source), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
     assert.strictEqual(pushArguments.length, 2)
   })
 
@@ -5697,7 +5697,7 @@ describe('assisted native push boundary', () => {
       assert.strictEqual(await remote.tip(), outcome.result.head.sha)
       assert.strictEqual(await fixtures.count(repository), 2)
       assert.strictEqual(pushArguments.length, 1)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
     })
   }
 
@@ -6212,7 +6212,7 @@ describe('assisted native push boundary', () => {
       assert.strictEqual(await remote.tip(), outcome.result.head.sha)
       assert.strictEqual(await fixtures.count(repository), 2)
       assert.strictEqual(pushArguments.length, 1)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
     })
   }
 
@@ -7196,7 +7196,7 @@ describe('assisted native push boundary', () => {
       remote.remoteRef
     )
     assert.strictEqual(pushArguments.length, 1)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
     assert.strictEqual(await fixtures.count(repository), 2)
   })
 
@@ -7236,8 +7236,8 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(await remote.tip(), fullTip)
     assert.strictEqual(await fixtures.tip(repository), fullTip)
     assert.strictEqual(await fixtures.count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
     assert.strictEqual(pushArguments.length, 2)
     for (const args of pushArguments) {
       assert.ok(args.includes('--no-force'))
@@ -7288,8 +7288,8 @@ describe('assisted native push boundary', () => {
       await fixtures.rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
       'External after entry'
     )
-    assert.strictEqual(h.commits.mock.callCount(), 1)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('never enters native push while pre-push fence cleanup retains ownership; retry is rollback only', async t => {
@@ -7325,7 +7325,7 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(state.retry, 'recovery')
     assert.strictEqual(pushArguments.length, 0)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     assert.strictEqual(
       await h.dispatcher.retryCopilotAssistedCommitPush(
         repository,
@@ -7341,6 +7341,6 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(await fixtures.count(repository), 1)
     assert.strictEqual(await remote.tip(), remote.originalTip)
     assert.strictEqual(pushArguments.length, 0)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 })

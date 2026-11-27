@@ -108,7 +108,7 @@ describe('AppStore assisted commit cancellation', () => {
       assert.strictEqual(outcome.kind, 'error')
       const state = h.state(repository).changesState.assistedCommit
       assert.ok(state.kind === 'error' && state.retry === 'refresh')
-      assert.strictEqual(h.propose.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
     })
   }
 
@@ -144,7 +144,7 @@ describe('AppStore assisted commit cancellation', () => {
     ])
     assert.strictEqual(outcome, 'cancelled')
     assert.strictEqual(h.state(repository).isCommitting, false)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
   })
 
   it('fences uncaptured cancellation after awaited HEAD verification, not only before it', async t => {
@@ -180,7 +180,7 @@ describe('AppStore assisted commit cancellation', () => {
     assert.strictEqual(outcome.kind, 'error')
     const state = h.state(repository).changesState.assistedCommit
     assert.ok(state.kind === 'error' && state.selectionNeedsReview)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
   })
 
@@ -301,7 +301,7 @@ describe('AppStore assisted commit cancellation', () => {
             ?.selection.equals(file.selection)
         )
       }
-      assert.strictEqual(h.propose.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
       assert.strictEqual(await count(repository), 1)
     })
   }
@@ -359,7 +359,7 @@ describe('AppStore assisted commit cancellation', () => {
       assert.strictEqual(h.state(repository).isCommitting, false)
       assert.strictEqual(h.assisted.state['runs'].has(repository.id), false)
       assert.strictEqual(await count(repository), 1)
-      assert.strictEqual(h.commits.mock.callCount(), 0)
+      assert.strictEqual(h.commits.mock.calls.length, 0)
     })
   }
 })

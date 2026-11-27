@@ -751,7 +751,7 @@ describe('clone destination admission during assisted runs', () => {
     )
     assert.ok(attempted !== undefined)
     assert.strictEqual((await attempted).kind, 'busy')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
   })
 })

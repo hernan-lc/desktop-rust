@@ -110,8 +110,8 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
         await optionalBytes(join(repository.path, 'file')),
         workingBytes
       )
-      assert.strictEqual(h.propose.mock.callCount(), 1)
-      assert.strictEqual(h.commits.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
+      assert.strictEqual(h.commits.mock.calls.length, 0)
       h.dispatcher.dismissCopilotAssistedCommitError(repository, state.runId)
       assert.strictEqual(
         h.state(repository).changesState.assistedCommit.kind,

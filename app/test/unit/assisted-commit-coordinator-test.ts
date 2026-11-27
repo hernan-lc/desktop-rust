@@ -150,7 +150,7 @@ describe('standalone assisted coordinator', () => {
       assert.strictEqual(outcome.kind, cancel ? 'cancelled' : 'local-ready')
       assert.strictEqual(await count(repository), cancel ? 1 : 2)
       assert.deepStrictEqual(recorded, cancel ? [] : ['Empty commit'])
-      assert.strictEqual(planner.createClient.mock.callCount(), 0)
+      assert.strictEqual(planner.createClient.mock.calls.length, 0)
       assert.strictEqual(tokenGetter.mock.calls.length, 0)
       assert.strictEqual(failures.length, 0)
       assert.strictEqual(cache.get(repository).isCommitting, false)

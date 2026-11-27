@@ -184,7 +184,7 @@ describe('assisted commit reader settlement and publication', () => {
     )
     assert.strictEqual(outcome.kind, 'error')
     assert.strictEqual(await fixtures.count(repository), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     if (outcome.kind === 'error') {
       assert.ok(
         runErrors.assistedCommitErrorCauses(outcome.error).includes(failed)
@@ -729,7 +729,7 @@ describe('assisted commit reader settlement and publication', () => {
       h.request(repository)
     )
     assert.strictEqual(outcome.kind, 'local-ready')
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
     assert.strictEqual(await fixtures.count(repository), 2)
     assert.strictEqual(h.state(repository).isCommitting, false)
   })
