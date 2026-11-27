@@ -1,6 +1,5 @@
 import { Repository } from '../../models/repository'
 import { backend } from '../../backend/client'
-import { resolve } from 'path'
 import { withRepositoryGitOperation } from './repository-operation'
 
 /**
@@ -27,7 +26,6 @@ export async function getSymbolicRef(
   repository: Repository,
   ref: string
 ): Promise<string | null> {
-  const read = () =>
-    backend().repositorySymbolicRef(resolve(repository.path), ref)
+  const read = () => backend().repositorySymbolicRef(repository.path, ref)
   return withRepositoryGitOperation(repository.path, 'read', read, true)
 }
