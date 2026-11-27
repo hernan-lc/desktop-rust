@@ -250,6 +250,182 @@ pub async fn copilot_runtime_probe(
     Ok(serde_json::to_value(capability)?)
 }
 
+fn validate_selected_account(account: &CopilotAccount) -> Result<String> {
+    crate::github::validate_host(&account.host)?;
+    anyhow::ensure!(account.host.len() <= 253, "Invalid selected GitHub host");
+    anyhow::ensure!(
+        crate::github_api::valid_login(&account.login),
+        "Invalid selected GitHub account"
+    );
+    anyhow::ensure!(
+        (1..=9_007_199_254_740_991).contains(&account.id),
+        "Invalid selected GitHub account"
+    );
+    Ok(account.host.to_ascii_lowercase())
+}
+
+async fn selected_account_credential(
+    path: &std::path::Path,
+    account: &CopilotAccount,
+) -> Result<(String, String)> {
+    let host = validate_selected_account(account)?;
+    let accounts = crate::github_api::account_catalog(path, &host)
+        .await?
+        .map_err(|_| anyhow::anyhow!("Selected GitHub account is unavailable"))?;
+    let candidates: Vec<_> = accounts
+        .iter()
+        .filter(|candidate| {
+            candidate.login.eq_ignore_ascii_case(&account.login) && candidate.state == "success"
+        })
+        .collect();
+    anyhow::ensure!(
+        candidates.len() == 1,
+        "Selected GitHub account is unavailable"
+    );
+    let identity = crate::RepositoryIdentity {
+        host: host.clone(),
+        owner: "copilot-context".into(),
+        name: "copilot-context".into(),
+    };
+    let session = crate::github_api::Session::open_for_account(
+        path,
+        &identity,
+        Some(crate::github_api::ChosenAccount {
+            host: &host,
+            login: &candidates[0].login,
+            id: Some(account.id),
+        }),
+    )
+    .await?
+    .map_err(|_| anyhow::anyhow!("Selected GitHub account is signed out or does not match"))?;
+    Ok((session.credential().to_owned(), host))
+}
+
+async fn copilot_metadata_request(
+    account: CopilotAccount,
+    runtime_root: Option<&std::path::Path>,
+    method: &str,
+) -> Result<Value> {
+    Cancellation::current().check()?;
+    let runtime_root = runtime_root
+        .map(std::path::Path::to_path_buf)
+        .or_else(default_runtime_root)
+        .context("Copilot runtime is not installed")?;
+    let capability = probe(&runtime_root);
+    if !capability.available {
+        anyhow::bail!("{}", capability.reason);
+    }
+    let info = RuntimeInfo::discover(&runtime_root).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let cwd = std::env::current_dir()?;
+    let (token, host) = selected_account_credential(&cwd, &account).await?;
+    let params = if method == "account.getQuota" {
+        serde_json::json!({"gitHubToken":token})
+    } else {
+        serde_json::json!({})
+    };
+    let value = crate::copilot::native_turn::runtime_metadata_request(
+        &info,
+        &cwd,
+        &token,
+        Some(&host),
+        method,
+        params,
+    )
+    .await?;
+    anyhow::ensure!(
+        serde_json::to_vec(&value)?.len() <= 1024 * 1024,
+        "Copilot metadata response is too large"
+    );
+    Ok(value)
+}
+
+fn normalize_model_capabilities(models: &mut [Value]) {
+    for model in models {
+        let Some(model) = model.as_object_mut() else {
+            continue;
+        };
+        if !model.get("capabilities").is_some_and(Value::is_object) {
+            model.insert(
+                "capabilities".into(),
+                serde_json::json!({"supports":{},"limits":{"max_context_window_tokens":0}}),
+            );
+            continue;
+        }
+        let capabilities = model
+            .get_mut("capabilities")
+            .and_then(Value::as_object_mut)
+            .expect("capabilities checked as an object");
+        if !capabilities.get("supports").is_some_and(Value::is_object) {
+            capabilities.insert("supports".into(), serde_json::json!({}));
+        }
+        if !capabilities.get("limits").is_some_and(Value::is_object) {
+            capabilities.insert(
+                "limits".into(),
+                serde_json::json!({"max_context_window_tokens":0}),
+            );
+        } else {
+            let limits = capabilities
+                .get_mut("limits")
+                .and_then(Value::as_object_mut)
+                .expect("limits checked as an object");
+            if limits
+                .get("max_context_window_tokens")
+                .is_none_or(Value::is_null)
+            {
+                limits.insert("max_context_window_tokens".into(), serde_json::json!(0));
+            }
+        }
+    }
+}
+
+/// List Copilot models through the host-owned runtime client.
+pub async fn copilot_list_models(
+    account: CopilotAccount,
+    runtime_root: Option<&std::path::Path>,
+) -> Result<Value> {
+    let mut value = copilot_metadata_request(account, runtime_root, "models.list").await?;
+    anyhow::ensure!(
+        value
+            .get("models")
+            .and_then(Value::as_array)
+            .is_some_and(|models| models.len() <= 256),
+        "Copilot model catalog is too large"
+    );
+    let models = value
+        .get_mut("models")
+        .and_then(Value::as_array_mut)
+        .context("Copilot runtime omitted the model catalog")?;
+    normalize_model_capabilities(models);
+    for model in models.iter() {
+        anyhow::ensure!(
+            model
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty() && id.len() <= 256),
+            "Copilot model catalog entry is invalid"
+        );
+    }
+    Ok(value)
+}
+
+/// Read Copilot quota snapshots through the host-owned runtime client.
+pub async fn copilot_quota_snapshots(
+    account: CopilotAccount,
+    runtime_root: Option<&std::path::Path>,
+) -> Result<Value> {
+    let value = copilot_metadata_request(account, runtime_root, "account.getQuota").await?;
+    let snapshots = value
+        .get("quotaSnapshots")
+        .and_then(Value::as_object)
+        .context("Copilot runtime omitted quota snapshots")?;
+    anyhow::ensure!(snapshots.len() <= 64, "Copilot quota response is too large");
+    anyhow::ensure!(
+        snapshots.values().all(Value::is_object),
+        "Copilot quota snapshot entry is invalid"
+    );
+    Ok(value)
+}
+
 impl Repository {
     fn copilot_runtime_root(&self) -> Option<std::path::PathBuf> {
         self.copilot_runtime_root
@@ -270,50 +446,8 @@ impl Repository {
             "No GitHub account is assigned to this repository"
         );
         let (token, host) = if let Some(selected) = selected {
-            crate::github::validate_host(&selected.host)?;
-            anyhow::ensure!(selected.host.len() <= 253, "Invalid selected GitHub host");
-            anyhow::ensure!(
-                crate::github_api::valid_login(&selected.login),
-                "Invalid selected GitHub account"
-            );
-            anyhow::ensure!(
-                (1..=9_007_199_254_740_991).contains(&selected.id),
-                "Invalid selected GitHub account"
-            );
-            let host = selected.host.to_ascii_lowercase();
-            let accounts = crate::github_api::account_catalog(&self.path, &host)
-                .await?
-                .map_err(|_| anyhow::anyhow!("Selected GitHub account is unavailable"))?;
-            let candidates: Vec<_> = accounts
-                .iter()
-                .filter(|candidate| {
-                    candidate.login.eq_ignore_ascii_case(&selected.login)
-                        && candidate.state == "success"
-                })
-                .collect();
-            anyhow::ensure!(
-                candidates.len() == 1,
-                "Selected GitHub account is unavailable"
-            );
-            let identity = crate::RepositoryIdentity {
-                host: host.clone(),
-                owner: "copilot-context".into(),
-                name: "copilot-context".into(),
-            };
-            let session = crate::github_api::Session::open_for_account(
-                &self.path,
-                &identity,
-                Some(crate::github_api::ChosenAccount {
-                    host: &host,
-                    login: &candidates[0].login,
-                    id: Some(selected.id),
-                }),
-            )
-            .await?
-            .map_err(|_| {
-                anyhow::anyhow!("Selected GitHub account is signed out or does not match")
-            })?;
-            (session.credential().to_owned(), Some(host))
+            let (token, host) = selected_account_credential(&self.path, selected).await?;
+            (token, Some(host))
         } else {
             match &current_account.view.assignment {
                 crate::AccountAssignment::None {} => {
@@ -745,6 +879,30 @@ mod tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn model_capability_normalization_matches_the_sdk_contract() {
+        let mut models = vec![
+            serde_json::json!({"id":"missing"}),
+            serde_json::json!({"id":"partial","capabilities":{"limits":{}}}),
+            serde_json::json!({"id":"complete","capabilities":{"supports":{"vision":true},"limits":{"max_context_window_tokens":128000}}}),
+        ];
+        normalize_model_capabilities(&mut models);
+        assert_eq!(
+            models[0]["capabilities"],
+            serde_json::json!({"supports":{},"limits":{"max_context_window_tokens":0}})
+        );
+        assert_eq!(models[1]["capabilities"]["supports"], serde_json::json!({}));
+        assert_eq!(
+            models[1]["capabilities"]["limits"]["max_context_window_tokens"],
+            0
+        );
+        assert_eq!(
+            models[2]["capabilities"]["limits"]["max_context_window_tokens"],
+            128000
+        );
+        assert_eq!(models[2]["capabilities"]["supports"]["vision"], true);
     }
 
     #[tokio::test]

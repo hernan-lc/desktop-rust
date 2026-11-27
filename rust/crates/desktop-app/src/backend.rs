@@ -186,6 +186,12 @@ enum GitInfoOperation {
     },
     GitForWindowsInstallPath {},
     WindowsCopilotInstallMetadata {},
+    CopilotListModels {
+        account: desktop_backend::CopilotAccount,
+    },
+    CopilotQuotaSnapshots {
+        account: desktop_backend::CopilotAccount,
+    },
     OpenTerminal {
         repository_path: String,
         name: String,
@@ -3001,6 +3007,8 @@ impl Backend {
                             GitInfoOperation::ResolveMacosAppPath { bundle_id } => desktop_backend::resolve_macos_app_path(bundle_id).await.map(serde_json::Value::String),
                             GitInfoOperation::GitForWindowsInstallPath {} => desktop_backend::git_for_windows_install_path().await,
                             GitInfoOperation::WindowsCopilotInstallMetadata {} => desktop_backend::windows_copilot_install_metadata().await,
+                            GitInfoOperation::CopilotListModels { account } => desktop_backend::copilot_list_models(account, self.copilot_runtime_root.as_deref()).await,
+                            GitInfoOperation::CopilotQuotaSnapshots { account } => desktop_backend::copilot_quota_snapshots(account, self.copilot_runtime_root.as_deref()).await,
                             GitInfoOperation::OpenTerminal { repository_path, name, directory } => {
                                 let requested = PathBuf::from(repository_path);
                                 let canonical = desktop_backend::cancellation::blocking(move || Ok(requested.canonicalize()?)).await.map_err(|error| AppError::msg(error.to_string()))?;

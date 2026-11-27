@@ -894,7 +894,7 @@ describe('CopilotStore session credential wiring', () => {
     })
   }
 
-  it('keeps the ordinary refresh margin for model metadata clients', async t => {
+  it('does not create an SDK client for model metadata', async t => {
     enablePreviewFeatures(t)
     mockMethod(Date, 'now', () => now)
     const { store, createSession, stop, renewals } = await setup(t, {
@@ -903,59 +903,51 @@ describe('CopilotStore session credential wiring', () => {
       expiresAt: now + 45 * 60 * 1000,
     })
     await new Promise(resolve => setImmediate(resolve))
-    mockMethod(copilotSdk.CopilotClient.prototype, 'start', async () => {})
-    mockMethod(copilotSdk.CopilotClient.prototype, 'listModels', async () => [])
+    ;(
+      store as unknown as {
+        fetchModelsFromBackend(account: Account): Promise<ReadonlyArray<never>>
+      }
+    ).fetchModelsFromBackend = async () => []
 
     assert.deepEqual(await store.listModels(account), [])
-    assert.equal(clientOptions.length, 1)
-    assert.equal(clientOptions[0].gitHubToken, account.token)
+    assert.equal(clientOptions.length, 0)
     assert.equal(createSession.mock.calls.length, 0)
-    assert.equal(stop.mock.calls.length, 1)
+    assert.equal(stop.mock.calls.length, 0)
     assert.equal(renewals(), 0)
   })
 
-  it('rejects sign-in replacement while built-in model discovery is pending', async t => {
+  it('rejects sign-in replacement while host model discovery is pending', async t => {
     enablePreviewFeatures(t)
     mockMethod(Date, 'now', () => now)
-    const { accountsStore, store, createSession, generate, renewals } =
-      await setup(t, {
-        accessToken: account.token,
-        refreshToken: 'old-refresh',
-        expiresAt: now + 2 * 60 * 60 * 1000,
-      })
+    const { accountsStore, store, createSession, generate } = await setup(t, {
+      accessToken: account.token,
+      refreshToken: 'old-refresh',
+      expiresAt: now + 2 * 60 * 60 * 1000,
+    })
     const [original] = await accountsStore.getAll()
     assert.ok(original)
     await new Promise(resolve => setImmediate(resolve))
-    const tokenGetters = mockMethod(accountsStore, 'createTokenGetter')
-    const listModels = store.listModels.bind(store)
-    let gettersBeforeDiscovery = 0
-    mockMethod(store, 'listModels', async (original: Account) => {
-      gettersBeforeDiscovery = tokenGetters.mock.calls.length
-      return listModels(original)
-    })
-    mockMethod(copilotSdk.CopilotClient.prototype, 'start', async () => {})
-    const discovery = mockMethod(
-      copilotSdk.CopilotClient.prototype,
-      'listModels',
-      async () => {
-        await accountsStore.removeAccount(original)
-        await accountsStore.addAccount(original, {
-          accessToken: original.token,
-          refreshToken: 'replacement-refresh',
-          expiresAt: now + 45 * 60 * 1000,
-        })
-        return []
+    let discoveryCount = 0
+    ;(
+      store as unknown as {
+        fetchModelsFromBackend(account: Account): Promise<ReadonlyArray<never>>
       }
-    )
+    ).fetchModelsFromBackend = async () => {
+      discoveryCount++
+      await accountsStore.removeAccount(original)
+      await accountsStore.addAccount(original, {
+        accessToken: original.token,
+        refreshToken: 'replacement-refresh',
+        expiresAt: now + 45 * 60 * 1000,
+      })
+      return []
+    }
 
     await assert.rejects(
       generate(original, { kind: 'copilot', modelId: 'auto' }),
       AccountRequiresSignInError
     )
-    assert.equal(gettersBeforeDiscovery, 2)
-    assert.equal(discovery.mock.calls.length, 1)
+    assert.equal(discoveryCount, 1)
     assert.equal(createSession.mock.calls.length, 0)
-    assert.equal(clientOptions.length, 1)
-    assert.equal(renewals(), 0)
   })
 })

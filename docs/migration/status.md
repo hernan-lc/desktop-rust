@@ -13,7 +13,7 @@ remaining worklist.
 | Headless bridge | Authenticated loopback WebSocket bridge serves typed operations. | Security review, reconnect/load validation, and request-budget review. |
 | Git operations | Measured renderer-driven Git command sites are zero. | Hook environment, trampoline ownership, and final shim removal. |
 | Assisted commit | Typed host operations perform Git object/index/commit work. | Transaction ownership still depends on the browser-incomplete async-context design. |
-| Copilot | Rust owns runtime discovery/probing; renderer still owns parts of the SDK client lifecycle. | Live Rust-client turn validation, model/quota operations, packaged runtime layout. |
+| Copilot | Rust owns runtime discovery/probing and sessionless model/quota metadata operations; renderer still owns parts of the SDK session client lifecycle. | Live Rust-client turn validation, session ownership, and packaged runtime layout. |
 | GitHub/API | Some typed operations exist. | Broad PR/issue/check/enterprise/pagination/cancellation migration. |
 | Credentials | Rust credential broker exists for scoped Git operations. | Account/keychain and remaining `keytar` shim flows. |
 | Packaging | Rust/Vite development package exists. | Relocated smoke, signing, notarization, update channel, license inventory. |

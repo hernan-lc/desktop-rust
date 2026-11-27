@@ -104,6 +104,54 @@ describe('backend Copilot session cleanup', () => {
     })
   })
 
+  it('routes Copilot model and quota metadata through Wry host git info', async () => {
+    const account = { host: 'github.com', login: 'monalisa', id: 42 }
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ models: [{ id: 'model-a' }] })
+      .mockResolvedValueOnce({
+        quotaSnapshots: { chat: { usedRequests: 2 } },
+      })
+    installWryBridge({ invoke })
+    const client = new BackendClient()
+    await expect(client.copilotListModels(account)).resolves.toEqual([
+      { id: 'model-a' },
+    ])
+    await expect(client.copilotQuotaSnapshots(account)).resolves.toEqual({
+      chat: { usedRequests: 2 },
+    })
+    expect(invoke).toHaveBeenNthCalledWith(
+      1,
+      'desktop.backend.git_info',
+      expect.objectContaining({
+        operation: { type: 'copilot_list_models', account },
+      })
+    )
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      'desktop.backend.git_info',
+      expect.objectContaining({
+        operation: { type: 'copilot_quota_snapshots', account },
+      })
+    )
+  })
+
+  it('rejects malformed Wry Copilot metadata responses', async () => {
+    const account = { host: 'github.com', login: 'monalisa', id: 42 }
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ models: [{ name: 'missing id' }] })
+      .mockResolvedValueOnce({ quotaSnapshots: { chat: null } })
+    installWryBridge({ invoke })
+    const client = new BackendClient()
+    await expect(client.copilotListModels(account)).rejects.toMatchObject({
+      code: 'invalid_response',
+    })
+    await expect(client.copilotQuotaSnapshots(account)).rejects.toMatchObject({
+      code: 'invalid_response',
+    })
+  })
+
   it('discovers terminals and requests a repository subdirectory through Wry', async () => {
     const invoke = vi
       .fn()

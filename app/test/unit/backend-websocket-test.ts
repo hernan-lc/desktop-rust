@@ -174,6 +174,34 @@ describe('WebSocket backend transport', () => {
     await expect(pending).rejects.toMatchObject({ code: 'invalid_response' })
   })
 
+  it('routes Copilot model and quota metadata through host operations', async () => {
+    const account = { host: 'github.com', login: 'monalisa', id: 42 }
+    const { client: value, socket } = await connected()
+    const models = value.copilotListModels(account)
+    const modelsRequest = socket.sent.at(-1)!
+    expect(modelsRequest).toMatchObject({
+      method: 'copilot_list_models',
+      account,
+    })
+    socket.message({
+      id: modelsRequest.id,
+      result: { models: [{ id: 'model-a' }] },
+    })
+    await expect(models).resolves.toEqual([{ id: 'model-a' }])
+
+    const quota = value.copilotQuotaSnapshots(account)
+    const quotaRequest = socket.sent.at(-1)!
+    expect(quotaRequest).toMatchObject({
+      method: 'copilot_quota_snapshots',
+      account,
+    })
+    socket.message({
+      id: quotaRequest.id,
+      result: { quotaSnapshots: { chat: { usedRequests: 2 } } },
+    })
+    await expect(quota).resolves.toEqual({ chat: { usedRequests: 2 } })
+  })
+
   it('routes commit events only to the pending owning request', async () => {
     const { client: value, socket } = await connected()
     const first = vi.fn()

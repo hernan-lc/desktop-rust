@@ -337,6 +337,14 @@ export function getCopilotGHHost(account: Account): string | undefined {
   return isGHE(account.endpoint) && host ? host.replace(/^api\./, '') : host
 }
 
+function getCopilotBackendAccount(account: Account) {
+  return {
+    host: getCopilotGHHost(account) ?? 'github.com',
+    login: account.login,
+    id: account.id,
+  }
+}
+
 const CopilotTokenRefreshMarginMs = 60 * 60 * 1000
 const CopilotTokenLifetimeBufferMs = 60 * 1000
 const CopilotTokenRoundingBufferMs = 1000
@@ -927,6 +935,7 @@ export class CopilotStore extends BaseStore {
     Promise<CopilotQuotaSnapshots | null>
   >()
   private readonly signedInAccountKeys = new Set<string>()
+  private readonly accountCacheGenerations = new Map<string, number>()
 
   public constructor(private readonly accountsStore: AccountsStore) {
     super()
@@ -940,9 +949,21 @@ export class CopilotStore extends BaseStore {
     this.onAccountsUpdated(accounts)
   }
 
+  private accountCacheGeneration(key: string): number {
+    return this.accountCacheGenerations.get(key) ?? 0
+  }
+
   /** Prunes account-scoped model metadata when accounts are removed. */
   private onAccountsUpdated = (accounts: ReadonlyArray<Account>): void => {
     const accountKeys = new Set(accounts.map(getCopilotAccountCacheKey))
+    for (const key of this.signedInAccountKeys) {
+      if (!accountKeys.has(key)) {
+        this.accountCacheGenerations.set(
+          key,
+          this.accountCacheGeneration(key) + 1
+        )
+      }
+    }
     let prunedCache = false
 
     for (const key of this.modelCaches.keys()) {
@@ -1916,7 +1937,7 @@ export class CopilotStore extends BaseStore {
   }
 
   /**
-   * Gets Copilot quota snapshots for the account from the SDK, using a cached
+   * Gets Copilot quota snapshots for the account from the host-owned runtime, using a cached
    * result if it is less than {@link QuotaSnapshotsCacheTTL} old.
    */
   public async getQuotaSnapshots(
@@ -1942,7 +1963,7 @@ export class CopilotStore extends BaseStore {
   }
 
   /**
-   * Returns the cached model list for the account, refreshing it from the SDK if the cache
+   * Returns the cached model list for the account, refreshing it through the host if the cache
    * has expired. Internal callers that need to pick a model from whatever
    * we know about right now use this entry point and treat "unavailable"
    * the same as "empty list".
@@ -1964,11 +1985,13 @@ export class CopilotStore extends BaseStore {
       return inFlight
     }
 
+    const generation = this.accountCacheGeneration(key)
     const fetchPromise = this.fetchModels(account)
       .then(models => {
         if (
           this.modelsInFlight.get(key) === fetchPromise &&
-          this.signedInAccountKeys.has(key)
+          this.signedInAccountKeys.has(key) &&
+          this.accountCacheGeneration(key) === generation
         ) {
           this.modelCaches.set(key, { models, cachedAt: Date.now() })
           this.emitUpdate()
@@ -2001,11 +2024,13 @@ export class CopilotStore extends BaseStore {
       return inFlight
     }
 
+    const generation = this.accountCacheGeneration(key)
     const fetchPromise = this.fetchQuotaSnapshots(account)
       .then(quotaSnapshots => {
         if (
           this.quotasInFlight.get(key) === fetchPromise &&
-          this.signedInAccountKeys.has(key)
+          this.signedInAccountKeys.has(key) &&
+          this.accountCacheGeneration(key) === generation
         ) {
           this.quotaCaches.set(key, {
             quotaSnapshots,
@@ -2031,49 +2056,40 @@ export class CopilotStore extends BaseStore {
     }
   }
 
-  private async fetchModels(account: Account): Promise<ReadonlyArray<Model>> {
-    const client = await this.createClient(account)
+  private async fetchModelsFromBackend(
+    account: Account
+  ): Promise<ReadonlyArray<Model>> {
+    const models = await backend().copilotListModels(
+      getCopilotBackendAccount(account)
+    )
+    return models as unknown as ReadonlyArray<Model>
+  }
 
-    try {
-      await client.start()
-      // HACK(copilot-sdk): using `Model` (from RPC API) instead of `ModelInfo`
-      // in order to get the new billing metadata fields that are not available
-      // yet in the `ModelInfo` type returned by `CopilotClient.listModels()`.
-      // This is safe because CopilotClient just force-casts the RPC response
-      // (a list of `Model`) to `ModelInfo`, so the underlying data is the same
-      // and we just get more fields by using the RPC type directly.
-      // We can switch back to `ModelInfo` once the SDK updates its types.
-      return await client.listModels()
-    } finally {
-      this.stopClient(client)
-    }
+  private async fetchModels(account: Account): Promise<ReadonlyArray<Model>> {
+    return this.fetchModelsFromBackend(account)
+  }
+
+  private async fetchQuotaSnapshotsFromBackend(
+    account: Account
+  ): Promise<Record<string, Record<string, unknown>>> {
+    return backend().copilotQuotaSnapshots(getCopilotBackendAccount(account))
   }
 
   private async fetchQuotaSnapshots(
     account: Account
   ): Promise<CopilotQuotaSnapshots> {
-    const credentials = this.createCredentialContext(account)
-    const client = await this.createClient(account, undefined, credentials)
+    const result = await this.fetchQuotaSnapshotsFromBackend(account)
+    const quotaSnapshots = new Map<string, ICopilotQuotaSnapshot>()
 
-    try {
-      await client.start()
-      const { accessToken } = await credentials.getToken()
-      const result = await client.rpc.account.getQuota({
-        gitHubToken: accessToken,
-      })
-
-      const quotaSnapshots = new Map<string, ICopilotQuotaSnapshot>()
-
-      for (const [key, snapshot] of Object.entries(result.quotaSnapshots)) {
-        const normalizedSnapshot = normalizeCopilotQuotaSnapshot(snapshot)
-        if (normalizedSnapshot !== null) {
-          quotaSnapshots.set(key, normalizedSnapshot)
-        }
+    for (const [key, snapshot] of Object.entries(result)) {
+      const normalizedSnapshot = normalizeCopilotQuotaSnapshot(
+        snapshot as unknown as AccountQuotaSnapshot
+      )
+      if (normalizedSnapshot !== null) {
+        quotaSnapshots.set(key, normalizedSnapshot)
       }
-
-      return quotaSnapshots
-    } finally {
-      this.stopClient(client)
     }
+
+    return quotaSnapshots
   }
 }

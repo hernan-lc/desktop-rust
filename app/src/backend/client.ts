@@ -11693,6 +11693,86 @@ export class BackendClient {
     }
   }
 
+  private validateCopilotAccount(account: ICopilotAccount): void {
+    if (
+      account.host.length === 0 ||
+      account.host.length > 253 ||
+      account.login.length === 0 ||
+      account.login.length > 256 ||
+      !Number.isSafeInteger(account.id) ||
+      account.id < 1
+    ) {
+      throw new BackendError({
+        code: 'invalid_input',
+        message: 'Invalid Copilot account',
+        retryable: false,
+      })
+    }
+  }
+
+  async copilotListModels(
+    account: ICopilotAccount
+  ): Promise<ReadonlyArray<Record<string, unknown>>> {
+    this.validateCopilotAccount(account)
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: { type: 'copilot_list_models', account },
+          })
+        : await this.request('copilot_list_models', { account })
+    if (
+      !isRecord(value) ||
+      !Array.isArray(value.models) ||
+      value.models.length > 256
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid Copilot model catalog response',
+        retryable: false,
+      })
+    }
+    for (const model of value.models) {
+      if (
+        !isRecord(model) ||
+        typeof model.id !== 'string' ||
+        model.id.length === 0 ||
+        model.id.length > 256
+      ) {
+        throw new BackendError({
+          code: 'invalid_response',
+          message: 'Invalid Copilot model catalog entry',
+          retryable: false,
+        })
+      }
+    }
+    return value.models as ReadonlyArray<Record<string, unknown>>
+  }
+
+  async copilotQuotaSnapshots(
+    account: ICopilotAccount
+  ): Promise<Record<string, Record<string, unknown>>> {
+    this.validateCopilotAccount(account)
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: { type: 'copilot_quota_snapshots', account },
+          })
+        : await this.request('copilot_quota_snapshots', { account })
+    if (
+      !isRecord(value) ||
+      !isRecord(value.quotaSnapshots) ||
+      Object.keys(value.quotaSnapshots).length > 64 ||
+      !Object.values(value.quotaSnapshots).every(isRecord)
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid Copilot quota response',
+        retryable: false,
+      })
+    }
+    return value.quotaSnapshots as Record<string, Record<string, unknown>>
+  }
+
   copilotCreateSession(
     opts: {
       model?: string

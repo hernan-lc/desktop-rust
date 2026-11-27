@@ -3,7 +3,7 @@ pub mod application;
 pub mod copilot;
 mod copilot_app;
 mod copilot_bridge;
-pub use copilot_bridge::copilot_runtime_probe;
+pub use copilot_bridge::{copilot_list_models, copilot_quota_snapshots, copilot_runtime_probe};
 pub mod executable;
 pub mod migration;
 pub mod secret_store;

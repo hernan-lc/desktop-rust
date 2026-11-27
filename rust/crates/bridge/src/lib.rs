@@ -366,6 +366,12 @@ enum ManagementOperation {
         #[serde(default)]
         runtime_root: Option<String>,
     },
+    CopilotListModels {
+        account: desktop_core::CopilotAccount,
+    },
+    CopilotQuotaSnapshots {
+        account: desktop_core::CopilotAccount,
+    },
     RendererShellEnv {
         #[serde(default)]
         cwd: Option<String>,
@@ -843,6 +849,20 @@ async fn execute(
                 "Copilot runtime probes cannot use a selected-repository binding"
             );
             desktop_core::copilot_runtime_probe(runtime_root.as_deref(), None).await
+        }
+        ApplicationOperation::Management(CopilotListModels { account }) => {
+            anyhow::ensure!(
+                expected_repository.is_none(),
+                "Copilot model requests cannot use a selected-repository binding"
+            );
+            desktop_core::copilot_list_models(account, None).await
+        }
+        ApplicationOperation::Management(CopilotQuotaSnapshots { account }) => {
+            anyhow::ensure!(
+                expected_repository.is_none(),
+                "Copilot quota requests cannot use a selected-repository binding"
+            );
+            desktop_core::copilot_quota_snapshots(account, None).await
         }
         ApplicationOperation::Management(RendererShellEnv { cwd, shell_kind }) => {
             anyhow::ensure!(

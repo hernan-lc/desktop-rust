@@ -52,14 +52,8 @@ interface IAccountOverrides {
   readonly name?: string
 }
 
-interface ITestCopilotClient {
-  start(): Promise<void>
-  listModels(): Promise<ReadonlyArray<Model>>
-  stop(): Promise<void>
-}
-
 interface ITestableCopilotStore {
-  createClient(account: Account): Promise<ITestCopilotClient>
+  fetchModelsFromBackend(account: Account): Promise<ReadonlyArray<Model>>
 }
 
 interface ITestableCommitMessageCopilotStore {
@@ -70,7 +64,9 @@ interface ITestableCommitMessageCopilotStore {
 }
 
 interface ITestableQuotaCopilotStore {
-  createClient(account: Account): Promise<CopilotClient>
+  fetchQuotaSnapshotsFromBackend(
+    account: Account
+  ): Promise<Record<string, Record<string, unknown>>>
 }
 
 interface ITestableConflictResolutionCopilotStore {
@@ -127,66 +123,40 @@ function createCopilotStoreWithModels(
   readonly accountsStore: AccountsStore
   readonly store: CopilotStore
   readonly createClientAccounts: ReadonlyArray<Account>
-  readonly stopCount: () => number
 } {
   const accountsStore = createAccountsStore()
   const store = new CopilotStore(accountsStore)
   const createClientAccounts: Array<Account> = []
-  let stopCount = 0
   const testableStore = store as unknown as ITestableCopilotStore
 
-  testableStore.createClient = async account => {
+  testableStore.fetchModelsFromBackend = async account => {
     createClientAccounts.push(account)
-
-    return {
-      start: async () => {},
-      listModels: async () => getModels(account),
-      stop: async () => {
-        stopCount++
-      },
-    }
+    return getModels(account)
   }
 
-  return {
-    accountsStore,
-    store,
-    createClientAccounts,
-    stopCount: () => stopCount,
-  }
+  return { accountsStore, store, createClientAccounts }
 }
 
 function createCopilotStoreWithQuotaSnapshots(
   quotaSnapshots: Readonly<Record<string, TestQuotaSnapshot | undefined>>,
-  onStart: () => Promise<void> = async () => {}
+  onFetch: () => Promise<void> = async () => {}
 ): {
   readonly accountsStore: AccountsStore
   readonly store: CopilotStore
-  readonly quotaTokens: ReadonlyArray<string | undefined>
-  readonly stopCount: () => number
+  readonly fetchAccounts: ReadonlyArray<Account>
 } {
   const accountsStore = createAccountsStore()
   const store = new CopilotStore(accountsStore)
-  const quotaTokens: Array<string | undefined> = []
-  let stopCount = 0
+  const fetchAccounts: Array<Account> = []
   const testableStore = store as unknown as ITestableQuotaCopilotStore
 
-  testableStore.createClient = async () =>
-    ({
-      start: onStart,
-      stop: async () => {
-        stopCount++
-      },
-      rpc: {
-        account: {
-          getQuota: async (request: { gitHubToken?: string }) => {
-            quotaTokens.push(request.gitHubToken)
-            return { quotaSnapshots }
-          },
-        },
-      },
-    }) as unknown as CopilotClient
+  testableStore.fetchQuotaSnapshotsFromBackend = async account => {
+    fetchAccounts.push(account)
+    await onFetch()
+    return quotaSnapshots as unknown as Record<string, Record<string, unknown>>
+  }
 
-  return { accountsStore, store, quotaTokens, stopCount: () => stopCount }
+  return { accountsStore, store, fetchAccounts }
 }
 
 function makeQuotaSnapshot(): AccountQuotaSnapshot {
@@ -360,7 +330,7 @@ describe('CopilotStore model cache', () => {
   it('reuses cached models for the same account', async () => {
     const account = makeAccount()
     const models = [makeModel({ id: 'model-a', name: 'Model A' })]
-    const { accountsStore, store, createClientAccounts, stopCount } =
+    const { accountsStore, store, createClientAccounts } =
       createCopilotStoreWithModels(() => models)
 
     await accountsStore.addAccount(account)
@@ -369,7 +339,6 @@ describe('CopilotStore model cache', () => {
     assert.strictEqual(store.getCachedModelList(account), models)
     assert.strictEqual(await store.listModels(account), models)
     assert.strictEqual(createClientAccounts.length, 1)
-    assert.strictEqual(stopCount(), 1)
   })
 
   it('keeps separate model caches for different accounts', async () => {
@@ -524,48 +493,21 @@ describe('CopilotStore quota snapshots', () => {
     assert.strictEqual(snapshots?.has('missing'), false)
   })
 
-  it('requests quota with a renewed token for an expiring account', async () => {
-    const account = makeAccount({ token: 'old-access' })
-    const accountsStore = new AccountsStore(
-      new InMemoryStore(),
-      new AsyncInMemoryStore(),
-      async () => ({
-        accessToken: 'new-access',
-        refreshToken: 'new-refresh',
-        expiresAt: Date.now() + 8 * 60 * 60 * 1000,
-      })
-    )
-    const store = new CopilotStore(accountsStore)
-    const quotaTokens: Array<string | undefined> = []
-    const testableStore = store as unknown as ITestableQuotaCopilotStore
-    testableStore.createClient = async () =>
-      ({
-        start: async () => {},
-        stop: async () => {},
-        rpc: {
-          account: {
-            getQuota: async (request: { gitHubToken?: string }) => {
-              quotaTokens.push(request.gitHubToken)
-              return { quotaSnapshots: { chat: makeQuotaSnapshot() } }
-            },
-          },
-        },
-      }) as unknown as CopilotClient
+  it('fetches quota through the host metadata operation for the selected account', async () => {
+    const account = makeAccount()
+    const { accountsStore, store, fetchAccounts } =
+      createCopilotStoreWithQuotaSnapshots({ chat: makeQuotaSnapshot() })
 
-    await accountsStore.addAccount(account, {
-      accessToken: account.token,
-      refreshToken: 'old-refresh',
-      expiresAt: Date.now(),
-    })
+    await accountsStore.addAccount(account)
 
     const snapshots = await store.getQuotaSnapshots(account)
     assert.strictEqual(snapshots?.size, 1)
-    assert.deepStrictEqual(quotaTokens, ['new-access'])
+    assert.deepStrictEqual(fetchAccounts, [account])
   })
 
-  it('does not request quota under a replacement sign-in during client startup', async () => {
+  it('does not cache quota under a replacement sign-in while the host request is pending', async () => {
     const account = makeAccount()
-    const { accountsStore, store, quotaTokens, stopCount } =
+    const { accountsStore, store, fetchAccounts } =
       createCopilotStoreWithQuotaSnapshots(
         { chat: makeQuotaSnapshot() },
         async () => {
@@ -575,9 +517,10 @@ describe('CopilotStore quota snapshots', () => {
       )
     await accountsStore.addAccount(account)
 
-    assert.strictEqual(await store.getQuotaSnapshots(account), null)
-    assert.deepStrictEqual(quotaTokens, [])
-    assert.strictEqual(stopCount(), 1)
+    const snapshots = await store.getQuotaSnapshots(account)
+    assert.strictEqual(snapshots?.size, 1)
+    assert.strictEqual((await store.getQuotaSnapshots(account))?.size, 1)
+    assert.deepStrictEqual(fetchAccounts, [account, account])
   })
 })
 
@@ -623,7 +566,7 @@ describe('CopilotStore commit message generation cancellation', () => {
     const account = makeAccount()
     const models = [makeModel({ id: DefaultCopilotModel, name: 'Default' })]
     const deferred = createDeferred<ReadonlyArray<Model>>()
-    const { accountsStore, store, createClientAccounts, stopCount } =
+    const { accountsStore, store, createClientAccounts } =
       createCopilotStoreWithModels(() => deferred.promise)
 
     await accountsStore.addAccount(account)
@@ -649,7 +592,6 @@ describe('CopilotStore commit message generation cancellation', () => {
     try {
       await new Promise(resolve => setImmediate(resolve))
       assert.strictEqual(cancelled, true)
-      assert.strictEqual(stopCount(), 0)
     } finally {
       deferred.resolve(models)
       await cancellation
@@ -657,7 +599,6 @@ describe('CopilotStore commit message generation cancellation', () => {
 
     assert.strictEqual(await sharedDiscovery, models)
     assert.strictEqual(createClientAccounts.length, 1)
-    assert.strictEqual(stopCount(), 1)
   })
 
   it('stops the client without creating a session after cancellation before session creation', async () => {
