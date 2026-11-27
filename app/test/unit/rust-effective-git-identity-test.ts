@@ -38,8 +38,22 @@ describe('effective Git identity', () => {
       })
       expect(committer?.date.toISOString()).toBe('2023-11-14T22:13:20.000Z')
       expect(mocks.identity.mock.calls).toEqual([
-        ['/new/repository', 'author'],
-        ['/new/repository', 'committer'],
+        [
+          '/new/repository',
+          'author',
+          expect.objectContaining({
+            GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+            GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+          }),
+        ],
+        [
+          '/new/repository',
+          'committer',
+          expect.objectContaining({
+            GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+            GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+          }),
+        ],
       ])
       expect(mocks.identity).toHaveBeenCalled()
     }
@@ -66,9 +80,9 @@ describe('effective Git identity', () => {
     expect(mocks.identity).toHaveBeenCalledWith(
       '/new/repository',
       'committer',
-      {
+      expect.objectContaining({
         GIT_COMMITTER_NAME: 'Custom',
-      }
+      })
     )
   })
 })
