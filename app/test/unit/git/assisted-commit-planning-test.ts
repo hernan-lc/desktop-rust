@@ -1,6 +1,5 @@
 import assert from 'node:assert'
-import { afterEach, beforeEach, describe, it } from 'vitest'
-import { nodeCompatibleFn } from '../../helpers/node-compatible-mock'
+import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { mkdir, readFile, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
@@ -93,24 +92,22 @@ describe('snapshot-only assisted commit planning', () => {
       repository,
       selected,
       async snapshot => {
-        const propose = nodeCompatibleFn<AssistedCommitPlanner>(
-          async analysis => {
-            assert.strictEqual(analysis, snapshot.analysis)
-            assert.strictEqual(analysis.changes.length, 2)
-            assert.ok(analysis.changes.some(change => change.kind === 'atomic'))
-            assert.ok(
-              analysis.changes.some(change => change.kind === 'text-hunk')
+        const propose = vi.fn<AssistedCommitPlanner>(async analysis => {
+          assert.strictEqual(analysis, snapshot.analysis)
+          assert.strictEqual(analysis.changes.length, 2)
+          assert.ok(analysis.changes.some(change => change.kind === 'atomic'))
+          assert.ok(
+            analysis.changes.some(change => change.kind === 'text-hunk')
+          )
+          assert.ok(
+            analysis.changes.every(
+              change =>
+                !change.diff.includes('UNSELECTED SECRET') &&
+                change.path !== 'other'
             )
-            assert.ok(
-              analysis.changes.every(
-                change =>
-                  !change.diff.includes('UNSELECTED SECRET') &&
-                  change.path !== 'other'
-              )
-            )
-            return splitResponse(analysis)
-          }
-        )
+          )
+          return splitResponse(analysis)
+        })
         const checked = await planAssistedCommits(snapshot, propose, {
           onPlanningProgress: async event => {
             progress.push(event.kind)
@@ -119,7 +116,7 @@ describe('snapshot-only assisted commit planning', () => {
             progress.push(event.kind)
           },
         })
-        assert.strictEqual(propose.mock.callCount(), 1)
+        assert.strictEqual(propose.mock.calls.length, 1)
         assert.strictEqual(await tip(repository), originalTip)
         assert.deepStrictEqual(await readFile(index), originalIndex)
         assert.deepStrictEqual(
@@ -176,14 +173,12 @@ describe('snapshot-only assisted commit planning', () => {
     const index = await indexPath(repository)
     const originalIndex = await readFile(index)
     await withAssistedCommitSnapshot(repository, input, async snapshot => {
-      const uncertainty = nodeCompatibleFn<AssistedCommitPlanner>(
-        async analysis => ({
-          kind: 'uncertain-boundaries',
-          snapshotId: analysis.snapshotId,
-          title: 'Update both first and second together',
-          description: 'Messages cover the entire selected changeset.',
-        })
-      )
+      const uncertainty = vi.fn<AssistedCommitPlanner>(async analysis => ({
+        kind: 'uncertain-boundaries',
+        snapshotId: analysis.snapshotId,
+        title: 'Update both first and second together',
+        description: 'Messages cover the entire selected changeset.',
+      }))
       const checked = await planAssistedCommits(snapshot, uncertainty)
       assert.strictEqual(checked.plan.commits.length, 1)
       assert.strictEqual(
@@ -194,19 +189,17 @@ describe('snapshot-only assisted commit planning', () => {
         checked.plan.commits[0].changeIds,
         snapshot.analysis.changes.map(change => change.id)
       )
-      const unsafe = nodeCompatibleFn<AssistedCommitPlanner>(
-        async analysis => ({
-          kind: 'unsafe',
-          snapshotId: analysis.snapshotId,
-          reason: 'Cannot describe this selection safely',
-        })
-      )
+      const unsafe = vi.fn<AssistedCommitPlanner>(async analysis => ({
+        kind: 'unsafe',
+        snapshotId: analysis.snapshotId,
+        reason: 'Cannot describe this selection safely',
+      }))
       await assert.rejects(
         planAssistedCommits(snapshot, unsafe),
         assertPlanningError('unsafe')
       )
-      assert.strictEqual(unsafe.mock.callCount(), 1)
-      assert.strictEqual(uncertainty.mock.callCount(), 1)
+      assert.strictEqual(unsafe.mock.calls.length, 1)
+      assert.strictEqual(uncertainty.mock.calls.length, 1)
       assert.strictEqual(await tip(repository), originalTip)
       assert.deepStrictEqual(await readFile(index), originalIndex)
     })
@@ -230,27 +223,25 @@ describe('snapshot-only assisted commit planning', () => {
         change => change.path === 'replaced'
       )
       assert.ok(addition && deletion)
-      const propose = nodeCompatibleFn<AssistedCommitPlanner>(
-        async (analysis, mode) => {
-          assert.strictEqual(analysis, snapshot.analysis)
-          if (mode === 'single-commit') {
-            assert.deepStrictEqual(await readFile(index), originalIndex)
-            assert.strictEqual(await tip(repository), originalTip)
-            return wholeSelectionResponse(
-              analysis,
-              'Replace the old file with a directory containing the new child'
-            )
-          }
-          return {
-            kind: 'plan',
-            snapshotId: analysis.snapshotId,
-            commits: [
-              { title: 'Add a child only', changeIds: [addition.id] },
-              { title: 'Remove old file only', changeIds: [deletion.id] },
-            ],
-          }
+      const propose = vi.fn<AssistedCommitPlanner>(async (analysis, mode) => {
+        assert.strictEqual(analysis, snapshot.analysis)
+        if (mode === 'single-commit') {
+          assert.deepStrictEqual(await readFile(index), originalIndex)
+          assert.strictEqual(await tip(repository), originalTip)
+          return wholeSelectionResponse(
+            analysis,
+            'Replace the old file with a directory containing the new child'
+          )
         }
-      )
+        return {
+          kind: 'plan',
+          snapshotId: analysis.snapshotId,
+          commits: [
+            { title: 'Add a child only', changeIds: [addition.id] },
+            { title: 'Remove old file only', changeIds: [deletion.id] },
+          ],
+        }
+      })
       const checked = await planAssistedCommits(snapshot, propose, {
         onPlanningProgress: event => {
           phases.push(event.kind)
@@ -260,7 +251,7 @@ describe('snapshot-only assisted commit planning', () => {
         },
       })
       assert.deepStrictEqual(
-        propose.mock.calls.map(call => call.arguments[1]),
+        propose.mock.calls.map(call => call[1]),
         ['plan', 'single-commit']
       )
       assert.strictEqual(checked.plan.commits.length, 1)
@@ -305,14 +296,14 @@ describe('snapshot-only assisted commit planning', () => {
         new AssistedCommitError('index-changed', 'external index'),
         new AssistedCommitError('disposed', 'disposed'),
       ]) {
-        const propose = nodeCompatibleFn<AssistedCommitPlanner>(async () => {
+        const propose = vi.fn<AssistedCommitPlanner>(async () => {
           throw failure
         })
         await assert.rejects(
           planAssistedCommits(snapshot, propose),
           error => error === failure
         )
-        assert.strictEqual(propose.mock.callCount(), 1)
+        assert.strictEqual(propose.mock.calls.length, 1)
       }
       for (const malformed of [
         '{}',
@@ -324,21 +315,20 @@ describe('snapshot-only assisted commit planning', () => {
           path: 'unselected',
         }),
       ]) {
-        const propose = nodeCompatibleFn<AssistedCommitPlanner>(
-          async analysis =>
-            parseCopilotAssistedCommitResponse(analysis, malformed)
+        const propose = vi.fn<AssistedCommitPlanner>(async analysis =>
+          parseCopilotAssistedCommitResponse(analysis, malformed)
         )
         await assert.rejects(
           planAssistedCommits(snapshot, propose),
           assertPlanningError('invalid-response')
         )
-        assert.strictEqual(propose.mock.callCount(), 1)
+        assert.strictEqual(propose.mock.calls.length, 1)
       }
       const observerError = new AssistedCommitError(
         'unsafe-plan',
         'Observer error is not a Git boundary failure'
       )
-      const propose = nodeCompatibleFn<AssistedCommitPlanner>(async analysis =>
+      const propose = vi.fn<AssistedCommitPlanner>(async analysis =>
         splitResponse(analysis)
       )
       await assert.rejects(
@@ -349,7 +339,7 @@ describe('snapshot-only assisted commit planning', () => {
         }),
         error => error === observerError
       )
-      assert.strictEqual(propose.mock.callCount(), 1)
+      assert.strictEqual(propose.mock.calls.length, 1)
       assert.strictEqual(await tip(repository), originalTip)
       assert.deepStrictEqual(await readFile(index), originalIndex)
       assert.strictEqual(
@@ -371,23 +361,21 @@ describe('snapshot-only assisted commit planning', () => {
     const index = await indexPath(repository)
     const originalIndex = await readFile(index)
     await withAssistedCommitSnapshot(repository, input, async snapshot => {
-      const propose = nodeCompatibleFn<AssistedCommitPlanner>(
-        async analysis => {
-          // Simulate an independent editor, not a model tool.
-          await writeFile(
-            join(repository.path, 'file'),
-            'external modification\n'
-          )
-          return wholeSelectionResponse(analysis)
-        }
-      )
+      const propose = vi.fn<AssistedCommitPlanner>(async analysis => {
+        // Simulate an independent editor, not a model tool.
+        await writeFile(
+          join(repository.path, 'file'),
+          'external modification\n'
+        )
+        return wholeSelectionResponse(analysis)
+      })
       await assert.rejects(
         planAssistedCommits(snapshot, propose),
         error =>
           error instanceof AssistedCommitError &&
           error.code === 'selection-changed'
       )
-      assert.strictEqual(propose.mock.callCount(), 1)
+      assert.strictEqual(propose.mock.calls.length, 1)
       assert.strictEqual(await tip(repository), originalTip)
       assert.deepStrictEqual(await readFile(index), originalIndex)
       assert.strictEqual(
@@ -411,18 +399,17 @@ describe('snapshot-only assisted commit planning', () => {
         change => change.path === 'replaced'
       )
       assert.ok(addition && deletion)
-      const propose = nodeCompatibleFn<AssistedCommitPlanner>(
-        async (analysis, mode) =>
-          mode === 'single-commit'
-            ? wholeSelectionResponse(analysis, 'Replace file with directory')
-            : {
-                kind: 'plan',
-                snapshotId: analysis.snapshotId,
-                commits: [
-                  { title: 'Add child', changeIds: [addition.id] },
-                  { title: 'Delete file', changeIds: [deletion.id] },
-                ],
-              }
+      const propose = vi.fn<AssistedCommitPlanner>(async (analysis, mode) =>
+        mode === 'single-commit'
+          ? wholeSelectionResponse(analysis, 'Replace file with directory')
+          : {
+              kind: 'plan',
+              snapshotId: analysis.snapshotId,
+              commits: [
+                { title: 'Add child', changeIds: [addition.id] },
+                { title: 'Delete file', changeIds: [deletion.id] },
+              ],
+            }
       )
       let validations = 0
       const failure = new AssistedCommitError(
@@ -440,7 +427,7 @@ describe('snapshot-only assisted commit planning', () => {
         }),
         error => error === failure
       )
-      assert.strictEqual(propose.mock.callCount(), 2)
+      assert.strictEqual(propose.mock.calls.length, 2)
       assert.strictEqual(await count(repository), 1)
     })
   })
@@ -497,14 +484,14 @@ describe('snapshot-only assisted commit planning', () => {
     const repository = await seed(t, { file: 'old\n' })
     const input = await request(repository, [], { allowEmptyCommit: true })
     await withAssistedCommitSnapshot(repository, input, async snapshot => {
-      const propose = nodeCompatibleFn<AssistedCommitPlanner>(async analysis =>
+      const propose = vi.fn<AssistedCommitPlanner>(async analysis =>
         wholeSelectionResponse(analysis)
       )
       await assert.rejects(
         planAssistedCommits(snapshot, propose),
         assertPlanningError('empty-selection')
       )
-      assert.strictEqual(propose.mock.callCount(), 0)
+      assert.strictEqual(propose.mock.calls.length, 0)
       const empty = createSingleAssistedCommitPlan(snapshot, {
         reason: 'empty-selection',
         title: 'Caller-titled empty commit',
