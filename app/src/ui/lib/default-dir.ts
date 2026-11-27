@@ -1,5 +1,5 @@
-import * as Path from 'path'
 import { getDocumentsPath } from './app-proxy'
+import { joinUserHostPath } from '../../lib/path-basename'
 
 const localStorageKey = 'last-clone-location'
 
@@ -7,7 +7,7 @@ const localStorageKey = 'last-clone-location'
 export async function getDefaultDir(): Promise<string> {
   return (
     localStorage.getItem(localStorageKey) ||
-    Path.join(await getDocumentsPath(), 'GitHub')
+    joinUserHostPath(await getDocumentsPath(), 'GitHub')
   )
 }
 
