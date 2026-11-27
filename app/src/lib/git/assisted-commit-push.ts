@@ -1,6 +1,12 @@
 import { lstat, open, realpath, rename, stat } from '../../web/fs-promises'
 import { hostHomeDirectory } from '../host-environment'
 import {
+  hostPathParentDirectory,
+  isHostPathAbsolute,
+  joinUserHostPath,
+  platformPathBasename,
+} from '../path-basename'
+import {
   constants,
   lstatSync,
   readRegularFileVerifiedSync,
@@ -9,15 +15,6 @@ import {
   statSync,
 } from '../../web/fs'
 import { GitErrorKind } from './error-kind'
-import {
-  basename,
-  delimiter,
-  dirname,
-  isAbsolute,
-  join,
-  parse,
-  sep,
-} from 'path'
 import { Repository } from '../../models/repository'
 import { IRemote } from '../../models/remote'
 import { IAssistedCommitHead } from '../../models/assisted-commit'
@@ -191,7 +188,7 @@ export async function prepareAssistedCommitPushOwner(
     }
     const verifyAlias = await captureFileVersionFence([
       repository.path,
-      join(repository.path, '.git'),
+      joinUserHostPath(repository.path, '.git'),
     ])
     const verify = () => {
       verifyAssistedCommitPushOwner(destination)
@@ -241,9 +238,23 @@ interface IConfigEntry {
   readonly value: string
 }
 
+function hostPathRoot(path: string): string {
+  if (!__WIN32__) {
+    return path.startsWith('/') ? '/' : ''
+  }
+  if (/^[a-zA-Z]:/.test(path)) {
+    return path.length === 2 || !/[\\/]/.test(path[2] ?? '')
+      ? path.slice(0, 2)
+      : path.slice(0, 3)
+  }
+  return path.startsWith('/') || path.startsWith(String.fromCharCode(92))
+    ? String.fromCharCode(92)
+    : ''
+}
+
 function rebaseNativePath(base: string, path: string): string {
-  const root = parse(path).root
-  if (root.length > 0 && !isAbsolute(path)) {
+  const root = hostPathRoot(path)
+  if (root.length > 0 && !isHostPathAbsolute(path)) {
     throw new AssistedCommitFileVersionMismatchError(path, {
       cause: new AssistedCommitPushError(
         'Drive-relative paths cannot be certified for assisted push. Use the normal Push action.'
@@ -253,7 +264,9 @@ function rebaseNativePath(base: string, path: string): string {
   if (root === '\\' && /^[a-z]:/i.test(base)) {
     return `${base.slice(0, 2)}${path}`
   }
-  return isAbsolute(path) ? path : `${base}${sep}${path}`
+  return isHostPathAbsolute(path)
+    ? path
+    : `${base}${__WIN32__ ? String.fromCharCode(92) : '/'}${path}`
 }
 
 async function readRegularConfigurationInput(path: string) {
@@ -283,7 +296,7 @@ async function readRegularConfigurationInput(path: string) {
     }
   } catch (error) {
     if (isErrnoException(error) && error.code === 'ENOENT') {
-      let parent = dirname(path)
+      let parent = hostPathParentDirectory(path)
       for (;;) {
         try {
           if (!(await stat(parent)).isDirectory()) {
@@ -299,7 +312,7 @@ async function readRegularConfigurationInput(path: string) {
           ) {
             throw ancestorError
           }
-          const next = dirname(parent)
+          const next = hostPathParentDirectory(parent)
           if (next === parent) {
             throw ancestorError
           }
@@ -330,7 +343,7 @@ function readRegularConfigurationInputSync(path: string) {
     return { physical: verified.physical, bytes: verified.bytes }
   } catch (error) {
     if (isErrnoException(error) && error.code === 'ENOENT') {
-      let parent = dirname(path)
+      let parent = hostPathParentDirectory(path)
       for (;;) {
         try {
           // eslint-disable-next-line no-sync
@@ -347,7 +360,7 @@ function readRegularConfigurationInputSync(path: string) {
           ) {
             throw ancestorError
           }
-          const next = dirname(parent)
+          const next = hostPathParentDirectory(parent)
           if (next === parent) {
             throw ancestorError
           }
@@ -405,7 +418,9 @@ function configurationInputs(
       }
       return rebaseNativePath(
         entry.origin.startsWith('file:')
-          ? dirname(rebaseNativePath(repository.path, entry.origin.slice(5)))
+          ? hostPathParentDirectory(
+              rebaseNativePath(repository.path, entry.origin.slice(5))
+            )
           : repository.path,
         value
       )
@@ -517,13 +532,13 @@ async function readAlternateRoutingPaths(
     objectDirectories.map(async directory => ({
       directory,
       ...(await readRegularConfigurationInput(
-        join(directory, 'info', 'alternates')
+        joinUserHostPath(directory, 'info', 'alternates')
       )),
     }))
   )
   const entries = [
     ...environment
-      .split(delimiter)
+      .split(__WIN32__ ? ';' : ':')
       .filter(Boolean)
       .map(path => ({ base: repository.path, path })),
     ...inputs.flatMap(({ directory, bytes }) => {
@@ -615,7 +630,7 @@ function originalPushBackingPaths(
 ): ReadonlyArray<string> {
   return [
     repository.path,
-    join(repository.path, '.git'),
+    joinUserHostPath(repository.path, '.git'),
     ...destination.resources,
     ...destination.routingPaths,
     destination.gitDirectory,
@@ -624,10 +639,10 @@ function originalPushBackingPaths(
     destination.configurationAlias,
     destination.branchPath,
     destination.packedRefsPath,
-    join(destination.gitDirectory, 'HEAD'),
-    join(destination.gitDirectory, 'commondir'),
-    join(destination.gitDirectory, 'gitdir'),
-    join(destination.gitDirectory, 'config.worktree'),
+    joinUserHostPath(destination.gitDirectory, 'HEAD'),
+    joinUserHostPath(destination.gitDirectory, 'commondir'),
+    joinUserHostPath(destination.gitDirectory, 'gitdir'),
+    joinUserHostPath(destination.gitDirectory, 'config.worktree'),
   ]
 }
 
@@ -804,7 +819,9 @@ async function readAssistedCommitPushDestinationCore(
     objectDirectories: discoveredObjectDirectories,
   } = await readPushResources(repository)
   const verifyAlternateFiles = await captureFileVersionFence(
-    discoveredObjectDirectories.map(path => join(path, 'info', 'alternates'))
+    discoveredObjectDirectories.map(path =>
+      joinUserHostPath(path, 'info', 'alternates')
+    )
   )
   const alternateRoutingPaths = await readAlternateRoutingPaths(
     repository,
@@ -855,17 +872,17 @@ async function readAssistedCommitPushDestinationCore(
   const configurationPath = await realpath(configurationFile)
   const canonicalCommonDirectory = await realpath(pushPaths.commonDirectory)
   const shallowPaths = [
-    join(canonicalGitDirectory, 'shallow'),
-    join(canonicalCommonDirectory, 'shallow'),
+    joinUserHostPath(canonicalGitDirectory, 'shallow'),
+    joinUserHostPath(canonicalCommonDirectory, 'shallow'),
     pushPaths.shallow,
     ...(process.env.GIT_SHALLOW_FILE === undefined
       ? []
       : [rebaseNativePath(repository.path, process.env.GIT_SHALLOW_FILE)]),
   ]
   const mutableMetadata = [
-    join(canonicalGitDirectory, 'index'),
-    join(canonicalGitDirectory, 'FETCH_HEAD'),
-    join(canonicalCommonDirectory, 'packed-refs'),
+    joinUserHostPath(canonicalGitDirectory, 'index'),
+    joinUserHostPath(canonicalGitDirectory, 'FETCH_HEAD'),
+    joinUserHostPath(canonicalCommonDirectory, 'packed-refs'),
     pushPaths.packedRefs,
     ...shallowPaths,
     ...(process.env.GIT_INDEX_FILE === undefined
@@ -880,7 +897,7 @@ async function readAssistedCommitPushDestinationCore(
       error.code === 'ENOENT' &&
       'path' in error &&
       typeof error.path === 'string' &&
-      shallowPaths.some(path => dirname(path) === error.path)
+      shallowPaths.some(path => hostPathParentDirectory(path) === error.path)
     ) {
       throw new AssistedCommitFileVersionMismatchError(repository.path, {
         cause: error,
@@ -899,10 +916,10 @@ async function readAssistedCommitPushDestinationCore(
     await Promise.all(objectDirectories.map(path => realpath(path)))
   )
   const verifyHeadCondition = await captureFileVersionFence([
-    join(canonicalGitDirectory, 'HEAD'),
+    joinUserHostPath(canonicalGitDirectory, 'HEAD'),
   ])
   const headCondition = await readRegularConfigurationInput(
-    join(canonicalGitDirectory, 'HEAD')
+    joinUserHostPath(canonicalGitDirectory, 'HEAD')
   )
   if (
     headCondition.bytes?.toString('utf8').replace(/\r?\n$/, '') !==
@@ -925,10 +942,10 @@ async function readAssistedCommitPushDestinationCore(
     }
   }
   const verifyRefRouting = await captureMutableTreeRoutingFence([
-    join(canonicalGitDirectory, 'refs'),
-    join(canonicalGitDirectory, 'logs'),
-    join(canonicalCommonDirectory, 'refs'),
-    join(canonicalCommonDirectory, 'logs'),
+    joinUserHostPath(canonicalGitDirectory, 'refs'),
+    joinUserHostPath(canonicalGitDirectory, 'logs'),
+    joinUserHostPath(canonicalCommonDirectory, 'refs'),
+    joinUserHostPath(canonicalCommonDirectory, 'logs'),
   ])
   const verifyReplacementHistory = () => {
     const pending = [pushPaths.replace]
@@ -944,7 +961,9 @@ async function readAssistedCommitPushDestinationCore(
         }
         // eslint-disable-next-line no-sync
         pending.push(
-          ...readdirSync(path).map((name: string) => join(path, name))
+          ...readdirSync(path).map((name: string) =>
+            joinUserHostPath(path, name)
+          )
         )
       } catch (error) {
         if (isErrnoException(error) && error.code === 'ENOENT') {
@@ -969,7 +988,10 @@ async function readAssistedCommitPushDestinationCore(
     [...new Set([...mutableMetadata, ...graftPaths, configurationPath])].map(
       async path => {
         try {
-          return join(await realpath(dirname(path)), basename(path))
+          return joinUserHostPath(
+            await realpath(hostPathParentDirectory(path)),
+            platformPathBasename(path)
+          )
         } catch (error) {
           if (
             (graftPaths.includes(path) || shallowPaths.includes(path)) &&
@@ -996,7 +1018,7 @@ async function readAssistedCommitPushDestinationCore(
         ...objectDirectories,
         ...alternateRoutingPaths,
         ...(process.env.GIT_OBJECT_DIRECTORY === undefined
-          ? [join(canonicalCommonDirectory, 'objects')]
+          ? [joinUserHostPath(canonicalCommonDirectory, 'objects')]
           : []),
         ...[
           'GIT_DIR',
@@ -1027,7 +1049,7 @@ async function readAssistedCommitPushDestinationCore(
     gitDirectory: canonicalGitDirectory,
     configurationFile,
     configurationPath,
-    configurationAlias: join(canonicalCommonDirectory, 'config'),
+    configurationAlias: joinUserHostPath(canonicalCommonDirectory, 'config'),
     branchPath: pushPaths.branch,
     packedRefsPath: pushPaths.packedRefs,
     publishBranch: upstreamRef === null,
@@ -1040,21 +1062,21 @@ async function readAssistedCommitPushDestinationCore(
   )
   const verifyOwner = await captureFileVersionFence([
     repository.path,
-    join(repository.path, '.git'),
+    joinUserHostPath(repository.path, '.git'),
     ...destination.resources,
     ...destination.routingPaths,
     destination.gitDirectory,
-    join(destination.gitDirectory, 'commondir'),
-    join(destination.gitDirectory, 'gitdir'),
+    joinUserHostPath(destination.gitDirectory, 'commondir'),
+    joinUserHostPath(destination.gitDirectory, 'gitdir'),
     ...graftPaths,
-    ...graftPaths.map(path => dirname(path)),
+    ...graftPaths.map(path => hostPathParentDirectory(path)),
   ])
   const configurationPaths = [
     ...new Set([
       destination.configurationFile,
       destination.configurationPath,
       destination.configurationAlias,
-      join(destination.gitDirectory, 'config.worktree'),
+      joinUserHostPath(destination.gitDirectory, 'config.worktree'),
       ...(await readConfigurationFiles(repository)),
       ...configurationInputs(repository, configuration),
     ]),
