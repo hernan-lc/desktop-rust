@@ -1,9 +1,5 @@
 import assert from 'node:assert'
-import { describe, it, TestContext } from 'vitest'
-import {
-  nodeCompatibleMethod,
-  nodeCompatibleFn,
-} from '../../helpers/node-compatible-mock'
+import { describe, it, TestContext, vi } from 'vitest'
 import * as React from 'react'
 
 import { API } from '../../../src/lib/api'
@@ -68,9 +64,10 @@ async function setup(t: TestContext) {
   t.onTestFinished(() => {
     hostBridge.hostIpc.send = originalSend
   })
-  nodeCompatibleMethod(t, API, 'fromAccount', () =>
-    createMockAPI({ fetchOrgs: async () => [] })
-  )
+  const fromAccount = vi
+    .spyOn(API, 'fromAccount')
+    .mockImplementation(() => createMockAPI({ fetchOrgs: async () => [] }))
+  t.onTestFinished(() => fromAccount.mockRestore())
 }
 
 function selectedLogin(container: HTMLElement) {
@@ -95,7 +92,7 @@ async function selectAccount(container: HTMLElement, account: Account) {
 describe('account pickers with multiple accounts on one endpoint', () => {
   it('publishes with the selected account', async t => {
     await setup(t)
-    const publishRepository = nodeCompatibleFn<Dispatcher['publishRepository']>(
+    const publishRepository = vi.fn<Dispatcher['publishRepository']>(
       async repository => repository
     )
     const dispatcher: Pick<Dispatcher, 'publishRepository'> = {
@@ -106,7 +103,7 @@ describe('account pickers with multiple accounts on one endpoint', () => {
         dispatcher={dispatcher as Dispatcher}
         repository={new Repository('/does-not-exist', 1, null, false)}
         accounts={[alice, bob]}
-        onDismissed={nodeCompatibleFn()}
+        onDismissed={vi.fn()}
       />
     )
 
@@ -116,9 +113,9 @@ describe('account pickers with multiple accounts on one endpoint', () => {
     fireEvent.submit(form)
 
     await waitFor(() =>
-      assert.strictEqual(publishRepository.mock.callCount(), 1)
+      assert.strictEqual(publishRepository.mock.calls.length, 1)
     )
-    assert.strictEqual(publishRepository.mock.calls[0].arguments[4], bob)
+    assert.strictEqual(publishRepository.mock.calls[0][4], bob)
   })
 
   it("selects the repository's assigned account when publishing", async t => {
@@ -165,7 +162,7 @@ describe('account pickers with multiple accounts on one endpoint', () => {
           )
         }
         accounts={[alice, bob, enterpriseAlice, enterpriseBob]}
-        onDismissed={nodeCompatibleFn()}
+        onDismissed={vi.fn()}
       />
     )
 
@@ -245,15 +242,15 @@ async function renderClone(
 ) {
   await setup(t)
   setDefaultDir(await createTempDirectory(t))
-  const clone = nodeCompatibleFn<Dispatcher['clone']>()
+  const clone = vi.fn<Dispatcher['clone']>()
   const changeCloneRepositoriesAccount =
-    nodeCompatibleFn<Dispatcher['changeCloneRepositoriesAccount']>()
+    vi.fn<Dispatcher['changeCloneRepositoriesAccount']>()
   const dispatcher: Pick<
     Dispatcher,
     'clone' | 'closeFoldout' | 'changeCloneRepositoriesAccount'
   > = {
     clone,
-    closeFoldout: nodeCompatibleFn<Dispatcher['closeFoldout']>(),
+    closeFoldout: vi.fn<Dispatcher['closeFoldout']>(),
     changeCloneRepositoriesAccount,
   }
   const view = render(
@@ -360,7 +357,7 @@ describe('Clone Repository across accounts', () => {
     )
     await selectAccount(view.container, enterpriseCarol)
     assert.deepStrictEqual(
-      changeCloneRepositoriesAccount.mock.calls.map(c => c.arguments[0]),
+      changeCloneRepositoriesAccount.mock.calls.map(c => c[0]),
       [enterpriseCarol]
     )
     const item = await waitFor(() =>
@@ -382,8 +379,8 @@ describe('Clone Repository across accounts', () => {
     assert.ok(form)
     fireEvent.submit(form)
 
-    await waitFor(() => assert.strictEqual(clone.mock.callCount(), 1))
-    const [url, , options] = clone.mock.calls[0].arguments
+    await waitFor(() => assert.strictEqual(clone.mock.calls.length, 1))
+    const [url, , options] = clone.mock.calls[0]
     assert.strictEqual(url, 'https://ghe.example.com/carol/repo.git')
     assert.deepStrictEqual(options, {
       defaultBranch: undefined,

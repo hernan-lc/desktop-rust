@@ -1,9 +1,5 @@
 import assert from 'node:assert'
-import { describe, it, TestContext } from 'vitest'
-import {
-  nodeCompatibleMethod,
-  nodeCompatibleFn,
-} from '../../helpers/node-compatible-mock'
+import { describe, it, TestContext, vi } from 'vitest'
 import * as React from 'react'
 
 import { API, IAPIOrganization } from '../../../src/lib/api'
@@ -83,11 +79,15 @@ async function setup(
     hostBridge.hostIpc.send = originalSend
   })
 
-  return nodeCompatibleMethod(t, API, 'fromAccount', (account: Account) =>
-    createMockAPI({
-      fetchOrgs: async () => [...(orgsByLogin[account.login] ?? [])],
-    })
-  )
+  const fromAccount = vi
+    .spyOn(API, 'fromAccount')
+    .mockImplementation((account: Account) =>
+      createMockAPI({
+        fetchOrgs: async () => [...(orgsByLogin[account.login] ?? [])],
+      })
+    )
+  t.onTestFinished(() => fromAccount.mockRestore())
+  return fromAccount
 }
 
 const unassociated = () => new Repository('/does-not-exist', 1, null, false)
@@ -132,7 +132,7 @@ function renderPublish(
       dispatcher={dispatcher as Dispatcher}
       repository={repository}
       accounts={accounts}
-      onDismissed={nodeCompatibleFn()}
+      onDismissed={vi.fn()}
     />
   )
   const view = render(element(accounts))
@@ -182,7 +182,7 @@ describe('Publish repository', () => {
 
   it('requires a choice when several accounts are signed in', async t => {
     const fromAccount = await setup(t)
-    const publishRepository = nodeCompatibleFn<Dispatcher['publishRepository']>(
+    const publishRepository = vi.fn<Dispatcher['publishRepository']>(
       async repository => repository
     )
     const view = renderPublish(t, [alice, zebraCarol], { publishRepository })
@@ -194,21 +194,21 @@ describe('Publish repository', () => {
       /choose an account/i
     )
     assert.strictEqual(publishButton().getAttribute('aria-disabled'), 'true')
-    assert.strictEqual(fromAccount.mock.callCount(), 0)
+    assert.strictEqual(fromAccount.mock.calls.length, 0)
 
     const form = view.container.querySelector('form')
     assert.ok(form)
     fireEvent.submit(form)
     await new Promise(resolve => setTimeout(resolve, 0))
-    assert.strictEqual(publishRepository.mock.callCount(), 0)
+    assert.strictEqual(publishRepository.mock.calls.length, 0)
 
     await selectAccount(view.container, zebraCarol)
     assert.strictEqual(publishButton().getAttribute('aria-disabled'), null)
     fireEvent.submit(form)
     await waitFor(() =>
-      assert.strictEqual(publishRepository.mock.callCount(), 1)
+      assert.strictEqual(publishRepository.mock.calls.length, 1)
     )
-    assert.strictEqual(publishRepository.mock.calls[0].arguments[4], zebraCarol)
+    assert.strictEqual(publishRepository.mock.calls[0][4], zebraCarol)
   })
 
   it('refreshes organizations and clears the chosen one when the account changes', async t => {
@@ -216,7 +216,7 @@ describe('Publish repository', () => {
       alice: [org(1, 'alice-org')],
       bob: [org(2, 'bob-org')],
     })
-    const publishRepository = nodeCompatibleFn<Dispatcher['publishRepository']>(
+    const publishRepository = vi.fn<Dispatcher['publishRepository']>(
       async repository => repository
     )
     const view = renderPublish(t, [alice, bob], { publishRepository })
@@ -240,7 +240,7 @@ describe('Publish repository', () => {
       null
     )
     assert.deepStrictEqual(
-      fromAccount.mock.calls.map(c => c.arguments[0].login),
+      fromAccount.mock.calls.map(c => c[0].login),
       ['alice', 'bob']
     )
 
@@ -248,22 +248,22 @@ describe('Publish repository', () => {
     assert.ok(form)
     fireEvent.submit(form)
     await waitFor(() =>
-      assert.strictEqual(publishRepository.mock.callCount(), 1)
+      assert.strictEqual(publishRepository.mock.calls.length, 1)
     )
-    assert.strictEqual(publishRepository.mock.calls[0].arguments[4], bob)
-    assert.strictEqual(publishRepository.mock.calls[0].arguments[5], null)
+    assert.strictEqual(publishRepository.mock.calls[0][4], bob)
+    assert.strictEqual(publishRepository.mock.calls[0][5], null)
   })
 
   it('shows the sign-in prompt and selects the account signed in to', async t => {
     await setup(t)
     let onSignIn: ((result: SignInResult) => void) | undefined
-    const showDotComSignInDialog = nodeCompatibleFn<
-      Dispatcher['showDotComSignInDialog']
-    >(async callback => {
-      onSignIn = callback
-    })
+    const showDotComSignInDialog = vi.fn<Dispatcher['showDotComSignInDialog']>(
+      async callback => {
+        onSignIn = callback
+      }
+    )
     const showEnterpriseSignInDialog =
-      nodeCompatibleFn<Dispatcher['showEnterpriseSignInDialog']>()
+      vi.fn<Dispatcher['showEnterpriseSignInDialog']>()
     const view = renderPublish(t, [], {
       showDotComSignInDialog,
       showEnterpriseSignInDialog,
@@ -284,16 +284,16 @@ describe('Publish repository', () => {
         hidden: true,
       })
     )
-    assert.strictEqual(showEnterpriseSignInDialog.mock.callCount(), 1)
+    assert.strictEqual(showEnterpriseSignInDialog.mock.calls.length, 1)
     assert.strictEqual(
-      typeof showEnterpriseSignInDialog.mock.calls[0].arguments[1],
+      typeof showEnterpriseSignInDialog.mock.calls[0][1],
       'function'
     )
 
     fireEvent.click(
       screen.getByRole('button', { name: /^sign in$/i, hidden: true })
     )
-    assert.strictEqual(showDotComSignInDialog.mock.callCount(), 1)
+    assert.strictEqual(showDotComSignInDialog.mock.calls.length, 1)
     assert.ok(onSignIn)
 
     // Another account was already signed in elsewhere while signing in, so
