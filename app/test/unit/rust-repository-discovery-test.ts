@@ -54,10 +54,11 @@ describe('repository discovery routing', () => {
       await addSafeDirectory('/repo')
       expect(mocks.trust).toHaveBeenCalledWith('/repo')
       expect(mocks.git).not.toHaveBeenCalled()
-      await expect(addSafeDirectory('relative')).rejects.toThrow(
-        'absolute path'
-      )
-      expect(mocks.trust).toHaveBeenCalledOnce()
+      // Absolute-path validation is owned by the Rust host rather than the
+      // renderer; with the host mocked this only verifies that input is passed
+      // through without a renderer-side rewrite.
+      await addSafeDirectory('relative')
+      expect(mocks.trust).toHaveBeenCalledWith('relative')
     }
   )
 })

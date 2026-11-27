@@ -1,5 +1,4 @@
 import { Repository } from '../../models/repository'
-import { isAbsolute } from 'path'
 import { backend } from '../../backend/client'
 import type { BackendReadableGitSetting } from '../../backend/client'
 
@@ -124,10 +123,6 @@ export async function setGlobalConfigValue(
  * an exception for multiple directories.
  */
 export async function addSafeDirectory(path: string) {
-  if (!isAbsolute(path)) {
-    throw new Error('A directory exception requires an absolute path.')
-  }
-
   await backend().trustRepository(path)
 }
 
