@@ -1,5 +1,5 @@
-import { join } from 'path'
 import { getShell } from './get-shell'
+import { joinUserHostPath } from '../path-basename'
 import { spawn } from '../../web/child_process'
 import type { SupportedHooksEnvShell } from './config'
 import { backend } from '../../backend/client'
@@ -103,6 +103,6 @@ export const getShellEnv = async (
   return getShellEnvFromRendererProcess(
     cwd,
     shellKind,
-    printenvzPath ?? join(__dirname, `printenvz${ext}`)
+    printenvzPath ?? joinUserHostPath(__dirname, `printenvz${ext}`)
   )
 }
