@@ -3,6 +3,23 @@ import { CommitIdentity } from '../../models/commit-identity'
 import { IGitExecutionOptions } from './core'
 import { backend } from '../../backend/client'
 
+const gitIdentityEnvironmentNames = [
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_AUTHOR_DATE',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
+  'GIT_COMMITTER_DATE',
+  'EMAIL',
+] as const
+
+/** Capture the renderer-visible identity environment for typed host execution. */
+function currentGitIdentityEnvironment(): Record<string, string | undefined> {
+  return Object.fromEntries(
+    gitIdentityEnvironmentNames.map(name => [name, process.env[name]])
+  )
+}
+
 /**
  * Gets the author identity, ie the name and email which would
  * have been used should a commit have been performed in this
@@ -39,14 +56,11 @@ async function getIdentity(
   options?: Pick<IGitExecutionOptions, 'env'>
 ): Promise<CommitIdentity | null> {
   const role = variable === 'GIT_AUTHOR_IDENT' ? 'author' : 'committer'
-  const value =
-    options?.env === undefined
-      ? await backend().repositoryEffectiveGitIdentity(repository.path, role)
-      : await backend().repositoryEffectiveGitIdentity(
-          repository.path,
-          role,
-          options.env
-        )
+  const value = await backend().repositoryEffectiveGitIdentity(
+    repository.path,
+    role,
+    { ...currentGitIdentityEnvironment(), ...options?.env }
+  )
   if (value === null) return null
   try {
     return CommitIdentity.parseIdentity(value)
