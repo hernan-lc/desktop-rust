@@ -101,10 +101,11 @@ fn registry_string(
     root: windows_sys::Win32::System::Registry::HKEY,
     subkey: &str,
     value: &str,
+    flags: u32,
 ) -> Result<Option<String>> {
     use windows_sys::Win32::{
         Foundation::ERROR_SUCCESS,
-        System::Registry::{REG_SZ, RRF_RT_REG_SZ, RegGetValueW},
+        System::Registry::{REG_EXPAND_SZ, REG_SZ, RegGetValueW},
     };
     let subkey = wide(subkey);
     let value = wide(value);
@@ -115,7 +116,7 @@ fn registry_string(
             root,
             subkey.as_ptr(),
             value.as_ptr(),
-            RRF_RT_REG_SZ,
+            flags,
             &mut value_type,
             std::ptr::null_mut(),
             &mut byte_len,
@@ -124,7 +125,10 @@ fn registry_string(
     if status != ERROR_SUCCESS {
         return Ok(None);
     }
-    anyhow::ensure!(value_type == REG_SZ, "invalid registry string type");
+    anyhow::ensure!(
+        value_type == REG_SZ || value_type == REG_EXPAND_SZ,
+        "invalid registry string type"
+    );
     anyhow::ensure!(
         byte_len >= 2 && byte_len <= 8192 && byte_len % 2 == 0,
         "invalid registry string data"
@@ -136,7 +140,7 @@ fn registry_string(
             root,
             subkey.as_ptr(),
             value.as_ptr(),
-            RRF_RT_REG_SZ,
+            flags,
             &mut value_type,
             data.as_mut_ptr().cast(),
             &mut actual_len,
@@ -159,6 +163,24 @@ fn registry_string(
     Ok(Some(value))
 }
 
+#[cfg(windows)]
+fn registry_key_exists(root: windows_sys::Win32::System::Registry::HKEY, subkey: &str) -> bool {
+    use windows_sys::Win32::{
+        Foundation::ERROR_SUCCESS,
+        System::Registry::{KEY_READ, RegCloseKey, RegOpenKeyExW},
+    };
+    let subkey = wide(subkey);
+    let mut key = std::ptr::null_mut();
+    let status = unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, KEY_READ, &mut key) };
+    if status == ERROR_SUCCESS {
+        unsafe {
+            RegCloseKey(key);
+        }
+        return true;
+    }
+    false
+}
+
 /// Read Git for Windows' install location without exposing registry access to the renderer.
 pub async fn git_for_windows_install_path() -> Result<Value> {
     crate::cancellation::blocking(|| {
@@ -169,6 +191,7 @@ pub async fn git_for_windows_install_path() -> Result<Value> {
                 HKEY_LOCAL_MACHINE,
                 "SOFTWARE\\GitForWindows",
                 "InstallPath",
+                windows_sys::Win32::System::Registry::RRF_RT_REG_SZ,
             )?
             .filter(|path| !path.is_empty())
             .map_or(Value::Null, Value::String));
@@ -188,8 +211,13 @@ pub async fn windows_copilot_install_metadata() -> Result<Value> {
             const KEY: &str =
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\GitHub Copilot";
             let read = |name: &str| -> Result<Value> {
-                Ok(registry_string(HKEY_CURRENT_USER, KEY, name)?
-                    .map_or(Value::Null, Value::String))
+                Ok(registry_string(
+                    HKEY_CURRENT_USER,
+                    KEY,
+                    name,
+                    windows_sys::Win32::System::Registry::RRF_RT_REG_SZ,
+                )?
+                .map_or(Value::Null, Value::String))
             };
             return Ok(serde_json::json!({
                 "display_name": read("DisplayName")?,
@@ -206,6 +234,50 @@ pub async fn windows_copilot_install_metadata() -> Result<Value> {
             "install_location": null,
             "main_binary_name": null,
             "display_icon": null,
+        }))
+    })
+    .await
+}
+
+/// Read the fixed registry metadata used for Windows terminal discovery.
+pub async fn windows_shell_registry_metadata() -> Result<Value> {
+    crate::cancellation::blocking(|| {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Registry::{
+                HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_NOEXPAND,
+                RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+            };
+            let string_flags = RRF_RT_REG_SZ;
+            let expandable_flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+            let read = |root, key: &str, name: &str, flags| -> Result<Value> {
+                Ok(registry_string(root, key, name, flags)?
+                    .filter(|value| !value.is_empty())
+                    .map_or(Value::Null, Value::String))
+            };
+            return Ok(serde_json::json!({
+                "power_shell": read(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\PowerShell.exe", "", expandable_flags)?,
+                "power_shell_core": read(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\pwsh.exe", "", string_flags)?,
+                "hyper_command": read(HKEY_CURRENT_USER, "Software\\Classes\\Directory\\Background\\shell\\Hyper\\command", "", string_flags)?,
+                "git_install_path": read(HKEY_LOCAL_MACHINE, "SOFTWARE\\GitForWindows", "InstallPath", string_flags)?,
+                "cygwin_rootdir": read(HKEY_LOCAL_MACHINE, "SOFTWARE\\Cygwin\\setup", "rootdir", string_flags)?,
+                "cygwin32_rootdir": read(HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Cygwin\\setup", "rootdir", string_flags)?,
+                "warp_installation_path": read(HKEY_CURRENT_USER, "Software\\Warp.dev\\Warp", "InstallationPath", string_flags)?,
+                "warp_key_exists": registry_key_exists(HKEY_CURRENT_USER, "Software\\Warp.dev\\Warp"),
+                "alacritty_icon": read(HKEY_CLASSES_ROOT, "Directory\\Background\\shell\\Open Alacritty here", "Icon", string_flags)?,
+            }));
+        }
+        #[cfg(not(windows))]
+        Ok(serde_json::json!({
+            "power_shell": null,
+            "power_shell_core": null,
+            "hyper_command": null,
+            "git_install_path": null,
+            "cygwin_rootdir": null,
+            "cygwin32_rootdir": null,
+            "warp_installation_path": null,
+            "warp_key_exists": false,
+            "alacritty_icon": null,
         }))
     })
     .await

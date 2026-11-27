@@ -142,6 +142,7 @@ mod stream_redaction;
 pub use copilot_app::open_copilot_app;
 pub use executable::{
     git_for_windows_install_path, resolve_executable, windows_copilot_install_metadata,
+    windows_shell_registry_metadata,
 };
 pub use github::{GitHubAction, GitHubRequest, execute_github};
 pub use shell_env::renderer_shell_env;

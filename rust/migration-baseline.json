@@ -15,7 +15,7 @@
   "imports.stream_promises": 0,
   "imports.path": 0,
   "imports.desktop_trampoline": 0,
-  "imports.registry_js": 1,
+  "imports.registry_js": 0,
   "imports.desktop_notifications": 0,
   "imports.buffer": 0,
   "imports.events": 0

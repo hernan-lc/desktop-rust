@@ -2658,6 +2658,63 @@ export class BackendClient {
     }
   }
 
+  /** Read the fixed registry metadata used for Windows shell discovery. */
+  async windowsShellRegistryMetadata(): Promise<{
+    readonly powerShell: string | null
+    readonly powerShellCore: string | null
+    readonly hyperCommand: string | null
+    readonly gitInstallPath: string | null
+    readonly cygwinRootdir: string | null
+    readonly cygwin32Rootdir: string | null
+    readonly warpInstallationPath: string | null
+    readonly warpKeyExists: boolean
+    readonly alacrittyIcon: string | null
+  }> {
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: { type: 'windows_shell_registry_metadata' },
+          })
+        : await this.request('windows_shell_registry_metadata', {})
+    const validString = (entry: unknown) =>
+      entry === null ||
+      (typeof entry === 'string' &&
+        entry.length <= 4096 &&
+        !entry.includes('\0'))
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      Array.isArray(value) ||
+      !validString((value as Record<string, unknown>).power_shell) ||
+      !validString((value as Record<string, unknown>).power_shell_core) ||
+      !validString((value as Record<string, unknown>).hyper_command) ||
+      !validString((value as Record<string, unknown>).git_install_path) ||
+      !validString((value as Record<string, unknown>).cygwin_rootdir) ||
+      !validString((value as Record<string, unknown>).cygwin32_rootdir) ||
+      !validString((value as Record<string, unknown>).warp_installation_path) ||
+      typeof (value as Record<string, unknown>).warp_key_exists !== 'boolean' ||
+      !validString((value as Record<string, unknown>).alacritty_icon)
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid Windows shell registry metadata response',
+        retryable: false,
+      })
+    }
+    const record = value as Record<string, unknown>
+    return {
+      powerShell: record.power_shell as string | null,
+      powerShellCore: record.power_shell_core as string | null,
+      hyperCommand: record.hyper_command as string | null,
+      gitInstallPath: record.git_install_path as string | null,
+      cygwinRootdir: record.cygwin_rootdir as string | null,
+      cygwin32Rootdir: record.cygwin32_rootdir as string | null,
+      warpInstallationPath: record.warp_installation_path as string | null,
+      warpKeyExists: record.warp_key_exists as boolean,
+      alacrittyIcon: record.alacritty_icon as string | null,
+    }
+  }
+
   /** Open a repository in GitHub Copilot through scoped host process execution. */
   async openCopilotApp(
     executable: string,

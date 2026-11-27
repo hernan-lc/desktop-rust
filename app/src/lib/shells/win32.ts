@@ -1,10 +1,5 @@
 import { spawn } from '../../web/child_process'
-import {
-  enumerateValues,
-  HKEY,
-  type RegistryValue,
-  RegistryValueType,
-} from 'registry-js'
+import { backend } from '../../backend/client'
 import { assertNever } from '../fatal-error'
 import { enableWSLDetection } from '../feature-flag'
 import { findGitOnPath } from '../is-git-on-path'
@@ -13,6 +8,18 @@ import { pathExists } from '../path-exists'
 import { joinWindowsHostPath } from '../path-basename'
 import type { FoundShell } from './shared'
 import type { IChildProcess } from '../process/child-process'
+
+type RegistryMetadata = {
+  readonly powerShell: string | null
+  readonly powerShellCore: string | null
+  readonly hyperCommand: string | null
+  readonly gitInstallPath: string | null
+  readonly cygwinRootdir: string | null
+  readonly cygwin32Rootdir: string | null
+  readonly warpInstallationPath: string | null
+  readonly warpKeyExists: boolean
+  readonly alacrittyIcon: string | null
+}
 
 const spawnShell = (...args: Parameters<typeof spawn>) =>
   spawn(...args) as unknown as IChildProcess
@@ -40,6 +47,7 @@ export async function getAvailableShells(): Promise<
   ReadonlyArray<FoundShell<Shell>>
 > {
   const gitPath = await findGitOnPath()
+  const registry = await backend().windowsShellRegistryMetadata()
   const rootDir = process.env.WINDIR || 'C:\\Windows'
   const dosKeyExePath = `"${rootDir}\\system32\\doskey.exe git=^"${gitPath}^" $*"`
   const shells: FoundShell<Shell>[] = [
@@ -50,7 +58,7 @@ export async function getAvailableShells(): Promise<
     },
   ]
 
-  const powerShellPath = await findPowerShell()
+  const powerShellPath = await findPowerShell(registry)
   if (powerShellPath != null) {
     shells.push({
       shell: Shell.PowerShell,
@@ -58,7 +66,7 @@ export async function getAvailableShells(): Promise<
     })
   }
 
-  const powerShellCorePath = await findPowerShellCore()
+  const powerShellCorePath = await findPowerShellCore(registry)
   if (powerShellCorePath != null) {
     shells.push({
       shell: Shell.PowerShellCore,
@@ -66,7 +74,7 @@ export async function getAvailableShells(): Promise<
     })
   }
 
-  const hyperPath = await findHyper()
+  const hyperPath = await findHyper(registry)
   if (hyperPath != null) {
     shells.push({
       shell: Shell.Hyper,
@@ -74,7 +82,7 @@ export async function getAvailableShells(): Promise<
     })
   }
 
-  const gitBashPath = await findGitBash()
+  const gitBashPath = await findGitBash(registry)
   if (gitBashPath != null) {
     shells.push({
       shell: Shell.GitBash,
@@ -82,7 +90,7 @@ export async function getAvailableShells(): Promise<
     })
   }
 
-  const cygwinPath = await findCygwin()
+  const cygwinPath = await findCygwin(registry)
   if (cygwinPath != null) {
     shells.push({
       shell: Shell.Cygwin,
@@ -90,7 +98,7 @@ export async function getAvailableShells(): Promise<
     })
   }
 
-  const warpPath = await findWarp()
+  const warpPath = await findWarp(registry)
   if (warpPath != null) {
     shells.push({
       shell: Shell.Warp,
@@ -108,7 +116,7 @@ export async function getAvailableShells(): Promise<
     }
   }
 
-  const alacrittyPath = await findAlacritty()
+  const alacrittyPath = await findAlacritty(registry)
   if (alacrittyPath != null) {
     shells.push({
       shell: Shell.Alacritty,
@@ -134,183 +142,113 @@ export async function getAvailableShells(): Promise<
   return shells
 }
 
-async function findPowerShell(): Promise<string | null> {
-  const powerShell = enumerateValues(
-    HKEY.HKEY_LOCAL_MACHINE,
-    'Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\PowerShell.exe'
-  )
-
-  if (powerShell.length === 0) {
+async function findPowerShell(
+  registry: RegistryMetadata
+): Promise<string | null> {
+  if (registry.powerShell === null) {
     return null
   }
-
-  const first = powerShell[0]
 
   // NOTE:
   // on Windows 7 these are both REG_SZ, which technically isn't supposed
   // to contain unexpanded references to environment variables. But given
   // it's also %SystemRoot% and we do the expanding here I think this is
   // a fine workaround to do to support the maximum number of setups.
+  const path = registry.powerShell.replace(
+    /^%SystemRoot%/i,
+    process.env.SystemRoot || 'C:\\Windows'
+  )
 
-  if (
-    first.type === RegistryValueType.REG_EXPAND_SZ ||
-    first.type === RegistryValueType.REG_SZ
-  ) {
-    const path = first.data.replace(
-      /^%SystemRoot%/i,
-      process.env.SystemRoot || 'C:\\Windows'
+  if (await pathExists(path)) {
+    return path
+  }
+  log.debug(`[PowerShell] registry entry found but does not exist at '${path}'`)
+  return null
+}
+
+async function findPowerShellCore(
+  registry: RegistryMetadata
+): Promise<string | null> {
+  if (registry.powerShellCore === null) {
+    return null
+  }
+
+  const path = registry.powerShellCore
+  if (await pathExists(path)) {
+    return path
+  }
+  log.debug(
+    `[PowerShellCore] registry entry found but does not exist at '${path}'`
+  )
+  return null
+}
+
+async function findHyper(registry: RegistryMetadata): Promise<string | null> {
+  if (registry.hyperCommand === null) {
+    return null
+  }
+
+  // Registry key is structured as "{installationPath}\app-x.x.x\Hyper.exe" "%V"
+  const commandPieces = registry.hyperCommand.match(/(["'])(.*?)\1/)
+  const localAppData = process.env.LocalAppData
+  const path = commandPieces
+    ? commandPieces[2]
+    : localAppData != null
+      ? localAppData.concat('\\hyper\\Hyper.exe')
+      : null
+
+  if (path == null) {
+    log.debug(
+      `[Hyper] LOCALAPPDATA environment variable is unset, aborting fallback behavior`
     )
-
-    if (await pathExists(path)) {
-      return path
-    } else {
-      log.debug(
-        `[PowerShell] registry entry found but does not exist at '${path}'`
-      )
-    }
+  } else if (await pathExists(path)) {
+    return path
+  } else {
+    log.debug(`[Hyper] registry entry found but does not exist at '${path}'`)
   }
-
   return null
 }
 
-async function findPowerShellCore(): Promise<string | null> {
-  const powerShellCore = enumerateValues(
-    HKEY.HKEY_LOCAL_MACHINE,
-    'Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\pwsh.exe'
-  )
-
-  if (powerShellCore.length === 0) {
+export async function findGitBash(
+  registry?: RegistryMetadata
+): Promise<string | null> {
+  const installPath =
+    registry?.gitInstallPath ??
+    (await backend().windowsShellRegistryMetadata()).gitInstallPath
+  if (installPath === null) {
     return null
   }
 
-  const first = powerShellCore[0]
-  if (first.type === RegistryValueType.REG_SZ) {
-    const path = first.data
-
-    if (await pathExists(path)) {
-      return path
-    } else {
-      log.debug(
-        `[PowerShellCore] registry entry found but does not exist at '${path}'`
-      )
-    }
+  const path = joinWindowsHostPath(installPath, 'git-bash.exe')
+  if (await pathExists(path)) {
+    return path
   }
-
+  log.debug(`[Git Bash] registry entry found but does not exist at '${path}'`)
   return null
 }
 
-async function findHyper(): Promise<string | null> {
-  const hyper = enumerateValues(
-    HKEY.HKEY_CURRENT_USER,
-    'Software\\Classes\\Directory\\Background\\shell\\Hyper\\command'
-  )
-
-  if (hyper.length === 0) {
-    return null
-  }
-
-  const first = hyper[0]
-  if (first.type === RegistryValueType.REG_SZ) {
-    // Registry key is structured as "{installationPath}\app-x.x.x\Hyper.exe" "%V"
-
-    // This regex is designed to get the path to the version-specific Hyper.
-    // commandPieces = ['"{installationPath}\app-x.x.x\Hyper.exe"', '"', '{installationPath}\app-x.x.x\Hyper.exe', ...]
-    const commandPieces = first.data.match(/(["'])(.*?)\1/)
-    const localAppData = process.env.LocalAppData
-
-    const path = commandPieces
-      ? commandPieces[2]
-      : localAppData != null
-        ? localAppData.concat('\\hyper\\Hyper.exe')
-        : null // fall back to the launcher in install root
-
-    if (path == null) {
-      log.debug(
-        `[Hyper] LOCALAPPDATA environment variable is unset, aborting fallback behavior`
-      )
-    } else if (await pathExists(path)) {
-      return path
-    } else {
-      log.debug(`[Hyper] registry entry found but does not exist at '${path}'`)
-    }
-  }
-
-  return null
-}
-
-export async function findGitBash(): Promise<string | null> {
-  const registryPath = enumerateValues(
-    HKEY.HKEY_LOCAL_MACHINE,
-    'SOFTWARE\\GitForWindows'
-  )
-
-  if (registryPath.length === 0) {
-    return null
-  }
-
-  const installPathEntry = registryPath.find(e => e.name === 'InstallPath')
-  if (installPathEntry && installPathEntry.type === RegistryValueType.REG_SZ) {
-    const path = joinWindowsHostPath(installPathEntry.data, 'git-bash.exe')
-
+async function findCygwin(registry: RegistryMetadata): Promise<string | null> {
+  if (registry.cygwinRootdir !== null) {
+    const path = joinWindowsHostPath(registry.cygwinRootdir, 'bin\\mintty.exe')
     if (await pathExists(path)) {
       return path
-    } else {
-      log.debug(
-        `[Git Bash] registry entry found but does not exist at '${path}'`
-      )
     }
-  }
-
-  return null
-}
-
-async function findCygwin(): Promise<string | null> {
-  const registryPath64 = enumerateValues(
-    HKEY.HKEY_LOCAL_MACHINE,
-    'SOFTWARE\\Cygwin\\setup'
-  )
-  const registryPath32 = enumerateValues(
-    HKEY.HKEY_LOCAL_MACHINE,
-    'SOFTWARE\\WOW6432Node\\Cygwin\\setup'
-  )
-
-  if (registryPath64 == null || registryPath32 == null) {
-    return null
-  }
-
-  const installPathEntry64 = registryPath64.find(e => e.name === 'rootdir')
-  const installPathEntry32 = registryPath32.find(e => e.name === 'rootdir')
-  if (
-    installPathEntry64 &&
-    installPathEntry64.type === RegistryValueType.REG_SZ
-  ) {
-    const path = joinWindowsHostPath(installPathEntry64.data, 'bin\\mintty.exe')
-
-    if (await pathExists(path)) {
-      return path
-    } else if (
-      installPathEntry32 &&
-      installPathEntry32.type === RegistryValueType.REG_SZ
-    ) {
-      const path = joinWindowsHostPath(
-        installPathEntry32.data,
+    if (registry.cygwin32Rootdir !== null) {
+      const path32 = joinWindowsHostPath(
+        registry.cygwin32Rootdir,
         'bin\\mintty.exe'
       )
-      if (await pathExists(path)) {
-        return path
+      if (await pathExists(path32)) {
+        return path32
       }
-    } else {
-      log.debug(`[Cygwin] registry entry found but does not exist at '${path}'`)
     }
+    log.debug(`[Cygwin] registry entry found but does not exist at '${path}'`)
   }
-
   return null
 }
 
-async function findOldWarp(
-  warpRegistry: readonly RegistryValue[]
-): Promise<string | null> {
-  if (!warpRegistry || warpRegistry.length === 0) {
+async function findOldWarp(warpKeyExists: boolean): Promise<string | null> {
+  if (!warpKeyExists) {
     return null
   }
 
@@ -350,32 +288,17 @@ async function findOldWarp(
   return null
 }
 
-async function findWarp(): Promise<string | null> {
-  const warpRegistry = enumerateValues(
-    HKEY.HKEY_CURRENT_USER,
-    'Software\\Warp.dev\\Warp' // Get warp installation path
-  )
-
-  if (!warpRegistry || warpRegistry.length === 0) {
+async function findWarp(registry: RegistryMetadata): Promise<string | null> {
+  if (!registry.warpKeyExists) {
     return null
   }
-
-  const warpInstallationPath = warpRegistry.find(
-    e => e.name === 'InstallationPath'
-  )
   if (
-    !warpInstallationPath ||
-    warpInstallationPath.type !== RegistryValueType.REG_SZ
+    registry.warpInstallationPath !== null &&
+    (await pathExists(registry.warpInstallationPath))
   ) {
-    return await findOldWarp(warpRegistry)
+    return registry.warpInstallationPath
   }
-
-  // If any of the paths exist, return it
-  if (await pathExists(warpInstallationPath.data)) {
-    return warpInstallationPath.data
-  }
-
-  return await findOldWarp(warpRegistry)
+  return await findOldWarp(registry.warpKeyExists)
 }
 
 async function findWSL(): Promise<string | null> {
@@ -417,28 +340,18 @@ async function findWSL(): Promise<string | null> {
   return null
 }
 
-async function findAlacritty(): Promise<string | null> {
-  const registryPath = enumerateValues(
-    HKEY.HKEY_CLASSES_ROOT,
-    'Directory\\Background\\shell\\Open Alacritty here'
-  )
-
-  if (registryPath.length === 0) {
+async function findAlacritty(
+  registry: RegistryMetadata
+): Promise<string | null> {
+  if (registry.alacrittyIcon === null) {
     return null
   }
 
-  const alacritty = registryPath.find(e => e.name === 'Icon')
-  if (alacritty && alacritty.type === RegistryValueType.REG_SZ) {
-    const path = alacritty.data
-    if (await pathExists(path)) {
-      return path
-    } else {
-      log.debug(
-        `[Alacritty] registry entry found but does not exist at '${path}'`
-      )
-    }
+  const path = registry.alacrittyIcon
+  if (await pathExists(path)) {
+    return path
   }
-
+  log.debug(`[Alacritty] registry entry found but does not exist at '${path}'`)
   return null
 }
 
