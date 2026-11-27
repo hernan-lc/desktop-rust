@@ -3,7 +3,6 @@ import {
   isValidTrampolineToken,
   withTrampolineToken,
 } from './trampoline-tokens'
-import * as Path from 'path'
 import { getSSHEnvironment } from '../ssh/ssh'
 import {
   deleteMostRecentSSHCredential,
@@ -14,6 +13,7 @@ import { memoizeOne } from '../memoize-one'
 import { GitError, getDescriptionForError } from '../git/core'
 import type { IAccountIdentity } from '../../models/account'
 import { backend } from '../../backend/client'
+import { joinUserHostPath } from '../path-basename'
 
 const hasRejectedCredentialsForEndpoint = new Map<string, Set<string>>()
 
@@ -258,10 +258,16 @@ const isSSHAuthFailure = (e: unknown): e is GitError =>
 
 /** Returns the path of the desktop-askpass-trampoline binary. */
 export function getDesktopAskpassTrampolinePath(): string {
-  return Path.resolve(__dirname, 'desktop-trampoline', 'desktop-askpass')
+  return joinUserHostPath(
+    joinUserHostPath(__dirname, 'desktop-trampoline'),
+    'desktop-askpass'
+  )
 }
 
 /** Returns the path of the ssh-wrapper binary. */
 export function getSSHWrapperPath(): string {
-  return Path.resolve(__dirname, 'desktop-trampoline', 'ssh-wrapper')
+  return joinUserHostPath(
+    joinUserHostPath(__dirname, 'desktop-trampoline'),
+    'ssh-wrapper'
+  )
 }
