@@ -25,7 +25,7 @@ describe('AppStore assisted commit cancellation', () => {
     await writeFile(join(source.path, 'file'), 'selected\n')
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await chmod(join(repository.path, 'file'), 0o755)
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
@@ -191,7 +191,7 @@ describe('AppStore assisted commit cancellation', () => {
     const repository = await h.register(source)
     const entered = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -315,7 +315,7 @@ describe('AppStore assisted commit cancellation', () => {
       if (exit === 'decline') {
         h.assisted.dialogs['lastConsent'] = null
       }
-      h.propose.mock.mockImplementation(async (_account, analysis) => {
+      h.propose.mockImplementation(async (_account, analysis) => {
         h.cancel(repository)
         return wholeSelectionResponse(analysis)
       })

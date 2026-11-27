@@ -317,7 +317,7 @@ describe('AppStore owned temporary cleanup retry', () => {
             : operation === 'non-error'
               ? undefined
               : new Error('Injected planner failure')
-      h.propose.mock.mockImplementation(async (_account, analysis) => {
+      h.propose.mockImplementation(async (_account, analysis) => {
         if (operation === 'validation') {
           return { kind: 'plan', snapshotId: analysis.snapshotId, commits: [] }
         }
@@ -385,7 +385,7 @@ describe('AppStore owned temporary cleanup retry', () => {
     it(`cleans only owned temporary files after current HEAD/index/working bytes change (captured=${captured})`, async t => {
       const h = await fixture(t)
       h.faults.failCapture = !captured
-      h.propose.mock.mockImplementation(async () => {
+      h.propose.mockImplementation(async () => {
         throw h.captureError
       })
       await h.dispatcher.createCopilotAssistedCommits(
@@ -545,7 +545,7 @@ describe('AppStore owned temporary cleanup retry', () => {
       'selected other\n'
     )
     await h.appStore._loadStatus(h.repository)
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     let runTip: string | undefined

@@ -225,7 +225,7 @@ describe('AppStore assisted commit selection authority', () => {
 
   it('does not attach a settled planner error to later Manual display-basis invalidation', async t => {
     const { h, repository } = await partialSelectionFixture(t)
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       throw new Error('Synthetic settled planner failure')
     })
     await h.dispatcher.createCopilotAssistedCommits(
@@ -274,7 +274,7 @@ describe('AppStore assisted commit selection authority', () => {
       }
     }
     await h.dispatcher.changeFileLineSelection(repository, file, selection)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       const current = [...changed]
       current[9] = 'NEW unselected\n'
       await writeFile(join(repository.path, 'file'), current.join(''))
@@ -346,7 +346,7 @@ describe('AppStore assisted commit selection authority', () => {
       }
       return diff
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await writeFile(
         join(repository.path, 'a'),
         'selected a\nnew unselected a\n'
@@ -383,7 +383,7 @@ describe('AppStore assisted commit selection authority', () => {
       )
     assert.ok(attributes)
     await h.dispatcher.changeFileIncluded(repository, attributes, false)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await writeFile(
         join(repository.path, 'file'),
         'selected prefix\nNEW UNSELECTED SUFFIX\n'
@@ -465,7 +465,7 @@ describe('AppStore assisted commit selection authority', () => {
     }
     assert.strictEqual(selection.getSelectionType(), DiffSelectionType.Partial)
     await h.dispatcher.changeFileLineSelection(repository, file, selection)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await writeFile(
         join(repository.path, '.gitattributes'),
         'file diff=prefix\n'
@@ -505,7 +505,7 @@ describe('AppStore assisted commit selection authority', () => {
       return result
     }
     let reader: Promise<unknown> | undefined
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       reader = h.appStore._loadStatus(repository)
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
@@ -528,7 +528,7 @@ describe('AppStore assisted commit selection authority', () => {
 
   it('invalidates ownerless restored selections when their next reader fails', async t => {
     const { h, repository, current } = await partialSelectionFixture(t, 1)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -591,7 +591,7 @@ describe('AppStore assisted commit selection authority', () => {
       }
       await h.dispatcher.changeFileLineSelection(repository, file, selection)
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -612,7 +612,7 @@ describe('AppStore assisted commit selection authority', () => {
 
   it('transfers restored partial authority into a subsequent authorized snapshot instead of rolling it back', async t => {
     const { h, repository } = await partialSelectionFixture(t)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -625,7 +625,7 @@ describe('AppStore assisted commit selection authority', () => {
       ).kind,
       'cancelled'
     )
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       wholeSelectionResponse(analysis)
     )
     assert.strictEqual(
@@ -643,7 +643,7 @@ describe('AppStore assisted commit selection authority', () => {
 
   it('consumes restored partial authority only after a successful Manual commit', async t => {
     const { h, repository } = await partialSelectionFixture(t)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -681,7 +681,7 @@ describe('AppStore assisted commit selection authority', () => {
 
   it('retains restored partial authority when a native Manual commit fails', async t => {
     const { h, repository } = await partialSelectionFixture(t)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -719,7 +719,7 @@ describe('AppStore assisted commit selection authority', () => {
 
   it('rejects captured Manual masks invalidated while resource admission awaits', async t => {
     const { h, repository, current } = await partialSelectionFixture(t, 1)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -790,7 +790,7 @@ describe('AppStore assisted commit selection authority', () => {
 
   it('never remaps certified Manual partial masks onto a fresh diff after admission', async t => {
     const { h, repository, current } = await partialSelectionFixture(t, 1)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -843,7 +843,7 @@ describe('AppStore assisted commit selection authority', () => {
     await writeFile(join(source.path, 'file'), 'selected\n')
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -865,7 +865,7 @@ describe('AppStore assisted commit selection authority', () => {
 
   it('settles partial whitespace display incompatibility without an endless refresh retry', async t => {
     const { h, repository } = await partialSelectionFixture(t, 0, true)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.appStore['hideWhitespaceInChangesDiff'] = true
       h.cancel(repository)
       return wholeSelectionResponse(analysis)

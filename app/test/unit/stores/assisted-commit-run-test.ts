@@ -139,7 +139,7 @@ describe('AppStore assisted commit runs', () => {
     await writeFile(join(source.path, 'two.txt'), 'two after\n')
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     h.dispatcher.updateCommitOptions(repository, { signOffCommits: true })
@@ -237,19 +237,17 @@ describe('AppStore assisted commit runs', () => {
     const repository = await h.register(source)
     const analyzing = deferred<void>()
     const stop = deferred<void>()
-    h.propose.mock.mockImplementation(
-      async (_account, analysis, _path, options) => {
-        analyzing.resolve()
-        await stop.promise
-        if (options?.signal?.aborted) {
-          throw new AssistedCommitError(
-            'cancelled',
-            'Cancelled synthetic analysis'
-          )
-        }
-        return splitResponse(analysis)
+    h.propose.mockImplementation(async (_account, analysis, _path, options) => {
+      analyzing.resolve()
+      await stop.promise
+      if (options?.signal?.aborted) {
+        throw new AssistedCommitError(
+          'cancelled',
+          'Cancelled synthetic analysis'
+        )
       }
-    )
+      return splitResponse(analysis)
+    })
     const run = h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -308,7 +306,7 @@ describe('AppStore assisted commit runs', () => {
     const originalSelections = h
       .request(repository)
       .files.map(file => file.selection)
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const subscription = h.appStore.onDidUpdate(() => {
@@ -583,7 +581,7 @@ describe('AppStore assisted commit runs', () => {
       }
     }
     await h.dispatcher.changeFileLineSelection(repository, file, selection)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       assert.strictEqual(analysis.changes.length, 2)
       assert.ok(
         analysis.changes.every(change => !change.diff.includes('UNSELECTED'))
@@ -624,7 +622,7 @@ describe('AppStore assisted commit runs', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.propose.mockRestore()
-    h.planner.send.mock.mockImplementation(async options => {
+    h.planner.send.mockImplementation(async options => {
       const analysis = h.assisted.state['runs'].get(repository.id)?.snapshot
         ?.analysis
       assert.ok(analysis)
@@ -636,7 +634,7 @@ describe('AppStore assisted commit runs', () => {
       )
       assert.ok(addition && deletion)
       const content =
-        h.planner.send.mock.calls.length === 0
+        h.planner.send.mock.calls.length === 1
           ? {
               kind: 'plan',
               snapshotId: analysis.snapshotId,
@@ -678,7 +676,7 @@ describe('AppStore assisted commit runs', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     const originalIndex = await optionalBytes(await indexPath(repository))
-    h.propose.mock.mockImplementation(async (_account, analysis) => ({
+    h.propose.mockImplementation(async (_account, analysis) => ({
       ...wholeSelectionResponse(analysis),
       commits: [{ title: 'Invalid', changeIds: ['unknown-id'] }],
     }))
@@ -696,7 +694,7 @@ describe('AppStore assisted commit runs', () => {
       paymentRequiredErrorCode: 'quota_exceeded',
       retryAfter: '60',
     })
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       throw new Error('SDK failed', { cause: payment })
     })
     const quota = await h.dispatcher.createCopilotAssistedCommits(
@@ -707,7 +705,7 @@ describe('AppStore assisted commit runs', () => {
     if (quota.kind === 'error') {
       assert.ok(assistedCommitErrorCauses(quota.error).includes(payment))
     }
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       throw new CopilotAssistedCommitError(
         'cleanup-failed',
         'SDK cleanup failed',
@@ -726,7 +724,7 @@ describe('AppStore assisted commit runs', () => {
       ).kind,
       'error'
     )
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       h.cancel(repository)
       throw new Error('SDK wrapper', {
         cause: new CopilotAssistedCommitError('cancelled', 'Cancelled'),
@@ -773,7 +771,7 @@ describe('AppStore assisted commit runs', () => {
       }
     }
     await h.dispatcher.changeFileLineSelection(repository, file, selection)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await writeFile(
         join(repository.path, 'file.txt'),
         'NEW UNSELECTED TOP\nline one\nSELECTED\nline three\nUNSELECTED\n'
@@ -811,7 +809,7 @@ describe('AppStore assisted commit runs', () => {
     await writeFile(join(source.path, 'file.txt'), 'selected\n')
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await rename(
         join(repository.path, 'file.txt'),
         join(repository.path, 'moved.txt')
@@ -847,7 +845,7 @@ describe('AppStore assisted commit runs', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     let reader: Promise<unknown> | undefined
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await writeFile(join(repository.path, 'other'), 'new unselected\n')
       reader = h.appStore._loadStatus(repository)
       await h.appStore._refreshRepository(repository)
@@ -936,7 +934,7 @@ describe('AppStore assisted commit runs', () => {
     const firstPath = await realpath(repoA.path)
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis, path) => {
+    h.propose.mockImplementation(async (_account, analysis, path) => {
       if (path === firstPath) {
         analyzing.resolve()
         await finish.promise
@@ -980,7 +978,7 @@ describe('AppStore assisted commit runs', () => {
       await writeFile(join(source.path, 'file'), 'after\n')
       const h = await createAssistedCommitRunHarness(t)
       const repository = await h.register(source)
-      h.propose.mock.mockImplementation(async (_account, analysis) => {
+      h.propose.mockImplementation(async (_account, analysis) => {
         const account = makeCopilotAccount()
         if (change === 'token') {
           await h.stores.accountsStore.addAccount(
@@ -1064,7 +1062,7 @@ describe('AppStore assisted commit runs', () => {
         await rawGit(repository, ['update-ref', 'HEAD', externalTip, runTip])
       }
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const result = await h.dispatcher.createCopilotAssistedCommits(
@@ -1140,7 +1138,7 @@ describe('AppStore assisted commit runs', () => {
         await writeFile(await indexPath(repository), changedIndex)
       }
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     assert.strictEqual(
@@ -1195,7 +1193,7 @@ describe('AppStore assisted commit runs', () => {
       description: 'Do not clear',
       timestamp: Date.now(),
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await h.dispatcher.setCommitMessage(repository, newer)
       assert.strictEqual(
         h.state(repository).changesState.fileListFilter.filterText,
@@ -1259,7 +1257,7 @@ describe('AppStore assisted commit runs', () => {
     h.stores.repositoryStateCache.updateChangesState(repository, () => ({
       currentRepoRulesInfo: rules,
     }))
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       const plan = splitResponse(analysis)
       return {
         ...plan,
@@ -1293,7 +1291,7 @@ describe('AppStore assisted commit runs', () => {
     h.dispatcher.updateCommitOptions(repository, { signOffCommits: true })
     const body =
       'CUSTOM instruction body\n    Preserve indentation\n\nFinal paragraph.'
-    h.propose.mock.mockImplementation(async (_account, analysis) => ({
+    h.propose.mockImplementation(async (_account, analysis) => ({
       ...wholeSelectionResponse(
         analysis,
         'feat: follow repository instructions'
@@ -1331,7 +1329,7 @@ describe('AppStore assisted commit runs', () => {
     const repository = await h.register(source)
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -1371,7 +1369,7 @@ describe('AppStore assisted commit runs', () => {
     await writeFile(join(source.path, 'file'), 'after\n')
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.runtime.mock.mockImplementation(async () => false)
+    h.runtime.mockImplementation(async () => false)
     h.assisted.dialogs['lastConsent'] = null
     const result = await h.dispatcher.createCopilotAssistedCommits(
       repository,
@@ -1541,7 +1539,7 @@ describe('AppStore assisted commit first-click and message validation', () => {
     h.stores.repositoryStateCache.updateChangesState(repository, () => ({
       currentRepoRulesInfo: rules,
     }))
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await rawGit(repository, ['config', 'user.name', 'Changed Signer'])
       await rawGit(repository, [
         'config',
@@ -1608,7 +1606,7 @@ describe('AppStore assisted commit first-click and message validation', () => {
     h.stores.repositoryStateCache.updateChangesState(repository, () => ({
       currentRepoRulesInfo: rules,
     }))
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       wholeSelectionResponse(analysis, 'feat: test')
     )
     const outcome = await h.dispatcher.createCopilotAssistedCommits(

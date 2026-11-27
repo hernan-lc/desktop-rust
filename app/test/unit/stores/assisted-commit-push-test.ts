@@ -285,7 +285,7 @@ describe('AppStore assisted push with real local remotes', () => {
       await writeFile(join(source.path, 'two'), 'TWO\n')
       const repository = await h.register(source)
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         splitResponse(analysis)
       )
       const progress = h.assisted.context['progress'].bind(h.assisted.context)
@@ -1034,7 +1034,7 @@ describe('AppStore assisted push with real local remotes', () => {
       const repository = await h.register(source)
       const originalIndex = await optionalBytes(await indexPath(repository))
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         splitResponse(analysis)
       )
       const subscription = h.appStore.onDidUpdate(() => {
@@ -1087,7 +1087,7 @@ describe('AppStore assisted push with real local remotes', () => {
     const repository = await h.register(source)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     const failure = new Error('Synthetic model failure')
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       throw failure
     })
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
@@ -1288,7 +1288,7 @@ describe('AppStore assisted push with real local remotes', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await rawGit(repository, [
         'remote',
         'set-url',
@@ -1385,7 +1385,7 @@ describe('AppStore assisted push with real local remotes', () => {
     await h.dispatcher.changeFileIncluded(repository, other, false)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     h.dispatcher.updateCommitOptions(repository, { signOffCommits: true })
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
@@ -1601,7 +1601,7 @@ describe('AppStore assisted push with real local remotes', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const outcome = await h.dispatcher.createCopilotAssistedCommits(

@@ -59,18 +59,18 @@ describe('CopilotStore constrained assisted planner', () => {
       const pending = deferred<void>()
       const forceFinished = deferred<void>()
       if (stage === 'disconnect') {
-        mock.disconnect.mock.mockImplementation(() => {
+        mock.disconnect.mockImplementation(() => {
           started.resolve()
           return pending.promise
         })
       } else {
-        mock.stop.mock.mockImplementation(async () => {
+        mock.stop.mockImplementation(async () => {
           started.resolve()
           await pending.promise
           return []
         })
       }
-      mock.forceStop.mock.mockImplementation(async () => {
+      mock.forceStop.mockImplementation(async () => {
         pending.resolve()
         await forceFinished.promise
       })
@@ -101,10 +101,10 @@ describe('CopilotStore constrained assisted planner', () => {
   it('retains the original provider failure when reported graceful errors are recovered by force stop', async t => {
     const mock = createMockPlanner(t)
     const original = new Error('Synthetic provider failure')
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       throw original
     })
-    mock.stop.mock.mockImplementation(async () => [
+    mock.stop.mockImplementation(async () => [
       new Error('Synthetic graceful shutdown error'),
     ])
     await assert.rejects(
@@ -168,7 +168,7 @@ describe('CopilotStore constrained assisted planner', () => {
   ] as const) {
     it(`leaves built-in reasoning effort at the SDK default (supports=${supports}, efforts=${efforts})`, async t => {
       const mock = createMockPlanner(t)
-      mock.cachedModels.mock.mockImplementation(() => [
+      mock.cachedModels.mockImplementation(() => [
         makeModel(
           'chosen-model',
           supports,
@@ -200,7 +200,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('keeps a reasoning-capable preferred default model without overriding its SDK effort default', async t => {
     const mock = createMockPlanner(t)
-    mock.cachedModels.mock.mockImplementation(() => [
+    mock.cachedModels.mockImplementation(() => [
       makeModel('preferred-model', true, ['low', 'medium', 'high']),
     ])
     await mock.store.proposeAssistedCommitPlan(
@@ -233,7 +233,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('preserves a configured built-in model and default effort when cached metadata is absent', async t => {
     const mock = createMockPlanner(t)
-    mock.cachedModels.mock.mockImplementation(() => null)
+    mock.cachedModels.mockImplementation(() => null)
     await mock.store.proposeAssistedCommitPlan(
       account,
       syntheticAnalysis,
@@ -248,7 +248,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('keeps an explicitly selected unknown model rather than silently downgrading or inventing effort', async t => {
     const mock = createMockPlanner(t)
-    mock.cachedModels.mock.mockImplementation(() => [
+    mock.cachedModels.mockImplementation(() => [
       makeModel('other', true, ['low']),
     ])
     await mock.store.proposeAssistedCommitPlan(
@@ -266,7 +266,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('never starts a shared metadata fetch while planning with a cold cache', async t => {
     const mock = createMockPlanner(t)
-    mock.listModels.mock.mockImplementation(() => new Promise<never>(() => {}))
+    mock.listModels.mockImplementation(() => new Promise<never>(() => {}))
     const controller = new AbortController()
     const operation = mock.store.proposeAssistedCommitPlan(
       account,
@@ -289,7 +289,7 @@ describe('CopilotStore constrained assisted planner', () => {
     const mock = createMockPlanner(t)
     const scheduled = vi.spyOn(globalThis, 'setTimeout')
     t.onTestFinished(() => scheduled.mockRestore())
-    mock.cachedModels.mock.mockImplementation(() => [
+    mock.cachedModels.mockImplementation(() => [
       makeModel('auto', true, ['low']),
       makeModel('expensive', true, ['high']),
     ])
@@ -420,7 +420,7 @@ describe('CopilotStore constrained assisted planner', () => {
   it('observes cancellation while reading cached model metadata without starting an RPC', async t => {
     const mock = createMockPlanner(t)
     const controller = new AbortController()
-    mock.cachedModels.mock.mockImplementation(() => {
+    mock.cachedModels.mockImplementation(() => {
       controller.abort()
       return []
     })
@@ -439,7 +439,7 @@ describe('CopilotStore constrained assisted planner', () => {
     const mock = createMockPlanner(t)
     const creation = deferred<ICopilotPlanningClient>()
     const started = deferred<void>()
-    mock.createClient.mock.mockImplementation(() => {
+    mock.createClient.mockImplementation(() => {
       started.resolve()
       return creation.promise
     })
@@ -490,7 +490,7 @@ describe('CopilotStore constrained assisted planner', () => {
     const mock = createMockPlanner(t)
     const creation = deferred<typeof mock.session>()
     const started = deferred<void>()
-    mock.createSession.mock.mockImplementation(() => {
+    mock.createSession.mockImplementation(() => {
       started.resolve()
       return creation.promise
     })
@@ -517,7 +517,7 @@ describe('CopilotStore constrained assisted planner', () => {
   it('cancels during a request, releases listeners and tears down the owned runtime', async t => {
     const mock = createMockPlanner(t)
     const started = deferred<void>()
-    mock.send.mock.mockImplementation(() => {
+    mock.send.mockImplementation(() => {
       started.resolve()
       return new Promise<never>(() => {})
     })
@@ -543,7 +543,7 @@ describe('CopilotStore constrained assisted planner', () => {
     const mock = createMockPlanner(t)
     const started = deferred<void>()
     const cleanup = deferred<ReadonlyArray<Error>>()
-    mock.stop.mock.mockImplementation(() => {
+    mock.stop.mockImplementation(() => {
       started.resolve()
       return cleanup.promise
     })
@@ -570,7 +570,7 @@ describe('CopilotStore constrained assisted planner', () => {
       vi.useRealTimers()
     })
     const started = deferred<void>()
-    mock.send.mock.mockImplementation(() => {
+    mock.send.mockImplementation(() => {
       started.resolve()
       return new Promise<never>(() => {})
     })
@@ -597,7 +597,7 @@ describe('CopilotStore constrained assisted planner', () => {
   ]) {
     it(`preserves transport failure "${failure.message}" without manufacturing success`, async t => {
       const mock = createMockPlanner(t)
-      mock.send.mock.mockImplementation(async () => {
+      mock.send.mockImplementation(async () => {
         throw failure
       })
       await assert.rejects(
@@ -617,7 +617,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('retains 402 billing metadata instead of the SDK generic rejection', async t => {
     const mock = createMockPlanner(t)
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       mock.emitError({
         errorType: 'quota',
         statusCode: 402,
@@ -646,7 +646,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('rejects a 402 session error even if the SDK returns success-shaped content', async t => {
     const mock = createMockPlanner(t)
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       mock.emitError({
         errorType: 'quota',
         statusCode: 402,
@@ -668,7 +668,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('rejects authentication session errors even if the SDK returns success-shaped content', async t => {
     const mock = createMockPlanner(t)
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       mock.emitError({
         errorType: 'authentication',
         statusCode: 401,
@@ -690,7 +690,7 @@ describe('CopilotStore constrained assisted planner', () => {
   for (const content of ['{', '{"kind":"ask-user"}', undefined]) {
     it(`rejects malformed or absent response ${content} and cleans up`, async t => {
       const mock = createMockPlanner(t)
-      mock.send.mock.mockImplementation(async () =>
+      mock.send.mockImplementation(async () =>
         content === undefined ? undefined : assistantMessage(content)
       )
       await assert.rejects(
@@ -714,12 +714,12 @@ describe('CopilotStore constrained assisted planner', () => {
       paymentRequiredErrorCode: 'quota_exceeded',
     })
     const cleanup = new Error('disconnect resource failed')
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       throw original
     })
-    mock.stop.mock.mockImplementation(async () => [cleanup])
+    mock.stop.mockImplementation(async () => [cleanup])
     const forceFailure = new Error('forced runtime termination failed')
-    mock.forceStop.mock.mockImplementation(async () => {
+    mock.forceStop.mockImplementation(async () => {
       throw forceFailure
     })
     await assert.rejects(
@@ -752,7 +752,7 @@ describe('CopilotStore constrained assisted planner', () => {
       vi.useRealTimers()
     })
     const started = deferred<void>()
-    mock.stop.mock.mockImplementation(() => {
+    mock.stop.mockImplementation(() => {
       started.resolve()
       return new Promise<never>(() => {})
     })
@@ -772,7 +772,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('accepts a completed plan after returned stop errors only when force stop succeeds', async t => {
     const mock = createMockPlanner(t)
-    mock.stop.mock.mockImplementation(async () => [
+    mock.stop.mockImplementation(async () => [
       new Error('Synthetic graceful stop error'),
     ])
     assert.deepStrictEqual(
@@ -790,10 +790,10 @@ describe('CopilotStore constrained assisted planner', () => {
     const mock = createMockPlanner(t)
     const graceful = new Error('Synthetic detach failure')
     const forced = new Error('Synthetic force-stop failure')
-    mock.disconnect.mock.mockImplementation(async () => {
+    mock.disconnect.mockImplementation(async () => {
       throw graceful
     })
-    mock.forceStop.mock.mockImplementation(async () => {
+    mock.forceStop.mockImplementation(async () => {
       throw forced
     })
     await assert.rejects(
@@ -818,7 +818,7 @@ describe('CopilotStore constrained assisted planner', () => {
   it('preserves cancellation during recovered cleanup', async t => {
     const mock = createMockPlanner(t)
     const controller = new AbortController()
-    mock.stop.mock.mockImplementation(async () => {
+    mock.stop.mockImplementation(async () => {
       controller.abort()
       return [new Error('Synthetic shutdown failure')]
     })
@@ -845,11 +845,11 @@ describe('CopilotStore constrained assisted planner', () => {
     })
     const started = deferred<void>()
     const pending = deferred<ReadonlyArray<Error>>()
-    mock.stop.mock.mockImplementation(() => {
+    mock.stop.mockImplementation(() => {
       started.resolve()
       return pending.promise
     })
-    mock.forceStop.mock.mockImplementation(async () => {
+    mock.forceStop.mockImplementation(async () => {
       pending.reject(new Error('Connection disposed by forced shutdown'))
     })
     const operation = mock.store.proposeAssistedCommitPlan(
@@ -871,11 +871,11 @@ describe('CopilotStore constrained assisted planner', () => {
     })
     const started = deferred<void>()
     const forced = new Error('Runtime termination could not be confirmed')
-    mock.send.mock.mockImplementation(() => {
+    mock.send.mockImplementation(() => {
       started.resolve()
       return new Promise<never>(() => {})
     })
-    mock.forceStop.mock.mockImplementation(async () => {
+    mock.forceStop.mockImplementation(async () => {
       throw forced
     })
     const operation = mock.store.proposeAssistedCommitPlan(

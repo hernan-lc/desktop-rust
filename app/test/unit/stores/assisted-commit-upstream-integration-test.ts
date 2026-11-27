@@ -146,7 +146,7 @@ describe('assisted runs with repository-assigned accounts', () => {
     const h = await assignedAccountHarness(t)
     const entered = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -177,7 +177,7 @@ describe('assisted runs with repository-assigned accounts', () => {
     const h = await assignedAccountHarness(t)
     const originalHead = await rawGit(h.repository, ['rev-parse', 'HEAD'])
     const originalIndex = await optionalBytes(await indexPath(h.repository))
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const progress = h.assisted.context.progress.bind(h.assisted.context)
@@ -257,7 +257,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
       if (phase === 'first-click') {
         await h.rotate()
       } else {
-        h.propose.mock.mockImplementation(async (original, analysis) => {
+        h.propose.mockImplementation(async (original, analysis) => {
           assert.strictEqual(original, h.account)
           await h.rotate()
           return wholeSelectionResponse(analysis)
@@ -283,7 +283,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
       await writeFile(join(source.path, 'two'), 'selected two\n')
       const h = await credentialHarness(t)
       const repository = await h.register(source)
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         splitResponse(analysis)
       )
       const originalHead = await rawGit(repository, ['rev-parse', 'HEAD'])
@@ -347,7 +347,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
       if (phase === 'first-click') {
         await replace()
       } else {
-        h.propose.mock.mockImplementation(async (_account, analysis) => {
+        h.propose.mockImplementation(async (_account, analysis) => {
           await replace()
           return wholeSelectionResponse(analysis)
         })
@@ -472,7 +472,7 @@ describe('assisted run account and BYOK authorization', () => {
     const repository = await h.register(source)
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -569,7 +569,7 @@ describe('assisted run account and BYOK authorization', () => {
       ])
       const entered = deferred<void>()
       const finish = deferred<void>()
-      h.propose.mock.mockImplementation(async (_account, analysis) => {
+      h.propose.mockImplementation(async (_account, analysis) => {
         entered.resolve()
         await finish.promise
         return wholeSelectionResponse(analysis)
@@ -617,7 +617,7 @@ describe('assisted run account and BYOK authorization', () => {
         },
       ],
     ])
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const progress = h.assisted.context['progress'].bind(h.assisted.context)

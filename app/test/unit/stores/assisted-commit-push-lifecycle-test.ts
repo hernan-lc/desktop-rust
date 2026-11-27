@@ -452,7 +452,7 @@ describe('assisted push lifecycle ownership', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     const statisticsFailure = new Error('Synthetic statistics write failure')
-    h.commits.mock.mockImplementation(() => {
+    h.commits.mockImplementation(() => {
       throw statisticsFailure
     })
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
@@ -516,7 +516,7 @@ describe('assisted push lifecycle ownership', () => {
     const repository = await h.register(source)
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)

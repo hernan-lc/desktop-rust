@@ -27,7 +27,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
         timestamp: Date.now(),
       })
       const record = StatsStore.prototype.recordCommit.bind(h.statsStore)
-      h.commits.mock.mockImplementation(async () => {
+      h.commits.mockImplementation(async () => {
         h.statsStore['db'].close()
         try {
           await record()
@@ -127,7 +127,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
       }
     })
     t.onTestFinished(() => subscription.dispose())
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       h.assisted.readers['deferredRefreshes'].set(repository.id, repository)
       throw new Error('Synthetic planner failure')
     })
@@ -211,7 +211,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
         if (exit === 'decline') {
           h.assisted.dialogs['lastConsent'] = null
         }
-        h.propose.mock.mockImplementation(async (_account, analysis) => {
+        h.propose.mockImplementation(async (_account, analysis) => {
           if (exit === 'error') {
             throw originalFailure
           }

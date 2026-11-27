@@ -705,7 +705,7 @@ describe('AppStore assisted repository operation admission', () => {
     const target = await h.register(new Repository(linked, -1, null, false))
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -838,7 +838,7 @@ describe('AppStore assisted repository operation admission', () => {
     const c = await h.register(new Repository(cPath, -1, null, false))
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -869,7 +869,7 @@ describe('AppStore assisted repository operation admission', () => {
     await writeFile(join(source.path, 'file'), 'selected\n')
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       throw new Error('Settled planning failure')
     })
     await h.dispatcher.createCopilotAssistedCommits(
@@ -1109,7 +1109,7 @@ describe('AppStore assisted repository operation admission', () => {
       }
     })
     t.onTestFinished(() => subscription.dispose())
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)

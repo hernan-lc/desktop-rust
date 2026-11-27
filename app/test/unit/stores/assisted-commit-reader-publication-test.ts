@@ -54,7 +54,7 @@ describe('assisted certified diff publication', () => {
       }
     }
     await h.dispatcher.changeFileLineSelection(repository, file, selection)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return models.wholeSelectionResponse(analysis)
     })
@@ -216,7 +216,7 @@ describe('assisted commit reader settlement and publication', () => {
     const h = await harness.createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     let status: Promise<unknown> | undefined
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       status = h.appStore._loadStatus(repository)
       return models.wholeSelectionResponse(analysis)
     })
@@ -267,7 +267,7 @@ describe('assisted commit reader settlement and publication', () => {
     await writeFile(join(source.path, 'file'), 'selected\n')
     const h = await harness.createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       throw new Error('Synthetic planner failure')
     })
     assert.strictEqual(
@@ -338,7 +338,7 @@ describe('assisted commit reader settlement and publication', () => {
       return loadDiff(repo)
     }
     let reader: Promise<unknown> | undefined
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       owned = h.assisted.state['runs'].get(repository.id)
       reader = h.appStore._loadStatus(repository)
       h.cancel(repository)
@@ -374,7 +374,7 @@ describe('assisted commit reader settlement and publication', () => {
     await writeFile(join(source.path, 'file'), 'selected\n')
     const h = await harness.createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return models.wholeSelectionResponse(analysis)
     })
@@ -403,7 +403,7 @@ describe('assisted commit reader settlement and publication', () => {
       return load(...args)
     }
     let reader: Promise<unknown> | undefined
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       owned = h.assisted.state['runs'].get(repository.id)
       reader = h.appStore._loadStatus(repository).catch(error => error)
       h.cancel(repository)
@@ -451,7 +451,7 @@ describe('assisted commit reader settlement and publication', () => {
       }
       return load(repo)
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       owned = h.assisted.state['runs'].get(child.id)
       return models.wholeSelectionResponse(analysis)
     })
@@ -529,7 +529,7 @@ describe('assisted commit reader settlement and publication', () => {
       }
       return load(...args)
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return models.wholeSelectionResponse(analysis)
     })
@@ -564,7 +564,7 @@ describe('assisted commit reader settlement and publication', () => {
     h.assisted.recovery['restore'] = async () => {
       throw new Error('Initial refresh failure')
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return models.wholeSelectionResponse(analysis)
     })
@@ -676,7 +676,7 @@ describe('assisted commit reader settlement and publication', () => {
     const repository = await h.register(source)
     const entered = models.deferred<void>()
     const finish = models.deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise
       return models.wholeSelectionResponse(analysis)
@@ -716,7 +716,7 @@ describe('assisted commit reader settlement and publication', () => {
         throw nativeFailure
       })
     t.onTestFinished(() => loadChangedFiles.mockRestore())
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.assisted.readers['deferredHistory'].set(repository.id, repository)
       return models.wholeSelectionResponse(analysis)
     })
@@ -739,7 +739,7 @@ describe('assisted commit reader settlement and publication', () => {
     await writeFile(join(source.path, 'file'), 'selected\n')
     const h = await harness.createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       throw new Error('Settled planner error')
     })
     await h.dispatcher.createCopilotAssistedCommits(
@@ -831,7 +831,7 @@ describe('assisted commit reader settlement and publication', () => {
     const installing = models.deferred<void>()
     const install = models.deferred<void>()
     let held = false
-    h.runtime.mock.mockImplementation(async () => {
+    h.runtime.mockImplementation(async () => {
       if (!held) {
         held = true
         installing.resolve()
@@ -860,7 +860,7 @@ describe('assisted commit reader settlement and publication', () => {
     await h.dispatcher.changeFileLineSelection(repository, file, selection)
     const planning = models.deferred<void>()
     const plan = models.deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       planning.resolve()
       await plan.promise
       return models.wholeSelectionResponse(analysis)

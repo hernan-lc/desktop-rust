@@ -28,7 +28,7 @@ describe('real assisted Changes sidebar wiring', () => {
     const finish = deferred<void>()
     const invoke = vi.spyOn(h.dispatcher, 'createCopilotAssistedCommits')
     t.onTestFinished(() => invoke.mockRestore())
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)

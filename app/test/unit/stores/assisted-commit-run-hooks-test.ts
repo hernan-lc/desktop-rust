@@ -112,7 +112,7 @@ describe('AppStore assisted runs with real hook interception', () => {
         'pre-commit',
         'n=0; if test -f hook-count; then n=$(cat hook-count); fi\nn=$((n + 1)); printf "%s" "$n" > hook-count\necho "failure $n" >&2\nexit 1'
       )
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         models.splitResponse(analysis)
       )
       const subscription = resolveHookPopups(h, index =>
@@ -335,7 +335,7 @@ describe('AppStore assisted runs with real hook interception', () => {
       }
     }
     await h.dispatcher.changeFileLineSelection(repository, file, selection)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return models.wholeSelectionResponse(analysis)
     })
@@ -404,7 +404,7 @@ describe('assisted and ordinary hook prompt ownership', () => {
     const repository = await h.register(source)
     const analyzing = models.deferred<void>()
     const finish = models.deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return models.wholeSelectionResponse(analysis)
@@ -451,7 +451,7 @@ describe('assisted and ordinary hook prompt ownership', () => {
     const repository = await h.register(source)
     const analyzing = models.deferred<void>()
     const finish = models.deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return models.wholeSelectionResponse(analysis)

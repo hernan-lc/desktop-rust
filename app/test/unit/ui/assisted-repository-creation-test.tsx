@@ -74,7 +74,7 @@ describe('repository creation during assisted runs', () => {
     view.unmount()
     const planning = deferred<void>()
     const finishPlanning = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       planning.resolve()
       await finishPlanning.promise
       return wholeSelectionResponse(analysis)
@@ -123,7 +123,7 @@ describe('repository creation during assisted runs', () => {
     t.onTestFinished(() => postError.mockRestore())
     const entered = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)

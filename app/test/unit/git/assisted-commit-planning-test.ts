@@ -441,7 +441,7 @@ describe('snapshot-only assisted commit planning', () => {
     const originalIndex = await readFile(index)
     const mock = createMockPlanner(t)
     const started = deferred<void>()
-    mock.send.mock.mockImplementation(() => {
+    mock.send.mockImplementation(() => {
       started.resolve()
       return new Promise<never>(() => {})
     })

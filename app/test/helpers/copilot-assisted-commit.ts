@@ -26,7 +26,7 @@ import {
 } from '../../src/lib/stores/copilot-store'
 import { createTestAccountsStore } from './app-store-test-harness'
 import assert from 'node:assert'
-import { nodeCompatibleFn, nodeCompatibleMethod } from './node-compatible-mock'
+import { vi } from 'vitest'
 import type { TestCleanupContext } from './temp'
 
 export const syntheticAnalysis: IAssistedCommitAnalysis = {
@@ -159,13 +159,13 @@ export function createMockPlanner(t: TestCleanupContext) {
   const errors = new Set<
     (data: SessionEventPayload<'session.error'>['data']) => void
   >()
-  const send = nodeCompatibleFn(
+  const send = vi.fn(
     async (
       _options: MessageOptions
     ): Promise<AssistantMessageEvent | undefined> =>
       assistantMessage(JSON.stringify(wholeSelectionResponse()))
   )
-  const disconnect = nodeCompatibleFn(async () => {})
+  const disconnect = vi.fn(async () => {})
   const messages = new Set<(event: AssistantMessageEvent) => void>()
   const idle = new Set<() => void>()
   const session: ICopilotPlanningSession = {
@@ -192,32 +192,24 @@ export function createMockPlanner(t: TestCleanupContext) {
     },
     disconnect,
   }
-  const createSession = nodeCompatibleFn(
-    async (_config: SessionConfig) => session
-  )
-  const stop = nodeCompatibleFn(async (): Promise<ReadonlyArray<Error>> => [])
-  const forceStop = nodeCompatibleFn(async () => {})
+  const createSession = vi.fn(async (_config: SessionConfig) => session)
+  const stop = vi.fn(async (): Promise<ReadonlyArray<Error>> => [])
+  const forceStop = vi.fn(async () => {})
   const client: ICopilotPlanningClient = {
     createSession,
     stop,
     forceStop,
   }
-  const createClient = nodeCompatibleFn(
+  const createClient = vi.fn(
     async (_account: Account, _repositoryPath: string) => client
   )
   const store = createPlannerStore(createClient)
-  const listModels = nodeCompatibleMethod(
-    t,
-    store,
-    'listModels',
-    async (): Promise<ReadonlyArray<Model> | null> => []
-  )
-  const cachedModels = nodeCompatibleMethod(
-    t,
-    store,
-    'getCachedModelList',
-    (): ReadonlyArray<Model> | null => []
-  )
+  const listModels = vi
+    .spyOn(store, 'listModels')
+    .mockImplementation(async (): Promise<ReadonlyArray<Model> | null> => [])
+  const cachedModels = vi
+    .spyOn(store, 'getCachedModelList')
+    .mockImplementation((): ReadonlyArray<Model> | null => [])
   return {
     store,
     client,

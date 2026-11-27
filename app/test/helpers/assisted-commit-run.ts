@@ -26,7 +26,7 @@ import {
   makeCopilotAccount,
   wholeSelectionResponse,
 } from './copilot-assisted-commit'
-import { nodeCompatibleMethod } from './node-compatible-mock'
+import { vi } from 'vitest'
 import { onTestCleanup, type TestCleanupContext } from './temp'
 
 let harnessDatabaseSequence = 0
@@ -41,8 +41,18 @@ export async function createAssistedCommitRunHarness(
   onTestCleanup(t, () => {
     hostIpc.send = previousSend
   })
-  nodeCompatibleMethod(t, window, 'setTimeout', () => 0)
-  nodeCompatibleMethod(t, window, 'addEventListener', () => {})
+  const setTimeoutSpy = vi
+    .spyOn(window, 'setTimeout')
+    .mockImplementation(
+      () => 0 as unknown as ReturnType<typeof window.setTimeout>
+    )
+  const addEventListenerSpy = vi
+    .spyOn(window, 'addEventListener')
+    .mockImplementation(() => {})
+  onTestCleanup(t, () => {
+    setTimeoutSpy.mockRestore()
+    addEventListenerSpy.mockRestore()
+  })
   const previousPreviewFeatures = process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
   process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = '1'
   onTestCleanup(t, () => {
@@ -72,13 +82,13 @@ export async function createAssistedCommitRunHarness(
     new TestActivityMonitor(),
     fakePost
   )
-  const commits = nodeCompatibleMethod(t, statsStore, 'recordCommit')
+  const commits = vi.spyOn(statsStore, 'recordCommit')
   const coordinator = new PullRequestCoordinator(
     stores.pullRequestStore,
     stores.repositoriesStore
   )
   const alive = new AliveStore(stores.accountsStore)
-  nodeCompatibleMethod(t, alive, 'setEnabled', () => {})
+  vi.spyOn(alive, 'setEnabled').mockImplementation(() => {})
   const notifications = new NotificationsStore(
     stores.accountsStore,
     alive,
@@ -87,22 +97,18 @@ export async function createAssistedCommitRunHarness(
     stores.repositoriesStore
   )
   const planner = createMockPlanner(t)
-  const runtime = nodeCompatibleMethod(
-    t,
-    planner.store,
-    'isAssistedCommitRuntimeAvailable',
-    async () => true
-  )
+  const runtime = vi
+    .spyOn(planner.store, 'isAssistedCommitRuntimeAvailable')
+    .mockImplementation(async () => true)
   const defaultProposal: typeof planner.store.proposeAssistedCommitPlan =
     async (_account, analysis) =>
       wholeSelectionResponse(analysis, 'Commit selected changes')
-  const propose = nodeCompatibleMethod(
-    t,
-    planner.store,
-    'proposeAssistedCommitPlan',
-    defaultProposal
+  const propose = vi
+    .spyOn(planner.store, 'proposeAssistedCommitPlan')
+    .mockImplementation(defaultProposal)
+  vi.spyOn(planner.store, 'getQuotaSnapshots').mockImplementation(
+    async () => null
   )
-  nodeCompatibleMethod(t, planner.store, 'getQuotaSnapshots', async () => null)
   const appStore = new AppStore(
     stores.gitHubUserStore,
     stores.cloningRepositoriesStore,

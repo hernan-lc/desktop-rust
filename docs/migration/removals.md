@@ -46,7 +46,7 @@ progress, security, and byte-exact behavior.
 | `printenvz` | Vendored helper remains for hook shell-environment capture. | Hook environment capture is Rust-owned or removed. |
 | `dugite` | Real dependency remains for error tables, tests, and compatibility surfaces. | No runtime or test path needs the package directly. |
 | `app/src/web/*` shims | Browser compatibility layer for renderer/dependencies. | Remove file by file after consumers and shim-specific tests are gone. |
-| `node-compatible-mock` | Transitional test helper preserving node-style mock call/result assertions. | Rewrite legacy mock assertions with native Vitest mock APIs, then delete the helper. |
+| `node-compatible-mock` | Removed; assisted-commit harnesses and assertions use Vitest mock APIs. | Keep new tests on direct `vi.fn`/`vi.spyOn` APIs. |
 
 ## Structural removal candidates
 

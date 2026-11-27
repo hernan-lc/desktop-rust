@@ -131,7 +131,7 @@ describe('assisted push with native hook interception', () => {
         'echo "native rejecting pre-push" >&2\nexit 1'
       )
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         models.splitResponse(analysis)
       )
       const subscription = resolveHookPopups(h, action)
@@ -206,7 +206,7 @@ describe('assisted push with native hook interception', () => {
     subscription = resolveHookPopups(h, 'ignore')
     h.dispatcher.updateCommitOptions(repository, { allowEmptyCommit: true })
     h.appStore['accounts'] = []
-    h.runtime.mock.mockImplementation(async () => false)
+    h.runtime.mockImplementation(async () => false)
     const retry = await h.dispatcher.retryCopilotAssistedCommitPush(
       repository,
       state.runId
