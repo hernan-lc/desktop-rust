@@ -1,5 +1,3 @@
-import * as Path from 'path'
-
 import { Repository } from '../models/repository'
 import {
   showItemInFolder,
@@ -8,6 +6,7 @@ import {
 } from '../ui/main-process-proxy'
 import { openPath } from './open-path'
 import { backend } from '../backend/client'
+import { joinRepositoryFilePath } from './path-basename'
 
 export interface IAppShell {
   readonly moveItemToTrash: (path: string) => Promise<void>
@@ -75,6 +74,6 @@ export async function showRepositoryInFileManager(
  * @param path The path of the file relative to the root of the repository
  */
 export function revealInFileManager(repository: Repository, path: string) {
-  const fullyQualifiedFilePath = Path.join(repository.path, path)
+  const fullyQualifiedFilePath = joinRepositoryFilePath(repository.path, path)
   return shell.showItemInFolder(fullyQualifiedFilePath)
 }
