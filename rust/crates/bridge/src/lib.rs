@@ -823,7 +823,7 @@ async fn execute(
             Ok(serde_json::Value::Null)
         }
         ApplicationOperation::Management(RepositoryType { path }) => {
-            desktop_core::repository_type(&desktop_core::directory_path(path)?).await
+            desktop_core::repository_type(&desktop_core::user_host_path(path)?).await
         }
         ApplicationOperation::Management(DirectoryExists { path }) => Ok(serde_json::json!(
             desktop_core::directory_exists(&desktop_core::user_host_path(path)?).await?

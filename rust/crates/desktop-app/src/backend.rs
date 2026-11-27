@@ -2953,7 +2953,10 @@ impl Backend {
             let remaining = job.deadline.saturating_duration_since(Instant::now());
             let work = async {
                 let (operation, scoped) = match job.operation.clone() {
-                    BackendOperation::RepositoryType => return desktop_backend::repository_type(Path::new(&job.path)).await.map_err(|error| AppError::msg(error.to_string())),
+                    BackendOperation::RepositoryType => {
+                        let path = desktop_backend::user_host_path(desktop_backend::GitPath::Text(job.path.clone())).map_err(|error| AppError::msg(error.to_string()))?;
+                        return desktop_backend::repository_type(&path).await.map_err(|error| AppError::msg(error.to_string()))
+                    }
                     BackendOperation::DirectoryExists => {
                         let path = desktop_backend::user_host_path(desktop_backend::GitPath::Text(job.path.clone())).map_err(|error| AppError::msg(error.to_string()))?;
                         return desktop_backend::directory_exists(&path).await.map(serde_json::Value::Bool).map_err(|error| AppError::msg(error.to_string()))

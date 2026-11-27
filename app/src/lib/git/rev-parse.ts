@@ -1,4 +1,3 @@
-import { resolve } from 'path'
 import { backend } from '../../backend/client'
 
 export type RepositoryType =
@@ -18,5 +17,5 @@ export type RepositoryType =
 export async function getRepositoryType(path: string): Promise<RepositoryType> {
   return path.length === 0
     ? { kind: 'missing' }
-    : backend().repositoryType(resolve(path))
+    : backend().repositoryType(path)
 }
