@@ -10,7 +10,7 @@ import { enableWSLDetection } from '../feature-flag'
 import { findGitOnPath } from '../is-git-on-path'
 import { parseEnumValue } from '../enum'
 import { pathExists } from '../path-exists'
-import { joinUserHostPath } from '../path-basename'
+import { joinWindowsHostPath } from '../path-basename'
 import type { FoundShell } from './shared'
 import type { IChildProcess } from '../process/child-process'
 
@@ -257,7 +257,7 @@ export async function findGitBash(): Promise<string | null> {
 
   const installPathEntry = registryPath.find(e => e.name === 'InstallPath')
   if (installPathEntry && installPathEntry.type === RegistryValueType.REG_SZ) {
-    const path = joinUserHostPath(installPathEntry.data, 'git-bash.exe')
+    const path = joinWindowsHostPath(installPathEntry.data, 'git-bash.exe')
 
     if (await pathExists(path)) {
       return path
@@ -291,7 +291,7 @@ async function findCygwin(): Promise<string | null> {
     installPathEntry64 &&
     installPathEntry64.type === RegistryValueType.REG_SZ
   ) {
-    const path = joinUserHostPath(installPathEntry64.data, 'bin\\mintty.exe')
+    const path = joinWindowsHostPath(installPathEntry64.data, 'bin\\mintty.exe')
 
     if (await pathExists(path)) {
       return path
@@ -299,7 +299,10 @@ async function findCygwin(): Promise<string | null> {
       installPathEntry32 &&
       installPathEntry32.type === RegistryValueType.REG_SZ
     ) {
-      const path = joinUserHostPath(installPathEntry32.data, 'bin\\mintty.exe')
+      const path = joinWindowsHostPath(
+        installPathEntry32.data,
+        'bin\\mintty.exe'
+      )
       if (await pathExists(path)) {
         return path
       }
@@ -328,13 +331,13 @@ async function findOldWarp(
   }
 
   const warpPathLocalAppData = localAppData
-    ? joinUserHostPath(localAppData, 'warp', 'Warp', 'warp.exe')
+    ? joinWindowsHostPath(localAppData, 'warp', 'Warp', 'warp.exe')
     : null
   const warpPathProgramFiles = programFiles
-    ? joinUserHostPath(programFiles, 'Warp', 'warp.exe')
+    ? joinWindowsHostPath(programFiles, 'Warp', 'warp.exe')
     : null
   const warpPathProgramFilesx86 = programFilesx86
-    ? joinUserHostPath(programFilesx86, 'Warp', 'warp.exe')
+    ? joinWindowsHostPath(programFilesx86, 'Warp', 'warp.exe')
     : null
 
   // If any of the paths exist, return it
@@ -383,12 +386,12 @@ async function findWarp(): Promise<string | null> {
 }
 
 async function findWSL(): Promise<string | null> {
-  const system32 = joinUserHostPath(
+  const system32 = joinWindowsHostPath(
     process.env.SystemRoot || 'C:\\Windows',
     'System32'
   )
-  const wslPath = joinUserHostPath(system32, 'wsl.exe')
-  const wslConfigPath = joinUserHostPath(system32, 'wslconfig.exe')
+  const wslPath = joinWindowsHostPath(system32, 'wsl.exe')
+  const wslConfigPath = joinWindowsHostPath(system32, 'wslconfig.exe')
 
   if (!(await pathExists(wslPath))) {
     log.debug(`[WSL] wsl.exe does not exist at '${wslPath}'`)
@@ -451,7 +454,7 @@ async function findWindowsTerminal(): Promise<string | null> {
   // C:\Users\<User>\AppData\Local\Microsoft\WindowsApps\wt.exe
   const localAppData = process.env.LocalAppData
   if (localAppData != null) {
-    const windowsTerminalpath = joinUserHostPath(
+    const windowsTerminalpath = joinWindowsHostPath(
       localAppData,
       '\\Microsoft\\WindowsApps\\wt.exe'
     )
@@ -471,7 +474,7 @@ async function findFluentTerminal(): Promise<string | null> {
   // C:\Users\<User>\AppData\Local\Microsoft\WindowsApps\flute.exe
   const localAppData = process.env.LocalAppData
   if (localAppData != null) {
-    const fluentTerminalpath = joinUserHostPath(
+    const fluentTerminalpath = joinWindowsHostPath(
       localAppData,
       '\\Microsoft\\WindowsApps\\flute.exe'
     )

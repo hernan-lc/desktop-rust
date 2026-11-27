@@ -115,6 +115,25 @@ export function joinUserHostPath(
   return result
 }
 
+/** Join fixed Windows path segments for platform-specific discovery code. */
+export function joinWindowsHostPath(
+  base: string,
+  ...children: ReadonlyArray<string>
+): string {
+  const separator = String.fromCharCode(92)
+  let result = base
+  for (const child of children) {
+    if (result.length === 0) {
+      result = child
+    } else if (result.endsWith('/') || result.endsWith(separator)) {
+      result = `${result}${child}`
+    } else {
+      result = `${result}${separator}${child}`
+    }
+  }
+  return result
+}
+
 /** Return whether a host path is absolute for the current platform. */
 export function isHostPathAbsolute(
   path: string,
