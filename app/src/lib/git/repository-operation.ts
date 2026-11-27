@@ -1,7 +1,7 @@
-import { isAbsolute, resolve, sep } from 'path'
 import { AssistedCommitError } from './assisted-commit/error'
 import { createRepositoryOperationContext } from './repository-operation-context'
 import { backend } from '../../backend/client'
+import { isHostPathAbsolute, resolveHostPath } from '../path-basename'
 
 interface IRepositoryOperation {
   readonly kind: 'read' | 'mutation'
@@ -49,6 +49,7 @@ export interface IRepositoryGitResourceProtection {
   readonly release: () => void
 }
 
+const hostSeparator = __WIN32__ ? String.fromCharCode(92) : '/'
 const contexts = createRepositoryOperationContext<IRepositoryOperationContext>()
 const repositories = new Map<string, IRepositoryOperations>()
 const destructiveOperations = new Map<string, object>()
@@ -92,7 +93,7 @@ function pendingOperation(
 }
 
 function pathKey(path: string): string {
-  const absolute = resolve(path)
+  const absolute = resolveHostPath(process.cwd(), path)
   return __WIN32__ ? absolute.toLowerCase() : absolute
 }
 
@@ -184,7 +185,9 @@ export function assertRepositoryGitAvailable(path: string): void {
 function containsPath(parent: string, child: string): boolean {
   return (
     child === parent ||
-    child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`)
+    child.startsWith(
+      parent.endsWith(hostSeparator) ? parent : `${parent}${hostSeparator}`
+    )
   )
 }
 
@@ -356,9 +359,7 @@ export async function withRepositoryGitDestruction<T>(
 
 /** A not-yet-existing checkout target still belongs to its canonical existing parent. */
 export async function canonicalMutationPath(path: string): Promise<string> {
-  return backend().canonicalMutationPath(
-    isAbsolute(path) ? path : resolve(path)
-  )
+  return backend().canonicalMutationPath(resolveHostPath(process.cwd(), path))
 }
 /** Resolve working directory and both linked/common Git metadata without reading selected content. */
 export async function getAssistedCommitProtectedPaths(
@@ -396,8 +397,8 @@ export async function getAssistedCommitProtectedResources(
   const canonicalIndex = resources.paths.length / 2
   if (
     !Number.isInteger(canonicalIndex) ||
-    resources.paths.some(value => !isAbsolute(value)) ||
-    resources.objectDirectories.some(value => !isAbsolute(value))
+    resources.paths.some(value => !isHostPathAbsolute(value)) ||
+    resources.objectDirectories.some(value => !isHostPathAbsolute(value))
   ) {
     throw new Error('Invalid repository resource paths')
   }
@@ -733,7 +734,7 @@ export function getRepositoryGitOperationPath(
   }
   const boundary = args.length - 3
   return args[index] === 'clone' && boundary > index && args[boundary] === '--'
-    ? resolve(path, args[boundary + 2])
+    ? resolveHostPath(path, args[boundary + 2])
     : path
 }
 

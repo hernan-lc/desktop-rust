@@ -219,6 +219,99 @@ export function joinRepositoryFilePath(
   return joinUserHostPath(repositoryPath, child)
 }
 
+const windowsPathSeparator = String.fromCharCode(92)
+
+function isWindowsPathSeparator(character: string | undefined): boolean {
+  return character === '/' || character === windowsPathSeparator
+}
+
+function windowsPathRoot(
+  path: string
+): { readonly root: string; readonly rest: string } | null {
+  if (/^[a-zA-Z]:/.test(path) && isWindowsPathSeparator(path[2])) {
+    return {
+      root: `${path.slice(0, 2)}${windowsPathSeparator}`,
+      rest: path.slice(3),
+    }
+  }
+  if (!isWindowsPathSeparator(path[0]) || !isWindowsPathSeparator(path[1])) {
+    return null
+  }
+  let index = 2
+  while (index < path.length && isWindowsPathSeparator(path[index])) index++
+  const serverStart = index
+  while (index < path.length && !isWindowsPathSeparator(path[index])) index++
+  const server = path.slice(serverStart, index)
+  while (index < path.length && isWindowsPathSeparator(path[index])) index++
+  const shareStart = index
+  while (index < path.length && !isWindowsPathSeparator(path[index])) index++
+  const share = path.slice(shareStart, index)
+  if (server.length === 0 || share.length === 0) {
+    return null
+  }
+  return {
+    root: `${windowsPathSeparator}${windowsPathSeparator}${server}${windowsPathSeparator}${share}${windowsPathSeparator}`,
+    rest: path.slice(index + (index < path.length ? 1 : 0)),
+  }
+}
+
+function normalizeResolvedWindowsPath(path: string): string {
+  const parsed = windowsPathRoot(path)
+  if (parsed === null) {
+    return path
+  }
+  const parts: string[] = []
+  for (const part of parsed.rest.split(/[\\/]/)) {
+    if (part.length === 0 || part === '.') {
+      continue
+    }
+    if (part === '..') {
+      parts.pop()
+    } else {
+      parts.push(part)
+    }
+  }
+  return `${parsed.root}${parts.join(windowsPathSeparator)}`
+}
+
+function resolveWindowsHostPath(cwd: string, path: string): string {
+  if (/^[a-zA-Z]:/.test(path) && isWindowsPathSeparator(path[2])) {
+    return normalizeResolvedWindowsPath(path)
+  }
+  if (windowsPathRoot(path) !== null) {
+    return normalizeResolvedWindowsPath(path)
+  }
+  if (/^[a-zA-Z]:/.test(path)) {
+    const drive = path.slice(0, 2)
+    const remainder = path.slice(2)
+    const combined =
+      cwd.slice(0, 2).toLowerCase() === drive.toLowerCase()
+        ? `${cwd}${windowsPathSeparator}${remainder}`
+        : `${drive}${windowsPathSeparator}${remainder}`
+    return normalizeResolvedWindowsPath(combined)
+  }
+  if (isWindowsPathSeparator(path[0])) {
+    const cwdRoot =
+      windowsPathRoot(cwd)?.root ?? `${cwd.slice(0, 2)}${windowsPathSeparator}`
+    return normalizeResolvedWindowsPath(
+      `${cwdRoot}${path.replace(/^[\\/]+/, '')}`
+    )
+  }
+  return normalizeResolvedWindowsPath(`${cwd}${windowsPathSeparator}${path}`)
+}
+
+/**
+ * Lexically resolve a host path against an absolute working directory.
+ *
+ * This is a renderer-side convenience for legacy synchronous coordination.
+ * Host operations remain responsible for canonicalization and validation.
+ */
+export function resolveHostPath(cwd: string, path: string): string {
+  return __WIN32__
+    ? resolveWindowsHostPath(cwd, path)
+    : normalizePosixPath(path.startsWith('/') ? path : `${cwd}/${path}`)
+}
+
 /** Convert a normalized repository-relative Git path to host display form. */
 export function gitPathToHostPath(path: string): string {
   return __WIN32__ ? path.replaceAll('/', String.fromCharCode(92)) : path
