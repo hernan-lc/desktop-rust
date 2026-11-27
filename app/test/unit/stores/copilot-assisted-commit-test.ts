@@ -1,10 +1,6 @@
 import assert from 'node:assert'
 import { setImmediate } from 'node:timers/promises'
 import { describe, it, vi } from 'vitest'
-import {
-  nodeCompatibleMethod,
-  nodeCompatibleFn,
-} from '../../helpers/node-compatible-mock'
 import type { Model } from '../../../src/lib/copilot/types'
 import {
   AssistedCommitCleanupTimeoutMs,
@@ -124,7 +120,8 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('uses only snapshot analysis and caller BYOK selection without metadata lookup or draft updates', async t => {
     const mock = createMockPlanner(t)
-    const scheduled = nodeCompatibleMethod(t, globalThis, 'setTimeout')
+    const scheduled = vi.spyOn(globalThis, 'setTimeout')
+    t.onTestFinished(() => scheduled.mockRestore())
     const request = syntheticBYOKRequest(12345)
     const response = await mock.store.proposeAssistedCommitPlan(
       account,
@@ -151,7 +148,7 @@ describe('CopilotStore constrained assisted planner', () => {
     assert.strictEqual(config.configDirectory, undefined)
     assert.strictEqual(config.skipCustomInstructions, false)
     assert.strictEqual(typeof config.createSessionFsProvider, 'function')
-    assert.ok(scheduled.mock.calls.some(call => call.arguments[1] === 12345))
+    assert.ok(scheduled.mock.calls.some(call => call[1] === 12345))
     const prompt = mock.send.mock.calls[0].arguments[0].prompt
     assert.ok(prompt.includes('opaque-first-hunk'))
     assert.ok(prompt.includes('opaque-second-hunk'))
@@ -290,7 +287,8 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('reuses the existing default model preference and never sends auto reasoning effort', async t => {
     const mock = createMockPlanner(t)
-    const scheduled = nodeCompatibleMethod(t, globalThis, 'setTimeout')
+    const scheduled = vi.spyOn(globalThis, 'setTimeout')
+    t.onTestFinished(() => scheduled.mockRestore())
     mock.cachedModels.mock.mockImplementation(() => [
       makeModel('auto', true, ['low']),
       makeModel('expensive', true, ['high']),
@@ -305,7 +303,7 @@ describe('CopilotStore constrained assisted planner', () => {
     assert.strictEqual(config.reasoningEffort, undefined)
     assert.ok(
       scheduled.mock.calls.some(
-        call => call.arguments[1] === DefaultCopilotRequestTimeoutMs
+        call => call[1] === DefaultCopilotRequestTimeoutMs
       )
     )
   })
@@ -466,10 +464,10 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('leaves instruction loading entirely to the SDK without discovery or source RPCs', async t => {
     const mock = createMockPlanner(t)
-    const discovery = nodeCompatibleFn(async () => {
+    const discovery = vi.fn(async () => {
       assert.fail('Desktop must not discover custom instructions')
     })
-    const sources = nodeCompatibleFn(async () => {
+    const sources = vi.fn(async () => {
       assert.fail('Desktop must not fetch instruction sources')
     })
     Object.assign(mock.client, { getGlobalInstructions: discovery })
@@ -480,8 +478,8 @@ describe('CopilotStore constrained assisted planner', () => {
       repositoryPath,
       { request: syntheticBYOKRequest() }
     )
-    assert.strictEqual(discovery.mock.callCount(), 0)
-    assert.strictEqual(sources.mock.callCount(), 0)
+    assert.strictEqual(discovery.mock.calls.length, 0)
+    assert.strictEqual(sources.mock.calls.length, 0)
     assert.strictEqual(
       mock.createSession.mock.calls[0].arguments[0].configDirectory,
       undefined

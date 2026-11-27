@@ -1,7 +1,6 @@
 import assert from 'node:assert'
 import { beforeAll as before, beforeEach, describe, it } from 'vitest'
 import { vi } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { exec } from 'dugite'
 
 // Route the fault-injected fs/promises methods through spies: `t.mock.method`
@@ -89,10 +88,7 @@ describe('AppStore assisted push with real local remotes', () => {
     const parser = new PushProgressParser()
     const lfs = new GitLFSProgressParser()
     const host = h.assisted.push['repository']
-    nodeCompatibleMethod(
-      t,
-      host,
-      'push',
+    vi.spyOn(host, 'push').mockImplementation(
       async (
         ...args: Parameters<typeof host.push>
       ): ReturnType<typeof host.push> => {
@@ -983,7 +979,8 @@ describe('AppStore assisted push with real local remotes', () => {
     const repository = await h.register(source)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     h.dispatcher.setCommitMode(repository, 'manual')
-    const refresh = nodeCompatibleMethod(t, h.appStore, '_refreshRepository')
+    const refresh = vi.spyOn(h.appStore, '_refreshRepository')
+    t.onTestFinished(() => refresh.mockRestore())
     assert.strictEqual(
       await h.dispatcher.commitIncludedChanges(repository, {
         summary: 'Manual commit',
@@ -991,7 +988,7 @@ describe('AppStore assisted push with real local remotes', () => {
       }),
       true
     )
-    await Promise.all(refresh.mock.calls.map(call => call.result))
+    await Promise.all(refresh.mock.results.map(result => result.value))
     assert.strictEqual(await count(repository), 2)
     assert.strictEqual(await remote.tip(), remote.originalTip)
     assert.strictEqual(h.propose.mock.callCount(), 0)
@@ -1681,18 +1678,16 @@ describe('AppStore assisted push with real local remotes', () => {
     const refresh = h.appStore._refreshRepository.bind(h.appStore)
     const failure = new Error('Synthetic refresh failed after remote success')
     let fail = true
-    nodeCompatibleMethod(
-      t,
-      h.appStore,
-      '_refreshRepository',
-      async (repo: Repository) => {
+    const refreshSpy = vi
+      .spyOn(h.appStore, '_refreshRepository')
+      .mockImplementation(async (repo: Repository) => {
         const state = h.state(repository).changesState.assistedCommit
         if (fail && state.kind === 'pushing' && state.phase === 'refresh') {
           throw failure
         }
         return refresh(repo)
-      }
-    )
+      })
+    t.onTestFinished(() => refreshSpy.mockRestore())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)

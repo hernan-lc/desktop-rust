@@ -11,7 +11,6 @@ import {
   it,
 } from 'vitest'
 import { vi } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { exec, IGitResult } from 'dugite'
 import { promises as FileSystem } from 'fs'
 
@@ -2657,7 +2656,7 @@ describe('git/assisted-commit', () => {
         const handle = await originalOpen(...args)
         if (await matchesLock(args[0])) {
           const originalSync = handle.sync.bind(handle)
-          nodeCompatibleMethod(t, handle, 'sync', async () => {
+          vi.spyOn(handle, 'sync').mockImplementation(async () => {
             await originalSync()
             if (!checked) {
               checked = true
@@ -3003,7 +3002,7 @@ describe('git/assisted-commit', () => {
           const handle = await originalOpen(...args)
           if ((await matchesLock(args[0])) && !failed) {
             const originalStat = handle.stat.bind(handle)
-            nodeCompatibleMethod(t, handle, 'stat', async () => {
+            vi.spyOn(handle, 'stat').mockImplementation(async () => {
               if (!failed) {
                 failed = true
                 throw new Error('Injected one-shot lock stat EIO')
@@ -3514,7 +3513,7 @@ describe('git/assisted-commit', () => {
           const close = handle.close.bind(handle)
           descriptor = () => handle.fd
           closeOwnedHandle = close
-          nodeCompatibleMethod(t, handle, 'close', async () => {
+          vi.spyOn(handle, 'close').mockImplementation(async () => {
             closes++
             if (closes === 1) {
               throw new Error('Injected one-shot owned index-lock close EIO')
@@ -3609,7 +3608,7 @@ describe('git/assisted-commit', () => {
             if (await matchesLock(args[0])) {
               const close = handle.close.bind(handle)
               handles.push({ fd: () => handle.fd, close })
-              nodeCompatibleMethod(t, handle, 'close', async () => {
+              vi.spyOn(handle, 'close').mockImplementation(async () => {
                 if (failCleanup) {
                   injected++
                   throw new Error('Injected persistent owned-lock close EIO')
@@ -3702,7 +3701,7 @@ describe('git/assisted-commit', () => {
           const handle = await originalOpen(...args)
           if (await matchesLock(args[0])) {
             const stat = handle.stat.bind(handle)
-            nodeCompatibleMethod(t, handle, 'stat', async () => {
+            vi.spyOn(handle, 'stat').mockImplementation(async () => {
               if (failFirstStat) {
                 failFirstStat = false
                 throw new Error('Injected initialization stat EIO')
@@ -3838,7 +3837,7 @@ describe('git/assisted-commit', () => {
           const stat = handle.stat.bind(handle)
           descriptor = () => handle.fd
           closeOwnedHandle = handle.close.bind(handle)
-          nodeCompatibleMethod(t, handle, 'stat', async () => {
+          vi.spyOn(handle, 'stat').mockImplementation(async () => {
             if (failStat) {
               failedStats++
               throw new Error('Injected persistent owned inode observation EIO')
