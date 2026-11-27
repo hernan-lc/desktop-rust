@@ -1,5 +1,4 @@
-import { describe, it, TestContext } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
+import { describe, it, TestContext, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { createServer, IncomingMessage, ServerResponse } from 'http'
 import { AddressInfo } from 'net'
@@ -193,7 +192,10 @@ describe('Refreshable credentials in Git', () => {
       undefined,
       account.login
     )
-    nodeCompatibleMethod(t, repositories, 'getAll', async () => [assigned])
+    const getAll = vi
+      .spyOn(repositories, 'getAll')
+      .mockResolvedValue([assigned])
+    t.onTestFinished(() => getAll.mockRestore())
     trampolineServer.registerCommandHandler(
       TrampolineCommandIdentifier.CredentialHelper,
       createCredentialHelperTrampolineHandler(store, repositories)

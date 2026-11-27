@@ -1,5 +1,4 @@
-import { it, describe } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
+import { it, describe, vi } from 'vitest'
 import { seed, count } from '../../helpers/assisted-commit'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
@@ -193,17 +192,15 @@ describe('AppStore assisted commit completion and notification settlement', () =
           const load = h.appStore._loadChangedFilesForCurrentSelection.bind(
             h.appStore
           )
-          nodeCompatibleMethod(
-            t,
-            h.appStore,
-            '_loadChangedFilesForCurrentSelection',
-            async (repo: Repository) => {
+          const loadChangedFiles = vi
+            .spyOn(h.appStore, '_loadChangedFilesForCurrentSelection')
+            .mockImplementation(async (repo: Repository) => {
               if (settledReaders) {
                 throw new Error('Synthetic settled History failure')
               }
               return load(repo)
-            }
-          )
+            })
+          t.onTestFinished(() => loadChangedFiles.mockRestore())
           const finish = h.assisted.readers['finish'].bind(h.assisted.readers)
           h.assisted.readers['finish'] = async run => {
             await finish(run)

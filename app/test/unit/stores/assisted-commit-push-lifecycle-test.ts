@@ -1,6 +1,5 @@
 import assert from 'node:assert'
-import { afterEach, beforeEach, describe, it } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
+import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { cp, rename, rm, symlink, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { Repository } from '../../../src/models/repository'
@@ -149,16 +148,14 @@ describe('assisted push lifecycle ownership', () => {
       } else {
         const host = h.assisted.push['repository']
         const nativePush = host.push.bind(host)
-        nodeCompatibleMethod(
-          t,
-          host,
-          'push',
-          async (...args: Parameters<typeof host.push>) => {
+        const push = vi
+          .spyOn(host, 'push')
+          .mockImplementation(async (...args: Parameters<typeof host.push>) => {
             nativeEntries++
             await h.appStore._updateRepositoryAccount(repository, other.login)
             return nativePush(...args)
-          }
-        )
+          })
+        t.onTestFinished(() => push.mockRestore())
       }
       const run = h.assisted.state.runs.get(repository.id)
       assert.ok(run)

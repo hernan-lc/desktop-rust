@@ -1,5 +1,4 @@
-import { TestContext, it, describe } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
+import { TestContext, it, describe, vi } from 'vitest'
 import { Repository } from '../../../src/models/repository'
 import { join } from 'path'
 import { createTempDirectory } from '../../helpers/temp'
@@ -548,9 +547,12 @@ describe('AppStore assisted commit selection authority', () => {
     await writeFile(join(repository.path, 'file'), next.join(''))
     const failure = new Error('Synthetic ownerless reader failure')
     const gitStore = h.appStore['gitStoreCache'].get(repository)
-    nodeCompatibleMethod(t, gitStore, 'loadStatus', async () => {
-      throw failure
-    })
+    const loadStatus = vi
+      .spyOn(gitStore, 'loadStatus')
+      .mockImplementation(async () => {
+        throw failure
+      })
+    t.onTestFinished(() => loadStatus.mockRestore())
     await assert.rejects(
       h.appStore._loadStatus(repository),
       error => error === failure
