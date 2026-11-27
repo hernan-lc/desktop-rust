@@ -1,10 +1,6 @@
 import assert from 'node:assert/strict'
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  it,
-} from '../../helpers/node-test-compat'
+import { afterEach, beforeEach, describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import * as React from 'react'
 import { Account, getAccountKey } from '../../../src/models/account'
 import { IAccountTokenExpiration } from '../../../src/lib/credential-sessions'
@@ -106,7 +102,7 @@ describe('TestTokenExpirationDialog', () => {
   })
 
   it('presets update the editable local date and time without applying an override', async t => {
-    t.mock.method(Date, 'now', () => now)
+    nodeCompatibleMethod(t, Date, 'now', () => now)
     const { dispatcher, writes } = createDispatcher()
     renderDialog(dispatcher)
     await waitFor(() => assert.equal(dateInput().disabled, false))
@@ -151,7 +147,7 @@ describe('TestTokenExpirationDialog', () => {
   })
 
   it('disables applying empty dates but permits an expired preset', async t => {
-    t.mock.method(Date, 'now', () => now)
+    nodeCompatibleMethod(t, Date, 'now', () => now)
     const { dispatcher, writes } = createDispatcher()
     renderDialog(dispatcher)
     await waitFor(() => assert.equal(dateInput().disabled, false))
@@ -234,7 +230,8 @@ describe('TestTokenExpirationDialog', () => {
     const pending = new Promise<IAccountTokenExpiration>(resolve => {
       finish = resolve
     })
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       dispatcher,
       'getAccountTokenExpirationForTesting',
       async (selected: Account) => (selected === account ? pending : initial)
@@ -264,7 +261,8 @@ describe('TestTokenExpirationDialog', () => {
       2,
       'Mona'
     )
-    const reads = t.mock.method(
+    const reads = nodeCompatibleMethod(
+      t,
       dispatcher,
       'getAccountTokenExpirationForTesting',
       async (selected: Account) => ({
@@ -297,7 +295,8 @@ describe('TestTokenExpirationDialog', () => {
         'true'
       )
     )
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       dispatcher,
       'getAccountTokenExpirationForTesting',
       async () => initial
@@ -317,7 +316,8 @@ describe('TestTokenExpirationDialog', () => {
 
   it('shows metadata load errors', async t => {
     const { dispatcher } = createDispatcher()
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       dispatcher,
       'getAccountTokenExpirationForTesting',
       async () => {
@@ -334,7 +334,8 @@ describe('TestTokenExpirationDialog', () => {
 
   it('shows apply errors and allows retrying without dismissing', async t => {
     const { dispatcher } = createDispatcher()
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       dispatcher,
       'setAccountTokenExpirationForTesting',
       async () => {

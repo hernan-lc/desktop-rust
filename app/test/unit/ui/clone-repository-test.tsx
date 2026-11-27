@@ -1,7 +1,11 @@
 import assert from 'node:assert'
 import { mkdir, realpath, writeFile } from 'fs/promises'
 import * as Path from 'path'
-import { describe, it, TestContext } from '../../helpers/node-test-compat'
+import { describe, it, TestContext } from 'vitest'
+import {
+  nodeCompatibleMethod,
+  nodeCompatibleFn,
+} from '../../helpers/node-compatible-mock'
 import * as React from 'react'
 
 import { API, IAPIRepositoryCloneInfo } from '../../../src/lib/api'
@@ -33,7 +37,7 @@ async function renderCloneDialog(
   const originalDefaultDir = localStorage.getItem('last-clone-location')
   Object.assign(globalThis, { __DARWIN__: darwin })
   hostBridge.hostIpc.send = () => {}
-  t.after(() => {
+  t.onTestFinished(() => {
     Object.assign(globalThis, { __DARWIN__: originalDarwin })
     hostBridge.hostIpc.send = originalSend
     if (originalDefaultDir === null) {
@@ -45,22 +49,22 @@ async function renderCloneDialog(
 
   const directory = await createTempDirectory(t)
   setDefaultDir(directory)
-  const clone = t.mock.fn<Dispatcher['clone']>()
+  const clone = nodeCompatibleFn<Dispatcher['clone']>()
   const dispatcher: Pick<Dispatcher, 'clone' | 'closeFoldout'> = {
     clone,
-    closeFoldout: t.mock.fn<Dispatcher['closeFoldout']>(),
+    closeFoldout: nodeCompatibleFn<Dispatcher['closeFoldout']>(),
   }
   const element = (
     <CloneRepository
       dispatcher={dispatcher as Dispatcher}
-      onDismissed={t.mock.fn()}
+      onDismissed={nodeCompatibleFn()}
       accounts={[]}
       initialURL={initialURL}
       selectedTab={CloneRepositoryTab.Generic}
       selectedAccount={null}
-      onTabSelected={t.mock.fn()}
+      onTabSelected={nodeCompatibleFn()}
       apiRepositories={new Map()}
-      onRefreshRepositories={t.mock.fn()}
+      onRefreshRepositories={nodeCompatibleFn()}
       isTopMost={true}
     />
   )
@@ -165,10 +169,15 @@ describe('CloneRepository path validation', () => {
     const { directory, pathInput, cloneButton } = await renderCloneDialog(t)
     const path = Path.join(directory, 'chosen.app')
     const hostBridge = await import('../../../src/web/host-bridge')
-    t.mock.method(hostBridge.hostIpc, 'invoke', async (channel: string) => {
-      assert.strictEqual(channel, 'show-save-dialog')
-      return path
-    })
+    nodeCompatibleMethod(
+      t,
+      hostBridge.hostIpc,
+      'invoke',
+      async (channel: string) => {
+        assert.strictEqual(channel, 'show-save-dialog')
+        return path
+      }
+    )
 
     fireEvent.click(
       screen.getByRole('button', { name: 'Choose…', hidden: true })
@@ -217,7 +226,7 @@ describe('CloneRepository path validation', () => {
       view.directory,
       await realpath(view.directory),
     ])
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     const path = Path.join(view.directory, 'protected-clone')
     fireEvent.change(view.pathInput, { target: { value: path } })
     const message =
@@ -280,7 +289,7 @@ describe('CloneRepository path validation', () => {
 
 describe('CloneRepository URL tab without an accessible account', () => {
   function mockInaccessibleRepository(t: TestContext) {
-    t.mock.method(API, 'fromAccount', () =>
+    nodeCompatibleMethod(t, API, 'fromAccount', () =>
       createMockAPI({ fetchRepositoryCloneInfo: async () => null })
     )
   }
@@ -386,24 +395,24 @@ describe('CloneRepository GitHub tab account changes', () => {
     const hostBridge = await import('../../../src/web/host-bridge')
     const originalSend = hostBridge.hostIpc.send
     hostBridge.hostIpc.send = () => {}
-    t.after(() => {
+    t.onTestFinished(() => {
       Object.assign(window, { ResizeObserver: originalResizeObserver })
       hostBridge.hostIpc.send = originalSend
     })
-    t.mock.method(API, 'fromAccount', () =>
+    nodeCompatibleMethod(t, API, 'fromAccount', () =>
       createMockAPI({ fetchRepositoryCloneInfo })
     )
     setDefaultDir(await createTempDirectory(t))
 
-    const clone = t.mock.fn<Dispatcher['clone']>()
+    const clone = nodeCompatibleFn<Dispatcher['clone']>()
     const changeCloneRepositoriesAccount =
-      t.mock.fn<Dispatcher['changeCloneRepositoriesAccount']>()
+      nodeCompatibleFn<Dispatcher['changeCloneRepositoriesAccount']>()
     const dispatcher: Pick<
       Dispatcher,
       'clone' | 'closeFoldout' | 'changeCloneRepositoriesAccount'
     > = {
       clone,
-      closeFoldout: t.mock.fn<Dispatcher['closeFoldout']>(),
+      closeFoldout: nodeCompatibleFn<Dispatcher['closeFoldout']>(),
       changeCloneRepositoriesAccount,
     }
     const element = (
@@ -412,14 +421,14 @@ describe('CloneRepository GitHub tab account changes', () => {
     ) => (
       <CloneRepository
         dispatcher={dispatcher as Dispatcher}
-        onDismissed={t.mock.fn()}
+        onDismissed={nodeCompatibleFn()}
         accounts={accounts}
         initialURL={null}
         selectedTab={CloneRepositoryTab.GitHub}
-        onTabSelected={t.mock.fn()}
+        onTabSelected={nodeCompatibleFn()}
         selectedAccount={selectedAccount}
         apiRepositories={apiRepositories}
-        onRefreshRepositories={t.mock.fn()}
+        onRefreshRepositories={nodeCompatibleFn()}
         isTopMost={true}
       />
     )

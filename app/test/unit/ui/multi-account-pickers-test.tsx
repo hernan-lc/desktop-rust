@@ -1,5 +1,9 @@
 import assert from 'node:assert'
-import { describe, it, TestContext } from '../../helpers/node-test-compat'
+import { describe, it, TestContext } from 'vitest'
+import {
+  nodeCompatibleMethod,
+  nodeCompatibleFn,
+} from '../../helpers/node-compatible-mock'
 import * as React from 'react'
 
 import { API } from '../../../src/lib/api'
@@ -54,17 +58,17 @@ class SizedResizeObserver implements ResizeObserver {
 async function setup(t: TestContext) {
   const originalResizeObserver = window.ResizeObserver
   Object.assign(window, { ResizeObserver: SizedResizeObserver })
-  t.after(() => {
+  t.onTestFinished(() => {
     Object.assign(window, { ResizeObserver: originalResizeObserver })
   })
 
   const hostBridge = await import('../../../src/web/host-bridge')
   const originalSend = hostBridge.hostIpc.send
   hostBridge.hostIpc.send = () => {}
-  t.after(() => {
+  t.onTestFinished(() => {
     hostBridge.hostIpc.send = originalSend
   })
-  t.mock.method(API, 'fromAccount', () =>
+  nodeCompatibleMethod(t, API, 'fromAccount', () =>
     createMockAPI({ fetchOrgs: async () => [] })
   )
 }
@@ -91,7 +95,7 @@ async function selectAccount(container: HTMLElement, account: Account) {
 describe('account pickers with multiple accounts on one endpoint', () => {
   it('publishes with the selected account', async t => {
     await setup(t)
-    const publishRepository = t.mock.fn<Dispatcher['publishRepository']>(
+    const publishRepository = nodeCompatibleFn<Dispatcher['publishRepository']>(
       async repository => repository
     )
     const dispatcher: Pick<Dispatcher, 'publishRepository'> = {
@@ -102,7 +106,7 @@ describe('account pickers with multiple accounts on one endpoint', () => {
         dispatcher={dispatcher as Dispatcher}
         repository={new Repository('/does-not-exist', 1, null, false)}
         accounts={[alice, bob]}
-        onDismissed={t.mock.fn()}
+        onDismissed={nodeCompatibleFn()}
       />
     )
 
@@ -161,7 +165,7 @@ describe('account pickers with multiple accounts on one endpoint', () => {
           )
         }
         accounts={[alice, bob, enterpriseAlice, enterpriseBob]}
-        onDismissed={t.mock.fn()}
+        onDismissed={nodeCompatibleFn()}
       />
     )
 
@@ -241,15 +245,15 @@ async function renderClone(
 ) {
   await setup(t)
   setDefaultDir(await createTempDirectory(t))
-  const clone = t.mock.fn<Dispatcher['clone']>()
+  const clone = nodeCompatibleFn<Dispatcher['clone']>()
   const changeCloneRepositoriesAccount =
-    t.mock.fn<Dispatcher['changeCloneRepositoriesAccount']>()
+    nodeCompatibleFn<Dispatcher['changeCloneRepositoriesAccount']>()
   const dispatcher: Pick<
     Dispatcher,
     'clone' | 'closeFoldout' | 'changeCloneRepositoriesAccount'
   > = {
     clone,
-    closeFoldout: t.mock.fn<Dispatcher['closeFoldout']>(),
+    closeFoldout: nodeCompatibleFn<Dispatcher['closeFoldout']>(),
     changeCloneRepositoriesAccount,
   }
   const view = render(

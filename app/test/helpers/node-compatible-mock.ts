@@ -81,9 +81,7 @@ function createMock<T extends AnyFunction>(
 }
 
 /** Create a standalone legacy-shaped mock. */
-export function nodeCompatibleFn(): NodeCompatibleMock<
-  (...args: any[]) => undefined
->
+export function nodeCompatibleFn<T extends AnyFunction>(): NodeCompatibleMock<T>
 export function nodeCompatibleFn<T extends AnyFunction>(
   implementation: T
 ): NodeCompatibleMock<T>

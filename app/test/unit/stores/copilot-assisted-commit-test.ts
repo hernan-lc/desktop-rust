@@ -1,6 +1,10 @@
 import assert from 'node:assert'
 import { setImmediate } from 'node:timers/promises'
-import { describe, it } from '../../helpers/node-test-compat'
+import { describe, it, vi } from 'vitest'
+import {
+  nodeCompatibleMethod,
+  nodeCompatibleFn,
+} from '../../helpers/node-compatible-mock'
 import type { Model } from '../../../src/lib/copilot/types'
 import {
   AssistedCommitCleanupTimeoutMs,
@@ -51,7 +55,10 @@ describe('CopilotStore constrained assisted planner', () => {
   for (const stage of ['disconnect', 'stop'] as const) {
     it(`accepts a completed plan only after forced cleanup settles delayed ${stage}`, async t => {
       const mock = createMockPlanner(t)
-      t.mock.timers.enable({ apis: ['setTimeout'] })
+      vi.useFakeTimers()
+      t.onTestFinished(() => {
+        vi.useRealTimers()
+      })
       const started = deferred<void>()
       const pending = deferred<void>()
       const forceFinished = deferred<void>()
@@ -81,7 +88,7 @@ describe('CopilotStore constrained assisted planner', () => {
           return result
         })
       await started.promise
-      t.mock.timers.tick(AssistedCommitCleanupTimeoutMs)
+      vi.advanceTimersByTime(AssistedCommitCleanupTimeoutMs)
       await setImmediate()
       assert.strictEqual(mock.forceStop.mock.callCount(), 1)
       assert.strictEqual(completed, false)
@@ -117,7 +124,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('uses only snapshot analysis and caller BYOK selection without metadata lookup or draft updates', async t => {
     const mock = createMockPlanner(t)
-    const scheduled = t.mock.method(globalThis, 'setTimeout')
+    const scheduled = nodeCompatibleMethod(t, globalThis, 'setTimeout')
     const request = syntheticBYOKRequest(12345)
     const response = await mock.store.proposeAssistedCommitPlan(
       account,
@@ -283,7 +290,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('reuses the existing default model preference and never sends auto reasoning effort', async t => {
     const mock = createMockPlanner(t)
-    const scheduled = t.mock.method(globalThis, 'setTimeout')
+    const scheduled = nodeCompatibleMethod(t, globalThis, 'setTimeout')
     mock.cachedModels.mock.mockImplementation(() => [
       makeModel('auto', true, ['low']),
       makeModel('expensive', true, ['high']),
@@ -459,10 +466,10 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('leaves instruction loading entirely to the SDK without discovery or source RPCs', async t => {
     const mock = createMockPlanner(t)
-    const discovery = t.mock.fn(async () => {
+    const discovery = nodeCompatibleFn(async () => {
       assert.fail('Desktop must not discover custom instructions')
     })
-    const sources = t.mock.fn(async () => {
+    const sources = nodeCompatibleFn(async () => {
       assert.fail('Desktop must not fetch instruction sources')
     })
     Object.assign(mock.client, { getGlobalInstructions: discovery })
@@ -560,7 +567,10 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('times out during setup/request without returning a plan or retrying', async t => {
     const mock = createMockPlanner(t)
-    t.mock.timers.enable({ apis: ['setTimeout'] })
+    vi.useFakeTimers()
+    t.onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const started = deferred<void>()
     mock.send.mock.mockImplementation(() => {
       started.resolve()
@@ -575,7 +585,7 @@ describe('CopilotStore constrained assisted planner', () => {
       }
     )
     await started.promise
-    t.mock.timers.tick(25)
+    vi.advanceTimersByTime(25)
     await assert.rejects(operation, assertPlanningError('timed-out'))
     assert.strictEqual(mock.createSession.mock.callCount(), 1)
     assert.strictEqual(mock.forceStop.mock.callCount(), 1)
@@ -739,7 +749,10 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('bounds graceful cleanup and force-stops instead of hanging or returning success', async t => {
     const mock = createMockPlanner(t)
-    t.mock.timers.enable({ apis: ['setTimeout'] })
+    vi.useFakeTimers()
+    t.onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const started = deferred<void>()
     mock.stop.mock.mockImplementation(() => {
       started.resolve()
@@ -752,9 +765,9 @@ describe('CopilotStore constrained assisted planner', () => {
       { request: syntheticBYOKRequest() }
     )
     await started.promise
-    t.mock.timers.tick(AssistedCommitCleanupTimeoutMs)
+    vi.advanceTimersByTime(AssistedCommitCleanupTimeoutMs)
     await setImmediate()
-    t.mock.timers.tick(AssistedCommitCleanupTimeoutMs)
+    vi.advanceTimersByTime(AssistedCommitCleanupTimeoutMs)
     await assert.rejects(operation, assertPlanningError('cleanup-failed'))
     assert.strictEqual(mock.forceStop.mock.callCount(), 1)
   })
@@ -828,7 +841,10 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('observes late graceful rejection after force stop before accepting a completed plan', async t => {
     const mock = createMockPlanner(t)
-    t.mock.timers.enable({ apis: ['setTimeout'] })
+    vi.useFakeTimers()
+    t.onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const started = deferred<void>()
     const pending = deferred<ReadonlyArray<Error>>()
     mock.stop.mock.mockImplementation(() => {
@@ -844,14 +860,17 @@ describe('CopilotStore constrained assisted planner', () => {
       repositoryPath
     )
     await started.promise
-    t.mock.timers.tick(AssistedCommitCleanupTimeoutMs)
+    vi.advanceTimersByTime(AssistedCommitCleanupTimeoutMs)
     assert.deepStrictEqual(await operation, wholeSelectionResponse())
     assert.strictEqual(mock.forceStop.mock.callCount(), 1)
   })
 
   it('retains deadline expiry as the primary cause when forced cleanup fails', async t => {
     const mock = createMockPlanner(t)
-    t.mock.timers.enable({ apis: ['setTimeout'] })
+    vi.useFakeTimers()
+    t.onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const started = deferred<void>()
     const forced = new Error('Runtime termination could not be confirmed')
     mock.send.mock.mockImplementation(() => {
@@ -870,7 +889,7 @@ describe('CopilotStore constrained assisted planner', () => {
       }
     )
     await started.promise
-    t.mock.timers.tick(25)
+    vi.advanceTimersByTime(25)
     await assert.rejects(operation, error => {
       assert.ok(error instanceof CopilotAssistedCommitError)
       assert.strictEqual(error.code, 'cleanup-failed')

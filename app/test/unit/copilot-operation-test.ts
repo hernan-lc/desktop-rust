@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
-import { describe, it } from '../helpers/node-test-compat'
+import { describe, it } from 'vitest'
+import {
+  nodeCompatibleMethod,
+  nodeCompatibleFn,
+} from '../helpers/node-compatible-mock'
 import type {
   AssistantMessageEvent,
   MessageOptions,
@@ -21,7 +25,7 @@ describe('awaitCancellableCopilotOperation', () => {
   it('does not start an already-cancelled operation', async t => {
     const controller = new AbortController()
     controller.abort()
-    const operation = t.mock.fn(async () => 'value')
+    const operation = nodeCompatibleFn(async () => 'value')
     await assert.rejects(
       awaitCancellableCopilotOperation(operation, {
         signal: controller.signal,
@@ -35,8 +39,12 @@ describe('awaitCancellableCopilotOperation', () => {
   for (const withSignal of [false, true]) {
     it(`returns success without disposing caller-owned results (signal=${withSignal})`, async t => {
       const controller = new AbortController()
-      const disposeLateValue = t.mock.fn(async () => {})
-      const remove = t.mock.method(controller.signal, 'removeEventListener')
+      const disposeLateValue = nodeCompatibleFn(async () => {})
+      const remove = nodeCompatibleMethod(
+        t,
+        controller.signal,
+        'removeEventListener'
+      )
       const value = {}
       assert.equal(
         await awaitCancellableCopilotOperation(async () => value, {
@@ -55,7 +63,11 @@ describe('awaitCancellableCopilotOperation', () => {
   for (const synchronous of [false, true]) {
     it(`preserves setup failure and removes the abort listener (sync=${synchronous})`, async t => {
       const controller = new AbortController()
-      const remove = t.mock.method(controller.signal, 'removeEventListener')
+      const remove = nodeCompatibleMethod(
+        t,
+        controller.signal,
+        'removeEventListener'
+      )
       const failure = new Error('Synthetic setup failure')
       await assert.rejects(
         awaitCancellableCopilotOperation(
@@ -77,8 +89,12 @@ describe('awaitCancellableCopilotOperation', () => {
     it(`disposes a late result once, including abort during setup (sync=${synchronous})`, async t => {
       const controller = new AbortController()
       const pending = deferred<object>()
-      const disposeLateValue = t.mock.fn((_value: object) => {})
-      const remove = t.mock.method(controller.signal, 'removeEventListener')
+      const disposeLateValue = nodeCompatibleFn((_value: object) => {})
+      const remove = nodeCompatibleMethod(
+        t,
+        controller.signal,
+        'removeEventListener'
+      )
       const value = {}
       const operation = awaitCancellableCopilotOperation(
         () => {
@@ -106,7 +122,7 @@ describe('awaitCancellableCopilotOperation', () => {
       const controller = new AbortController()
       const pending = deferred<object>()
       const failure = new Error('Synthetic cleanup failure')
-      const logged = t.mock.method(log, 'error', () => {})
+      const logged = nodeCompatibleMethod(t, log, 'error', () => {})
       const operation = awaitCancellableCopilotOperation(
         () => pending.promise,
         {
@@ -133,7 +149,7 @@ describe('awaitCancellableCopilotOperation', () => {
     const controller = new AbortController()
     const pending = deferred<never>()
     const failure = new Error('Synthetic late setup failure')
-    const onLateError = t.mock.fn()
+    const onLateError = nodeCompatibleFn()
     const cancelled = new Error('Caller cancellation')
     const operation = awaitCancellableCopilotOperation(() => pending.promise, {
       signal: controller.signal,
@@ -196,7 +212,7 @@ function createMessageSession(
 describe('sendCopilotMessageRequest', () => {
   for (const response of [undefined, assistantMessage('Synthetic response')]) {
     it(`preserves SDK response ${response?.data.content} and request timeout`, async t => {
-      const send = t.mock.fn(async () => response)
+      const send = nodeCompatibleFn(async () => response)
       const fake = createMessageSession(send)
       const options = { prompt: 'Synthetic prompt' }
       assert.equal(
@@ -213,7 +229,7 @@ describe('sendCopilotMessageRequest', () => {
   for (const statusCode of [401, 402]) {
     for (const succeeds of [false, true]) {
       it(`preserves commit-message error policy (status=${statusCode}, success=${succeeds})`, async t => {
-        const logged = t.mock.method(log, 'error', () => {})
+        const logged = nodeCompatibleMethod(t, log, 'error', () => {})
         const failure = new Error('Synthetic SDK rejection')
         const response = assistantMessage('Synthetic response')
         const fake = createMessageSession(async () => {
@@ -256,9 +272,13 @@ describe('sendCopilotMessageRequest', () => {
   for (const alreadyAborted of [false, true]) {
     it(`releases listeners on cancellation and observes late SDK rejection (pre-abort=${alreadyAborted})`, async t => {
       const controller = new AbortController()
-      const remove = t.mock.method(controller.signal, 'removeEventListener')
+      const remove = nodeCompatibleMethod(
+        t,
+        controller.signal,
+        'removeEventListener'
+      )
       const pending = deferred<never>()
-      const send = t.mock.fn(() => pending.promise)
+      const send = nodeCompatibleFn(() => pending.promise)
       const fake = createMessageSession(send)
       if (alreadyAborted) {
         controller.abort()
@@ -303,7 +323,11 @@ describe('sendCopilotPlanningRequest ordering remains planner-specific', () => {
         },
       }
       const controller = new AbortController()
-      const remove = t.mock.method(controller.signal, 'removeEventListener')
+      const remove = nodeCompatibleMethod(
+        t,
+        controller.signal,
+        'removeEventListener'
+      )
       let completed = false
       const operation = sendCopilotPlanningRequest(
         session,

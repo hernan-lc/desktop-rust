@@ -1,5 +1,9 @@
 import assert from 'node:assert'
-import { describe, it, TestContext } from '../../helpers/node-test-compat'
+import { describe, it, TestContext } from 'vitest'
+import {
+  nodeCompatibleMethod,
+  nodeCompatibleFn,
+} from '../../helpers/node-compatible-mock'
 import * as React from 'react'
 
 import { API, IAPIOrganization } from '../../../src/lib/api'
@@ -68,18 +72,18 @@ async function setup(
 ) {
   const originalResizeObserver = window.ResizeObserver
   Object.assign(window, { ResizeObserver: SizedResizeObserver })
-  t.after(() => {
+  t.onTestFinished(() => {
     Object.assign(window, { ResizeObserver: originalResizeObserver })
   })
 
   const hostBridge = await import('../../../src/web/host-bridge')
   const originalSend = hostBridge.hostIpc.send
   hostBridge.hostIpc.send = () => {}
-  t.after(() => {
+  t.onTestFinished(() => {
     hostBridge.hostIpc.send = originalSend
   })
 
-  return t.mock.method(API, 'fromAccount', (account: Account) =>
+  return nodeCompatibleMethod(t, API, 'fromAccount', (account: Account) =>
     createMockAPI({
       fetchOrgs: async () => [...(orgsByLogin[account.login] ?? [])],
     })
@@ -128,7 +132,7 @@ function renderPublish(
       dispatcher={dispatcher as Dispatcher}
       repository={repository}
       accounts={accounts}
-      onDismissed={t.mock.fn()}
+      onDismissed={nodeCompatibleFn()}
     />
   )
   const view = render(element(accounts))
@@ -178,7 +182,7 @@ describe('Publish repository', () => {
 
   it('requires a choice when several accounts are signed in', async t => {
     const fromAccount = await setup(t)
-    const publishRepository = t.mock.fn<Dispatcher['publishRepository']>(
+    const publishRepository = nodeCompatibleFn<Dispatcher['publishRepository']>(
       async repository => repository
     )
     const view = renderPublish(t, [alice, zebraCarol], { publishRepository })
@@ -212,7 +216,7 @@ describe('Publish repository', () => {
       alice: [org(1, 'alice-org')],
       bob: [org(2, 'bob-org')],
     })
-    const publishRepository = t.mock.fn<Dispatcher['publishRepository']>(
+    const publishRepository = nodeCompatibleFn<Dispatcher['publishRepository']>(
       async repository => repository
     )
     const view = renderPublish(t, [alice, bob], { publishRepository })
@@ -253,13 +257,13 @@ describe('Publish repository', () => {
   it('shows the sign-in prompt and selects the account signed in to', async t => {
     await setup(t)
     let onSignIn: ((result: SignInResult) => void) | undefined
-    const showDotComSignInDialog = t.mock.fn<
+    const showDotComSignInDialog = nodeCompatibleFn<
       Dispatcher['showDotComSignInDialog']
     >(async callback => {
       onSignIn = callback
     })
     const showEnterpriseSignInDialog =
-      t.mock.fn<Dispatcher['showEnterpriseSignInDialog']>()
+      nodeCompatibleFn<Dispatcher['showEnterpriseSignInDialog']>()
     const view = renderPublish(t, [], {
       showDotComSignInDialog,
       showEnterpriseSignInDialog,

@@ -1,10 +1,5 @@
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  it,
-  mock,
-} from '../helpers/node-test-compat'
+import { afterEach, beforeEach, describe, it, vi } from 'vitest'
+import { nodeCompatibleMethod } from '../helpers/node-compatible-mock'
 import assert from 'node:assert'
 import { hostIpc } from '../../src/web/host-bridge'
 import { TestStatsDatabase } from '../helpers/databases'
@@ -25,19 +20,27 @@ describe('StatsStore', () => {
   let statsDb: TestStatsDatabase
 
   beforeEach(() => {
-    const invoke = hostIpc.invoke
-    mock.method(
-      hostIpc,
-      'invoke',
-      async (channel: string, ...args: unknown[]) =>
-        channel === 'get-notifications-permission'
-          ? 'granted'
-          : invoke(channel, ...args)
-    )
+    vi.spyOn(
+      hostIpc as {
+        invoke: (channel: string, ...args: unknown[]) => Promise<unknown>
+      },
+      'invoke'
+    ).mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'get-notifications-permission') {
+        return 'granted'
+      }
+      if (channel === 'get-app-architecture') {
+        return 'x64'
+      }
+      if (channel === 'get-guid') {
+        return '00000000-0000-4000-8000-000000000000'
+      }
+      throw new Error(`Unexpected test IPC channel: ${channel}`)
+    })
   })
 
   afterEach(() => {
-    mock.restoreAll()
+    vi.restoreAllMocks()
     statsDb.close()
     localStorage.removeItem('has-sent-stats-opt-in-ping')
     localStorage.removeItem('last-daily-stats-report')
@@ -292,7 +295,8 @@ describe('StatsStore', () => {
         },
       })
       const invoke = hostIpc.invoke
-      t.mock.method(
+      nodeCompatibleMethod(
+        t,
         hostIpc,
         'invoke',
         async (channel: string, ...args: unknown[]) => {
@@ -305,9 +309,10 @@ describe('StatsStore', () => {
           return invoke(channel, ...args)
         }
       )
-      const warn = t.mock.method(log, 'warn')
+      const warn = nodeCompatibleMethod(t, log, 'warn')
       let requestBody: string | undefined
-      t.mock.method(
+      nodeCompatibleMethod(
+        t,
         globalThis,
         'fetch',
         async (_input: string | URL | Request, init?: RequestInit) => {
@@ -341,13 +346,14 @@ describe('StatsStore', () => {
     const previousPreviewFeatures = process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
     localStorage.setItem('has-sent-stats-opt-in-ping', '1')
     delete process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
-    t.after(() => {
+    t.onTestFinished(() => {
       if (previousPreviewFeatures !== undefined) {
         process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = previousPreviewFeatures
       }
     })
 
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       globalThis,
       'fetch',
       async (input: string | URL | Request, init?: RequestInit) => {
@@ -414,7 +420,7 @@ describe('StatsStore', () => {
     process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = '1'
     localStorage.removeItem('has-sent-stats-opt-in-ping')
     localStorage.removeItem('stats-opt-out')
-    t.after(() => {
+    t.onTestFinished(() => {
       localStorage.removeItem('stats-opt-out')
       if (previousPreviewFeatures === undefined) {
         delete process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
@@ -423,7 +429,8 @@ describe('StatsStore', () => {
       }
     })
 
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       globalThis,
       'fetch',
       async (_input: string | URL | Request, init?: RequestInit) => {

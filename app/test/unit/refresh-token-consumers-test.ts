@@ -1,4 +1,5 @@
-import { describe, it } from '../helpers/node-test-compat'
+import { describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../helpers/node-compatible-mock'
 import assert from 'node:assert/strict'
 import { Account } from '../../src/models/account'
 import { AccountsStore } from '../../src/lib/stores/accounts-store'
@@ -170,7 +171,8 @@ describe('Refreshing Git credentials', () => {
     const { store } = await setup(undefined, async () => {
       throw new OAuthRefreshRejectedError()
     })
-    const prompt = t.mock.method(
+    const prompt = nodeCompatibleMethod(
+      t,
       trampolineUIHelper,
       'promptForRepositoryAccount',
       async () => undefined
@@ -257,7 +259,7 @@ describe('Refreshing Copilot session credentials', () => {
 
   it('aligns staggered sessions with the SDK cached-token refresh deadline', async t => {
     let clock = now
-    t.mock.method(Date, 'now', () => clock)
+    nodeCompatibleMethod(t, Date, 'now', () => clock)
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',
@@ -298,7 +300,7 @@ describe('Refreshing Copilot session credentials', () => {
   })
 
   it('renews when rounding down would reach the SDK rejection boundary', async t => {
-    t.mock.method(Date, 'now', () => now)
+    nodeCompatibleMethod(t, Date, 'now', () => now)
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',
@@ -315,7 +317,7 @@ describe('Refreshing Copilot session credentials', () => {
   })
 
   it('reports whole seconds without overstating the buffered token lifetime', async t => {
-    t.mock.method(Date, 'now', () => now)
+    nodeCompatibleMethod(t, Date, 'now', () => now)
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',
@@ -332,7 +334,7 @@ describe('Refreshing Copilot session credentials', () => {
   })
 
   it('renews at the inclusive SDK margin plus safety and rounding buffers', async t => {
-    t.mock.method(Date, 'now', () => now)
+    nodeCompatibleMethod(t, Date, 'now', () => now)
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',
@@ -350,7 +352,7 @@ describe('Refreshing Copilot session credentials', () => {
 
   for (const lifetime of [3660, 3660.5, NaN, Infinity]) {
     it(`rejects renewed credentials with an unusable lifetime of ${lifetime} seconds`, async t => {
-      t.mock.method(Date, 'now', () => now)
+      nodeCompatibleMethod(t, Date, 'now', () => now)
       const { store, renewals } = await setup(undefined, async () => ({
         ...renewed(),
         expiresAt: now + lifetime * 1000,
@@ -385,7 +387,7 @@ describe('Refreshing Copilot session credentials', () => {
 
   it('follows renewal within its originating credential session', async t => {
     let clock = now
-    t.mock.method(Date, 'now', () => clock)
+    nodeCompatibleMethod(t, Date, 'now', () => clock)
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',
@@ -483,7 +485,7 @@ describe('Refreshing Copilot session credentials', () => {
       expiresAt: Date.now() + 45 * 60 * 1000,
     })
     const lease = await store.leaseAccountToken(account, 'git')
-    t.after(lease.release)
+    t.onTestFinished(lease.release)
     const provider = createCopilotTokenProvider(store, account)
     assert.ok(provider)
 

@@ -1,7 +1,8 @@
 import { getCopilotAccountCacheKey } from '../../../src/lib/stores/copilot-store'
 import { TokenStore } from '../../../src/lib/stores/token-store'
 import assert from 'node:assert/strict'
-import { describe, it, TestContext } from '../../helpers/node-test-compat'
+import { describe, it, TestContext } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { access, readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { AccountsStore } from '../../../src/lib/stores/accounts-store'
@@ -233,7 +234,8 @@ describe('assisted runs with repository-assigned accounts', () => {
       h.repository,
       h.other.login
     )
-    const load = t.mock.method(
+    const load = nodeCompatibleMethod(
+      t,
       h.appStore,
       '_loadChangedFilesForCurrentSelection',
       async () => {}
@@ -376,7 +378,8 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.dispatcher.updateCommitOptions(repository, { allowEmptyCommit: true })
-    const bind = t.mock.method(
+    const bind = nodeCompatibleMethod(
+      t,
       h.stores.accountsStore,
       'createTokenGetter',
       () => {
@@ -407,7 +410,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
     }
     const entered = deferred<void>()
     const finish = deferred<void>()
-    t.after(() => finish.resolve())
+    t.onTestFinished(() => finish.resolve())
     h.appStore['_refreshWorktrees'] = async () => {}
     h.appStore['_checkoutBranch'] = async () => {
       entered.resolve()
@@ -549,8 +552,13 @@ describe('assisted run account and BYOK authorization', () => {
         authKind: 'apiKey' as const,
         models: [{ id: 'synthetic-model', name: 'Synthetic model' }],
       }
-      t.mock.method(TokenStore, 'getItem', async () => 'synthetic-key')
-      t.mock.method(TokenStore, 'deleteItem', async () => true)
+      nodeCompatibleMethod(
+        t,
+        TokenStore,
+        'getItem',
+        async () => 'synthetic-key'
+      )
+      nodeCompatibleMethod(t, TokenStore, 'deleteItem', async () => true)
       h.appStore['byokProviders'] = [provider]
       h.appStore['selectedCopilotModelsByAccount'] = new Map([
         [

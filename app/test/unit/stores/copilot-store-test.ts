@@ -4,7 +4,13 @@ import type {
   Model,
 } from '../../../src/lib/copilot/types'
 import assert from 'node:assert'
-import { after, before, describe, it } from '../../helpers/node-test-compat'
+import {
+  afterAll as after,
+  beforeAll as before,
+  describe,
+  it,
+  vi,
+} from 'vitest'
 import { getDotComAPIEndpoint } from '../../../src/lib/api'
 import { AccountsStore } from '../../../src/lib/stores/accounts-store'
 import {
@@ -1249,14 +1255,17 @@ describe('runConflictResolutionTurn', () => {
   })
 
   it('times out, releases subscriptions, and disconnects once', async t => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
+    vi.useFakeTimers()
+    t.onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const fake = createFakeSession()
     const controller = new AbortController()
     const promise = runConflictResolutionTurn(fake.session, 'prompt', {
       timeoutMs: 123,
       signal: controller.signal,
     })
-    t.mock.timers.tick(123)
+    vi.advanceTimersByTime(123)
     await assert.rejects(promise, /Copilot conflict resolution timed out/)
     controller.abort()
     assert.strictEqual(fake.disconnectCalls, 1)
