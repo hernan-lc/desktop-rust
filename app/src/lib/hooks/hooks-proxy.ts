@@ -1,5 +1,4 @@
 import { execFile, spawn, type ChildProcess } from '../../web/child_process'
-import { basename, join } from 'path'
 import type { ProcessProxyConnection as Connection } from 'process-proxy'
 import type { HookCallbackOptions } from '../git'
 import type { ShellEnvResult } from './get-shell-env'
@@ -9,6 +8,7 @@ import { which } from '../executable-path'
 import { createReadStream, createWriteStream } from '../../web/fs'
 import { spawnTraditionalHook } from './traditional-hook'
 import { hostProcessSignals } from '../host-environment'
+import { joinUserHostPath, platformPathBasename } from '../path-basename'
 
 type PipedChildProcess = ChildProcess & {
   stdin: NonNullable<ChildProcess['stdin']>
@@ -180,7 +180,11 @@ export const createHooksProxy = (
     const proxyCwd = await conn.getCwd()
     const hasStdin = await conn.isStdinConnected()
 
-    const hookName = basename(proxyArgs[0], __WIN32__ ? '.exe' : undefined)
+    const executableName = platformPathBasename(proxyArgs[0])
+    const hookName =
+      __WIN32__ && executableName.endsWith('.exe')
+        ? executableName.slice(0, -'.exe'.length)
+        : executableName
 
     const abortController = new AbortController()
     const abort = () => abortController.abort()
@@ -208,7 +212,7 @@ export const createHooksProxy = (
     }
 
     const stdinPath = hasStdin
-      ? join(
+      ? joinUserHostPath(
           tmpHooksDir,
           `${hookName}-${crypto.randomUUID().slice(0, 8)}.stdin`
         )
@@ -322,7 +326,7 @@ export const createHooksProxy = (
       const child: PipedChildProcess =
         !__WIN32__ && originalHooksPath !== undefined
           ? spawnTraditionalHook(
-              join(originalHooksPath, hookName),
+              joinUserHostPath(originalHooksPath, hookName),
               proxyArgs.slice(1),
               options
             )

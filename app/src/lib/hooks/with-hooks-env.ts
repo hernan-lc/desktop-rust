@@ -1,6 +1,6 @@
 import { cp, mkdtemp, rm } from '../../web/fs-promises'
 import { hostTemporaryDirectory } from '../host-environment'
-import { join } from 'path'
+import { joinUserHostPath } from '../path-basename'
 import { createProxyProcessServer, getProxyCommandPath } from 'process-proxy'
 import type { IGitExecutionOptions } from '../git/core'
 import { getRepoHooks, getRepoHooksPath } from './get-repo-hooks'
@@ -86,7 +86,7 @@ export async function withHooksEnv<T>(
 
   const token = crypto.randomUUID()
   const tmpHooksDir = await mkdtemp(
-    join(hostTemporaryDirectory(), 'desktop-git-hooks-')
+    joinUserHostPath(hostTemporaryDirectory(), 'desktop-git-hooks-')
   )
   const hooksProxy = createHooksProxy(
     cwd =>
@@ -120,7 +120,7 @@ export async function withHooksEnv<T>(
   })
   try {
     for (const hook of hooks) {
-      await cp(processProxyPath, join(tmpHooksDir, `${hook}${ext}`))
+      await cp(processProxyPath, joinUserHostPath(tmpHooksDir, `${hook}${ext}`))
     }
 
     const existingGitEnvConfig =
