@@ -1,7 +1,5 @@
-import { join } from 'path'
 import type { HookCallbackOptions } from './core'
 import { Repository } from '../../models/repository'
-import { pathExists } from '../path-exists'
 import { backend } from '../../backend/client'
 import { withRepositoryGitOperation } from './repository-operation'
 
@@ -90,16 +88,4 @@ export async function abortMerge(repository: Repository): Promise<void> {
     () => backend().abortRepositoryGitOperation(repository.path, 'merge'),
     true
   )
-}
-
-/** Check the `.git/MERGE_HEAD` file exists in a repository. */
-export async function isMergeHeadSet(repository: Repository): Promise<boolean> {
-  const path = join(repository.resolvedGitDir, 'MERGE_HEAD')
-  return await pathExists(path)
-}
-
-/** Check whether `.git/SQUASH_MSG` exists (a squash merge with conflicts). */
-export async function isSquashMsgSet(repository: Repository): Promise<boolean> {
-  const path = join(repository.resolvedGitDir, 'SQUASH_MSG')
-  return await pathExists(path)
 }

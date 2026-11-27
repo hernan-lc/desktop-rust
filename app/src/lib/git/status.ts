@@ -23,10 +23,7 @@ import { DiffSelectionType, DiffSelection } from '../../models/diff'
 import { Repository } from '../../models/repository'
 import { IAheadBehind } from '../../models/branch'
 import { fatalError } from '../../lib/fatal-error'
-import { isMergeHeadSet, isSquashMsgSet } from './merge'
-import { getRebaseInternalState } from './rebase'
 import { RebaseInternalState } from '../../models/rebase'
-import { isCherryPickHeadFound } from './cherry-pick'
 
 /** The encapsulation of the result from 'git status' */
 export interface IStatusResult {
@@ -256,15 +253,11 @@ export async function getStatus(
     () => backend().repositoryStatusContext(repository.path, forCreation),
     true
   )
-  const mergeHeadFound =
-    context?.mergeHeadFound ?? (await isMergeHeadSet(repository))
+  const mergeHeadFound = context.mergeHeadFound
   const conflictedFilesInIndex = entries.filter(e =>
     conflictStatusCodes.includes(e.statusCode)
   )
-  const rebaseInternalState =
-    context === undefined
-      ? await getRebaseInternalState(repository)
-      : context.rebaseInternalState
+  const rebaseInternalState = context.rebaseInternalState
 
   const resolvedConflictDetails = await withRepositoryGitOperation(
     repository.path,
@@ -301,12 +294,9 @@ export async function getStatus(
 
   const workingDirectory = WorkingDirectoryStatus.fromFiles([...files.values()])
 
-  const isCherryPickingHeadFound =
-    context?.isCherryPickingHeadFound ??
-    (await isCherryPickHeadFound(repository))
+  const isCherryPickingHeadFound = context.isCherryPickingHeadFound
 
-  const squashMsgFound =
-    context?.squashMsgFound ?? (await isSquashMsgSet(repository))
+  const squashMsgFound = context.squashMsgFound
 
   return {
     currentBranch,

@@ -26,16 +26,6 @@ vi.mock('../../src/lib/git/repository-operation', () => ({
   withRepositoryGitOperation: mocks.scope,
 }))
 vi.mock('../../src/lib/git', () => ({ git: mocks.git }))
-vi.mock('../../src/lib/git/merge', () => ({
-  isMergeHeadSet: async () => false,
-  isSquashMsgSet: async () => false,
-}))
-vi.mock('../../src/lib/git/rebase', () => ({
-  getRebaseInternalState: async () => null,
-}))
-vi.mock('../../src/lib/git/cherry-pick', () => ({
-  isCherryPickHeadFound: async () => false,
-}))
 vi.mock('../../src/lib/git/diff-check', () => ({
   getFilesWithConflictMarkers: async () => new Map(),
 }))
