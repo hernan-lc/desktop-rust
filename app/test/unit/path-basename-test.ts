@@ -7,6 +7,7 @@ import {
   joinPosixPath,
   joinUserHostPath,
   normalizePosixPath,
+  replaceHostPathBasename,
   platformPathBasename,
 } from '../../src/lib/path-basename'
 
@@ -173,6 +174,26 @@ describe('POSIX path helpers', () => {
     )
     expect(joinPosixPath('/home/user/', 'Applications', 'app')).toBe(
       '/home/user/Applications/app'
+    )
+  })
+})
+
+describe('replaceHostPathBasename', () => {
+  it.each([
+    ['/repo/worktree', 'new', '/repo/new'],
+    ['/repo/worktree/', 'new', '/repo/new'],
+    ['worktree', 'new', 'new'],
+    ['/', 'new', null],
+  ])('replaces the POSIX basename in %j', (value, replacement, expected) => {
+    expect(replaceHostPathBasename(value, replacement, 'posix')).toBe(expected)
+  })
+
+  it('preserves Windows separators', () => {
+    expect(replaceHostPathBasename('C:\\worktrees\\old', 'new', 'win32')).toBe(
+      'C:\\worktrees\\new'
+    )
+    expect(replaceHostPathBasename('C:/worktrees/old/', 'new', 'win32')).toBe(
+      'C:/worktrees/new'
     )
   })
 })

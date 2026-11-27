@@ -152,3 +152,30 @@ export function normalizePosixPath(path: string): string {
 export function joinPosixPath(...segments: ReadonlyArray<string>): string {
   return normalizePosixPath(segments.filter(Boolean).join('/'))
 }
+
+/**
+ * Replace the final component of a host path, preserving its original
+ * separator. Returns null when the path has no final component.
+ */
+export function replaceHostPathBasename(
+  path: string,
+  replacement: string,
+  platform: PathBasenamePlatform = __WIN32__ ? 'win32' : 'posix'
+): string | null {
+  const separator = (value: string) =>
+    platform === 'posix'
+      ? value === '/'
+      : value === '/' || value === String.fromCharCode(92)
+  let end = path.length
+  while (end > 0 && separator(path[end - 1])) {
+    end--
+  }
+  let start = end
+  while (start > 0 && !separator(path[start - 1])) {
+    start--
+  }
+  if (start === end) {
+    return null
+  }
+  return `${path.slice(0, start)}${replacement}`
+}
