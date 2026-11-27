@@ -68,7 +68,21 @@ export async function getAvailableShells(): Promise<
   }
 
   if (__DARWIN__) {
-    shellCache = await Darwin.getAvailableShells()
+    const terminals = await backend().availableRustTerminals()
+    shellCache = terminals.flatMap(terminal => {
+      const shell = Object.values(Darwin.Shell).find(
+        value => value === terminal.name
+      )
+      return shell === undefined || terminal.bundleID === undefined
+        ? []
+        : [
+            {
+              shell,
+              path: terminal.path,
+              bundleID: terminal.bundleID,
+            },
+          ]
+    })
     return shellCache
   } else if (__WIN32__) {
     shellCache = await Win32.getAvailableShells()
@@ -116,9 +130,7 @@ export async function launchShell(
 
   let cp: IChildProcess | null = null
 
-  if (__DARWIN__) {
-    cp = Darwin.launch(shell as FoundShell<Darwin.Shell>, path)
-  } else if (__WIN32__) {
+  if (__WIN32__) {
     cp = Win32.launch(shell as FoundShell<Win32.Shell>, path)
   }
 

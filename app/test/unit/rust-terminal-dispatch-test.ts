@@ -72,6 +72,30 @@ describe('Rust terminal dispatch', () => {
     expect(store._openShell).toHaveBeenCalledWith('/repo', undefined)
   })
 
+  it('opens macOS terminals through the host', async () => {
+    vi.stubGlobal('__LINUX__', false)
+    vi.stubGlobal('__DARWIN__', true)
+    const repository = new Repository('/repo', 1, null, false)
+    const emitError = vi.fn()
+    const store = Object.assign(Object.create(AppStore.prototype), {
+      statsStore: { increment: vi.fn() },
+      selectedRepository: repository,
+      selectedShell: 'iTerm2',
+      getState: () => ({ useCustomShell: false, customShell: null }),
+      emitError,
+    }) as AppStore
+    mocks.terminals.mockResolvedValue([
+      {
+        name: 'iTerm2',
+        path: '/Applications/iTerm.app/Contents/MacOS/iTerm2',
+        bundleID: 'com.googlecode.iterm2',
+      },
+    ])
+    await store._openShell('/repo/nested', repository)
+    expect(mocks.launch).toHaveBeenCalledWith('/repo', 'iTerm2', '/repo/nested')
+    expect(emitError).not.toHaveBeenCalled()
+  })
+
   it.each(['ws', 'wry'] as const)(
     'opens the requested repository via %s even if a different one is selected',
     async transport => {

@@ -131,6 +131,217 @@ const TERMINALS: &[Terminal] = &[
 #[cfg(not(target_os = "linux"))]
 const TERMINALS: &[Terminal] = &[];
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+enum MacLaunch {
+    OpenBundle,
+    Kitty,
+    Alacritty,
+    Tabby,
+    WezTerm,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct MacTerminal {
+    name: &'static str,
+    bundle_ids: &'static [&'static str],
+    executable: Option<&'static str>,
+    launch: MacLaunch,
+}
+
+// macOS terminal discovery preserves Desktop's bundle-id preference order.
+// The returned path is the executable path used by the legacy renderer for
+// validation, while Launch Services remains the default launch mechanism.
+#[cfg(target_os = "macos")]
+const MAC_TERMINALS: &[MacTerminal] = &[
+    MacTerminal {
+        name: "Terminal",
+        bundle_ids: &["com.apple.Terminal"],
+        executable: None,
+        launch: MacLaunch::OpenBundle,
+    },
+    MacTerminal {
+        name: "Hyper",
+        bundle_ids: &["co.zeit.hyper"],
+        executable: None,
+        launch: MacLaunch::OpenBundle,
+    },
+    MacTerminal {
+        name: "iTerm2",
+        bundle_ids: &["com.googlecode.iterm2"],
+        executable: None,
+        launch: MacLaunch::OpenBundle,
+    },
+    MacTerminal {
+        name: "PowerShell Core",
+        bundle_ids: &["com.microsoft.powershell"],
+        executable: None,
+        launch: MacLaunch::OpenBundle,
+    },
+    MacTerminal {
+        name: "Ghostty",
+        bundle_ids: &["com.mitchellh.ghostty"],
+        executable: None,
+        launch: MacLaunch::OpenBundle,
+    },
+    MacTerminal {
+        name: "Kitty",
+        bundle_ids: &["net.kovidgoyal.kitty"],
+        executable: Some("Contents/MacOS/kitty"),
+        launch: MacLaunch::Kitty,
+    },
+    MacTerminal {
+        name: "Alacritty",
+        bundle_ids: &["org.alacritty", "io.alacritty"],
+        executable: Some("Contents/MacOS/alacritty"),
+        launch: MacLaunch::Alacritty,
+    },
+    MacTerminal {
+        name: "Tabby",
+        bundle_ids: &["org.tabby"],
+        executable: Some("Contents/MacOS/Tabby"),
+        launch: MacLaunch::Tabby,
+    },
+    MacTerminal {
+        name: "WezTerm",
+        bundle_ids: &["com.github.wez.wezterm"],
+        executable: Some("Contents/MacOS/wezterm"),
+        launch: MacLaunch::WezTerm,
+    },
+    MacTerminal {
+        name: "Warp",
+        bundle_ids: &["dev.warp.Warp-Stable"],
+        executable: Some("Contents/MacOS/stable"),
+        launch: MacLaunch::OpenBundle,
+    },
+];
+
+#[cfg(target_os = "macos")]
+struct ResolvedMacTerminal {
+    name: &'static str,
+    bundle_id: String,
+    app: PathBuf,
+    executable: PathBuf,
+    launch: MacLaunch,
+}
+
+#[cfg(target_os = "macos")]
+async fn resolve_mac_terminals() -> Vec<ResolvedMacTerminal> {
+    let mut tasks = tokio::task::JoinSet::new();
+    for (index, terminal) in MAC_TERMINALS.iter().enumerate() {
+        tasks.spawn(async move {
+            for bundle_id in terminal.bundle_ids {
+                if let Ok(app) = crate::editors::resolve_macos_app_path((*bundle_id).into()).await {
+                    let app = PathBuf::from(app);
+                    let executable = terminal
+                        .executable
+                        .map_or_else(|| app.clone(), |suffix| app.join(suffix));
+                    return Some((
+                        index,
+                        ResolvedMacTerminal {
+                            name: terminal.name,
+                            bundle_id: (*bundle_id).to_owned(),
+                            app,
+                            executable,
+                            launch: terminal.launch,
+                        },
+                    ));
+                }
+            }
+            None
+        });
+    }
+    let mut indexed = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        if let Ok(Some(item)) = result {
+            indexed.push(item);
+        }
+    }
+    indexed.sort_by_key(|(index, _)| *index);
+    indexed.into_iter().map(|(_, terminal)| terminal).collect()
+}
+
+#[cfg(target_os = "macos")]
+async fn available_mac_terminals() -> Result<Value> {
+    let terminals: Vec<_> = resolve_mac_terminals()
+        .await
+        .into_iter()
+        .filter(|terminal| terminal.executable.is_file() || terminal.executable.is_dir())
+        .map(|terminal| {
+            json!({
+                "name": terminal.name,
+                "path": terminal.executable,
+                "bundle_id": terminal.bundle_id,
+            })
+        })
+        .collect();
+    Ok(json!({"terminals": terminals}))
+}
+
+#[cfg(target_os = "macos")]
+async fn launch_mac_terminal(name: String, directory: PathBuf) -> Result<Value> {
+    let terminal = resolve_mac_terminals()
+        .await
+        .into_iter()
+        .find(|terminal| terminal.name == name)
+        .context("Unknown terminal")?;
+    ensure!(
+        terminal.executable.is_file() || terminal.executable.is_dir(),
+        "Selected terminal was not found"
+    );
+    let mut command = match terminal.launch {
+        MacLaunch::OpenBundle => {
+            let mut command = tokio::process::Command::new("/usr/bin/open");
+            command.arg("-b").arg(&terminal.bundle_id).arg(&directory);
+            command
+        }
+        MacLaunch::Kitty => {
+            let mut command = tokio::process::Command::new(&terminal.executable);
+            command
+                .arg("--single-instance")
+                .arg("--directory")
+                .arg(&directory);
+            command
+        }
+        MacLaunch::Alacritty => {
+            let mut command = tokio::process::Command::new(&terminal.executable);
+            command.arg("--working-directory").arg(&directory);
+            command
+        }
+        MacLaunch::Tabby => {
+            let mut command = tokio::process::Command::new(&terminal.executable);
+            command.arg("open").arg(&directory);
+            command
+        }
+        MacLaunch::WezTerm => {
+            let mut command = tokio::process::Command::new(&terminal.executable);
+            command.arg("start").arg("--cwd").arg(&directory);
+            command
+        }
+    };
+    command
+        .current_dir(&directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    command.process_group(0);
+    cancellation::Cancellation::current().check()?;
+    let mut child = command.spawn().context("launch configured terminal")?;
+    match tokio::time::timeout(std::time::Duration::from_millis(200), child.wait()).await {
+        Ok(Ok(status)) if !status.success() => {
+            bail!("Terminal exited unsuccessfully. Check its installation and settings.")
+        }
+        Ok(Err(error)) => return Err(error).context("wait for terminal launch"),
+        Ok(Ok(_)) => return Ok(json!({"launched": true})),
+        Err(_) => {}
+    }
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(json!({"launched": true}))
+}
+
 fn executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
@@ -151,6 +362,9 @@ fn executable(path: &Path) -> bool {
 
 /// List only known terminals installed on the host.
 pub async fn available_terminals() -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    return available_mac_terminals().await;
+    #[cfg(not(target_os = "macos"))]
     cancellation::blocking(|| {
         let terminals: Vec<_> = TERMINALS
             .iter()
@@ -212,6 +426,9 @@ impl Repository {
         let root = self.path().to_owned();
         let directory =
             cancellation::blocking(move || confined_directory(&root, &directory)).await?;
+        #[cfg(target_os = "macos")]
+        return launch_mac_terminal(name, directory).await;
+        #[cfg(not(target_os = "macos"))]
         launch_terminal(terminal, directory).await
     }
 }

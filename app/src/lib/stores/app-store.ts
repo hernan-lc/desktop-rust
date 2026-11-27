@@ -9552,7 +9552,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         )
       } else {
         const match = await findShellOrDefault(this.selectedShell)
-        if (__LINUX__) {
+        if (__LINUX__ || __DARWIN__) {
           if (
             !(repository instanceof Repository) ||
             !isHostPathAbsolute(path) ||

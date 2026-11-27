@@ -108,14 +108,24 @@ describe('backend Copilot session cleanup', () => {
     const invoke = vi
       .fn()
       .mockResolvedValueOnce({
-        terminals: [{ name: 'Konsole', path: '/usr/bin/konsole' }],
+        terminals: [
+          {
+            name: 'Konsole',
+            path: '/usr/bin/konsole',
+            bundle_id: 'org.kde.konsole',
+          },
+        ],
       })
       .mockResolvedValueOnce({ launched: true })
       .mockResolvedValueOnce({ terminals: [{ name: 'Konsole', path: null }] })
     installWryBridge({ invoke })
     const client = new BackendClient()
     await expect(client.availableRustTerminals()).resolves.toEqual([
-      { name: 'Konsole', path: '/usr/bin/konsole' },
+      {
+        name: 'Konsole',
+        path: '/usr/bin/konsole',
+        bundleID: 'org.kde.konsole',
+      },
     ])
     await client.openRepositoryTerminal('/repo', 'Konsole', '/repo/nested')
     expect(invoke).toHaveBeenLastCalledWith(

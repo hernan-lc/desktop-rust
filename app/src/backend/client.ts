@@ -1945,7 +1945,7 @@ export class BackendClient {
 
   /** Find graphical terminals using the Rust host's fixed discovery list. */
   async availableRustTerminals(): Promise<
-    ReadonlyArray<{ name: string; path: string }>
+    ReadonlyArray<{ name: string; path: string; bundleID?: string }>
   > {
     const value =
       this.transport === 'wry'
@@ -1972,7 +1972,11 @@ export class BackendClient {
         terminal.name.length > 256 ||
         typeof terminal.path !== 'string' ||
         !terminal.path ||
-        terminal.path.length > 65536
+        terminal.path.length > 65536 ||
+        (terminal.bundle_id !== undefined &&
+          (typeof terminal.bundle_id !== 'string' ||
+            !terminal.bundle_id ||
+            terminal.bundle_id.length > 256))
       ) {
         throw new BackendError({
           code: 'invalid_response',
@@ -1980,7 +1984,13 @@ export class BackendClient {
           retryable: false,
         })
       }
-      return { name: terminal.name, path: terminal.path }
+      return {
+        name: terminal.name,
+        path: terminal.path,
+        ...(typeof terminal.bundle_id === 'string'
+          ? { bundleID: terminal.bundle_id }
+          : {}),
+      }
     })
   }
 
