@@ -1,5 +1,4 @@
 import * as React from 'react'
-import { join } from 'path'
 import { LinkButton } from '../lib/link-button'
 import { Button } from '../lib/button'
 import { Repository } from '../../models/repository'
@@ -56,10 +55,11 @@ export class TutorialPanel extends React.Component<
   }
 
   private openTutorialFileInEditor = () => {
-    this.props.dispatcher.openInExternalEditor(
+    this.props.dispatcher.openRepositoryFileInExternalEditor(
+      this.props.repository,
       // TODO: tie this filename to a shared constant
       // for tutorial repos
-      join(this.props.repository.path, 'README.md')
+      'README.md'
     )
   }
 
