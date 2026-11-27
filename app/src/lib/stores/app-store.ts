@@ -317,7 +317,6 @@ import {
   Default as DefaultShell,
   findShellOrDefault,
   launchCustomShell,
-  launchShell,
   parse as parseShell,
   Shell,
 } from '../shells'
@@ -9557,7 +9556,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         await launchCustomShell(customShell, repository.path, path)
       } else {
         const match = await findShellOrDefault(this.selectedShell)
-        if (__LINUX__ || __DARWIN__) {
+        if (__LINUX__ || __DARWIN__ || __WIN32__) {
           if (
             !(repository instanceof Repository) ||
             !isHostPathAbsolute(path) ||
@@ -9571,7 +9570,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
             path
           )
         } else {
-          await launchShell(match, path, error => this._pushError(error))
+          throw new Error(
+            `Platform not currently supported for launching shells: ${process.platform}`
+          )
         }
       }
     } catch (error) {

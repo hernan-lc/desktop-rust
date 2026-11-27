@@ -64,7 +64,7 @@ fn is_executable(path: &std::path::Path) -> bool {
     std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
-fn resolve(command: &str, search_path: Option<&str>) -> Result<Option<String>> {
+pub(crate) fn resolve(command: &str, search_path: Option<&str>) -> Result<Option<String>> {
     validate_input(command, search_path)?;
     let has_separator = command.contains('/') || command.contains('\\');
     let mut candidates = Vec::new();

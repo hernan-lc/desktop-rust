@@ -5,7 +5,7 @@
   "nodeCompatibleMockFiles": 0,
   "imports.dugite": 0,
   "imports.fs": 8,
-  "imports.child_process": 5,
+  "imports.child_process": 4,
   "imports.os": 0,
   "imports.crypto": 0,
   "imports.keytar": 0,

@@ -36,13 +36,14 @@ progress, security, and byte-exact behavior.
   unit suites now use Vitest lifecycle imports directly.
 - Renderer-side Copilot runtime path probing; the Rust host now discovers and
   validates the runtime and reports the selected executable.
+- The `registry-js` renderer shim; Windows shell, hook, and Copilot registry
+  discovery now uses typed host-owned operations.
 
 ## Temporary compatibility pieces
 
 | Piece | Current state | Final removal condition |
 | --- | --- | --- |
 | `keytar` | Web shim/Rust-backed account flows remain. | No production consumer or test depends on the shim. |
-| `registry-js` | Web shim remains for Windows shell/hook discovery paths. | Windows registry access is host-owned and consumers are gone. |
 | `fs-admin` | Legacy compatibility surface remains only through migration artifacts. | No consumer or test depends on it. |
 | `desktop-trampoline` | Real dependency and renderer credential/trampoline logic remain. | Git/SSH/askpass credential environments are served completely by Rust. |
 | `printenvz` | Vendored helper remains for hook shell-environment capture. | Hook environment capture is Rust-owned or removed. |

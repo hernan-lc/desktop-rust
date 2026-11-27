@@ -456,6 +456,305 @@ async fn launch_mac_terminal(name: String, directory: PathBuf) -> Result<Value> 
     Ok(json!({"launched": true}))
 }
 
+#[cfg(windows)]
+#[derive(Clone)]
+struct WindowsTerminal {
+    name: &'static str,
+    program: PathBuf,
+    args: Vec<OsString>,
+}
+
+#[cfg(windows)]
+fn metadata_string<'a>(metadata: &'a Value, key: &str) -> Option<&'a str> {
+    metadata
+        .get(key)?
+        .as_str()
+        .filter(|value| !value.is_empty())
+}
+
+#[cfg(windows)]
+fn file_exists(path: &Path) -> bool {
+    path.is_file()
+}
+
+#[cfg(windows)]
+fn windows_env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(windows)]
+fn quoted_command_executable(command: &str) -> Option<String> {
+    let (start, quote) = command
+        .char_indices()
+        .find(|(_, ch)| *ch == '"' || *ch == '\'')?;
+    for (index, ch) in command
+        .char_indices()
+        .skip_while(|(index, _)| *index <= start)
+    {
+        if ch == quote {
+            return Some(command[start + 1..index].to_owned());
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn expand_system_root(value: &str, system_root: &Path) -> PathBuf {
+    const PREFIX: &str = "%systemroot%";
+    if value.len() >= PREFIX.len() && value[..PREFIX.len()].eq_ignore_ascii_case(PREFIX) {
+        return PathBuf::from(format!(
+            "{}{}",
+            system_root.display(),
+            &value[PREFIX.len()..]
+        ));
+    }
+    PathBuf::from(value)
+}
+
+#[cfg(windows)]
+async fn resolve_windows_terminals() -> Result<Vec<WindowsTerminal>> {
+    let metadata = crate::executable::windows_shell_registry_metadata().await?;
+    let mut terminals = Vec::new();
+    let system_root = windows_env_path("SystemRoot")
+        .or_else(|| windows_env_path("WINDIR"))
+        .unwrap_or_else(|| PathBuf::from("C:\\Windows"));
+    let git = crate::executable::resolve("git", None).unwrap_or(None);
+    let cmd = std::env::var_os("comspec")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\Windows\\System32\\cmd.exe"));
+    let mut cmd_args = Vec::new();
+    if let Some(git) = git {
+        cmd_args.push(OsString::from("/K"));
+        cmd_args.push(OsString::from(format!(
+            "\"{}\\system32\\doskey.exe git=^\"{}^\" $*\"",
+            system_root.display(),
+            git
+        )));
+    }
+    terminals.push(WindowsTerminal {
+        name: "Command Prompt",
+        program: cmd,
+        args: cmd_args,
+    });
+
+    if let Some(value) = metadata_string(&metadata, "power_shell") {
+        let path = expand_system_root(value, &system_root);
+        if file_exists(&path) {
+            terminals.push(WindowsTerminal {
+                name: "PowerShell",
+                program: path,
+                args: Vec::new(),
+            });
+        }
+    }
+    if let Some(value) = metadata_string(&metadata, "power_shell_core") {
+        let path = PathBuf::from(value);
+        if file_exists(&path) {
+            terminals.push(WindowsTerminal {
+                name: "PowerShell Core",
+                program: path,
+                args: Vec::new(),
+            });
+        }
+    }
+    if let Some(command) = metadata_string(&metadata, "hyper_command") {
+        let fallback =
+            windows_env_path("LocalAppData").map(|path| path.join("hyper").join("Hyper.exe"));
+        let path = quoted_command_executable(command)
+            .map(PathBuf::from)
+            .or(fallback);
+        if let Some(path) = path.filter(|path| file_exists(path)) {
+            terminals.push(WindowsTerminal {
+                name: "Hyper",
+                program: path,
+                args: Vec::new(),
+            });
+        }
+    }
+    if let Some(value) = metadata_string(&metadata, "git_install_path") {
+        let path = PathBuf::from(value).join("git-bash.exe");
+        if file_exists(&path) {
+            terminals.push(WindowsTerminal {
+                name: "Git Bash",
+                program: path,
+                args: Vec::new(),
+            });
+        }
+    }
+    if let Some(value) = metadata_string(&metadata, "cygwin_rootdir") {
+        let path = PathBuf::from(value).join("bin").join("mintty.exe");
+        let path32 = metadata_string(&metadata, "cygwin32_rootdir")
+            .map(|value| PathBuf::from(value).join("bin").join("mintty.exe"));
+        if file_exists(&path) {
+            terminals.push(WindowsTerminal {
+                name: "Cygwin",
+                program: path,
+                args: Vec::new(),
+            });
+        } else if let Some(path) = path32.filter(|path| file_exists(path)) {
+            terminals.push(WindowsTerminal {
+                name: "Cygwin",
+                program: path,
+                args: Vec::new(),
+            });
+        }
+    }
+    if metadata.get("warp_key_exists").and_then(Value::as_bool) == Some(true) {
+        let installation = metadata_string(&metadata, "warp_installation_path").map(PathBuf::from);
+        let local = windows_env_path("LocalAppData")
+            .map(|path| path.join("warp").join("Warp").join("warp.exe"));
+        let program_files =
+            windows_env_path("ProgramFiles").map(|path| path.join("Warp").join("warp.exe"));
+        let program_files_x86 =
+            windows_env_path("ProgramFiles(x86)").map(|path| path.join("Warp").join("warp.exe"));
+        let path = installation
+            .filter(|path| file_exists(path))
+            .or_else(|| local.filter(|path| file_exists(path)))
+            .or_else(|| program_files.filter(|path| file_exists(path)))
+            .or_else(|| program_files_x86.filter(|path| file_exists(path)));
+        if let Some(path) = path {
+            terminals.push(WindowsTerminal {
+                name: "Warp",
+                program: path,
+                args: Vec::new(),
+            });
+        }
+    }
+    let system32 = system_root.join("System32");
+    let wsl = system32.join("wsl.exe");
+    let wslconfig = system32.join("wslconfig.exe");
+    if file_exists(&wsl) && file_exists(&wslconfig) {
+        let output = tokio::process::Command::new(&wslconfig)
+            .arg("/list")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+        if output.is_ok_and(|status| status.success()) {
+            terminals.push(WindowsTerminal {
+                name: "WSL",
+                program: wsl,
+                args: Vec::new(),
+            });
+        }
+    }
+    if let Some(value) = metadata_string(&metadata, "alacritty_icon") {
+        let path = PathBuf::from(value);
+        if file_exists(&path) {
+            terminals.push(WindowsTerminal {
+                name: "Alacritty",
+                program: path,
+                args: Vec::new(),
+            });
+        }
+    }
+    if let Some(local) = windows_env_path("LocalAppData") {
+        let wt = local.join("Microsoft").join("WindowsApps").join("wt.exe");
+        if file_exists(&wt) {
+            terminals.push(WindowsTerminal {
+                name: "Windows Terminal",
+                program: wt,
+                args: Vec::new(),
+            });
+        }
+        let fluent = local
+            .join("Microsoft")
+            .join("WindowsApps")
+            .join("flute.exe");
+        if file_exists(&fluent) {
+            terminals.push(WindowsTerminal {
+                name: "Fluent Terminal",
+                program: fluent,
+                args: Vec::new(),
+            });
+        }
+    }
+    for terminal in &mut terminals {
+        terminal.args.shrink_to_fit();
+    }
+    Ok(terminals)
+}
+
+#[cfg(windows)]
+async fn available_windows_terminals() -> Result<Value> {
+    let terminals: Vec<_> = resolve_windows_terminals()
+        .await?
+        .into_iter()
+        .map(|terminal| json!({"name": terminal.name, "path": terminal.program}))
+        .collect();
+    Ok(json!({"terminals": terminals}))
+}
+
+#[cfg(windows)]
+async fn launch_windows_terminal(name: String, directory: PathBuf) -> Result<Value> {
+    let terminal = resolve_windows_terminals()
+        .await?
+        .into_iter()
+        .find(|terminal| terminal.name == name)
+        .context("Unknown terminal")?;
+    let mut command = tokio::process::Command::new(&terminal.program);
+    command
+        .current_dir(&directory)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match terminal.name {
+        "PowerShell Core" => {
+            command.arg("-WorkingDirectory").arg(&directory);
+        }
+        "Hyper" => {
+            command.arg(&directory);
+        }
+        "Alacritty" => {
+            command.arg("--working-directory").arg(&directory);
+        }
+        "Git Bash" => {
+            command.arg(format!("--cd={}", directory.display()));
+        }
+        "Cygwin" => {
+            command
+                .arg("/bin/sh")
+                .arg("-lc")
+                .arg("cd -- \"$(cygpath -- \"$GITHUB_DESKTOP_CYGWIN_OPEN_PATH\")\" && exec bash")
+                .env("GITHUB_DESKTOP_CYGWIN_OPEN_PATH", &directory);
+        }
+        "Warp" => {
+            command.arg(format!(
+                "warp://action/new_tab?path=\"{}\"",
+                directory.display()
+            ));
+        }
+        "Command Prompt" => {
+            command.args(&terminal.args);
+        }
+        "Windows Terminal" => {
+            command.arg("-d").arg(".");
+        }
+        "Fluent Terminal" => {
+            command.arg("new");
+        }
+        _ => {}
+    }
+    cancellation::Cancellation::current().check()?;
+    let mut child = command.spawn().context("launch configured terminal")?;
+    match tokio::time::timeout(std::time::Duration::from_millis(200), child.wait()).await {
+        Ok(Ok(status)) if !status.success() => {
+            bail!("Terminal exited unsuccessfully. Check its installation and settings.")
+        }
+        Ok(Err(error)) => return Err(error).context("wait for terminal launch"),
+        Ok(Ok(_)) => return Ok(json!({"launched": true})),
+        Err(_) => {}
+    }
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(json!({"launched": true}))
+}
+
 fn executable(path: &Path) -> bool {
     let Ok(metadata) = path.metadata() else {
         return false;
@@ -478,7 +777,9 @@ fn executable(path: &Path) -> bool {
 pub async fn available_terminals() -> Result<Value> {
     #[cfg(target_os = "macos")]
     return available_mac_terminals().await;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return available_windows_terminals().await;
+    #[cfg(all(not(target_os = "macos"), not(windows)))]
     cancellation::blocking(|| {
         let terminals: Vec<_> = TERMINALS
             .iter()
@@ -559,13 +860,13 @@ impl Repository {
             !name.is_empty() && name.len() <= 256 && !name.chars().any(char::is_control),
             "invalid terminal name"
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
         let terminal = TERMINALS
             .iter()
             .copied()
             .find(|item| item.name == name)
             .context("Unknown terminal")?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
         ensure!(
             executable(Path::new(terminal.program)),
             "Selected terminal was not found"
@@ -575,7 +876,9 @@ impl Repository {
             cancellation::blocking(move || confined_directory(&root, &directory)).await?;
         #[cfg(target_os = "macos")]
         return launch_mac_terminal(name, directory).await;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        return launch_windows_terminal(name, directory).await;
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
         launch_terminal(terminal, directory).await
     }
 

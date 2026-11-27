@@ -563,10 +563,6 @@ export default defineConfig({
           '/$1.js',
       },
       {
-        find: /^registry-js$/,
-        replacement: path.resolve(__dirname, 'app/src/web/registry-js.ts'),
-      },
-      {
         find: /^child_process$/,
         replacement: path.resolve(__dirname, 'app/src/web/child_process.ts'),
       },

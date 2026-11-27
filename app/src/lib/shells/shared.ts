@@ -1,10 +1,7 @@
-import type { IChildProcess } from '../process/child-process'
-
 import * as Darwin from './darwin'
 import * as Win32 from './win32'
 import * as Linux from './linux'
 import { ShellError } from './error'
-import { pathExists } from '../path-exists'
 import {
   parseCustomIntegrationArgumentsForRuntime,
   type ICustomIntegration,
@@ -88,7 +85,13 @@ export async function getAvailableShells(): Promise<
     })
     return shellCache
   } else if (__WIN32__) {
-    shellCache = await Win32.getAvailableShells()
+    const terminals = await backend().availableRustTerminals()
+    shellCache = terminals.flatMap(terminal => {
+      const shell = Object.values(Win32.Shell).find(
+        value => value === terminal.name
+      )
+      return shell === undefined ? [] : [{ shell, path: terminal.path }]
+    })
     return shellCache
   }
 
@@ -114,39 +117,6 @@ export async function findShellOrDefault(shell: Shell): Promise<AnyFoundShell> {
   }
 }
 
-/** Launch the given shell at the path. */
-export async function launchShell(
-  shell: AnyFoundShell,
-  path: string,
-  onError: (error: Error) => void
-): Promise<void> {
-  // We have to manually cast the wider `Shell` type into the platform-specific
-  // type. This is less than ideal, but maybe the best we can do without
-  // platform-specific build targets.
-  const exists = await pathExists(shell.path)
-  if (!exists) {
-    const label = __DARWIN__ ? 'Settings' : 'Options'
-    throw new ShellError(
-      `Could not find executable for '${shell.shell}' at path '${shell.path}'.  Please open ${label} and select an available shell.`
-    )
-  }
-
-  let cp: IChildProcess | null = null
-
-  if (__WIN32__) {
-    cp = Win32.launch(shell as FoundShell<Win32.Shell>, path)
-  }
-
-  if (cp != null) {
-    addErrorTracing(shell.shell, cp, onError)
-    return Promise.resolve()
-  } else {
-    return Promise.reject(
-      `Platform not currently supported for launching shells: ${process.platform}`
-    )
-  }
-}
-
 /** Launch a custom shell at a directory confined to its repository. */
 export async function launchCustomShell(
   customShell: ICustomIntegration,
@@ -160,29 +130,5 @@ export async function launchCustomShell(
     program: customShell.path,
     args,
     bundleID: customShell.bundleID,
-  })
-}
-
-function addErrorTracing(
-  shell: Shell | 'Custom Shell',
-  cp: IChildProcess,
-  onError: (error: Error) => void
-) {
-  if (cp.stderr !== null) {
-    cp.stderr.on('data', chunk => {
-      const text = chunk instanceof Buffer ? chunk.toString() : chunk
-      log.debug(`[${shell}] stderr: '${text}'`)
-    })
-  }
-
-  cp.on('error', err => {
-    log.debug(`[${shell}] an error was encountered`, err)
-    onError(err)
-  })
-
-  cp.on('exit', code => {
-    if (code !== 0) {
-      log.debug(`[${shell}] exit code: ${code}`)
-    }
   })
 }
