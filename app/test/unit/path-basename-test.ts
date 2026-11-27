@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import path from 'node:path'
 import {
+  gitPathBasename,
   gitPathExtension,
   joinUserHostPath,
   platformPathBasename,
@@ -118,5 +119,18 @@ describe('joinUserHostPath', () => {
 
   it('returns the child for an empty base', () => {
     expect(joinUserHostPath('', 'child')).toBe('child')
+  })
+})
+
+describe('gitPathBasename', () => {
+  it.each([
+    ['', ''],
+    ['file.txt', 'file.txt'],
+    ['dir/file.txt', 'file.txt'],
+    ['dir/nested/file.txt', 'file.txt'],
+    ['dir/', 'dir'],
+    ['dir\\name.ts', 'dir\\name.ts'],
+  ])('returns %j for %j', (value, expected) => {
+    expect(gitPathBasename(value)).toBe(expected)
   })
 })

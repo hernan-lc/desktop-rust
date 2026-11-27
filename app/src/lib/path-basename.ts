@@ -70,6 +70,12 @@ export function platformPathBasename(
     : result
 }
 
+/** Return the final component of a repository-relative Git path. */
+export function gitPathBasename(path: string): string {
+  const trimmed = path.replace(/\/+$/, '')
+  return trimmed.slice(trimmed.lastIndexOf('/') + 1)
+}
+
 /**
  * Return the extension of a repository-relative Git path.
  *

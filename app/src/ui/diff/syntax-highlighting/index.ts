@@ -1,5 +1,3 @@
-import * as Path from 'path'
-
 import { assertNever } from '../../../lib/fatal-error'
 
 import { getPartialBlobContents } from '../../../lib/git/show'
@@ -16,6 +14,7 @@ import { DiffHunk, DiffLineType, DiffLine } from '../../../models/diff'
 import { getOldPathOrDefault } from '../../../lib/get-old-path'
 import { backend } from '../../../backend/client'
 import { withRepositoryGitOperation } from '../../../lib/git/repository-operation'
+import { gitPathBasename, gitPathExtension } from '../../../lib/path-basename'
 
 /** The maximum number of bytes we'll process for highlighting. */
 const MaxHighlightContentLength = 1024 * 1024
@@ -206,8 +205,8 @@ export async function highlightContents(
       ? {}
       : highlight(
           oldContents,
-          Path.basename(oldPath),
-          Path.extname(oldPath),
+          gitPathBasename(oldPath),
+          gitPathExtension(oldPath),
           tabSize,
           lineFilters.oldLineFilter
         ).catch(e => {
@@ -218,8 +217,8 @@ export async function highlightContents(
       ? {}
       : highlight(
           newContents,
-          Path.basename(file.path),
-          Path.extname(file.path),
+          gitPathBasename(file.path),
+          gitPathExtension(file.path),
           tabSize,
           lineFilters.newLineFilter
         ).catch(e => {
