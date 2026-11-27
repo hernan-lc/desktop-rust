@@ -9598,29 +9598,68 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** Open a path to a repository or file using the user's configured editor */
   public async _openInExternalEditor(fullPath: string): Promise<void> {
-    const { selectedExternalEditor, useCustomEditor, customEditor } =
-      this.getState()
-
     try {
-      if (useCustomEditor && customEditor) {
-        await this.openInNativeCustomEditor(fullPath, customEditor)
-      } else {
-        const match = await findEditorOrDefault(selectedExternalEditor)
-        if (match === null) {
-          this.emitError(
-            new ExternalEditorError(
-              `No suitable editors installed for GitHub Desktop to launch. Install ${suggestedExternalEditor.name} for your platform and restart GitHub Desktop to try again.`,
-              { suggestDefaultEditor: true }
-            )
-          )
-          return
-        }
-
-        await this.openInNativeEditor(fullPath, match.editor)
-      }
+      await this.openEditorTargetInExternalEditor(
+        this.nativeEditorTarget(fullPath)
+      )
     } catch (error) {
       this.emitError(error)
     }
+  }
+
+  /**
+   * Open a repository-relative file using the user's configured editor.
+   *
+   * The Rust host resolves and confines the target. Unlike the legacy
+   * full-path entry point, this never composes host filesystem paths in the
+   * renderer.
+   */
+  public async _openRepositoryFileInExternalEditor(
+    repository: Repository,
+    path: string
+  ): Promise<void> {
+    try {
+      await this.openEditorTargetInExternalEditor({
+        repositoryPath: repository.path,
+        path,
+      })
+    } catch (error) {
+      this.emitError(error)
+    }
+  }
+
+  private async openEditorTargetInExternalEditor(target: {
+    readonly repositoryPath: string
+    readonly path: string | null
+  }): Promise<void> {
+    const { selectedExternalEditor, useCustomEditor, customEditor } =
+      this.getState()
+
+    if (useCustomEditor && customEditor) {
+      await this.openInNativeCustomEditorTarget(
+        target.repositoryPath,
+        target.path,
+        customEditor
+      )
+      return
+    }
+
+    const match = await findEditorOrDefault(selectedExternalEditor)
+    if (match === null) {
+      this.emitError(
+        new ExternalEditorError(
+          `No suitable editors installed for GitHub Desktop to launch. Install ${suggestedExternalEditor.name} for your platform and restart GitHub Desktop to try again.`,
+          { suggestDefaultEditor: true }
+        )
+      )
+      return
+    }
+
+    await this.openInNativeEditorTarget(
+      target.repositoryPath,
+      target.path,
+      match.editor
+    )
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
@@ -9704,6 +9743,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
     name: string
   ): Promise<void> {
     const { repositoryPath, path } = this.nativeEditorTarget(fullPath)
+    await this.openInNativeEditorTarget(repositoryPath, path, name)
+  }
+
+  private async openInNativeEditorTarget(
+    repositoryPath: string,
+    path: string | null,
+    name: string
+  ): Promise<void> {
     await backend().openNamedRepositoryEditor(repositoryPath, path, name)
   }
 
@@ -9747,6 +9794,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
     editor: ICustomIntegration
   ): Promise<void> {
     const { repositoryPath, path } = this.nativeEditorTarget(fullPath)
+    await this.openInNativeCustomEditorTarget(repositoryPath, path, editor)
+  }
+
+  private async openInNativeCustomEditorTarget(
+    repositoryPath: string,
+    path: string | null,
+    editor: ICustomIntegration
+  ): Promise<void> {
     await backend().openCustomRepositoryEditor(
       repositoryPath,
       path,

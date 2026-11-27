@@ -226,7 +226,7 @@ export class CopilotConflictsDialog extends React.Component<
     if (resolvedExternalEditor !== null) {
       items.push({
         label: `Open in ${resolvedExternalEditor}`,
-        action: () => this.props.openFileInExternalEditor(absolutePath),
+        action: () => this.props.openFileInExternalEditor(path),
       })
     }
 

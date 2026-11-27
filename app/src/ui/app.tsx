@@ -1,7 +1,6 @@
 import { lazyComponent } from './lib/lazy-component'
 import type { HostCertificate } from '../lib/host-types'
 import * as React from 'react'
-import * as Path from 'path'
 
 import { TransitionGroup, CSSTransition } from 'react-transition-group'
 import {
@@ -3514,8 +3513,13 @@ export class App extends React.Component<IAppProps, IAppState> {
     this.props.dispatcher.openShell(repository.path, false, repository)
   }
 
-  private openFileInExternalEditor = (fullPath: string) => {
-    this.props.dispatcher.openInExternalEditor(fullPath)
+  private openFileInExternalEditor = (path: string) => {
+    const repository = this.state.selectedState?.repository
+    if (!(repository instanceof Repository)) {
+      return
+    }
+
+    this.props.dispatcher.openRepositoryFileInExternalEditor(repository, path)
   }
 
   private openInExternalEditor = (
@@ -3546,12 +3550,11 @@ export class App extends React.Component<IAppProps, IAppState> {
 
   private onOpenInExternalEditor = (path: string) => {
     const repository = this.state.selectedState?.repository
-    if (repository === undefined) {
+    if (!(repository instanceof Repository)) {
       return
     }
 
-    const fullPath = Path.join(repository.path, path)
-    this.props.dispatcher.openInExternalEditor(fullPath)
+    this.props.dispatcher.openRepositoryFileInExternalEditor(repository, path)
   }
 
   private showRepository = (repository: Repository | CloningRepository) => {

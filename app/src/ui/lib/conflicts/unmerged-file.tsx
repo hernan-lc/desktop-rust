@@ -90,8 +90,7 @@ export const renderUnmergedFile: React.FunctionComponent<{
       path: props.path,
       status: props.status,
       resolvedExternalEditor: props.resolvedExternalEditor,
-      onOpenEditorClick: () =>
-        props.openFileInExternalEditor(join(props.repository.path, props.path)),
+      onOpenEditorClick: () => props.openFileInExternalEditor(props.path),
       repository: props.repository,
       dispatcher: props.dispatcher,
       ourBranch: props.ourBranch,

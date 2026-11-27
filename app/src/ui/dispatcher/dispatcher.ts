@@ -1827,6 +1827,14 @@ export class Dispatcher {
     return this.appStore._openInExternalEditor(fullPath)
   }
 
+  /** Open a repository-relative file in the configured external editor. */
+  public async openRepositoryFileInExternalEditor(
+    repository: Repository,
+    path: string
+  ): Promise<void> {
+    return this.appStore._openRepositoryFileInExternalEditor(repository, path)
+  }
+
   /** Open the selected checkout in the GitHub Copilot app. */
   public async openInCopilotApp(repositoryPath: string): Promise<void> {
     this.statsStore.increment('openInCopilotAppCount')
