@@ -38,13 +38,14 @@ progress, security, and byte-exact behavior.
   validates the runtime and reports the selected executable.
 - The `registry-js` renderer shim; Windows shell, hook, and Copilot registry
   discovery now uses typed host-owned operations.
+- The `fs-admin` compatibility surface; no production consumer, test, package
+  entry, or migration artifact still references it.
 
 ## Temporary compatibility pieces
 
 | Piece | Current state | Final removal condition |
 | --- | --- | --- |
 | `keytar` | Web shim/Rust-backed account flows remain. | No production consumer or test depends on the shim. |
-| `fs-admin` | Legacy compatibility surface remains only through migration artifacts. | No consumer or test depends on it. |
 | `desktop-trampoline` | Real dependency and renderer credential/trampoline logic remain. | Git/SSH/askpass credential environments are served completely by Rust. |
 | `printenvz` | Vendored helper remains for hook shell-environment capture. | Hook environment capture is Rust-owned or removed. |
 | `dugite` | Real dependency remains for error tables, tests, and compatibility surfaces. | No runtime or test path needs the package directly. |
