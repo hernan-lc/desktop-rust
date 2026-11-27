@@ -1,12 +1,12 @@
 import { lstatSync } from '../../../web/fs'
 import { CommitIdentity } from '../../../models/commit-identity'
-import { join } from 'path'
 import {
   IAssistedCommitHead,
   IAssistedCommitSnapshot,
   IValidatedAssistedCommitPlan,
 } from '../../../models/assisted-commit'
 import { backend } from '../../../backend/client'
+import { joinUserHostPath } from '../../path-basename'
 import { formatCommitMessage } from '../../format-commit-message'
 import { isErrnoException } from '../../errno-exception'
 import { HookCallbackOptions, TerminalOutput } from '../core'
@@ -1036,11 +1036,11 @@ export async function prepareAssistedCommitTransactionForPush(
         const packedRefs = await gitPath(data.repository, 'packed-refs')
         verifyBacking = await captureFileVersionFence([
           data.repository.path,
-          join(data.repository.path, '.git'),
+          joinUserHostPath(data.repository.path, '.git'),
           data.gitDirectory,
-          join(data.gitDirectory, 'HEAD'),
-          join(data.gitDirectory, 'commondir'),
-          join(data.gitDirectory, 'gitdir'),
+          joinUserHostPath(data.gitDirectory, 'HEAD'),
+          joinUserHostPath(data.gitDirectory, 'commondir'),
+          joinUserHostPath(data.gitDirectory, 'gitdir'),
           refPath,
           packedRefs,
           data.indexPath,
@@ -1130,7 +1130,10 @@ function verifyAssistedPushParentsSync(data: IAssistedCommitData): void {
       return parts
         .slice(0, -1)
         .map((_, index) =>
-          join(data.snapshot.repositoryPath, ...parts.slice(0, index + 1))
+          joinUserHostPath(
+            data.snapshot.repositoryPath,
+            ...parts.slice(0, index + 1)
+          )
         )
     })
   )
