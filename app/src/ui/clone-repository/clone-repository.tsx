@@ -1,4 +1,3 @@
-import * as Path from 'path'
 import * as React from 'react'
 import { Dispatcher } from '../dispatcher'
 import { getDefaultDir, setDefaultDir } from '../lib/default-dir'
@@ -32,6 +31,11 @@ import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
 import { showOpenDialog, showSaveDialog } from '../main-process-proxy'
 import { isTopMostDialog } from '../dialog/is-top-most'
 import { memoizeOne } from '../../lib/memoize-one'
+import {
+  hostPathParentDirectory,
+  joinUserHostPath,
+  platformPathBasename,
+} from '../../lib/path-basename'
 import { groupAccountsByHost } from '../../lib/group-accounts-by-host'
 import { SignInResult } from '../../lib/stores/sign-in-store'
 import { LinkButton } from '../lib/link-button'
@@ -797,7 +801,7 @@ export class CloneRepository extends React.Component<
     const safeName = lastParsedIdentifier
       ? sanitizeCloneName(lastParsedIdentifier.name)
       : null
-    const directory = safeName ? Path.join(path, safeName) : path
+    const directory = safeName ? joinUserHostPath(path, safeName) : path
 
     this.setSelectedTabState(
       { path: directory, error: null },
@@ -845,12 +849,12 @@ export class CloneRepository extends React.Component<
     const dirPath = tabState.path
     if (lastParsedIdentifier) {
       if (safeName) {
-        newPath = Path.join(Path.dirname(dirPath), safeName)
+        newPath = joinUserHostPath(hostPathParentDirectory(dirPath), safeName)
       } else {
-        newPath = Path.dirname(dirPath)
+        newPath = hostPathParentDirectory(dirPath)
       }
     } else if (safeName) {
-      newPath = Path.join(dirPath, safeName)
+      newPath = joinUserHostPath(dirPath, safeName)
     } else {
       newPath = dirPath
     }
@@ -879,7 +883,7 @@ export class CloneRepository extends React.Component<
 
     if (
       __DARWIN__ &&
-      Path.basename(Path.resolve(path)).toLowerCase().endsWith('.app')
+      platformPathBasename(path).toLowerCase().endsWith('.app')
     ) {
       return new Error(
         'The local path cannot end in .app on macOS. Choose a different folder name to avoid creating an application bundle.'
@@ -893,9 +897,7 @@ export class CloneRepository extends React.Component<
       {
         // This is a UI hint only; Git still checks the destination when it
         // starts, as files or links can change after this request completes.
-        const status = await backend().cloneDestinationStatus(
-          Path.resolve(path)
-        )
+        const status = await backend().cloneDestinationStatus(path)
         if (status === 'dangling_symlink') {
           return new Error(
             'A broken symbolic link already exists at this path. Choose a different folder.'
@@ -1136,7 +1138,7 @@ export class CloneRepository extends React.Component<
     )
     this.props.onDismissed()
 
-    setDefaultDir(Path.resolve(path, '..'))
+    setDefaultDir(hostPathParentDirectory(path))
   }
 
   private onWindowFocus = () => {
