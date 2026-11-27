@@ -1,11 +1,5 @@
 import { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-run'
-import {
-  afterEach,
-  beforeEach,
-  describe,
-  it,
-  TestContext,
-} from '../../helpers/node-test-compat'
+import { afterEach, beforeEach, describe, it, TestContext } from 'vitest'
 import assert from 'node:assert'
 import * as path from 'path'
 import { existsSync } from 'fs'
@@ -14,7 +8,10 @@ import { pathToFileURL } from 'url'
 import { clone, getLocalCloneSourcePath } from '../../../src/lib/git/clone'
 import { setupEmptyRepository } from '../../helpers/repositories'
 import { makeCommit } from '../../helpers/repository-scaffolding'
-import { createTempDirectory } from '../../helpers/temp'
+import {
+  createTempDirectory,
+  type TestCleanupContext,
+} from '../../helpers/temp'
 import { exec } from 'dugite'
 import { git } from '../../../src/lib/git'
 import { isGitError } from '../../../src/lib/git/core'
@@ -52,7 +49,7 @@ import {
 } from '../../helpers/node-host-bridge'
 
 async function createEmptyBareRepository(
-  t: import('node:test').TestContext
+  t: TestCleanupContext
 ): Promise<string> {
   const bareParentPath = await createTempDirectory(t)
   const barePath = path.join(bareParentPath, 'remote.git')
@@ -187,7 +184,7 @@ describe('git/clone', () => {
       )
       await mkdir(expected)
       const lease = await acquireAssistedCommitGitLease(expected)
-      t.after(() => lease.release())
+      t.onTestFinished(() => lease.release())
       const source = getLocalCloneSourcePath(
         `file://${encodeURIComponent(
           decodeURIComponent(
@@ -396,9 +393,9 @@ describe('git/clone', () => {
       applicationDirectory,
       await realpath(applicationDirectory),
     ])
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     const lease = await acquireAssistedCommitGitLease(applicationDirectory)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     await clone(source.path, destination, {})
     assert.strictEqual(existsSync(path.join(destination, 'README.md')), true)
     assert.strictEqual(existsSync(path.join(destination, '.git')), true)
@@ -502,7 +499,7 @@ describe('git/clone', () => {
           active.path,
           await getAssistedCommitProtectedPaths(active.path)
         )
-        t.after(() => lease.release())
+        t.onTestFinished(() => lease.release())
         const result = await lease.run(async () =>
           single(active, await request(active))
         )
@@ -596,7 +593,7 @@ describe('git/clone', () => {
     it('keeps the destination reserved while waiting for an active source', async t => {
       const { source, destination } = await sourceFixture(t)
       const lease = await acquireAssistedCommitGitLease(source.path)
-      t.after(() => lease.release())
+      t.onTestFinished(() => lease.release())
       const cloning = clone(source.path, destination, {})
       try {
         await new Promise(resolve => setTimeout(resolve, 200))
@@ -669,7 +666,7 @@ describe('git/clone', () => {
     // having the remote's initial-branch setting do the work.
     const savedGitConfigParams = process.env['GIT_CONFIG_PARAMETERS']
     process.env['GIT_CONFIG_PARAMETERS'] = "'protocol.version=0'"
-    t.after(() => {
+    t.onTestFinished(() => {
       if (savedGitConfigParams === undefined) {
         delete process.env['GIT_CONFIG_PARAMETERS']
       } else {
