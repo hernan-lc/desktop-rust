@@ -1,5 +1,6 @@
-import { FileHandle, lstat, open, unlink } from '../../web/fs-promises'
+import { FileHandle, lstat, mkdir, open, unlink } from '../../web/fs-promises'
 import { isErrnoException } from '../errno-exception'
+import { hostPathParentDirectory } from '../path-basename'
 
 /** Non-bigint identity/mode metadata for an owned lock. */
 export interface IOwnedFileStat {
@@ -83,8 +84,12 @@ export async function releaseOwnedFileLock(
 export async function acquireOwnedFileLock(
   path: string,
   mode: number = 0o666,
-  onOwnershipAcquired?: (lease: IOwnedFileLease) => void
+  onOwnershipAcquired?: (lease: IOwnedFileLease) => void,
+  createParentDirectory = false
 ): Promise<IOwnedFileLock> {
+  if (createParentDirectory) {
+    await mkdir(hostPathParentDirectory(path), { recursive: true })
+  }
   const handle = await open(path, 'wx', mode)
   const lease: IOwnedFileLease = {
     path,
