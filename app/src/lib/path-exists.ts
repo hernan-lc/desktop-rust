@@ -1,4 +1,3 @@
-import { resolve } from 'path'
 import { backend } from '../backend/client'
 
 /**
@@ -6,6 +5,4 @@ import { backend } from '../backend/client'
  * whether it's visible to the current process or not).
  */
 export const pathExists = (path: string) =>
-  path.length === 0
-    ? Promise.resolve(false)
-    : backend().pathExists(resolve(path))
+  path.length === 0 ? Promise.resolve(false) : backend().pathExists(path)

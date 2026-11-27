@@ -1,11 +1,13 @@
 //! Typed Git hook discovery. The host owns repository configuration probing and
 //! executable-file inspection so renderer hook interception does not need a
 //! generic Git runner or direct filesystem access.
-use crate::{Repository, args, assisted_head::assisted_push_config_environment_key};
+use crate::{
+    Repository, args, assisted_head::assisted_push_config_environment_key, paths::lexically_normal,
+};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 const HOOK_NAMES: &[&str] = &[
     "applypatch-msg",
@@ -38,35 +40,13 @@ const HOOK_NAMES: &[&str] = &[
     "post-index-change",
 ];
 
-fn normalize(path: PathBuf) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let can_pop = matches!(
-                    normalized.components().next_back(),
-                    Some(Component::Normal(_))
-                );
-                if can_pop {
-                    normalized.pop();
-                } else if !normalized.has_root() {
-                    normalized.push(component.as_os_str());
-                }
-            }
-            _ => normalized.push(component.as_os_str()),
-        }
-    }
-    normalized
-}
-
 fn resolve_repository_path(repository: &Path, value: &str) -> Result<PathBuf> {
     anyhow::ensure!(
         value.len() <= 65536 && !value.contains('\0'),
         "Invalid hooks path"
     );
     let path = PathBuf::from(value);
-    Ok(normalize(if path.is_absolute() {
+    Ok(lexically_normal(if path.is_absolute() {
         path
     } else {
         repository.join(path)

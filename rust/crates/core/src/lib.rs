@@ -115,7 +115,7 @@ mod shared_index_backup;
 mod storage;
 pub use paths::{
     canonical_mutation_path, clone_destination_status, directory_exists, directory_path,
-    path_exists,
+    path_exists, user_host_path,
 };
 mod submodules;
 mod worktrees;

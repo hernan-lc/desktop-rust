@@ -826,10 +826,10 @@ async fn execute(
             desktop_core::repository_type(&desktop_core::directory_path(path)?).await
         }
         ApplicationOperation::Management(DirectoryExists { path }) => Ok(serde_json::json!(
-            desktop_core::directory_exists(&desktop_core::directory_path(path)?).await?
+            desktop_core::directory_exists(&desktop_core::user_host_path(path)?).await?
         )),
         ApplicationOperation::Management(PathExists { path }) => Ok(serde_json::json!(
-            desktop_core::path_exists(&desktop_core::directory_path(path)?).await?
+            desktop_core::path_exists(&desktop_core::user_host_path(path)?).await?
         )),
         ApplicationOperation::Management(CloneDestinationStatus { path }) => Ok(serde_json::json!(
             desktop_core::clone_destination_status(&desktop_core::directory_path(path)?).await?

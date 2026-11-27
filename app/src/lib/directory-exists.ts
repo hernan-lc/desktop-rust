@@ -1,4 +1,3 @@
-import { resolve } from 'path'
 import { backend } from '../backend/client'
 
 /**
@@ -6,4 +5,4 @@ import { backend } from '../backend/client'
  * a directory.
  */
 export const directoryExists = async (path: string) =>
-  path.length !== 0 && (await backend().directoryExists(resolve(path)))
+  path.length !== 0 && (await backend().directoryExists(path))

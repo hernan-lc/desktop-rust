@@ -2846,6 +2846,11 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       await expect(client.snapshot()).resolves.toBeNull()
       await expect(client.directoryExists(directory)).resolves.toBe(true)
       await expect(client.pathExists(directory)).resolves.toBe(true)
+      const relativeDirectory = path.relative(process.cwd(), directory)
+      await expect(client.directoryExists(relativeDirectory)).resolves.toBe(
+        true
+      )
+      await expect(client.pathExists(relativeDirectory)).resolves.toBe(true)
       await expect(
         client.directoryExists(path.join(directory, 'missing'))
       ).resolves.toBe(false)
