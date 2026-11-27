@@ -218,6 +218,12 @@ pub(crate) fn assisted_push_config_environment_key(key: &str) -> bool {
             | "GIT_CONFIG_NOSYSTEM"
             | "GIT_CONFIG_PARAMETERS"
             | "GIT_CONFIG_COUNT"
+            | "GIT_AUTHOR_NAME"
+            | "GIT_AUTHOR_EMAIL"
+            | "GIT_AUTHOR_DATE"
+            | "GIT_COMMITTER_NAME"
+            | "GIT_COMMITTER_EMAIL"
+            | "GIT_COMMITTER_DATE"
             | "HOME"
             | "XDG_CONFIG_HOME"
     ) || key.starts_with("GIT_CONFIG_KEY_")
