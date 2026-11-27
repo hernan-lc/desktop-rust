@@ -1,4 +1,3 @@
-import { isAbsolute } from 'path'
 import { backend } from '../../backend/client'
 import { pathExists } from '../path-exists'
 import * as Darwin from './darwin'
@@ -24,7 +23,6 @@ export class CopilotAppError extends Error {
 export interface ICopilotAppDependencies {
   readonly findAppCandidates: () => Promise<ReadonlyArray<string>>
   readonly getExecutable: (path: string) => string | null
-  readonly isAbsolutePath: (path: string) => boolean
   readonly pathExists: (path: string) => Promise<boolean>
   readonly run: (
     executable: string,
@@ -103,13 +101,6 @@ export function createCopilotAppIntegration(deps: ICopilotAppDependencies) {
         'GitHub Copilot could not be found.'
       )
     }
-    if (!deps.isAbsolutePath(repositoryPath) || repositoryPath.includes('\0')) {
-      throw new CopilotAppError(
-        'launch-failed',
-        'The repository path must be absolute.'
-      )
-    }
-
     try {
       await deps.run(executable, ['open', repositoryPath], 30000)
     } catch (error) {
@@ -146,7 +137,6 @@ function getCopilotAppExecutable(path: string): string | null {
 const integration = createCopilotAppIntegration({
   findAppCandidates: findCopilotAppCandidates,
   getExecutable: getCopilotAppExecutable,
-  isAbsolutePath: isAbsolute,
   pathExists,
   run: runCopilotAppCommand,
 })

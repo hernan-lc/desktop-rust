@@ -1,6 +1,5 @@
 import assert from 'node:assert'
 import { describe, it } from 'vitest'
-import { isAbsolute } from 'path'
 import {
   CopilotAppError,
   createCopilotAppIntegration,
@@ -41,7 +40,6 @@ function setup(overrides: Partial<ICopilotAppDependencies> = {}) {
       }
       return null
     },
-    isAbsolutePath: isAbsolute,
     pathExists: async path => path === appBinary,
     run: async (executable, args, timeout) => {
       calls.push({ executable, args, timeout })
@@ -271,8 +269,21 @@ if (__DARWIN__ || __WIN32__) {
       ])
     })
 
-    it('does not invoke missing installations or invalid repository paths', async () => {
-      const app = setup()
+    it('does not invoke missing installations and preserves host path rejection', async () => {
+      const hostCalls: Array<{
+        executable: string
+        args: ReadonlyArray<string>
+        timeout: number
+      }> = []
+      const app = setup({
+        run: async (executable, args, timeout) => {
+          hostCalls.push({ executable, args, timeout })
+          if (args[1] === 'relative') {
+            throw new Error('Copilot app handoff paths must be absolute')
+          }
+          return { stdout: '', stderr: '' }
+        },
+      })
       const missing = __WIN32__ ? 'C:\\missing.exe' : '/missing.app'
       await assert.rejects(
         app.openInCopilotApp(missing, repositoryPath),
@@ -282,7 +293,9 @@ if (__DARWIN__ || __WIN32__) {
         app.openInCopilotApp(appPath, 'relative'),
         errorWithKind('launch-failed')
       )
-      assert.deepStrictEqual(app.calls, [])
+      assert.deepStrictEqual(hostCalls, [
+        { executable: appBinary, args: ['open', 'relative'], timeout: 30000 },
+      ])
     })
 
     it('reports a disappeared binary as not found', async () => {
