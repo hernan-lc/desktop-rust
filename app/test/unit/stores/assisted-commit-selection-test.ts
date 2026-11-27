@@ -1,4 +1,5 @@
-import { TestContext, it, describe } from 'node:test'
+import { TestContext, it, describe } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { Repository } from '../../../src/models/repository'
 import { join } from 'path'
 import { createTempDirectory } from '../../helpers/temp'
@@ -57,7 +58,7 @@ describe('AppStore assisted commit selection authority', () => {
         popup.onAccepted()
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -547,7 +548,7 @@ describe('AppStore assisted commit selection authority', () => {
     await writeFile(join(repository.path, 'file'), next.join(''))
     const failure = new Error('Synthetic ownerless reader failure')
     const gitStore = h.appStore['gitStoreCache'].get(repository)
-    t.mock.method(gitStore, 'loadStatus', async () => {
+    nodeCompatibleMethod(t, gitStore, 'loadStatus', async () => {
       throw failure
     })
     await assert.rejects(
@@ -652,7 +653,7 @@ describe('AppStore assisted commit selection authority', () => {
     h.dispatcher.setCommitMode(repository, 'manual')
     const errors: Error[] = []
     const subscription = h.appStore.onDidError(error => errors.push(error))
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const refresh = h.appStore['_refreshRepositoryAfterCommit'].bind(h.appStore)
     let refreshed: Promise<void> | undefined
     h.appStore['_refreshRepositoryAfterCommit'] = (...args) => {

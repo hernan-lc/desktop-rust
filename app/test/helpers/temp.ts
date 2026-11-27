@@ -22,6 +22,17 @@ export type TestCleanupContext =
   | Pick<NodeTestContext, 'after'>
   | Pick<VitestTestContext, 'onTestFinished'>
 
+export const onTestCleanup = (
+  t: TestCleanupContext,
+  fn: () => void | Promise<void>
+) => {
+  if ('after' in t) {
+    t.after(fn)
+  } else {
+    t.onTestFinished(fn)
+  }
+}
+
 export const createTempDirectory = (t: TestCleanupContext) =>
   mkdtemp(join(tmpdir(), 'desktop-test-')).then(path => {
     if ('after' in t) {

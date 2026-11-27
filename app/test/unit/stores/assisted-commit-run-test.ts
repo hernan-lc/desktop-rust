@@ -1,6 +1,6 @@
 import { isolateGitConfig } from '../../helpers/git-config'
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import {
   mkdir,
   readFile,
@@ -317,7 +317,7 @@ describe('AppStore assisted commit runs', () => {
         h.cancel(repository)
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const result = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -360,7 +360,7 @@ describe('AppStore assisted commit runs', () => {
         h.cancel(repository)
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const result = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -410,7 +410,7 @@ describe('AppStore assisted commit runs', () => {
     const repository = await h.register(source)
     h.assisted.dialogs['lastConsent'] = null
     const popupReady = awaitPopup(h, PopupType.AssistedCommitDisclaimer)
-    t.after(() => popupReady.subscription.dispose())
+    t.onTestFinished(() => popupReady.subscription.dispose())
     const operation = h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -452,7 +452,7 @@ describe('AppStore assisted commit runs', () => {
       h.assisted.dialogs['lastConsent'] = null
       const originalIndex = await optionalBytes(await indexPath(repository))
       const popupReady = awaitPopup(h, PopupType.AssistedCommitDisclaimer)
-      t.after(() => popupReady.subscription.dispose())
+      t.onTestFinished(() => popupReady.subscription.dispose())
       const operation = h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -508,7 +508,7 @@ describe('AppStore assisted commit runs', () => {
     const repository = await h.register(source)
     h.assisted.dialogs['lastConsent'] = null
     const popupReady = awaitPopup(h, PopupType.AssistedCommitDisclaimer)
-    t.after(() => popupReady.subscription.dispose())
+    t.onTestFinished(() => popupReady.subscription.dispose())
     const operation = h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -548,7 +548,7 @@ describe('AppStore assisted commit runs', () => {
     h.assisted.dialogs['lastConsent'] = Date.now() - 31 * 24 * 60 * 60 * 1000
     h.appStore['commitMessageGenerationDisclaimerLastSeen'] = Date.now()
     const popupReady = awaitPopup(h, PopupType.AssistedCommitDisclaimer)
-    t.after(() => popupReady.subscription.dispose())
+    t.onTestFinished(() => popupReady.subscription.dispose())
     const operation = h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -1401,7 +1401,7 @@ describe('AppStore assisted commit first-click and message validation', () => {
         shown.resolve()
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const operation = h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -1484,7 +1484,7 @@ describe('AppStore assisted commit first-click and message validation', () => {
     const previousEmail = process.env.GIT_COMMITTER_EMAIL
     delete process.env.GIT_COMMITTER_NAME
     delete process.env.GIT_COMMITTER_EMAIL
-    t.after(() => {
+    t.onTestFinished(() => {
       if (previousName === undefined) {
         delete process.env.GIT_COMMITTER_NAME
       } else {

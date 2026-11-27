@@ -1,6 +1,12 @@
 import { vi } from 'vitest'
 import assert from 'node:assert'
-import { afterEach, before, beforeEach, describe, it } from 'node:test'
+import {
+  afterEach,
+  beforeAll as before,
+  beforeEach,
+  describe,
+  it,
+} from 'vitest'
 import * as FileSystem from 'fs/promises'
 import type { CopyOptions } from 'fs'
 import * as Dugite from 'dugite'
@@ -129,7 +135,7 @@ describe('assisted push with native hook interception', () => {
         models.splitResponse(analysis)
       )
       const subscription = resolveHookPopups(h, action)
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const outcome = await h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -183,7 +189,7 @@ describe('assisted push with native hook interception', () => {
     h.dispatcher.updateCommitOptions(repository, { skipCommitHooks: true })
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     let subscription = resolveHookPopups(h, 'abort')
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -238,9 +244,9 @@ describe('assisted push with native hook interception', () => {
         state.hookProgress.abort()
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const abort = resolveHookPopups(h, 'abort')
-    t.after(() => abort.dispose())
+    t.onTestFinished(() => abort.dispose())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)

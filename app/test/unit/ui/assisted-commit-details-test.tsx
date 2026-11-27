@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import * as React from 'react'
 import { hostIpc } from '../../../src/web/host-bridge'
 import { RepositorySectionTab } from '../../../src/lib/app-state'
@@ -136,7 +136,7 @@ describe('assisted commit error details', () => {
   it('leaves ordinary error dialogs unchanged unless causes are explicitly requested', t => {
     const send = hostIpc.send
     hostIpc.send = () => {}
-    t.after(() => {
+    t.onTestFinished(() => {
       hostIpc.send = send
     })
     render(

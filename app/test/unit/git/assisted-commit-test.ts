@@ -3,8 +3,15 @@ import { createHash } from 'crypto'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { pathToFileURL } from 'url'
-import { afterEach, before, beforeEach, describe, it } from 'node:test'
+import {
+  afterEach,
+  beforeAll as before,
+  beforeEach,
+  describe,
+  it,
+} from 'vitest'
 import { vi } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { exec, IGitResult } from 'dugite'
 import { promises as FileSystem } from 'fs'
 
@@ -2650,7 +2657,7 @@ describe('git/assisted-commit', () => {
         const handle = await originalOpen(...args)
         if (await matchesLock(args[0])) {
           const originalSync = handle.sync.bind(handle)
-          t.mock.method(handle, 'sync', async () => {
+          nodeCompatibleMethod(t, handle, 'sync', async () => {
             await originalSync()
             if (!checked) {
               checked = true
@@ -2996,7 +3003,7 @@ describe('git/assisted-commit', () => {
           const handle = await originalOpen(...args)
           if ((await matchesLock(args[0])) && !failed) {
             const originalStat = handle.stat.bind(handle)
-            t.mock.method(handle, 'stat', async () => {
+            nodeCompatibleMethod(t, handle, 'stat', async () => {
               if (!failed) {
                 failed = true
                 throw new Error('Injected one-shot lock stat EIO')
@@ -3495,7 +3502,7 @@ describe('git/assisted-commit', () => {
     let closes = 0
     let descriptor: (() => number) | undefined
     let closeOwnedHandle: (() => Promise<void>) | undefined
-    t.after(async () => {
+    t.onTestFinished(async () => {
       if (descriptor?.() !== -1) {
         await closeOwnedHandle?.()
       }
@@ -3507,7 +3514,7 @@ describe('git/assisted-commit', () => {
           const close = handle.close.bind(handle)
           descriptor = () => handle.fd
           closeOwnedHandle = close
-          t.mock.method(handle, 'close', async () => {
+          nodeCompatibleMethod(t, handle, 'close', async () => {
             closes++
             if (closes === 1) {
               throw new Error('Injected one-shot owned index-lock close EIO')
@@ -3576,7 +3583,7 @@ describe('git/assisted-commit', () => {
         readonly fd: () => number
         readonly close: () => Promise<void>
       }> = []
-      t.after(async () => {
+      t.onTestFinished(async () => {
         for (const handle of handles) {
           if (handle.fd() !== -1) {
             await handle.close()
@@ -3602,7 +3609,7 @@ describe('git/assisted-commit', () => {
             if (await matchesLock(args[0])) {
               const close = handle.close.bind(handle)
               handles.push({ fd: () => handle.fd, close })
-              t.mock.method(handle, 'close', async () => {
+              nodeCompatibleMethod(t, handle, 'close', async () => {
                 if (failCleanup) {
                   injected++
                   throw new Error('Injected persistent owned-lock close EIO')
@@ -3685,7 +3692,7 @@ describe('git/assisted-commit', () => {
       let failFirstStat = true
       let failCleanup = true
       let failedUnlinks = 0
-      t.after(async () => {
+      t.onTestFinished(async () => {
         if ((await optionalBytes(path)) !== null) {
           await originalUnlink(path)
         }
@@ -3695,7 +3702,7 @@ describe('git/assisted-commit', () => {
           const handle = await originalOpen(...args)
           if (await matchesLock(args[0])) {
             const stat = handle.stat.bind(handle)
-            t.mock.method(handle, 'stat', async () => {
+            nodeCompatibleMethod(t, handle, 'stat', async () => {
               if (failFirstStat) {
                 failFirstStat = false
                 throw new Error('Injected initialization stat EIO')
@@ -3752,7 +3759,7 @@ describe('git/assisted-commit', () => {
     const originalRemove = realFs.rm
     const directories = new Set<string>()
     let failCleanup = true
-    t.after(async () => {
+    t.onTestFinished(async () => {
       for (const directory of directories) {
         await originalRemove(directory, { recursive: true, force: true })
       }
@@ -3819,7 +3826,7 @@ describe('git/assisted-commit', () => {
     let failedStats = 0
     let descriptor: (() => number) | undefined
     let closeOwnedHandle: (() => Promise<void>) | undefined
-    t.after(async () => {
+    t.onTestFinished(async () => {
       if (descriptor?.() !== -1) {
         await closeOwnedHandle?.()
       }
@@ -3831,7 +3838,7 @@ describe('git/assisted-commit', () => {
           const stat = handle.stat.bind(handle)
           descriptor = () => handle.fd
           closeOwnedHandle = handle.close.bind(handle)
-          t.mock.method(handle, 'stat', async () => {
+          nodeCompatibleMethod(t, handle, 'stat', async () => {
             if (failStat) {
               failedStats++
               throw new Error('Injected persistent owned inode observation EIO')

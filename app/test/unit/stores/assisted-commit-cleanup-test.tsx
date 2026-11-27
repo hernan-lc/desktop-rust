@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
-import { before, beforeEach, TestContext, describe, it } from 'node:test'
+import {
+  beforeAll as before,
+  beforeEach,
+  TestContext,
+  describe,
+  it,
+} from 'vitest'
 import { vi } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { promises as FileSystem } from 'fs'
 import ChildProcess from 'child_process'
 
@@ -90,7 +97,7 @@ async function fixture(t: TestContext) {
   const directories = new Set<string>()
   let matchesDirectory: ((value: unknown) => Promise<boolean>) | undefined
   let matchesConfiguration: ((value: unknown) => Promise<boolean>) | undefined
-  t.after(async () => {
+  t.onTestFinished(async () => {
     const run = h.assisted.state['runs'].get(repository.id)
     run?.lease?.release()
     run?.resourceProtection?.release()
@@ -233,7 +240,7 @@ describe('AppStore owned temporary cleanup retry', () => {
       'busy'
     )
     const reader = h.appStore._loadStatus(h.repository)
-    const native = t.mock.method(ChildProcess, 'spawn')
+    const native = nodeCompatibleMethod(t, ChildProcess, 'spawn')
     await h.dispatcher.retryCopilotAssistedCommitRecovery(h.repository, run.id)
     assert.equal(
       native.mock.callCount(),
@@ -417,7 +424,7 @@ describe('AppStore owned temporary cleanup retry', () => {
         'CURRENT unrelated edit\n'
       )
       const currentIndex = await optionalBytes(h.index)
-      const native = t.mock.method(ChildProcess, 'spawn')
+      const native = nodeCompatibleMethod(t, ChildProcess, 'spawn')
       await h.dispatcher.retryCopilotAssistedCommitRecovery(
         h.repository,
         run.id
@@ -587,7 +594,7 @@ describe('AppStore owned temporary cleanup retry', () => {
     assert.strictEqual(run.cleanupToken, cleanup)
     assert.strictEqual(h.failure().recovery?.retryToken, full)
     h.faults.failCleanup = false
-    const native = t.mock.method(ChildProcess, 'spawn')
+    const native = nodeCompatibleMethod(t, ChildProcess, 'spawn')
     h.faults.beforeRemove = () => {
       assert.ok(
         native.mock.callCount() > 0,

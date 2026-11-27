@@ -2,7 +2,6 @@ import { seed } from './assisted-commit'
 import { writeFile } from 'fs/promises'
 import { getWorkingDirectoryDiff } from '../../src/lib/git/diff'
 import assert from 'node:assert'
-import { TestContext } from 'node:test'
 import { join } from 'path'
 import { hostIpc } from '../../src/web/host-bridge'
 import { AppStore } from '../../src/lib/stores/app-store'
@@ -27,24 +26,26 @@ import {
   makeCopilotAccount,
   wholeSelectionResponse,
 } from './copilot-assisted-commit'
+import { nodeCompatibleMethod } from './node-compatible-mock'
+import { onTestCleanup, type TestCleanupContext } from './temp'
 
 let harnessDatabaseSequence = 0
 
 /** Real AppStore/Dispatcher and Git, with synthetic model/auth and UI clock only. */
 export async function createAssistedCommitRunHarness(
-  t: TestContext,
+  t: TestCleanupContext,
   accountsStore?: AccountsStore
 ) {
   const previousSend = hostIpc.send
   hostIpc.send = () => {}
-  t.after(() => {
+  onTestCleanup(t, () => {
     hostIpc.send = previousSend
   })
-  t.mock.method(window, 'setTimeout', () => 0)
-  t.mock.method(window, 'addEventListener', () => {})
+  nodeCompatibleMethod(t, window, 'setTimeout', () => 0)
+  nodeCompatibleMethod(t, window, 'addEventListener', () => {})
   const previousPreviewFeatures = process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
   process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = '1'
-  t.after(() => {
+  onTestCleanup(t, () => {
     localStorage.clear()
     if (previousPreviewFeatures === undefined) {
       delete process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
@@ -71,13 +72,13 @@ export async function createAssistedCommitRunHarness(
     new TestActivityMonitor(),
     fakePost
   )
-  const commits = t.mock.method(statsStore, 'recordCommit')
+  const commits = nodeCompatibleMethod(t, statsStore, 'recordCommit')
   const coordinator = new PullRequestCoordinator(
     stores.pullRequestStore,
     stores.repositoriesStore
   )
   const alive = new AliveStore(stores.accountsStore)
-  t.mock.method(alive, 'setEnabled', () => {})
+  nodeCompatibleMethod(t, alive, 'setEnabled', () => {})
   const notifications = new NotificationsStore(
     stores.accountsStore,
     alive,
@@ -86,7 +87,8 @@ export async function createAssistedCommitRunHarness(
     stores.repositoriesStore
   )
   const planner = createMockPlanner(t)
-  const runtime = t.mock.method(
+  const runtime = nodeCompatibleMethod(
+    t,
     planner.store,
     'isAssistedCommitRuntimeAvailable',
     async () => true
@@ -94,12 +96,13 @@ export async function createAssistedCommitRunHarness(
   const defaultProposal: typeof planner.store.proposeAssistedCommitPlan =
     async (_account, analysis) =>
       wholeSelectionResponse(analysis, 'Commit selected changes')
-  const propose = t.mock.method(
+  const propose = nodeCompatibleMethod(
+    t,
     planner.store,
     'proposeAssistedCommitPlan',
     defaultProposal
   )
-  t.mock.method(planner.store, 'getQuotaSnapshots', async () => null)
+  nodeCompatibleMethod(t, planner.store, 'getQuotaSnapshots', async () => null)
   const appStore = new AppStore(
     stores.gitHubUserStore,
     stores.cloningRepositoriesStore,
@@ -192,7 +195,7 @@ export async function createAssistedCommitRunHarness(
 
 /** Create a real two-hunk change with only one hunk selected. */
 export async function partialSelectionFixture(
-  t: TestContext,
+  t: TestCleanupContext,
   selectedHunk = 0,
   whitespaceSuffix = false
 ) {

@@ -2,12 +2,12 @@
 import assert from 'node:assert'
 import {
   afterEach,
-  before,
+  beforeAll as before,
   beforeEach,
   describe,
   it,
   type TestContext,
-} from 'node:test'
+} from 'vitest'
 import { vi } from 'vitest'
 import { backend, overrideBackendForTests } from '../../../src/backend/client'
 import {
@@ -2274,7 +2274,7 @@ function nodeBackend(t: TestContext) {
       }
     ) as unknown as ReturnType<typeof backend>
   )
-  t.after(() => overrideBackendForTests(rustClient))
+  t.onTestFinished(() => overrideBackendForTests(rustClient))
 }
 
 describe('assisted native push boundary', () => {
@@ -2284,7 +2284,7 @@ describe('assisted native push boundary', () => {
   for (const empty of [false, true]) {
     it(`never publishes tracking into configuration covered by a foreign lease, empty ${empty}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       const foreign = await fixtures.seed(t, { foreign: 'Foreign checkout\n' })
@@ -2345,7 +2345,7 @@ describe('assisted native push boundary', () => {
   for (const input of ['global', 'system', 'include'] as const) {
     it(`certifies unresolved ${input} traversal without collapsing its native pathname`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -2419,7 +2419,7 @@ describe('assisted native push boundary', () => {
 
   it('rejects configuration staging through a nonregular replacement after tracking probes and releases its lock', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -2460,7 +2460,7 @@ describe('assisted native push boundary', () => {
 
   it('reads final publication bytes through a pinned host descriptor tied to the owned lock', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -2485,7 +2485,7 @@ describe('assisted native push boundary', () => {
 
   it('refuses a same-byte replacement between the final publication stat and descriptor open', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -2508,7 +2508,7 @@ describe('assisted native push boundary', () => {
       FileSystemSync.renameSync(path, `${path}-original`)
       FileSystemSync.writeFileSync(path, replacement, { mode })
     })
-    t.after(() => setNodeHostBridgeReadRegularVerifiedHook(undefined))
+    t.onTestFinished(() => setNodeHostBridgeReadRegularVerifiedHook(undefined))
     capturePushes = true
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
@@ -2555,7 +2555,7 @@ describe('assisted native push boundary', () => {
       empty ? 'Empty' : 'selected'
     } execution when optional push configuration graph changes during capture`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -2641,7 +2641,7 @@ describe('assisted native push boundary', () => {
 
   it('stops branch-conditional follow-up fetch after a successful hook changes symbolic HEAD', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -2725,7 +2725,7 @@ describe('assisted native push boundary', () => {
 
   it('stops branch-conditional follow-up fetch after a successful hook introduces a symbolic branch alias', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -2810,7 +2810,7 @@ describe('assisted native push boundary', () => {
   for (const empty of [false, true]) {
     it(`refuses same-root alternate-edge drift while freezing raw routes, empty ${empty}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const original = await fixtures.seed(t, {
@@ -2934,7 +2934,7 @@ describe('assisted native push boundary', () => {
   for (const route of ['environment', 'file', 'transitive'] as const) {
     it(`refuses a retargeted raw ${route} alternate alias after acknowledgement`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -3045,7 +3045,7 @@ describe('assisted native push boundary', () => {
 
   it('refuses an alternate pack route changed toward an unadmitted leased store after acknowledgement', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -3131,7 +3131,7 @@ describe('assisted native push boundary', () => {
       empty ? 'Empty' : 'selected'
     } commits`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -3205,7 +3205,7 @@ describe('assisted native push boundary', () => {
 
   it('never prunes through a substituted packed-refs target after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -3253,7 +3253,7 @@ describe('assisted native push boundary', () => {
   for (const route of ['primary', 'transitive'] as const) {
     it(`refuses a changed ${route} alternate graph before reading an unadmitted leased object store`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -3350,7 +3350,7 @@ describe('assisted native push boundary', () => {
   ] as const) {
     it(`refuses introduced ${routing} replacement history after acknowledgement`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -3453,7 +3453,7 @@ describe('assisted native push boundary', () => {
       for (const replacement of ['symlink', 'hardlink', 'regular'] as const) {
         it(`certifies ${route} ${metadata} metadata before post-ACK History, replacement ${replacement}`, async t => {
           reset()
-          t.after(reset)
+          t.onTestFinished(reset)
           nodeBackend(t)
           const source = await fixtures.seed(t, { file: 'before\n' })
           const remote = await remotes.addBareRemote(t, source)
@@ -3601,7 +3601,7 @@ describe('assisted native push boundary', () => {
         empty ? 'Empty' : 'selected'
       } commits when an inactive configuration path has ${failureCode}`, async t => {
         reset()
-        t.after(reset)
+        t.onTestFinished(reset)
         const source = await fixtures.seed(t, { file: 'before\n' })
         const remote = await remotes.addBareRemote(t, source)
         const parent = join(
@@ -3702,7 +3702,7 @@ describe('assisted native push boundary', () => {
   for (const cleanupFault of [false, true]) {
     it(`expires a non-directory configuration ancestor only after owned cleanup, fault ${cleanupFault}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -3768,7 +3768,7 @@ describe('assisted native push boundary', () => {
 
   it('fences an explicit GIT_DIR alias independently of linked commondir and configuration paths', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -3875,7 +3875,7 @@ describe('assisted native push boundary', () => {
 
   it('cleans original publication locks before expiring an execution alias held by a foreign lease', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -3951,7 +3951,7 @@ describe('assisted native push boundary', () => {
 
   it('never recursively fetches into an unadmitted submodule repository after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const child = await fixtures.seed(t, { child: 'before\n' })
     const childRemote = await remotes.addBareRemote(t, child)
@@ -4078,7 +4078,7 @@ describe('assisted native push boundary', () => {
       __WIN32__ ? 'space-and-apostrophe' : 'newline-bearing'
     } ${variable} paths during certification`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -4130,7 +4130,7 @@ describe('assisted native push boundary', () => {
 
   it('refuses follow-up fetch through a substituted object-pack directory without writing foreign packs', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -4190,7 +4190,7 @@ describe('assisted native push boundary', () => {
 
   it('refuses retargeted effective GIT_WORK_TREE routing after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -4244,7 +4244,7 @@ describe('assisted native push boundary', () => {
 
   it('refuses follow-up fetch through a substituted reflog directory without appending foreign bytes', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -4309,7 +4309,7 @@ describe('assisted native push boundary', () => {
   for (const route of ['FETCH_HEAD', 'index']) {
     it(`refuses post-ACK ${route} symlink routing without foreign writes or Changes`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -4357,7 +4357,7 @@ describe('assisted native push boundary', () => {
 
   it('rejects an alias changed after canonical lookup but before capture', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -4408,7 +4408,7 @@ describe('assisted native push boundary', () => {
 
   it('never installs a foreign untracked image during accepted reader settlement', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -4519,7 +4519,7 @@ describe('assisted native push boundary', () => {
 
   it('never fetches into a substituted object-directory alias after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -4593,7 +4593,7 @@ describe('assisted native push boundary', () => {
   for (const reader of ['refresh', 'status'] as const) {
     it(`rejects a substituted accepted ${reader} alias before waiting on a foreign lease`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -4621,7 +4621,7 @@ describe('assisted native push boundary', () => {
           }
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
       const failure = new Error('Synthetic acknowledged refresh failure')
       afterPush = async () => {
@@ -4699,7 +4699,7 @@ describe('assisted native push boundary', () => {
 
   it('rejects canonical checkout substitution during accepted reader registration before foreign admission', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -4786,7 +4786,7 @@ describe('assisted native push boundary', () => {
   for (const retry of ['push', 'refresh'] as const) {
     it(`refuses canonical substitution during ${retry} retry admission without waiting on foreign recovery`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -4880,7 +4880,7 @@ describe('assisted native push boundary', () => {
 
   it('never resumes accepted deferred History through a substituted execution alias', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -4941,7 +4941,7 @@ describe('assisted native push boundary', () => {
   for (const phase of ['deferred refresh', 'selection readers'] as const) {
     it(`returns acknowledged push with actual ${phase} settlement error`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -5010,7 +5010,7 @@ describe('assisted native push boundary', () => {
   for (const retry of [false, true]) {
     it(`returns actual final deferred History error after acknowledged push, retry ${retry}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -5089,7 +5089,7 @@ describe('assisted native push boundary', () => {
 
   it('checks accepted History ownership before installing an awaited changeset result', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -5147,7 +5147,7 @@ describe('assisted native push boundary', () => {
   for (const replacement of [false, true]) {
     it(`refuses changed publication lock contents after awaited close, replacement ${replacement}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -5195,7 +5195,7 @@ describe('assisted native push boundary', () => {
 
   it('never refreshes a changed deferred alias while settling push-only retry', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -5263,7 +5263,7 @@ describe('assisted native push boundary', () => {
   for (const boundary of ['creation', 'marker-release'] as const) {
     it(`never adopts or deletes unrelated publication files at staging ${boundary}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -5309,7 +5309,7 @@ describe('assisted native push boundary', () => {
 
   it('cannot strand publication recovery through a failed staging marker open', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -5366,7 +5366,7 @@ describe('assisted native push boundary', () => {
 
   it('rejects a changed requested recovery alias without reading another checkout', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -5446,7 +5446,7 @@ describe('assisted native push boundary', () => {
 
   it('refuses configuration-backed worktree redirection after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -5505,7 +5505,7 @@ describe('assisted native push boundary', () => {
 
   it('never installs another checkout into assisted state when Retry refresh owner changed', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -5565,7 +5565,7 @@ describe('assisted native push boundary', () => {
 
   it('never installs tracking into a configuration target retired after path certification', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -5592,7 +5592,7 @@ describe('assisted native push boundary', () => {
       await FileSystem.symlink(second, alias, 'file')
       retargeted = true
     })
-    t.after(() => setNodeHostBridgeLstatHook(undefined))
+    t.onTestFinished(() => setNodeHostBridgeLstatHook(undefined))
     capturePushes = true
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
@@ -5633,7 +5633,7 @@ describe('assisted native push boundary', () => {
   ]) {
     it(`round-trips literal tracking names through native stdin configuration for ${branch}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       if (branch !== 'master') {
@@ -5704,7 +5704,7 @@ describe('assisted native push boundary', () => {
   for (const after of ['push', 'fetch'] as const) {
     it(`never fetches or fast-forwards a checkout substituted after acknowledged ${after}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -5797,7 +5797,7 @@ describe('assisted native push boundary', () => {
 
   it('publishes and retries native configuration without creating or deleting private staging directories', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -5868,7 +5868,7 @@ describe('assisted native push boundary', () => {
 
   it('expires a dangling original configuration target after acknowledgement without restoring it', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -5920,7 +5920,7 @@ describe('assisted native push boundary', () => {
 
   it('expires a dangling worktree configuration target before capture can strand publication', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -5979,7 +5979,7 @@ describe('assisted native push boundary', () => {
   for (const scope of ['global', 'system'] as const) {
     it(`expires publication when the acknowledged remote moves to ${scope} scope`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6053,7 +6053,7 @@ describe('assisted native push boundary', () => {
   for (const cleanupFault of [false, true]) {
     it(`expires post-ACK unsupported includes only after owned cleanup, cleanup fault ${cleanupFault}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6140,7 +6140,7 @@ describe('assisted native push boundary', () => {
   ] as const) {
     it(`retains acknowledged publication for retry after transient ${site} filesystem EIO`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6219,7 +6219,7 @@ describe('assisted native push boundary', () => {
   for (const sourceKind of ['global', 'system'] as const) {
     it(`never certifies a stale ${sourceKind} include graph before a late destination rewrite`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
@@ -6313,7 +6313,7 @@ describe('assisted native push boundary', () => {
 
   it('rejects a newly discovered nested include before installing stale publication tracking', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6400,7 +6400,7 @@ describe('assisted native push boundary', () => {
 
   it('expires unsupported symbolic post-push branch identity without holding publication forever', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6451,7 +6451,7 @@ describe('assisted native push boundary', () => {
 
   it('expires an unavailable post-push HEAD after cleanup without restoring deleted metadata', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6509,7 +6509,7 @@ describe('assisted native push boundary', () => {
 
   it('stages publication into the real owned config despite a shadow introduced after native push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6567,7 +6567,7 @@ describe('assisted native push boundary', () => {
       packed ? 'packed' : 'loose'
     } branch during staging`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6650,7 +6650,7 @@ describe('assisted native push boundary', () => {
 
   it('cleans retained publication resources under frozen admission before expiring broken linked routing', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6742,7 +6742,7 @@ describe('assisted native push boundary', () => {
 
   it('expires missing-remote publication setup after acknowledged push without a permanent refresh lock', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6781,7 +6781,7 @@ describe('assisted native push boundary', () => {
   for (const initial of ['empty', 'missing'] as const) {
     it(`rejects a publication tracking choice concurrently installed in ${initial} worktree configuration`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -6863,7 +6863,7 @@ describe('assisted native push boundary', () => {
 
   it('never installs publication metadata into substituted linked-worktree common resources', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     const linked = join(await temporary.createTempDirectory(t), 'linked')
@@ -6957,7 +6957,7 @@ describe('assisted native push boundary', () => {
 
   it('retains publication cleanup before expiring a stale tracking choice', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -7027,7 +7027,7 @@ describe('assisted native push boundary', () => {
 
   it('publishes upstream as one owned configuration transaction, excluding an external writer between keys', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -7082,7 +7082,7 @@ describe('assisted native push boundary', () => {
 
   it('expires stale publication setup without locking acknowledged history or pushing again', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -7122,7 +7122,7 @@ describe('assisted native push boundary', () => {
 
   it('keeps frozen destination URLs out of every native argument, including offline verification', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -7144,7 +7144,7 @@ describe('assisted native push boundary', () => {
 
   it('retry refresh completes failed staged upstream setup without a partial installation or another native push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
@@ -7202,7 +7202,7 @@ describe('assisted native push boundary', () => {
 
   it('keeps every local SHA after an unknown remote response and retries only the same certified push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -7255,7 +7255,7 @@ describe('assisted native push boundary', () => {
 
   it('never broadens the source to an external commit made after entry and never rolls it back', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -7294,7 +7294,7 @@ describe('assisted native push boundary', () => {
 
   it('never enters native push while pre-push fence cleanup retains ownership; retry is rollback only', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')

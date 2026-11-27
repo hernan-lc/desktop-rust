@@ -1,6 +1,7 @@
 import { vi } from 'vitest'
 import assert from 'node:assert'
-import { before, describe, it } from 'node:test'
+import { beforeAll as before, describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { join } from 'path'
 import { unlink, writeFile } from 'fs/promises'
 import * as React from 'react'
@@ -36,7 +37,7 @@ describe('repository creation during assisted runs', () => {
     await writeFile(join(source.path, 'nested/README.md'), 'selected edits\n')
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    t.mock.method(h.appStore, '_selectRepository', async () => {})
+    nodeCompatibleMethod(t, h.appStore, '_selectRepository', async () => {})
     const root = join(repository.path, 'nested')
     const ref = React.createRef<CreateRepositoryComponent>()
     const view = render(
@@ -112,7 +113,7 @@ describe('repository creation during assisted runs', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     const errors: Error[] = []
-    t.mock.method(h.dispatcher, 'postError', (error: Error) => {
+    nodeCompatibleMethod(t, h.dispatcher, 'postError', (error: Error) => {
       errors.push(error)
     })
     const entered = deferred<void>()

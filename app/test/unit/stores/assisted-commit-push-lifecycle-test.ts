@@ -1,5 +1,6 @@
 import assert from 'node:assert'
-import { afterEach, beforeEach, describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { cp, rename, rm, symlink, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { Repository } from '../../../src/models/repository'
@@ -148,7 +149,8 @@ describe('assisted push lifecycle ownership', () => {
       } else {
         const host = h.assisted.push['repository']
         const nativePush = host.push.bind(host)
-        t.mock.method(
+        nodeCompatibleMethod(
+          t,
           host,
           'push',
           async (...args: Parameters<typeof host.push>) => {
@@ -203,7 +205,7 @@ describe('assisted push lifecycle ownership', () => {
           }
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
       const initial = await h.dispatcher.createCopilotAssistedCommits(
         repository,

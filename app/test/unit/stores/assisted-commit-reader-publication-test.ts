@@ -6,7 +6,8 @@ import {
   AppFileStatusKind,
 } from '../../../src/models/status'
 import assert from 'node:assert'
-import { before, describe, it } from 'node:test'
+import { beforeAll as before, describe, it } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import * as FileSystem from 'fs/promises'
 import { join } from 'path'
 import { backend } from '../../../src/backend/client'
@@ -79,7 +80,7 @@ describe('assisted certified diff publication', () => {
     let injected = false
     const client = backend()
     const workingDiff = client.repositoryRendererWorkingDiff
-    t.after(() => {
+    t.onTestFinished(() => {
       client.repositoryRendererWorkingDiff = workingDiff
     })
     client.repositoryRendererWorkingDiff = async (...args) => {
@@ -610,8 +611,9 @@ describe('assisted commit reader settlement and publication', () => {
     const protection = operations.protectAssistedCommitResources(
       repository.path
     )
-    t.after(() => protection.release())
-    const load = t.mock.method(
+    t.onTestFinished(() => protection.release())
+    const load = nodeCompatibleMethod(
+      t,
       h.appStore,
       '_loadChangedFilesForCurrentSelection',
       h.appStore._loadChangedFilesForCurrentSelection.bind(h.appStore)
@@ -633,7 +635,8 @@ describe('assisted commit reader settlement and publication', () => {
     const h = await harness.createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.assisted.readers['deferredHistory'].set(repository.id, repository)
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       h.appStore,
       '_loadChangedFilesForCurrentSelection',
       async () => {
@@ -710,7 +713,8 @@ describe('assisted commit reader settlement and publication', () => {
     const repository = await h.register(source)
     const nativeFailure = new Error('Synthetic deferred History failure')
     const notificationFailure = new Error('Synthetic History error observer')
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       h.appStore,
       '_loadChangedFilesForCurrentSelection',
       async () => {
@@ -724,7 +728,7 @@ describe('assisted commit reader settlement and publication', () => {
     const subscription = h.appStore.onDidError(() => {
       throw notificationFailure
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -874,7 +878,7 @@ describe('assisted commit reader settlement and publication', () => {
         preparing.resolve()
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const replacement = h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)

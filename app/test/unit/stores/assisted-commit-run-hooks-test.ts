@@ -1,7 +1,13 @@
 import { vi } from 'vitest'
 import { writeFile } from 'fs/promises'
 import assert from 'node:assert'
-import { afterEach, before, beforeEach, describe, it } from 'node:test'
+import {
+  afterEach,
+  beforeAll as before,
+  beforeEach,
+  describe,
+  it,
+} from 'vitest'
 import * as FileSystem from 'fs/promises'
 import type { CopyOptions } from 'fs'
 import * as Dugite from 'dugite'
@@ -116,7 +122,7 @@ describe('AppStore assisted runs with real hook interception', () => {
             ? 'abort'
             : 'cancel'
       )
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const outcome = await h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -357,7 +363,7 @@ describe('AppStore assisted runs with real hook interception', () => {
       }
     })
     const errorSubscription = h.appStore.onDidError(error => errors.push(error))
-    t.after(() => {
+    t.onTestFinished(() => {
       subscription.dispose()
       errorSubscription.dispose()
     })

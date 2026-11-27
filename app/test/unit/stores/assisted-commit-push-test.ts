@@ -1,6 +1,7 @@
 import assert from 'node:assert'
-import { before, beforeEach, describe, it } from 'node:test'
+import { beforeAll as before, beforeEach, describe, it } from 'vitest'
 import { vi } from 'vitest'
+import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import { exec } from 'dugite'
 
 // Route the fault-injected fs/promises methods through spies: `t.mock.method`
@@ -88,7 +89,8 @@ describe('AppStore assisted push with real local remotes', () => {
     const parser = new PushProgressParser()
     const lfs = new GitLFSProgressParser()
     const host = h.assisted.push['repository']
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       host,
       'push',
       async (
@@ -201,7 +203,7 @@ describe('AppStore assisted push with real local remotes', () => {
           return remove(...args)
         }
       )
-      t.after(async () => {
+      t.onTestFinished(async () => {
         const run = h.assisted.state['runs'].get(repository.id)
         run?.lease?.release()
         run?.resourceProtection?.release()
@@ -981,7 +983,7 @@ describe('AppStore assisted push with real local remotes', () => {
     const repository = await h.register(source)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     h.dispatcher.setCommitMode(repository, 'manual')
-    const refresh = t.mock.method(h.appStore, '_refreshRepository')
+    const refresh = nodeCompatibleMethod(t, h.appStore, '_refreshRepository')
     assert.strictEqual(
       await h.dispatcher.commitIncludedChanges(repository, {
         summary: 'Manual commit',
@@ -1043,7 +1045,7 @@ describe('AppStore assisted push with real local remotes', () => {
           h.cancel(repository)
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const outcome = await h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -1679,7 +1681,8 @@ describe('AppStore assisted push with real local remotes', () => {
     const refresh = h.appStore._refreshRepository.bind(h.appStore)
     const failure = new Error('Synthetic refresh failed after remote success')
     let fail = true
-    t.mock.method(
+    nodeCompatibleMethod(
+      t,
       h.appStore,
       '_refreshRepository',
       async (repo: Repository) => {

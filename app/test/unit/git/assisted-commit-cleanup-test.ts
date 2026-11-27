@@ -1,12 +1,12 @@
 import assert from 'node:assert'
 import {
   afterEach,
-  before,
+  beforeAll as before,
   beforeEach,
   describe,
   it,
   TestContext,
-} from 'node:test'
+} from 'vitest'
 import { vi } from 'vitest'
 import { promises as FileSystem } from 'fs'
 
@@ -132,7 +132,7 @@ async function fixture(t: TestContext) {
   const directories = new Set<string>()
   let matchesDirectory: ((path: unknown) => Promise<boolean>) | undefined
   let matchesConfiguration: ((path: unknown) => Promise<boolean>) | undefined
-  t.after(async () => {
+  t.onTestFinished(async () => {
     for (const directory of directories) {
       await remove(directory, { recursive: true, force: true })
     }
