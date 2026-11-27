@@ -3,7 +3,11 @@ import type {
   SessionFsFileInfo,
   SessionFsProvider,
 } from '@github/copilot-sdk'
-import { posix, win32 } from 'path'
+import {
+  hostPathParentDirectory,
+  joinPosixPath,
+  normalizePosixPath,
+} from './path-basename'
 
 const InMemorySessionFsStatePath = 'state'
 type CopilotInMemorySessionFsReaddirWithTypesEntry = Awaited<
@@ -15,7 +19,7 @@ function normalizeCopilotInMemorySessionFsInitialCwd(
   conventions: SessionFsConfig['conventions']
 ) {
   if (conventions === 'windows') {
-    return win32.normalize(path)
+    return path
   }
 
   const pathWithPosixSeparators = path.replace(/\\/g, '/')
@@ -28,7 +32,7 @@ function normalizeCopilotInMemorySessionFsInitialCwd(
   }
 
   const [, driveLetter, pathWithoutDrive = ''] = windowsDrivePath
-  return posix.join('/', driveLetter.toLowerCase(), pathWithoutDrive)
+  return joinPosixPath('/', driveLetter.toLowerCase(), pathWithoutDrive)
 }
 
 export function getCopilotInMemorySessionFsConfig(
@@ -91,13 +95,13 @@ export function createCopilotInMemorySessionFsProvider(): ICopilotInMemorySessio
     if (disposed) {
       throw new Error('Copilot in-memory session filesystem is disposed')
     }
-    const normalized = posix.normalize(path.replace(/\\/g, '/'))
+    const normalized = normalizePosixPath(path.replace(/\\/g, '/'))
     return normalized === '/' ? normalized : normalized.replace(/\/$/, '')
   }
 
   const getParentPath = (path: string) => {
     const normalized = normalizePath(path)
-    return posix.dirname(normalized)
+    return hostPathParentDirectory(normalized, 'posix')
   }
 
   const getTimestamp = () => new Date().toISOString()
@@ -247,7 +251,7 @@ export function createCopilotInMemorySessionFsProvider(): ICopilotInMemorySessio
       }
 
       return getDirectChildren(normalized).map(name => {
-        const childPath = posix.join(normalized, name)
+        const childPath = joinPosixPath(normalized, name)
         const entry: CopilotInMemorySessionFsReaddirWithTypesEntry = {
           name,
           type: files.has(childPath) ? 'file' : 'directory',
