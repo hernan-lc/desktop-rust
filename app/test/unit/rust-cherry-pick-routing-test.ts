@@ -51,7 +51,6 @@ import type { Repository } from '../../src/models/repository'
 
 const repository = {
   path: '/repo',
-  resolvedGitDir: '/not-readable',
 } as Repository
 const head = 'a'.repeat(40)
 

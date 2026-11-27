@@ -51,7 +51,6 @@ import type { Repository } from '../../src/models/repository'
 
 const repository = {
   path: '/repo',
-  resolvedGitDir: '/not-readable',
 } as Repository
 const hash = 'a'.repeat(40)
 const progress = {

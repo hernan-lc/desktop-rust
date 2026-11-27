@@ -202,7 +202,7 @@ describe('AppStore explicitly adding repositories', () => {
       const repository = await setupRepository(t)
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
       const gitHubRepository =
         await stores.repositoriesStore.upsertGitHubRepositoryFromMatch({
@@ -280,7 +280,7 @@ describe('AppStore explicitly adding repositories', () => {
       )
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
       await appStore._setCommitMessage(added, {
         summary: 'Draft',
@@ -394,7 +394,7 @@ describe('AppStore explicitly adding repositories', () => {
       )
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
       mockMethod(API, 'fromAccount', () =>
         createMockAPI({
@@ -547,7 +547,7 @@ describe('AppStore explicitly adding repositories', () => {
         await addWorktree(main, worktreePath, { createBranch: 'wt' })
         const added = await stores.repositoriesStore.addRepository(
           worktreePath,
-          main.resolvedGitDir
+          Path.join(main.path, '.git')
         )
         await appStore._setCommitMessage(added, {
           summary: 'Draft',
@@ -583,7 +583,7 @@ describe('AppStore explicitly adding repositories', () => {
 
         const added = await stores.repositoriesStore.addRepository(
           mainPath,
-          main.resolvedGitDir
+          Path.join(main.path, '.git')
         )
         const gitHubRepository =
           await stores.repositoriesStore.upsertGitHubRepositoryFromMatch({
@@ -668,7 +668,7 @@ describe('AppStore explicitly adding repositories', () => {
     })
     const added = await stores.repositoriesStore.addRepository(
       local.path,
-      local.resolvedGitDir
+      Path.join(local.path, '.git')
     )
     mockMethod(API, 'fromAccount', () =>
       createMockAPI({
@@ -870,7 +870,7 @@ describe('AppStore explicitly adding repositories', () => {
     const repository = await setupRepository(t)
     const existing = await stores.repositoriesStore.addRepository(
       repository.path,
-      repository.resolvedGitDir
+      Path.join(repository.path, '.git')
     )
     mockMethod(API, 'fromAccount', () =>
       assert.fail('Adding an existing repository must not probe accounts')
@@ -969,7 +969,7 @@ describe('AppStore explicitly adding repositories', () => {
     const local = await setupEmptyRepository(t)
     const stale = await stores.repositoriesStore.addRepository(
       local.path,
-      local.resolvedGitDir
+      Path.join(local.path, '.git')
     )
     mockMethod(API, 'fromAccount', () =>
       createMockAPI({
@@ -1009,7 +1009,7 @@ describe('AppStore explicitly adding repositories', () => {
       await addRemote(repository, 'origin', url)
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
       const accounts = appStore['accounts']
       appStore['accounts'] = [
@@ -1050,7 +1050,7 @@ describe('AppStore explicitly adding repositories', () => {
       const repository = await setupRepository(t)
       return stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
     }
 
@@ -1078,7 +1078,7 @@ describe('AppStore explicitly adding repositories', () => {
       )
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
       const ported = 'https://ghe.example.com:8443/api/v3'
       assert.strictEqual(

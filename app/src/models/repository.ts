@@ -1,4 +1,3 @@
-import * as Path from 'path'
 import { platformPathBasename } from '../lib/path-basename'
 
 import { GitHubRepository, ForkedGitHubRepository } from './github-repository'
@@ -83,16 +82,6 @@ export class Repository {
       this.isTutorialRepository,
       this.login
     )
-  }
-
-  /**
-   * The resolved path to the .git directory for this repository.
-   *
-   * Uses the stored gitDir if available, otherwise falls back to
-   * joining the repository path with '.git'.
-   */
-  public get resolvedGitDir(): string {
-    return this.gitDir ?? Path.join(this.path, '.git')
   }
 }
 
