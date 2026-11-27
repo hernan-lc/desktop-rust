@@ -15,7 +15,8 @@ The enforced numeric baseline lives in `rust/migration-baseline.json`; use
 | Renderer-driven Git command sites | Zero | 0 |
 | Renderer `dugite` / `os` / `crypto` / `keytar` imports | Zero | 0 |
 | Renderer `fs` / `child_process` / `async_hooks` / `net` / `path` / `registry-js` imports | Nonzero | 0 |
-| Test files importing the `node:test` compatibility API | Nonzero | 0 |
+| Test files importing the `node:test` compatibility API | Zero | 0 |
+| Test files using node-style mock compatibility | Nonzero | 0 |
 
 These measurements cover renderer consumers outside the implementation of the
 compatibility shims themselves. Legacy host crates, credential/trampoline

@@ -184,8 +184,17 @@ export function measure(): IMetrics {
   const nodeTestFiles = tests.filter(file =>
     nodeTestPattern.test(readFileSync(file, 'utf8'))
   )
-  const nodeCompatibleMockFiles = tests.filter(file =>
-    /(?:nodeCompatibleMethod|nodeCompatibleFn)/.test(readFileSync(file, 'utf8'))
+  // Node-style mock debt is not limited to direct imports in test files: the
+  // assisted-commit harnesses inject those mocks into many suites. Track the
+  // helper, its harness consumers, and the node-only mock API assertions that
+  // must be rewritten before the helper can be deleted.
+  const testSources = walk(path.join(root, 'app', 'test'), file =>
+    /\.(ts|tsx|js|jsx|mts|mjs)$/.test(file)
+  )
+  const nodeCompatibleMockPattern =
+    /(?:\bnodeCompatible(?:Method|Fn)\b|\.mock\.(?:callCount|resetCalls|restore)\s*\(|\.mock\.calls\[[^\]]+\]\.arguments\b)/
+  const nodeCompatibleMockFiles = testSources.filter(file =>
+    nodeCompatibleMockPattern.test(readFileSync(file, 'utf8'))
   )
   const vitest = tests
 
@@ -271,7 +280,7 @@ function report(metrics: IMetrics) {
       ([name, files]) => `Renderer files importing ${name.padEnd(14)} ${files}`
     ),
     `Unit tests on node:test:           ${metrics.nodeTestFiles} files`,
-    `Unit tests with node-style mocks:  ${metrics.nodeCompatibleMockFiles} files`,
+    `Test files with node-style mocks:  ${metrics.nodeCompatibleMockFiles} files`,
     `Unit tests on Vitest:              ${metrics.vitestTestFiles} files`,
     `Rust (crates, non-test):           ${metrics.rustLines} lines`,
   ]
