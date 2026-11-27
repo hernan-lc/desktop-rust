@@ -85,9 +85,11 @@ async function previewFixture(t: TestContext) {
     )
   const menuEnabled = (enabled: boolean) => {
     const ipc = new MockIPC()
-    const send = vi
-      .spyOn(hostIpc, 'send')
-      .mockImplementation(ipc.send.bind(ipc))
+    const sendIpc = ipc.send.bind(ipc) as (
+      channel: string,
+      ...args: unknown[]
+    ) => void
+    const send = vi.spyOn(hostIpc, 'send').mockImplementation(sendIpc)
     t.onTestFinished(() => send.mockRestore())
     try {
       updateMenuState(

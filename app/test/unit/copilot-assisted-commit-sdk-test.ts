@@ -1,6 +1,5 @@
 import assert from 'node:assert'
-import { describe, it } from 'vitest'
-import { nodeCompatibleMethod } from '../helpers/node-compatible-mock'
+import { describe, it, vi } from 'vitest'
 import { chmod, mkdir, readFile, readdir, writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
@@ -256,15 +255,17 @@ describe('assisted planner actual SDK instruction and model-tool contract', () =
       requestHandler: new PendingSyntheticModel(() => started.resolve()),
     })
     t.onTestFinished(() => client.forceStop())
-    const scheduled = nodeCompatibleMethod(t, globalThis, 'setTimeout')
-    const cleared = nodeCompatibleMethod(t, globalThis, 'clearTimeout')
+    const scheduled = vi.spyOn(globalThis, 'setTimeout')
+    t.onTestFinished(() => scheduled.mockRestore())
+    const cleared = vi.spyOn(globalThis, 'clearTimeout')
+    t.onTestFinished(() => cleared.mockRestore())
     const timeoutMs = 2147483647
     t.onTestFinished(() => {
-      for (const call of scheduled.mock.calls) {
-        if (call.arguments[1] === timeoutMs) {
-          clearTimeout(call.result)
+      scheduled.mock.calls.forEach((call, index) => {
+        if (call[1] === timeoutMs) {
+          clearTimeout(scheduled.mock.results[index].value)
         }
-      }
+      })
     })
     const controller = new AbortController()
     const store = createPlannerStore(async () =>
@@ -284,13 +285,16 @@ describe('assisted planner actual SDK instruction and model-tool contract', () =
     await started.promise
     controller.abort()
     await assert.rejects(operation, assertPlanningError('cancelled'))
-    const waits = scheduled.mock.calls.filter(
-      call => call.arguments[1] === timeoutMs
-    )
+    const waits = scheduled.mock.calls
+      .map((call, index) => ({
+        arguments: call,
+        result: scheduled.mock.results[index].value,
+      }))
+      .filter(call => call.arguments[1] === timeoutMs)
     assert.ok(waits.length > 0)
     for (const wait of waits) {
       assert.ok(
-        cleared.mock.calls.some(call => call.arguments[0] === wait.result),
+        cleared.mock.calls.some(call => call[0] === wait.result),
         'A response/deadline timeout was retained after cancellation'
       )
     }
@@ -441,11 +445,9 @@ describe('assisted planner actual SDK instruction and model-tool contract', () =
     })
     const fileSystems: SessionFsProvider[] = []
     const createSession = client.createSession.bind(client)
-    nodeCompatibleMethod(
-      t,
-      client,
-      'createSession',
-      async (supplied: SessionConfig) => {
+    const createSessionSpy = vi
+      .spyOn(client, 'createSession')
+      .mockImplementation(async (supplied: SessionConfig) => {
         assert.strictEqual(supplied.configDirectory, undefined)
         assert.strictEqual(supplied.skipCustomInstructions, false)
         assert.strictEqual(supplied.systemMessage?.mode, 'append')
@@ -464,8 +466,8 @@ describe('assisted planner actual SDK instruction and model-tool contract', () =
         })
         assert.strictEqual(session.workspacePath, undefined)
         return session
-      }
-    )
+      })
+    t.onTestFinished(() => createSessionSpy.mockRestore())
     const planningClient = getCopilotPlanningClient(client)
     const store = createPlannerStore(async () => planningClient)
     const request = syntheticBYOKRequest(10000)
