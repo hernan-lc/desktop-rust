@@ -1,58 +1,9 @@
-import * as Path from 'path'
 import type { Repository } from '../../models/repository'
-import type { WorktreeEntry, WorktreeType } from '../../models/worktree'
+import type { WorktreeEntry } from '../../models/worktree'
 import { pathExists } from '../path-exists'
 import { backend } from '../../backend/client'
 import { withRepositoryGitOperation } from './repository-operation'
-
-export function parseWorktreePorcelainOutput(
-  stdout: string
-): ReadonlyArray<WorktreeEntry> {
-  if (stdout.trim().length === 0) {
-    return []
-  }
-
-  // With -z, worktree blocks are separated by double NUL and fields within
-  // a block are separated by single NUL
-  const blocks = stdout.replace(/\0$/, '').split('\0\0')
-  const entries: WorktreeEntry[] = []
-
-  for (let i = 0; i < blocks.length; i++) {
-    const lines = blocks[i].split('\0')
-    let path = ''
-    let head = ''
-    let branch: string | null = null
-    let isDetached = false
-    let isLocked = false
-    let isPrunable = false
-
-    for (const line of lines) {
-      if (line.startsWith('worktree ')) {
-        // Git for Windows will output paths using forward slashes, i.e.
-        // c:/Users/niik/... but repositories added in Desktop always pass
-        // through getRepositoryType which uses path.resolve to deduce the
-        // absolute top level directory and that will normalize paths as well
-        // so by normalizing here we can be more confident about comparing paths
-        path = Path.normalize(line.substring('worktree '.length))
-      } else if (line.startsWith('HEAD ')) {
-        head = line.substring('HEAD '.length)
-      } else if (line.startsWith('branch ')) {
-        branch = line.substring('branch '.length)
-      } else if (line === 'detached') {
-        isDetached = true
-      } else if (line === 'locked' || line.startsWith('locked ')) {
-        isLocked = true
-      } else if (line === 'prunable' || line.startsWith('prunable ')) {
-        isPrunable = true
-      }
-    }
-
-    const type: WorktreeType = i === 0 ? 'main' : 'linked'
-    entries.push({ path, head, branch, isDetached, type, isLocked, isPrunable })
-  }
-
-  return entries
-}
+import { normalizeGitReportedHostPath } from '../path-basename'
 
 export async function listWorktrees(
   repositoryOrPath: Repository | string
@@ -68,7 +19,10 @@ export async function listWorktrees(
     read,
     true
   )
-  return entries.map(entry => ({ ...entry, path: Path.normalize(entry.path) }))
+  return entries.map(entry => ({
+    ...entry,
+    path: normalizeGitReportedHostPath(entry.path),
+  }))
 }
 
 export async function listWorktreesFromGitDir(
@@ -76,7 +30,10 @@ export async function listWorktreesFromGitDir(
 ): Promise<ReadonlyArray<WorktreeEntry>> {
   const read = () => backend().repositoryWorktrees(gitDir, true)
   const entries = await withRepositoryGitOperation(gitDir, 'read', read, true)
-  return entries.map(entry => ({ ...entry, path: Path.normalize(entry.path) }))
+  return entries.map(entry => ({
+    ...entry,
+    path: normalizeGitReportedHostPath(entry.path),
+  }))
 }
 
 /**

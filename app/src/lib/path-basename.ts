@@ -247,3 +247,13 @@ export function hostPathParentDirectory(
   }
   return path.slice(0, parentEnd)
 }
+
+/**
+ * Normalize separators in an absolute host path reported by Git.
+ *
+ * Git for Windows reports host paths with forward slashes. Worktree paths are
+ * already absolute and normalized apart from that separator convention.
+ */
+export function normalizeGitReportedHostPath(path: string): string {
+  return __WIN32__ ? path.replaceAll('/', String.fromCharCode(92)) : path
+}
