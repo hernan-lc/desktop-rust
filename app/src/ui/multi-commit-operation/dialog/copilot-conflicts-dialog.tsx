@@ -1,5 +1,4 @@
 import * as React from 'react'
-import { join } from 'path'
 import { Dialog, DialogContent, DialogError, DialogFooter } from '../../dialog'
 import { DialogHeader } from '../../dialog/header'
 import { Dispatcher } from '../../dispatcher'
@@ -41,6 +40,7 @@ import { PreferencesTab } from '../../../models/preferences'
 import { MultiCommitOperationKind } from '../../../models/multi-commit-operation'
 import { TabBar, TabBarType } from '../../tab-bar'
 import { CopilotConflictsChanges } from './copilot-conflicts-changes'
+import { joinRepositoryFilePath } from '../../../lib/path-basename'
 
 import {
   CopilotFileResolutionChoice,
@@ -219,7 +219,7 @@ export class CopilotConflictsDialog extends React.Component<
 
   private onOverflowMenuClick = (path: string) => {
     const { repository, dispatcher, resolvedExternalEditor } = this.props
-    const absolutePath = join(repository.path, path)
+    const absolutePath = joinRepositoryFilePath(repository.path, path)
 
     const items: IMenuItem[] = []
 

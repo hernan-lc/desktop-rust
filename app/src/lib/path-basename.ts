@@ -179,3 +179,16 @@ export function replaceHostPathBasename(
   }
   return `${path.slice(0, start)}${replacement}`
 }
+
+/**
+ * Join a repository root and a repository-relative Git path for handoff to a
+ * host file operation. Git paths cannot contain `.` or `..` tree components;
+ * the host remains responsible for validation and canonicalization.
+ */
+export function joinRepositoryFilePath(
+  repositoryPath: string,
+  path: string
+): string {
+  const child = __WIN32__ ? path.replaceAll('/', String.fromCharCode(92)) : path
+  return joinUserHostPath(repositoryPath, child)
+}

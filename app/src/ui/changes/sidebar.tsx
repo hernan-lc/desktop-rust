@@ -1,4 +1,3 @@
-import * as Path from 'path'
 import * as React from 'react'
 
 import { DiffSelectionType } from '../../models/diff'
@@ -26,6 +25,7 @@ import {
 } from '../../models/status'
 import { TransitionGroup, CSSTransition } from 'react-transition-group'
 import { openFile } from '../lib/open-file'
+import { joinRepositoryFilePath } from '../../lib/path-basename'
 import { Account } from '../../models/account'
 import { PopupType } from '../../models/popup'
 import { isConflictedFile, hasUnresolvedConflicts } from '../../lib/status'
@@ -296,7 +296,7 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
    * @param path The path of the file relative to the root of the repository
    */
   private onOpenItem = (path: string) => {
-    const fullPath = Path.join(this.props.repository.path, path)
+    const fullPath = joinRepositoryFilePath(this.props.repository.path, path)
     openFile(fullPath, this.props.dispatcher)
   }
   /**

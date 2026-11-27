@@ -5,6 +5,7 @@ import {
   gitPathExtension,
   isHostPathAbsolute,
   joinPosixPath,
+  joinRepositoryFilePath,
   joinUserHostPath,
   normalizePosixPath,
   replaceHostPathBasename,
@@ -194,6 +195,24 @@ describe('replaceHostPathBasename', () => {
     )
     expect(replaceHostPathBasename('C:/worktrees/old/', 'new', 'win32')).toBe(
       'C:/worktrees/new'
+    )
+  })
+})
+
+describe('joinRepositoryFilePath', () => {
+  it('joins a repository root and relative Git path', () => {
+    const separator =
+      process.platform === 'win32' ? String.fromCharCode(92) : '/'
+    expect(joinRepositoryFilePath('/repo', 'src/file.txt')).toBe(
+      `/repo${separator}src${separator}file.txt`
+    )
+  })
+
+  it('does not duplicate a trailing separator', () => {
+    const separator =
+      process.platform === 'win32' ? String.fromCharCode(92) : '/'
+    expect(joinRepositoryFilePath('/repo/', 'file.txt')).toBe(
+      `/repo${separator}file.txt`
     )
   })
 })
