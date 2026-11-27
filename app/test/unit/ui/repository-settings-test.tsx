@@ -1,10 +1,6 @@
 import { deferred } from '../../helpers/copilot-assisted-commit'
 import assert from 'node:assert/strict'
-import { describe, it, TestContext } from 'vitest'
-import {
-  nodeCompatibleMethod,
-  nodeCompatibleFn,
-} from '../../helpers/node-compatible-mock'
+import { describe, it, TestContext, vi } from 'vitest'
 import * as React from 'react'
 import { rm, writeFile } from 'fs/promises'
 import { join } from 'path'
@@ -54,27 +50,20 @@ async function setup(t: TestContext) {
     }
   })
   const h = await createAssistedCommitRunHarness(t)
-  nodeCompatibleMethod(
-    t,
-    h.dispatcher,
-    'updateRepositoryWorkflowPreferences',
-    async () => {}
-  )
+  const workflowPreferences = vi
+    .spyOn(h.dispatcher, 'updateRepositoryWorkflowPreferences')
+    .mockImplementation(async () => {})
+  t.onTestFinished(() => workflowPreferences.mockRestore())
   const repository = await h.register(source)
   await h.dispatcher.refreshAuthor(repository)
-  const refresh = nodeCompatibleMethod(t, h.dispatcher, 'refreshAuthor')
-  const update = nodeCompatibleMethod(
-    t,
-    h.dispatcher,
-    'updateRepositoryCommitter'
-  )
-  const dismissed = nodeCompatibleFn()
+  const refresh = vi.spyOn(h.dispatcher, 'refreshAuthor')
+  t.onTestFinished(() => refresh.mockRestore())
+  const update = vi.spyOn(h.dispatcher, 'updateRepositoryCommitter')
+  t.onTestFinished(() => update.mockRestore())
+  const dismissed = vi.fn()
   const ref = React.createRef<RepositorySettings>()
-  const mounting = nodeCompatibleMethod(
-    t,
-    RepositorySettings.prototype,
-    'componentWillMount'
-  )
+  const mounting = vi.spyOn(RepositorySettings.prototype, 'componentWillMount')
+  t.onTestFinished(() => mounting.mockRestore())
   const element = (
     <RepositorySettings
       ref={ref}
@@ -88,22 +77,22 @@ async function setup(t: TestContext) {
     />
   )
   const view = render(element)
-  await mounting.mock.calls[0].result
+  await mounting.mock.results[0].value
   const name = screen.getByLabelText('Name')
   assert.ok(name instanceof HTMLInputElement)
   assert.equal(name.value, 'Original User')
   const component = ref.current
   assert.ok(component)
-  const submitting = nodeCompatibleFn(component['onSubmit'])
+  const submitting = vi.fn(component['onSubmit'])
   component['onSubmit'] = submitting
   view.rerender(React.cloneElement(element))
   const save = async () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save', hidden: true }))
-    assert.equal(submitting.mock.callCount(), 1)
+    assert.equal(submitting.mock.calls.length, 1)
     try {
-      await submitting.mock.calls[0].result
+      await submitting.mock.results[0].value
     } finally {
-      await Promise.all(refresh.mock.calls.map(call => call.result))
+      await Promise.all(refresh.mock.results.map(result => result.value))
     }
   }
   return { ...h, repository, refresh, update, dismissed, save }
@@ -154,7 +143,7 @@ describe('repository settings Git identity refresh', () => {
         true,
         'The first real write must finish before the email fails'
       )
-      assert.equal(h.update.mock.callCount(), 1)
+      assert.equal(h.update.mock.calls.length, 1)
       assert.equal(
         await rawGit(h.repository, ['config', '--get', 'user.name']),
         action === 'update-local' ? 'Changed User' : 'Global User'
@@ -168,8 +157,8 @@ describe('repository settings Git identity refresh', () => {
         ]),
         'original@example.invalid'
       )
-      assert.equal(h.refresh.mock.callCount(), 1)
-      await h.refresh.mock.calls[0].result
+      assert.equal(h.refresh.mock.calls.length, 1)
+      await h.refresh.mock.results[0].value
       assert.equal(
         h.state(h.repository).commitAuthor?.name,
         action === 'update-local' ? 'Changed User' : 'Global User'
@@ -178,7 +167,7 @@ describe('repository settings Git identity refresh', () => {
         h.state(h.repository).commitAuthor?.email,
         'original@example.invalid'
       )
-      assert.equal(h.dismissed.mock.callCount(), 0)
+      assert.equal(h.dismissed.mock.calls.length, 0)
       assert.notEqual(
         screen
           .getByRole('button', { name: 'Save', hidden: true })
@@ -191,9 +180,9 @@ describe('repository settings Git identity refresh', () => {
   it('does not write or refresh an unchanged local identity', async t => {
     const h = await setup(t)
     await h.save()
-    assert.equal(h.dismissed.mock.callCount(), 1)
-    assert.equal(h.update.mock.callCount(), 0)
-    assert.equal(h.refresh.mock.callCount(), 0)
+    assert.equal(h.dismissed.mock.calls.length, 1)
+    assert.equal(h.update.mock.calls.length, 0)
+    assert.equal(h.refresh.mock.calls.length, 0)
   })
 })
 
