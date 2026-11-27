@@ -1,6 +1,5 @@
 import assert from 'node:assert'
-import { describe, it } from 'vitest'
-import { nodeCompatibleMethod } from '../helpers/node-compatible-mock'
+import { describe, it, vi } from 'vitest'
 import { AssistedCommitCoordinator } from '../../src/lib/assisted-commit/coordinator'
 import { IAssistedCommitRepository } from '../../src/lib/assisted-commit/types'
 import { readAssistedCommitHead } from '../../src/lib/git/assisted-commit'
@@ -37,17 +36,12 @@ describe('standalone assisted coordinator', () => {
       const account = await credentials.addAccount(makeCopilotAccount())
       assert.ok(account !== null)
       const planner = createMockPlanner(t)
-      nodeCompatibleMethod(
-        t,
-        planner.store,
-        'isAssistedCommitRuntimeAvailable',
-        async () => true
-      )
-      const tokenGetter = nodeCompatibleMethod(
-        t,
-        credentials,
-        'createTokenGetter'
-      )
+      const runtimeAvailable = vi
+        .spyOn(planner.store, 'isAssistedCommitRuntimeAvailable')
+        .mockResolvedValue(true)
+      t.onTestFinished(() => runtimeAvailable.mockRestore())
+      const tokenGetter = vi.spyOn(credentials, 'createTokenGetter')
+      t.onTestFinished(() => tokenGetter.mockRestore())
       const finalRefresh = deferred<void>()
       const releaseRefresh = deferred<void>()
       const failures: Error[] = []
@@ -157,7 +151,7 @@ describe('standalone assisted coordinator', () => {
       assert.strictEqual(await count(repository), cancel ? 1 : 2)
       assert.deepStrictEqual(recorded, cancel ? [] : ['Empty commit'])
       assert.strictEqual(planner.createClient.mock.callCount(), 0)
-      assert.strictEqual(tokenGetter.mock.callCount(), 0)
+      assert.strictEqual(tokenGetter.mock.calls.length, 0)
       assert.strictEqual(failures.length, 0)
       assert.strictEqual(cache.get(repository).isCommitting, false)
       assert.strictEqual(

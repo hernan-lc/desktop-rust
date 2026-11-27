@@ -1,5 +1,4 @@
-import { TestContext, it, describe } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
+import { TestContext, it, describe, vi } from 'vitest'
 import {
   partialSelectionFixture,
   createAssistedCommitRunHarness,
@@ -29,11 +28,9 @@ async function rolledBackRefreshFixture(t: TestContext) {
   const originalIndex = await optionalBytes(await indexPath(repository))
   const refresh = h.assisted.recovery.refresh.bind(h.assisted.recovery)
   let failedRefresh = false
-  nodeCompatibleMethod(
-    t,
-    h.assisted.recovery,
-    'refresh',
-    async (...args: Parameters<typeof refresh>) => {
+  const refreshSpy = vi
+    .spyOn(h.assisted.recovery, 'refresh')
+    .mockImplementation(async (...args: Parameters<typeof refresh>) => {
       const [repo, afterSuccess] = args
       if (afterSuccess) {
         h.cancel(repository)
@@ -47,8 +44,8 @@ async function rolledBackRefreshFixture(t: TestContext) {
         throw new Error('Transient post-rollback status failure')
       }
       return refresh(repo, afterSuccess)
-    }
-  )
+    })
+  t.onTestFinished(() => refreshSpy.mockRestore())
   await h.dispatcher.createCopilotAssistedCommits(
     repository,
     h.request(repository)
@@ -129,19 +126,17 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
       h.assisted.selections
     )
     let changed = false
-    nodeCompatibleMethod(
-      t,
-      h.assisted.selections,
-      'getRecoveryDiff',
-      async (...args: Parameters<typeof getDiff>) => {
+    const getRecoveryDiff = vi
+      .spyOn(h.assisted.selections, 'getRecoveryDiff')
+      .mockImplementation(async (...args: Parameters<typeof getDiff>) => {
         const diff = await getDiff(...args)
         if (!changed) {
           changed = true
           await rawGit(repository, ['switch', '-c', 'during-reconciliation'])
         }
         return diff
-      }
-    )
+      })
+    t.onTestFinished(() => getRecoveryDiff.mockRestore())
     await h.dispatcher.retryCopilotAssistedCommitRecovery(
       repository,
       state.runId

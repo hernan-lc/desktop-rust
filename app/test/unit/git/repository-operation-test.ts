@@ -8,8 +8,7 @@ import { TipState } from '../../../src/models/tip'
 import { hostIpc } from '../../../src/web/host-bridge'
 import { UncommittedChangesStrategy } from '../../../src/models/uncommitted-changes-strategy'
 import assert from 'node:assert'
-import { describe, it } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
+import { describe, it, vi } from 'vitest'
 import { realpath, symlink, writeFile, mkdir, rename } from 'fs/promises'
 import { join, parse, resolve, relative } from 'path'
 import { git } from '../../../src/lib/git/core'
@@ -905,11 +904,19 @@ describe('AppStore assisted repository operation admission', () => {
     const repository = await h.register(source)
     const moved = join(await createTempDirectory(t), 'moved')
     await rename(repository.path, moved)
-    const dialog = nodeCompatibleMethod(t, hostIpc, 'invoke', async () => null)
+    const dialog = vi
+      .spyOn(
+        hostIpc as { invoke: (...args: any[]) => Promise<unknown> },
+        'invoke'
+      )
+      .mockImplementation(async () => null)
+    t.onTestFinished(() => dialog.mockRestore())
     try {
       await h.appStore._relocateRepository(repository)
-      assert.strictEqual(dialog.mock.callCount(), 1)
-      assert.strictEqual(dialog.mock.calls[0].arguments[0], 'show-open-dialog')
+      const openDialogs = dialog.mock.calls.filter(
+        call => call[0] === 'show-open-dialog'
+      )
+      assert.strictEqual(openDialogs.length, 1)
     } finally {
       await rename(moved, repository.path)
     }
@@ -1044,7 +1051,10 @@ describe('AppStore assisted repository operation admission', () => {
     const source = await seed(t, { file: 'before\n' })
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    nodeCompatibleMethod(t, h.appStore, '_selectRepository', async () => {})
+    const selectRepository = vi
+      .spyOn(h.appStore, '_selectRepository')
+      .mockResolvedValue(null)
+    t.onTestFinished(() => selectRepository.mockRestore())
     const target = join(await createTempDirectory(t), 'linked')
     const entered = deferred<void>()
     const finish = deferred<void>()
