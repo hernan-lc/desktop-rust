@@ -179,7 +179,7 @@ export function measure(): IMetrics {
   // Vitest runs every test, but files can still depend on the node:test
   // compatibility layer through runtime imports or type-only dynamic imports.
   const nodeTestPattern =
-    /(?:from\s*['"]node:test['"]|require\(\s*['"]node:test['"]\s*\)|import\(\s*['"]node:test['"]\s*\))/
+    /(?:from\s*['"](?:node:test|[^'"]*helpers\/node-test-compat)['"]|require\(\s*['"]node:test['"]\s*\)|import\(\s*['"]node:test['"]\s*\))/
   const nodeTestFiles = tests.filter(file =>
     nodeTestPattern.test(readFileSync(file, 'utf8'))
   )
