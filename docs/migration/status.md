@@ -29,8 +29,9 @@ The enforced numeric baseline lives in `rust/migration-baseline.json`; use
 - Renderer imports of `dugite`, `os`, `crypto`, and `keytar` are zero.
 - Renderer imports of `fs`, `child_process`, `async_hooks`, `net`, `path`, and
   `registry-js` remain nonzero.
-- Vitest runs every TypeScript test, but some test files still import the
-  `node:test` compatibility API.
+- Vitest runs every TypeScript test, and measured `node:test` compatibility
+  imports are zero. Legacy node-style mock assertions still use the transitional
+  `node-compatible-mock` test helper, measured separately as node-style mock files.
 
 These measurements do not mean migration is complete. They exclude the internal
 implementation of compatibility shims, host crates, test helpers, and workflows

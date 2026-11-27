@@ -32,6 +32,8 @@ progress, security, and byte-exact behavior.
 - The `querystring` polyfill in renderer production code; local clone file URL
   decoding now uses a small byte-exact UTF-8 decoder. Unused `util`, `assert`,
   and `string_decoder` polyfill entries are also out of the renderer build.
+- The `node:test` unit-test compatibility layer and its Vitest module alias;
+  unit suites now use Vitest lifecycle imports directly.
 
 ## Temporary compatibility pieces
 
@@ -44,6 +46,7 @@ progress, security, and byte-exact behavior.
 | `printenvz` | Vendored helper remains for hook shell-environment capture. | Hook environment capture is Rust-owned or removed. |
 | `dugite` | Real dependency remains for error tables, tests, and compatibility surfaces. | No runtime or test path needs the package directly. |
 | `app/src/web/*` shims | Browser compatibility layer for renderer/dependencies. | Remove file by file after consumers and shim-specific tests are gone. |
+| `node-compatible-mock` | Transitional test helper preserving node-style mock call/result assertions. | Rewrite legacy mock assertions with native Vitest mock APIs, then delete the helper. |
 
 ## Structural removal candidates
 

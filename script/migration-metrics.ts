@@ -119,6 +119,7 @@ export interface IMetrics {
   readonly legacyGitCallFiles: number
   readonly imports: Readonly<Record<string, number>>
   readonly nodeTestFiles: number
+  readonly nodeCompatibleMockFiles: number
   readonly vitestTestFiles: number
   readonly rustLines: number
 }
@@ -183,6 +184,9 @@ export function measure(): IMetrics {
   const nodeTestFiles = tests.filter(file =>
     nodeTestPattern.test(readFileSync(file, 'utf8'))
   )
+  const nodeCompatibleMockFiles = tests.filter(file =>
+    /(?:nodeCompatibleMethod|nodeCompatibleFn)/.test(readFileSync(file, 'utf8'))
+  )
   const vitest = tests
 
   const rustLines = walk(path.join(root, 'rust', 'crates'), file =>
@@ -207,6 +211,7 @@ export function measure(): IMetrics {
     legacyGitCallFiles: legacyGit.filter(n => n > 0).length,
     imports,
     nodeTestFiles: nodeTestFiles.length,
+    nodeCompatibleMockFiles: nodeCompatibleMockFiles.length,
     vitestTestFiles: vitest.length,
     rustLines,
   }
@@ -218,6 +223,7 @@ export function targets(metrics: IMetrics): Readonly<Record<string, number>> {
     transportChecks: metrics.transportChecks,
     legacyGitCalls: metrics.legacyGitCalls,
     nodeTestFiles: metrics.nodeTestFiles,
+    nodeCompatibleMockFiles: metrics.nodeCompatibleMockFiles,
     ...Object.fromEntries(
       Object.entries(metrics.imports).map(([name, files]) => [
         `imports.${name}`,
@@ -265,6 +271,7 @@ function report(metrics: IMetrics) {
       ([name, files]) => `Renderer files importing ${name.padEnd(14)} ${files}`
     ),
     `Unit tests on node:test:           ${metrics.nodeTestFiles} files`,
+    `Unit tests with node-style mocks:  ${metrics.nodeCompatibleMockFiles} files`,
     `Unit tests on Vitest:              ${metrics.vitestTestFiles} files`,
     `Rust (crates, non-test):           ${metrics.rustLines} lines`,
   ]
