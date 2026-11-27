@@ -24,6 +24,10 @@ import type {
 import type { IOAuthToken } from '../../../src/lib/oauth-token'
 import { Account } from '../../../src/models/account'
 import { AsyncInMemoryStore, InMemoryStore } from '../../helpers/stores'
+import {
+  type BackendClient,
+  overrideBackendForTests,
+} from '../../../src/backend/client'
 import type { ICopilotPlanningClient } from '../../../src/lib/copilot-operation'
 import { mockMethod } from '../../helpers/mock-method'
 
@@ -43,7 +47,18 @@ interface IPlannerCredentialStore extends CopilotStore {
 }
 
 let createStore: (accountsStore: AccountsStore) => IPlannerCredentialStore
-let runtimePathExists: () => Promise<boolean> = async () => true
+type CopilotProbeResult = Awaited<ReturnType<BackendClient['copilotProbe']>>
+
+const runtimeCapability = (available: boolean): CopilotProbeResult => ({
+  available,
+  reason: available ? 'test runtime' : 'test runtime unavailable',
+  runtime_path: available ? '/runtime/copilot-runtime' : null,
+  sdk_version: '1.0.27-preview.1',
+  min_protocol_version: 3,
+})
+
+let runtimeProbe: () => Promise<CopilotProbeResult> = async () =>
+  runtimeCapability(true)
 let assertGenerationCancelled: (error: unknown) => boolean
 let assertConflictCancelled: (error: unknown) => boolean
 let assistedFixtures: typeof import('../../helpers/copilot-assisted-commit')
@@ -183,9 +198,6 @@ describe('CopilotStore session credential wiring', () => {
         return new copilotSdk.CopilotClient(options)
       },
     }))
-    vi.doMock('../../../src/lib/path-exists', async () => ({
-      pathExists: () => runtimePathExists(),
-    }))
     const {
       CopilotStore,
       CommitMessageGenerationCancelledError,
@@ -210,10 +222,16 @@ describe('CopilotStore session credential wiring', () => {
 
   beforeEach(() => {
     clientOptions.length = 0
-    runtimePathExists = async () => true
+    runtimeProbe = async () => runtimeCapability(true)
+    overrideBackendForTests({
+      copilotProbe: () => runtimeProbe(),
+    } as unknown as BackendClient)
   })
 
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => {
+    overrideBackendForTests(null)
+    vi.restoreAllMocks()
+  })
 
   it('disables hook, configuration, and skill discovery for commit messages', async t => {
     const { createSession, generate, sessionCreationStopped } = await setup(t, {
@@ -268,9 +286,9 @@ describe('CopilotStore session credential wiring', () => {
     })
     const started = createDeferred<void>()
     const runtime = createDeferred<boolean>()
-    runtimePathExists = () => {
+    runtimeProbe = () => {
       started.resolve()
-      return runtime.promise
+      return runtime.promise.then(runtimeCapability)
     }
     const controller = new AbortController()
     let cancelled = false
@@ -441,9 +459,9 @@ describe('CopilotStore session credential wiring', () => {
     })
     const started = createDeferred<void>()
     const runtime = createDeferred<boolean>()
-    runtimePathExists = () => {
+    runtimeProbe = () => {
       started.resolve()
-      return runtime.promise
+      return runtime.promise.then(runtimeCapability)
     }
     const controller = new AbortController()
     let cancelled = false
@@ -685,14 +703,14 @@ describe('CopilotStore session credential wiring', () => {
             }
           : { accessToken: account.token }
       )
-      runtimePathExists = async () => {
+      runtimeProbe = async () => {
         await accountsStore.removeAccount(account)
         await accountsStore.addAccount(account, {
           accessToken: account.token,
           refreshToken: 'replacement-refresh',
           expiresAt: now + 8 * 60 * 60 * 1000,
         })
-        return true
+        return runtimeCapability(true)
       }
       await assert.rejects(
         store.proposeAssistedCommitPlan(
@@ -845,14 +863,14 @@ describe('CopilotStore session credential wiring', () => {
             }
           : { accessToken: account.token }
       )
-      runtimePathExists = async () => {
+      runtimeProbe = async () => {
         await accountsStore.removeAccount(account)
         await accountsStore.addAccount(account, {
           accessToken: account.token,
           refreshToken: 'replacement-refresh',
           expiresAt: now + 8 * 60 * 60 * 1000,
         })
-        return true
+        return runtimeCapability(true)
       }
 
       await assert.rejects(generate(), AccountRequiresSignInError)
@@ -860,7 +878,7 @@ describe('CopilotStore session credential wiring', () => {
       assert.equal(createSession.mock.calls.length, 0)
       assert.equal(renewals(), 0)
 
-      runtimePathExists = async () => true
+      runtimeProbe = async () => runtimeCapability(true)
       const [current] = await accountsStore.getAll()
       assert.ok(current)
       await assert.rejects(generate(current), sessionCreationStopped)
