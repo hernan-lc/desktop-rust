@@ -1,9 +1,5 @@
 import assert from 'node:assert/strict'
-import { it, TestContext } from 'vitest'
-import {
-  nodeCompatibleMethod,
-  nodeCompatibleFn,
-} from '../helpers/node-compatible-mock'
+import { it, TestContext, vi } from 'vitest'
 import { createServer } from 'http'
 import { dirname } from 'path'
 import {
@@ -83,9 +79,7 @@ it('acquires refreshable credentials before creating a Copilot runtime session',
   })
   const provider = createCopilotTokenProvider(accountsStore, account)
   assert.ok(provider)
-  const tokenProvider = nodeCompatibleFn((args: GitHubTokenProviderArgs) =>
-    provider(args)
-  )
+  const tokenProvider = vi.fn((args: GitHubTokenProviderArgs) => provider(args))
 
   try {
     await assert.rejects(
@@ -99,11 +93,8 @@ it('acquires refreshable credentials before creating a Copilot runtime session',
       }),
       /Unable to renew your GitHub session/
     )
-    assert.strictEqual(tokenProvider.mock.callCount(), 1)
-    assert.strictEqual(
-      tokenProvider.mock.calls[0].arguments[0].reason,
-      'initial'
-    )
+    assert.strictEqual(tokenProvider.mock.calls.length, 1)
+    assert.strictEqual(tokenProvider.mock.calls[0][0].reason, 'initial')
   } finally {
     await client.stop()
   }
@@ -111,7 +102,8 @@ it('acquires refreshable credentials before creating a Copilot runtime session',
 
 it('passes a fractional Desktop token lifetime through native runtime validation', async t => {
   const now = 1_800_000_000_000
-  nodeCompatibleMethod(t, Date, 'now', () => now)
+  const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now)
+  t.onTestFinished(() => dateNow.mockRestore())
   const requests: string[] = []
   const server = createServer((request, response) => {
     requests.push(request.headers.authorization ?? '')
