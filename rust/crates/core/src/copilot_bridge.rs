@@ -223,6 +223,33 @@ async fn token_from_gh(program: &std::path::Path) -> Result<String> {
     .context("gh auth token timed out")?
 }
 
+/// Probe the Copilot runtime without requiring a repository.
+///
+/// Repository-independent availability is host-owned: an explicitly supplied
+/// root wins, then the host-selected root, then the Rust runtime discovery
+/// policy. Probing only inspects the runtime; it does not spawn it.
+pub async fn copilot_runtime_probe(
+    runtime_root: Option<&str>,
+    host_runtime_root: Option<&std::path::Path>,
+) -> Result<Value> {
+    Cancellation::current().check()?;
+    if let Some(root) = runtime_root {
+        anyhow::ensure!(
+            !root.is_empty() && root.len() <= 4096 && !root.contains('\0'),
+            "invalid Copilot runtime root"
+        );
+    }
+    let root = runtime_root
+        .map(std::path::PathBuf::from)
+        .or_else(|| host_runtime_root.map(std::path::Path::to_path_buf))
+        .or_else(default_runtime_root);
+    let capability: CopilotCapability = root.as_deref().map_or_else(
+        || CopilotCapability::unavailable("Copilot runtime is not installed"),
+        probe,
+    );
+    Ok(serde_json::to_value(capability)?)
+}
+
 impl Repository {
     fn copilot_runtime_root(&self) -> Option<std::path::PathBuf> {
         self.copilot_runtime_root
@@ -318,15 +345,7 @@ impl Repository {
 
     /// Probe the Copilot runtime without entering a turn.
     pub(crate) async fn copilot_probe(&self, runtime_root: Option<&str>) -> Result<Value> {
-        Cancellation::current().check()?;
-        let root = runtime_root
-            .map(std::path::PathBuf::from)
-            .or_else(|| self.copilot_runtime_root());
-        let capability: CopilotCapability = root.as_deref().map_or_else(
-            || CopilotCapability::unavailable("Copilot runtime is not installed"),
-            probe,
-        );
-        Ok(serde_json::to_value(capability)?)
+        copilot_runtime_probe(runtime_root, self.copilot_runtime_root().as_deref()).await
     }
 
     /// Create a persistent runtime session. Restart recovery is not yet implemented.

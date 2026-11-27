@@ -7,6 +7,7 @@ import type {
   CopilotClientOptions,
 } from '@github/copilot-sdk'
 import { AccountsStore } from './accounts-store'
+import { backend } from '../../backend/client'
 import { Account, isDotComAccount } from '../../models/account'
 import {
   ICopilotCommitMessage,
@@ -58,13 +59,10 @@ import {
   parseCopilotAssistedCommitResponse,
 } from '../copilot-assisted-commit'
 import { IAssistedCommitAnalysis } from '../../models/assisted-commit'
-import { getCopilotRuntimePath } from '../copilot-runtime'
 import { startTimer } from '../../ui/lib/timing'
-import { join } from 'path'
 import { randomUUID } from '../../web/random-uuid'
 import { BaseStore } from './base-store'
 import { IRepoRulesMetadataRule } from '../../models/repo-rules'
-import { pathExists } from '../path-exists'
 import { enableCopilotSdkCommitMessageGeneration } from '../feature-flag'
 import type { AccountQuotaSnapshot, Model } from '../copilot/types'
 import { isGHE } from '../endpoint-capabilities'
@@ -1085,25 +1083,21 @@ export class CopilotStore extends BaseStore {
   }
 
   /**
-   * The Copilot runtime executable. The desktop host reports the runtime
-   * directory it selected (its explicit install, the one beside the
-   * executable, or the development tree's package); without one the packaged
-   * layout next to the renderer is used.
+   * The Copilot runtime executable selected and validated by the Rust host.
+   * The SDK still receives that executable path until session startup moves
+   * fully into Rust, but renderer filesystem probing no longer decides
+   * availability.
    */
   private async resolveRuntimePath(): Promise<string | null> {
-    const hostRoot: unknown = (globalThis as any).__desktopEnv
-      ?.copilotRuntimeRoot
-    const root =
-      typeof hostRoot === 'string' && hostRoot.length > 0
-        ? hostRoot
-        : join(__dirname, 'copilot')
-    const runtimePath = getCopilotRuntimePath(root)
-    return (await pathExists(runtimePath)) ? runtimePath : null
+    const capability = await backend().copilotProbe()
+    return capability.available && typeof capability.runtime_path === 'string'
+      ? capability.runtime_path
+      : null
   }
 
   /** Whether the packaged SDK runtime needed for assisted commit planning is installed. */
   public async isAssistedCommitRuntimeAvailable(): Promise<boolean> {
-    return (await this.resolveRuntimePath()) !== null
+    return (await backend().copilotProbe()).available
   }
 
   /** Reuse current session-bound authentication with the planner's isolated runtime policy. */

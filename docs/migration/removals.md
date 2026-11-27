@@ -34,6 +34,8 @@ progress, security, and byte-exact behavior.
   and `string_decoder` polyfill entries are also out of the renderer build.
 - The `node:test` unit-test compatibility layer and its Vitest module alias;
   unit suites now use Vitest lifecycle imports directly.
+- Renderer-side Copilot runtime path probing; the Rust host now discovers and
+  validates the runtime and reports the selected executable.
 
 ## Temporary compatibility pieces
 

@@ -71,6 +71,39 @@ describe('backend Copilot session cleanup', () => {
     expect(invoke).toHaveBeenCalledTimes(3)
   })
 
+  it('routes Copilot runtime probes through Wry host git info', async () => {
+    const capability = {
+      available: true,
+      reason: 'runtime at /runtime/copilot-runtime',
+      runtime_path: '/runtime/copilot-runtime',
+      sdk_version: '1.0.27-preview.1',
+      min_protocol_version: 3,
+    }
+    const invoke = vi.fn().mockResolvedValueOnce(capability)
+    installWryBridge({ invoke })
+    await expect(new BackendClient().copilotProbe('/runtime')).resolves.toEqual(
+      capability
+    )
+    expect(invoke).toHaveBeenCalledWith(
+      'desktop.backend.git_info',
+      expect.objectContaining({
+        operation: { type: 'copilot_probe', runtime_root: '/runtime' },
+      })
+    )
+  })
+
+  it('rejects malformed Wry Copilot runtime probe responses', async () => {
+    const invoke = vi.fn().mockResolvedValueOnce({
+      available: true,
+      reason: 'runtime',
+      sdk_version: '1.0.27-preview.1',
+    })
+    installWryBridge({ invoke })
+    await expect(new BackendClient().copilotProbe()).rejects.toMatchObject({
+      code: 'invalid_response',
+    })
+  })
+
   it('discovers terminals and requests a repository subdirectory through Wry', async () => {
     const invoke = vi
       .fn()

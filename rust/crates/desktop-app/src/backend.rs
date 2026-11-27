@@ -158,6 +158,10 @@ enum GitInfoOperation {
         executable: String,
         repository_path: String,
     },
+    CopilotProbe {
+        #[serde(default)]
+        runtime_root: Option<String>,
+    },
     RendererShellEnv {
         cwd: Option<String>,
         shell_kind: Option<String>,
@@ -2979,6 +2983,7 @@ impl Backend {
                             GitInfoOperation::GlobalConfigPath {} => desktop_backend::git_global_config_path().await.map(serde_json::Value::String),
                             GitInfoOperation::ResolveExecutable { command, path } => desktop_backend::resolve_executable(command, path).await,
                             GitInfoOperation::OpenCopilotApp { executable, repository_path } => desktop_backend::open_copilot_app(executable, repository_path).await,
+                            GitInfoOperation::CopilotProbe { runtime_root } => desktop_backend::copilot_runtime_probe(runtime_root.as_deref(), self.copilot_runtime_root.as_deref()).await,
                             GitInfoOperation::RendererShellEnv { cwd, shell_kind } => desktop_backend::renderer_shell_env(cwd, shell_kind).await,
                             GitInfoOperation::AvailableEditors {} => desktop_backend::available_editors(desktop_backend::ExternalEditor::Automatic).await,
                             GitInfoOperation::AvailableTerminals {} => desktop_backend::available_terminals().await,
@@ -4668,6 +4673,45 @@ mod tests {
             write!(output, "Content-Length: {}\r\n\r\n{}", reply.len(), reply).unwrap();
             output.flush().unwrap();
         }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", not(target_env = "musl")))]
+    #[test]
+    fn wry_copilot_probe_uses_the_host_runtime_without_a_repository() {
+        let root = std::env::temp_dir().join(format!(
+            "desktop-wry-copilot-probe-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let prebuild = root.join("runtime/prebuilds/linux-x64");
+        fs::create_dir_all(&prebuild).unwrap();
+        let executable = prebuild.join("copilot-runtime");
+        fs::write(&executable, b"probe fixture").unwrap();
+        let backend = Backend::new(4)
+            .unwrap()
+            .with_copilot_runtime_root(Some(root.join("runtime")));
+        let result = backend
+            .read(
+                backend
+                    .admit_git_info(vec![json!({"operation":{"type":"copilot_probe"}})])
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(result["available"], true);
+        assert_eq!(
+            result["runtime_path"].as_str().unwrap(),
+            executable.to_string_lossy()
+        );
+        let missing = backend
+            .read(
+                backend
+                    .admit_git_info(vec![
+                        json!({"operation":{"type":"copilot_probe","runtime_root":root.join("missing")}}),
+                    ])
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(missing["available"], false);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

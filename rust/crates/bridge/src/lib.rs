@@ -356,6 +356,10 @@ enum ManagementOperation {
         executable: String,
         repository_path: String,
     },
+    CopilotProbe {
+        #[serde(default)]
+        runtime_root: Option<String>,
+    },
     RendererShellEnv {
         #[serde(default)]
         cwd: Option<String>,
@@ -802,6 +806,13 @@ async fn execute(
             executable,
             repository_path,
         }) => desktop_core::open_copilot_app(executable, repository_path).await,
+        ApplicationOperation::Management(CopilotProbe { runtime_root }) => {
+            anyhow::ensure!(
+                expected_repository.is_none(),
+                "Copilot runtime probes cannot use a selected-repository binding"
+            );
+            desktop_core::copilot_runtime_probe(runtime_root.as_deref(), None).await
+        }
         ApplicationOperation::Management(RendererShellEnv { cwd, shell_kind }) => {
             anyhow::ensure!(
                 expected_repository.is_none(),

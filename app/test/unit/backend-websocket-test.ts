@@ -144,6 +144,36 @@ describe('WebSocket backend transport', () => {
     await expect(pending).rejects.toMatchObject({ code: 'invalid_response' })
   })
 
+  it('routes Copilot runtime probes through the host operation', async () => {
+    const { client: value, socket } = await connected()
+    const pending = value.copilotProbe('/runtime')
+    const sent = socket.sent.at(-1)!
+    expect(sent).toMatchObject({
+      method: 'copilot_probe',
+      runtime_root: '/runtime',
+    })
+    const capability = {
+      available: true,
+      reason: 'runtime at /runtime/copilot-runtime',
+      runtime_path: '/runtime/copilot-runtime',
+      sdk_version: '1.0.27-preview.1',
+      min_protocol_version: 3,
+    }
+    socket.message({ id: sent.id, result: capability })
+    await expect(pending).resolves.toEqual(capability)
+  })
+
+  it('rejects malformed Copilot runtime probe responses', async () => {
+    const { client: value, socket } = await connected()
+    const pending = value.copilotProbe()
+    const sent = socket.sent.at(-1)!
+    socket.message({
+      id: sent.id,
+      result: { available: 'yes', reason: '', sdk_version: '' },
+    })
+    await expect(pending).rejects.toMatchObject({ code: 'invalid_response' })
+  })
+
   it('routes commit events only to the pending owning request', async () => {
     const { client: value, socket } = await connected()
     const first = vi.fn()

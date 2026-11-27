@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict'
 import { it, TestContext, vi } from 'vitest'
 import { createServer } from 'http'
-import { dirname } from 'path'
+import { dirname, join } from 'path'
 import {
   CopilotClient,
   GitHubTokenProviderArgs,
   RuntimeConnection,
 } from '@github/copilot-sdk'
-import { getCopilotRuntimePath } from '../../src/lib/copilot-runtime'
 import { AccountsStore } from '../../src/lib/stores/accounts-store'
 import { createCopilotTokenProvider } from '../../src/lib/stores/copilot-store'
 import { Account } from '../../src/models/account'
@@ -33,7 +32,12 @@ async function createClient(
   )
   const client = new CopilotClient({
     connection: RuntimeConnection.forStdio({
-      path: getCopilotRuntimePath(runtimeRoot),
+      path: join(
+        runtimeRoot,
+        'prebuilds',
+        `${process.platform}-${process.arch}`,
+        process.platform === 'win32' ? 'copilot-runtime.exe' : 'copilot-runtime'
+      ),
     }),
     useLoggedInUser: false,
     workingDirectory: directory,

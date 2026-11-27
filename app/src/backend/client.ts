@@ -11533,13 +11533,41 @@ export class BackendClient {
   // provider, rules and diff-selection behavior has migrated.
   // ---------------------------------------------------------------------------
 
-  copilotProbe(
-    runtimeRoot?: string
-  ): Promise<{ available: boolean; reason: string; sdk_version: string }> {
-    return this.request(
-      'copilot_probe',
-      runtimeRoot ? { runtime_root: runtimeRoot } : {}
-    )
+  async copilotProbe(runtimeRoot?: string): Promise<{
+    available: boolean
+    reason: string
+    runtime_path: string | null
+    sdk_version: string
+    min_protocol_version: number
+  }> {
+    const params = runtimeRoot ? { runtime_root: runtimeRoot } : {}
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: { type: 'copilot_probe', ...params },
+          })
+        : await this.request('copilot_probe', params)
+    if (
+      !isRecord(value) ||
+      typeof value.available !== 'boolean' ||
+      typeof value.reason !== 'string' ||
+      typeof value.sdk_version !== 'string' ||
+      typeof value.min_protocol_version !== 'number' ||
+      (value.runtime_path !== null && typeof value.runtime_path !== 'string')
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid Copilot runtime probe response',
+        retryable: false,
+      })
+    }
+    return value as {
+      available: boolean
+      reason: string
+      runtime_path: string | null
+      sdk_version: string
+      min_protocol_version: number
+    }
   }
 
   copilotCreateSession(

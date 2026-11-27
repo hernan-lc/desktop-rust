@@ -37,6 +37,10 @@ import {
 } from '../../../src/lib/copilot-conflict-resolution-error'
 import type { IConflictResolutionContext } from '../../../src/lib/copilot-conflict-context'
 import { AsyncInMemoryStore, InMemoryStore } from '../../helpers/stores'
+import {
+  type BackendClient,
+  overrideBackendForTests,
+} from '../../../src/backend/client'
 
 const PreviewFeaturesEnv = 'GITHUB_DESKTOP_PREVIEW_FEATURES'
 
@@ -235,6 +239,29 @@ function assertConflictResolutionFailure(
   assert.strictEqual(error.retryState, retryState)
   return true
 }
+
+describe('Copilot runtime availability', () => {
+  it('uses the host runtime probe', async () => {
+    const capability = {
+      available: true,
+      reason: 'runtime at /runtime/copilot-runtime',
+      runtime_path: '/runtime/copilot-runtime',
+      sdk_version: '1.0.27-preview.1',
+      min_protocol_version: 3,
+    }
+    const copilotProbe = vi.fn().mockResolvedValue(capability)
+    overrideBackendForTests({ copilotProbe } as unknown as BackendClient)
+    try {
+      const store = new CopilotStore(createAccountsStore())
+      assert.strictEqual(await store.isAssistedCommitRuntimeAvailable(), true)
+      copilotProbe.mockResolvedValue({ ...capability, available: false })
+      assert.strictEqual(await store.isAssistedCommitRuntimeAvailable(), false)
+      assert.strictEqual(copilotProbe.mock.calls.length, 2)
+    } finally {
+      overrideBackendForTests(null)
+    }
+  })
+})
 
 describe('getCopilotModelCacheKey', () => {
   it('uses account id and endpoint', () => {
