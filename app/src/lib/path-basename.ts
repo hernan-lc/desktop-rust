@@ -197,3 +197,53 @@ export function joinRepositoryFilePath(
 export function gitPathToHostPath(path: string): string {
   return __WIN32__ ? path.replaceAll('/', String.fromCharCode(92)) : path
 }
+
+/** Return the parent directory of a host path for user-interface prefilling. */
+export function hostPathParentDirectory(
+  path: string,
+  platform: PathBasenamePlatform = __WIN32__ ? 'win32' : 'posix'
+): string {
+  if (path.length === 0) {
+    return '.'
+  }
+  const separator = (value: string) =>
+    platform === 'posix'
+      ? value === '/'
+      : value === '/' || value === String.fromCharCode(92)
+  let end = path.length
+  while (end > 0 && separator(path[end - 1])) {
+    end--
+  }
+  if (end === 0) {
+    return path
+  }
+  let start = end
+  while (start > 0 && !separator(path[start - 1])) {
+    start--
+  }
+  if (start === 0) {
+    if (platform === 'win32' && end >= 2 && /^[a-zA-Z]:/.test(path)) {
+      return path.slice(0, 2)
+    }
+    return '.'
+  }
+
+  let rootLength = 0
+  if (platform === 'posix') {
+    rootLength = path.startsWith('/') ? 1 : 0
+  } else if (/^[a-zA-Z]:[\\/]/.test(path)) {
+    rootLength = 3
+  } else if (separator(path[0] ?? '') && separator(path[1] ?? '')) {
+    let index = 2
+    while (index < path.length && !separator(path[index])) index++
+    while (index < path.length && separator(path[index])) index++
+    while (index < path.length && !separator(path[index])) index++
+    if (index < path.length) rootLength = index + 1
+  }
+
+  let parentEnd = start
+  while (parentEnd > rootLength && separator(path[parentEnd - 1])) {
+    parentEnd--
+  }
+  return path.slice(0, parentEnd)
+}

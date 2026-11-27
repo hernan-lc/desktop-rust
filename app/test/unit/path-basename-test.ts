@@ -4,6 +4,7 @@ import {
   gitPathBasename,
   gitPathExtension,
   gitPathToHostPath,
+  hostPathParentDirectory,
   isHostPathAbsolute,
   joinPosixPath,
   joinRepositoryFilePath,
@@ -225,5 +226,29 @@ describe('gitPathToHostPath', () => {
     expect(gitPathToHostPath('src/nested/file.txt')).toBe(
       `src${separator}nested${separator}file.txt`
     )
+  })
+})
+
+describe('hostPathParentDirectory', () => {
+  it.each([
+    ['', '.'],
+    ['foo', '.'],
+    ['foo/bar', 'foo'],
+    ['/foo', '/'],
+    ['/foo/bar', '/foo'],
+    ['/foo/bar/', '/foo'],
+  ])('returns the POSIX parent of %j', (value, expected) => {
+    expect(hostPathParentDirectory(value, 'posix')).toBe(expected)
+  })
+
+  it.each([
+    ['C:', 'C:'],
+    ['C:foo', 'C:'],
+    ['C:/foo', 'C:/'],
+    ['C:/foo/bar', 'C:/foo'],
+    ['C:\\foo\\bar', 'C:\\foo'],
+    ['\\server\\share\\dir\\file', '\\server\\share\\dir'],
+  ])('returns the Windows parent of %j', (value, expected) => {
+    expect(hostPathParentDirectory(value, 'win32')).toBe(expected)
   })
 })

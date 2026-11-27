@@ -1,5 +1,4 @@
 import * as React from 'react'
-import * as Path from 'path'
 
 import { Dispatcher } from '../dispatcher'
 import {
@@ -25,8 +24,12 @@ import { Ref } from '../lib/ref'
 import { enableReadmeOverwriteWarning } from '../../lib/feature-flag'
 import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
 import { directoryExists } from '../../lib/directory-exists'
+import {
+  hostPathParentDirectory,
+  joinUserHostPath,
+  platformPathBasename,
+} from '../../lib/path-basename'
 import { FoldoutType } from '../../lib/app-state'
-import { join } from 'path'
 import { isTopMostDialog } from '../dialog/is-top-most'
 import { InputError } from '../lib/input-description/input-error'
 import { InputWarning } from '../lib/input-description/input-warning'
@@ -221,7 +224,7 @@ export class CreateRepository extends React.Component<
       // If the path is considered unsafe by Git we won't be able to
       // verify that it's a repository (or worktree). So we'll fall back to this
       // naive approximation.
-      isRepository = await directoryExists(join(fullPath, '.git'))
+      isRepository = await directoryExists(joinUserHostPath(fullPath, '.git'))
     }
 
     if (type.kind === 'regular') {
@@ -252,7 +255,7 @@ export class CreateRepository extends React.Component<
       return
     }
 
-    const readMePath = Path.join(fullPath, 'README.md')
+    const readMePath = joinUserHostPath(fullPath, 'README.md')
     const readMeExists = await pathExists(readMePath)
 
     if (!this.mounted) {
@@ -684,12 +687,12 @@ export class CreateRepository extends React.Component<
           <RepositoryPath
             initialName={
               this.props.initialPath
-                ? Path.basename(this.props.initialPath)
+                ? platformPathBasename(this.props.initialPath)
                 : undefined
             }
             initialPath={
               this.props.initialPath
-                ? Path.dirname(this.props.initialPath)
+                ? hostPathParentDirectory(this.props.initialPath)
                 : undefined
             }
             onFullPathChanged={this.onFullPathChanged}
