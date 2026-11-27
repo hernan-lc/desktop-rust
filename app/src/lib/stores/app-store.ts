@@ -8,7 +8,13 @@ import {
   verifyRepositoryGitSpawnFence,
 } from '../git/repository-operation'
 import { AssistedCommitCoordinator } from '../assisted-commit/coordinator'
-import * as Path from 'path'
+import {
+  isHostPathAbsolute,
+  joinRepositoryFilePath,
+  joinUserHostPath,
+  platformPathBasename,
+  resolveHostPath,
+} from '../path-basename'
 import {
   AccountsStore,
   CloningRepositoriesStore,
@@ -6820,9 +6826,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const paths = [
       ...new Set(
         files.flatMap(file => [
-          Path.resolve(repository.path, file.path),
+          joinRepositoryFilePath(repository.path, file.path),
           ...(file.status.kind === AppFileStatusKind.Renamed
-            ? [Path.resolve(repository.path, file.status.oldPath)]
+            ? [joinRepositoryFilePath(repository.path, file.status.oldPath)]
             : []),
         ])
       ),
@@ -6868,7 +6874,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   ) {
     this.assistedCommits.state.assertAvailable(repository)
     return this.assistedCommits.state.withDestruction(
-      Path.resolve(repository.path, filePath),
+      joinRepositoryFilePath(repository.path, filePath),
       () =>
         withRepositoryGitOperation(repository.path, 'mutation', () =>
           this.discardChangesFromSelectionCore(
@@ -7411,7 +7417,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         const canonicalPath = await canonicalMutationPath(path)
         await addWorktree(repository, canonicalPath, options)
         const worktree = (await listWorktrees(repository)).find(
-          worktree => worktree.path === Path.normalize(canonicalPath)
+          worktree => worktree.path === canonicalPath
         )
         if (worktree === undefined) {
           throw new Error('Failed to find the newly created worktree')
@@ -7570,7 +7576,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         await this._refreshWorktrees(repository)
 
         if (options.checkout === undefined) {
-          const name = Path.basename(worktreePath)
+          const name = platformPathBasename(worktreePath)
           this.emitError(
             new Error(
               `The worktree ${name} is available again and was left in place.`
@@ -9549,8 +9555,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
         if (__LINUX__) {
           if (
             !(repository instanceof Repository) ||
-            !Path.isAbsolute(path) ||
-            !Path.isAbsolute(repository.path)
+            !isHostPathAbsolute(path) ||
+            !isHostPathAbsolute(repository.path)
           ) {
             throw new Error('Select a repository before opening a terminal.')
           }
@@ -9761,22 +9767,32 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const repository = this.selectedRepository
     if (
       !(repository instanceof Repository) ||
-      !Path.isAbsolute(fullPath) ||
-      !Path.isAbsolute(repository.path)
+      !isHostPathAbsolute(fullPath) ||
+      !isHostPathAbsolute(repository.path)
     ) {
       throw new Error('Select a repository before opening a file in an editor.')
     }
-    const relative = Path.relative(repository.path, fullPath)
-    if (
-      Path.isAbsolute(relative) ||
-      relative === '..' ||
-      relative.startsWith(`..${Path.sep}`)
-    ) {
+    const separator = __WIN32__ ? String.fromCharCode(92) : '/'
+    const resolvedRepositoryRoot = resolveHostPath(
+      process.cwd(),
+      repository.path
+    )
+    const resolvedTarget = resolveHostPath(process.cwd(), fullPath)
+    const normalizeForComparison = (value: string) =>
+      __WIN32__ ? value.toLowerCase() : value
+    const repositoryRoot = normalizeForComparison(resolvedRepositoryRoot)
+    const target = normalizeForComparison(resolvedTarget)
+    const rootPrefix = repositoryRoot.endsWith(separator)
+      ? repositoryRoot
+      : `${repositoryRoot}${separator}`
+    if (target !== repositoryRoot && !target.startsWith(rootPrefix)) {
       throw new Error(
         'The native editor can only open files within the selected repository.'
       )
     }
-    return { repositoryPath: repository.path, path: relative || null }
+    const relative =
+      target === repositoryRoot ? null : resolvedTarget.slice(rootPrefix.length)
+    return { repositoryPath: repository.path, path: relative }
   }
 
   private async nativeCustomEditorCommand(
@@ -11694,7 +11710,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       await this.statsStore.recordTutorialStarted()
 
       const name = 'desktop-tutorial'
-      const path = Path.resolve(await getDefaultDir(), name)
+      const path = joinUserHostPath(await getDefaultDir(), name)
 
       const apiRepository = await createTutorialRepository(
         account,
