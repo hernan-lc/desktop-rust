@@ -1,7 +1,6 @@
 import assert from 'node:assert'
 import { describe, it, TestContext } from 'vitest'
 import { vi } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
 import * as React from 'react'
 
 // Capture the browser context menu used by the native renderer.
@@ -48,9 +47,20 @@ const commits = ['newer', 'older'].map(
 async function renderHistory(t: TestContext) {
   const repository = await setupEmptyRepository(t)
   const h = await createAssistedCommitRunHarness(t)
-  nodeCompatibleMethod(t, h.dispatcher, 'initializeCompare', async () => {})
-  nodeCompatibleMethod(t, h.dispatcher, 'loadNextCommitBatch', async () => {})
-  nodeCompatibleMethod(t, h.dispatcher, 'updateCompareForm', () => {})
+  const initializeCompare = vi
+    .spyOn(h.dispatcher, 'initializeCompare')
+    .mockImplementation(async () => {})
+  const loadNextCommitBatch = vi
+    .spyOn(h.dispatcher, 'loadNextCommitBatch')
+    .mockImplementation(async () => {})
+  const updateCompareForm = vi
+    .spyOn(h.dispatcher, 'updateCompareForm')
+    .mockImplementation(() => {})
+  t.onTestFinished(() => {
+    initializeCompare.mockRestore()
+    loadNextCommitBatch.mockRestore()
+    updateCompareForm.mockRestore()
+  })
   menuState.menus.length = 0
   const menus = menuState.menus
   h.stores.repositoryStateCache.update(repository, state => ({

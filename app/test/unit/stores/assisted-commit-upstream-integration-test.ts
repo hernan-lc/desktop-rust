@@ -1,8 +1,7 @@
 import { getCopilotAccountCacheKey } from '../../../src/lib/stores/copilot-store'
 import { TokenStore } from '../../../src/lib/stores/token-store'
 import assert from 'node:assert/strict'
-import { describe, it, TestContext } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
+import { describe, it, TestContext, vi } from 'vitest'
 import { access, readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { AccountsStore } from '../../../src/lib/stores/accounts-store'
@@ -234,15 +233,13 @@ describe('assisted runs with repository-assigned accounts', () => {
       h.repository,
       h.other.login
     )
-    const load = nodeCompatibleMethod(
-      t,
-      h.appStore,
-      '_loadChangedFilesForCurrentSelection',
-      async () => {}
-    )
+    const load = vi
+      .spyOn(h.appStore, '_loadChangedFilesForCurrentSelection')
+      .mockImplementation(async () => {})
+    t.onTestFinished(() => load.mockRestore())
     await h.assisted.readers.resumeHistory(h.repository)
-    assert.equal(load.mock.callCount(), 1)
-    assert.deepEqual(load.mock.calls[0].arguments[0], updated)
+    assert.equal(load.mock.calls.length, 1)
+    assert.deepEqual(load.mock.calls[0][0], updated)
   })
 })
 
@@ -378,20 +375,18 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.dispatcher.updateCommitOptions(repository, { allowEmptyCommit: true })
-    const bind = nodeCompatibleMethod(
-      t,
-      h.stores.accountsStore,
-      'createTokenGetter',
-      () => {
+    const bind = vi
+      .spyOn(h.stores.accountsStore, 'createTokenGetter')
+      .mockImplementation(() => {
         throw new Error('Empty commits must not look up credentials')
-      }
-    )
+      })
+    t.onTestFinished(() => bind.mockRestore())
     const result = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
     )
     assert.equal(result.kind, 'local-ready')
-    assert.equal(bind.mock.callCount(), 0)
+    assert.equal(bind.mock.calls.length, 0)
     assert.equal(h.propose.mock.callCount(), 0)
     assert.equal(
       await rawGit(repository, ['log', '-1', '--format=%s']),
@@ -552,13 +547,16 @@ describe('assisted run account and BYOK authorization', () => {
         authKind: 'apiKey' as const,
         models: [{ id: 'synthetic-model', name: 'Synthetic model' }],
       }
-      nodeCompatibleMethod(
-        t,
-        TokenStore,
-        'getItem',
-        async () => 'synthetic-key'
-      )
-      nodeCompatibleMethod(t, TokenStore, 'deleteItem', async () => true)
+      const getItem = vi
+        .spyOn(TokenStore, 'getItem')
+        .mockResolvedValue('synthetic-key')
+      const deleteItem = vi
+        .spyOn(TokenStore, 'deleteItem')
+        .mockResolvedValue(true)
+      t.onTestFinished(() => {
+        getItem.mockRestore()
+        deleteItem.mockRestore()
+      })
       h.appStore['byokProviders'] = [provider]
       h.appStore['selectedCopilotModelsByAccount'] = new Map([
         [

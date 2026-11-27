@@ -6,8 +6,7 @@ import {
   AppFileStatusKind,
 } from '../../../src/models/status'
 import assert from 'node:assert'
-import { beforeAll as before, describe, it } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
+import { beforeAll as before, describe, it, vi } from 'vitest'
 import * as FileSystem from 'fs/promises'
 import { join } from 'path'
 import { backend } from '../../../src/backend/client'
@@ -612,14 +611,14 @@ describe('assisted commit reader settlement and publication', () => {
       repository.path
     )
     t.onTestFinished(() => protection.release())
-    const load = nodeCompatibleMethod(
-      t,
-      h.appStore,
-      '_loadChangedFilesForCurrentSelection',
+    const loadImplementation =
       h.appStore._loadChangedFilesForCurrentSelection.bind(h.appStore)
-    )
+    const load = vi
+      .spyOn(h.appStore, '_loadChangedFilesForCurrentSelection')
+      .mockImplementation(loadImplementation)
+    t.onTestFinished(() => load.mockRestore())
     await h.assisted.readers['resumeHistory'](repository)
-    assert.strictEqual(load.mock.callCount(), 1)
+    assert.strictEqual(load.mock.calls.length, 1)
     assert.strictEqual(
       h.state(repository).commitSelection.changesetData.files.length,
       1
@@ -635,14 +634,12 @@ describe('assisted commit reader settlement and publication', () => {
     const h = await harness.createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.assisted.readers['deferredHistory'].set(repository.id, repository)
-    nodeCompatibleMethod(
-      t,
-      h.appStore,
-      '_loadChangedFilesForCurrentSelection',
-      async () => {
+    const loadChangedFiles = vi
+      .spyOn(h.appStore, '_loadChangedFilesForCurrentSelection')
+      .mockImplementation(async () => {
         throw new Error('Synthetic History read failure')
-      }
-    )
+      })
+    t.onTestFinished(() => loadChangedFiles.mockRestore())
     await h.assisted.readers['resumeHistory'](repository)
     assert.strictEqual(
       h.assisted.readers['deferredHistory'].has(repository.id),
@@ -713,14 +710,12 @@ describe('assisted commit reader settlement and publication', () => {
     const repository = await h.register(source)
     const nativeFailure = new Error('Synthetic deferred History failure')
     const notificationFailure = new Error('Synthetic History error observer')
-    nodeCompatibleMethod(
-      t,
-      h.appStore,
-      '_loadChangedFilesForCurrentSelection',
-      async () => {
+    const loadChangedFiles = vi
+      .spyOn(h.appStore, '_loadChangedFilesForCurrentSelection')
+      .mockImplementation(async () => {
         throw nativeFailure
-      }
-    )
+      })
+    t.onTestFinished(() => loadChangedFiles.mockRestore())
     h.propose.mock.mockImplementation(async (_account, analysis) => {
       h.assisted.readers['deferredHistory'].set(repository.id, repository)
       return models.wholeSelectionResponse(analysis)
