@@ -9,7 +9,6 @@ import {
   unlink,
   writeFile,
 } from '../../../web/fs-promises'
-import { dirname, isAbsolute, join, resolve, win32 } from 'path'
 import { Repository } from '../../../models/repository'
 import { IAssistedCommitHead } from '../../../models/assisted-commit'
 import { AppFileStatusKind } from '../../../models/status'
@@ -29,6 +28,13 @@ import {
   ITreeEntry,
 } from './state'
 import { backend } from '../../../backend/client'
+import {
+  gitPathToHostPath,
+  hostPathParentDirectory,
+  isHostPathAbsolute,
+  joinRepositoryFilePath,
+  joinUserHostPath,
+} from '../../path-basename'
 import * as GitPerf from '../../../ui/lib/git-perf'
 
 export const assistedCommitGitRoutingEnvironmentNames = [
@@ -199,7 +205,7 @@ export async function verifyHead(
       'Repository, HEAD, or its full original ref changed during the run'
     )
   }
-  const bytes = await readFile(join(data.gitDirectory, 'HEAD'))
+  const bytes = await readFile(joinUserHostPath(data.gitDirectory, 'HEAD'))
   if (
     data.snapshot.originalHead.ref !== null &&
     !bytes.equals(data.originalHeadBytes)
@@ -216,8 +222,8 @@ export function validateSelectedPath(path: string): void {
   if (
     path.length === 0 ||
     path.includes('\0') ||
-    isAbsolute(path) ||
-    win32.isAbsolute(path) ||
+    isHostPathAbsolute(path, 'posix') ||
+    isHostPathAbsolute(path, 'win32') ||
     (__WIN32__ && path.includes('\\')) ||
     parts.some(
       p =>
@@ -235,7 +241,7 @@ async function verifyPathParents(root: string, path: string): Promise<void> {
   const parts = path.split('/')
   let parent = root
   for (const part of parts.slice(0, -1)) {
-    parent = join(parent, part)
+    parent = joinUserHostPath(parent, part)
     const stat = await optionalStat(parent)
     if (stat === null) {
       return
@@ -270,7 +276,7 @@ export async function readSelectedFileState(
   path: string
 ): Promise<CapturedFileState> {
   await verifyPathParents(root, path)
-  const absolutePath = join(root, path)
+  const absolutePath = joinRepositoryFilePath(root, path)
   const before = await optionalStat(absolutePath)
   if (before === null) {
     return { kind: 'missing', mode: 0 }
@@ -340,7 +346,7 @@ export async function verifySelectedFiles(
   await Promise.all(
     data.files.map(async file => {
       const current = await optionalStat(
-        join(data.snapshot.repositoryPath, file.file.path)
+        joinRepositoryFilePath(data.snapshot.repositoryPath, file.file.path)
       )
       const expected = file.state
       const matches =
@@ -380,7 +386,7 @@ export function verifySelectedFileVersionsSync(
     try {
       // eslint-disable-next-line no-sync
       current = lstatSync(
-        join(data.snapshot.repositoryPath, file.file.path)
+        joinRepositoryFilePath(data.snapshot.repositoryPath, file.file.path)
       ) as IFileMetadata
     } catch (error) {
       if (isErrnoException(error) && error.code === 'ENOENT') {
@@ -465,10 +471,12 @@ export async function initializePrivateRepository(
   const shallow = await readOptionalFile(
     process.env.GIT_SHALLOW_FILE ?? (await gitPath(repository, 'shallow'))
   )
-  await mkdir(join(directory, 'refs'), { recursive: true })
-  await mkdir(join(directory, 'info'), { recursive: true })
-  await writeFile(join(directory, 'config'), text, { mode: 0o600 })
-  await writeFile(join(directory, 'HEAD'), headBytes, { mode: 0o600 })
+  await mkdir(joinUserHostPath(directory, 'refs'), { recursive: true })
+  await mkdir(joinUserHostPath(directory, 'info'), { recursive: true })
+  await writeFile(joinUserHostPath(directory, 'config'), text, { mode: 0o600 })
+  await writeFile(joinUserHostPath(directory, 'HEAD'), headBytes, {
+    mode: 0o600,
+  })
   let packedRefs = ''
   for (const { objectId: sha, name: ref, target } of refs) {
     const perWorktree = [
@@ -479,8 +487,8 @@ export async function initializePrivateRepository(
     if (target === null && !perWorktree) {
       packedRefs += `${sha} ${ref}\n`
     } else {
-      const refPath = join(directory, ref)
-      await mkdir(dirname(refPath), { recursive: true })
+      const refPath = joinUserHostPath(directory, ...ref.split('/'))
+      await mkdir(hostPathParentDirectory(refPath), { recursive: true })
       await writeFile(
         refPath,
         target === null ? `${sha}\n` : `ref: ${target}\n`,
@@ -488,15 +496,25 @@ export async function initializePrivateRepository(
       )
     }
   }
-  await writeFile(join(directory, 'packed-refs'), packedRefs, { mode: 0o600 })
-  await writeFile(join(directory, 'empty-config'), '', { mode: 0o600 })
+  await writeFile(joinUserHostPath(directory, 'packed-refs'), packedRefs, {
+    mode: 0o600,
+  })
+  await writeFile(joinUserHostPath(directory, 'empty-config'), '', {
+    mode: 0o600,
+  })
   if (attributes !== null) {
-    await writeFile(join(directory, 'info', 'attributes'), attributes, {
-      mode: 0o600,
-    })
+    await writeFile(
+      joinUserHostPath(directory, 'info', 'attributes'),
+      attributes,
+      {
+        mode: 0o600,
+      }
+    )
   }
   if (shallow !== null) {
-    await writeFile(join(directory, 'shallow'), shallow, { mode: 0o600 })
+    await writeFile(joinUserHostPath(directory, 'shallow'), shallow, {
+      mode: 0o600,
+    })
   }
   const environment: Record<string, string | undefined> = {
     GIT_DIR: directory,
@@ -504,8 +522,8 @@ export async function initializePrivateRepository(
     GIT_WORK_TREE: root,
     GIT_INDEX_FILE: indexPath,
     GIT_OBJECT_DIRECTORY: objects,
-    GIT_CONFIG_GLOBAL: join(directory, 'empty-config'),
-    GIT_CONFIG_SYSTEM: join(directory, 'empty-config'),
+    GIT_CONFIG_GLOBAL: joinUserHostPath(directory, 'empty-config'),
+    GIT_CONFIG_SYSTEM: joinUserHostPath(directory, 'empty-config'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG: undefined,
     GIT_CONFIG_COUNT: '0',
@@ -517,9 +535,9 @@ export async function initializePrivateRepository(
     GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
     GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE,
     GIT_LITERAL_PATHSPECS: '1',
-    GIT_SHALLOW_FILE: join(directory, 'shallow'),
+    GIT_SHALLOW_FILE: joinUserHostPath(directory, 'shallow'),
     GIT_NO_REPLACE_OBJECTS: '1',
-    GIT_GRAFT_FILE: join(directory, 'info', 'grafts'),
+    GIT_GRAFT_FILE: joinUserHostPath(directory, 'info', 'grafts'),
   }
   const externalAttributes: Buffer[] = []
   const sourceEnvironment = objectReadEnvironment(environment)
@@ -543,21 +561,28 @@ export async function initializePrivateRepository(
     }
     const sourcePath = removeGitLineEnding(result.stdout)
     if (sourcePath.length > 0) {
-      const bytes = await readOptionalFile(resolve(root, sourcePath))
+      const bytes = await readOptionalFile(
+        isHostPathAbsolute(sourcePath)
+          ? sourcePath
+          : joinUserHostPath(root, gitPathToHostPath(sourcePath))
+      )
       if (bytes !== null) {
         externalAttributes.push(bytes, Buffer.from('\n'))
       }
     }
   }
   // Global rules follow system rules, preserving their per-attribute precedence.
-  const externalAttributesPath = join(directory, 'external-attributes')
+  const externalAttributesPath = joinUserHostPath(
+    directory,
+    'external-attributes'
+  )
   await writeFile(externalAttributesPath, Buffer.concat(externalAttributes), {
     mode: 0o600,
   })
   text += `[core]\n\tattributesFile = "${quoteConfig(
     externalAttributesPath
   )}"\n`
-  await writeFile(join(directory, 'config'), text, { mode: 0o600 })
+  await writeFile(joinUserHostPath(directory, 'config'), text, { mode: 0o600 })
   environment.GIT_ATTR_NOSYSTEM = '1'
   return environment
 }
