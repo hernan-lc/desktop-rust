@@ -107,3 +107,18 @@ export function joinUserHostPath(base: string, child: string): string {
   }
   return `${base}${__WIN32__ ? '\\' : '/'}${child}`
 }
+
+/** Return whether a host path is absolute for the current platform. */
+export function isHostPathAbsolute(
+  path: string,
+  platform: PathBasenamePlatform = __WIN32__ ? 'win32' : 'posix'
+): boolean {
+  if (platform === 'posix') {
+    return path.startsWith('/')
+  }
+  return (
+    path.startsWith('/') ||
+    path.startsWith('\\') ||
+    /^[a-zA-Z]:[\\/]/.test(path)
+  )
+}

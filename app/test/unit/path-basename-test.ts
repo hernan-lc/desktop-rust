@@ -3,6 +3,7 @@ import path from 'node:path'
 import {
   gitPathBasename,
   gitPathExtension,
+  isHostPathAbsolute,
   joinUserHostPath,
   platformPathBasename,
 } from '../../src/lib/path-basename'
@@ -132,5 +133,20 @@ describe('gitPathBasename', () => {
     ['dir\\name.ts', 'dir\\name.ts'],
   ])('returns %j for %j', (value, expected) => {
     expect(gitPathBasename(value)).toBe(expected)
+  })
+})
+
+describe('isHostPathAbsolute', () => {
+  it.each([
+    ['/foo', true, true],
+    ['//foo', true, true],
+    ['\\foo', true, false],
+    ['C:\\foo', true, false],
+    ['C:/foo', true, false],
+    ['C:foo', false, false],
+    ['foo/bar', false, false],
+  ])('classifies %j', (value, win32, posix) => {
+    expect(isHostPathAbsolute(value, 'win32')).toBe(win32)
+    expect(isHostPathAbsolute(value, 'posix')).toBe(posix)
   })
 })

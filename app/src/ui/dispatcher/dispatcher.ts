@@ -15,6 +15,7 @@ import {
   IAPICreatePushProtectionBypassResponse,
 } from '../../lib/api'
 import { shell } from '../../lib/app-shell'
+import { isHostPathAbsolute } from '../../lib/path-basename'
 import {
   CompareAction,
   Foldout,
@@ -137,7 +138,6 @@ import { UnreachableCommitsTab } from '../history/unreachable-commits-dialog'
 import { sendNonFatalException } from '../../lib/helpers/non-fatal-exception'
 import { SignInResult } from '../../lib/stores/sign-in-store'
 import { ICustomIntegration } from '../../lib/custom-integration'
-import { isAbsolute } from 'path'
 import { CLIAction } from '../../lib/cli-action'
 import { BypassReasonType } from '../secret-scanning/bypass-push-protection-dialog'
 import {
@@ -2171,7 +2171,7 @@ export class Dispatcher {
     }
 
     if (filepath !== null) {
-      if (isAbsolute(filepath)) {
+      if (isHostPathAbsolute(filepath)) {
         log.error(`Refusing to open absolute path: ${filepath}`)
         return
       }
