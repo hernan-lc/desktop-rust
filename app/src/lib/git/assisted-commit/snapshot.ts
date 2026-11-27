@@ -8,7 +8,6 @@ import {
   rm,
 } from '../../../web/fs-promises'
 import { hostTemporaryDirectory } from '../../host-environment'
-import { join } from 'path'
 import {
   IAssistedCommitChange,
   IAssistedCommitSnapshot,
@@ -28,6 +27,7 @@ import {
 } from '../../../models/diff'
 import { DiffParser } from '../../diff-parser'
 import { backend } from '../../../backend/client'
+import { joinUserHostPath } from '../../path-basename'
 import {
   AssistedCommitError,
   checkAssistedCommitCancellation,
@@ -404,12 +404,12 @@ export async function captureAssistedCommitSnapshot(
   }
   const head = Object.freeze({ ref: context.ref, sha: context.sha })
   const gitDirectory = await realpath(context.gitDir)
-  const headBytes = await readFile(join(gitDirectory, 'HEAD'))
+  const headBytes = await readFile(joinUserHostPath(gitDirectory, 'HEAD'))
   const indexPath = await gitPath(repository, 'index')
   const originalIndex = await readIndexState(indexPath)
   const cleanupToken = Object.freeze({ id: randomUUID() })
   const temporaryDirectory = await mkdtemp(
-    join(hostTemporaryDirectory(), 'desktop-assisted-commit-')
+    joinUserHostPath(hostTemporaryDirectory(), 'desktop-assisted-commit-')
   )
   const cleanup: IAssistedCommitCleanup = {
     directory: temporaryDirectory,
@@ -425,7 +425,7 @@ export async function captureAssistedCommitSnapshot(
         'Private snapshot directory was replaced during initialization'
       )
     }
-    const privateIndex = join(temporaryDirectory, 'index')
+    const privateIndex = joinUserHostPath(temporaryDirectory, 'index')
     const environment = await initializePrivateRepository(
       repository,
       root,
