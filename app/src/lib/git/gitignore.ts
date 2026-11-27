@@ -1,4 +1,3 @@
-import * as Path from 'path'
 import type { Repository } from '../../models/repository'
 import { backend } from '../../backend/client'
 
@@ -12,7 +11,7 @@ import { backend } from '../../backend/client'
 export async function readGitIgnoreAtRoot(
   repository: Repository
 ): Promise<string | null> {
-  return backend().repositoryGitIgnore(Path.resolve(repository.path), {
+  return backend().repositoryGitIgnore(repository.path, {
     type: 'read',
   })
 }
@@ -22,7 +21,7 @@ export async function saveGitIgnore(
   repository: Repository,
   text: string
 ): Promise<void> {
-  await backend().repositoryGitIgnore(Path.resolve(repository.path), {
+  await backend().repositoryGitIgnore(repository.path, {
     type: 'save',
     text,
   })
@@ -33,7 +32,7 @@ export async function appendIgnoreRule(
   repository: Repository,
   patterns: string | string[]
 ): Promise<void> {
-  await backend().repositoryGitIgnore(Path.resolve(repository.path), {
+  await backend().repositoryGitIgnore(repository.path, {
     type: 'append',
     text: Array.isArray(patterns) ? patterns.join('\n') : patterns,
   })
