@@ -4,7 +4,9 @@ import {
   gitPathBasename,
   gitPathExtension,
   isHostPathAbsolute,
+  joinPosixPath,
   joinUserHostPath,
+  normalizePosixPath,
   platformPathBasename,
 } from '../../src/lib/path-basename'
 
@@ -148,5 +150,29 @@ describe('isHostPathAbsolute', () => {
   ])('classifies %j', (value, win32, posix) => {
     expect(isHostPathAbsolute(value, 'win32')).toBe(win32)
     expect(isHostPathAbsolute(value, 'posix')).toBe(posix)
+  })
+})
+
+describe('POSIX path helpers', () => {
+  it.each([
+    ['', '.'],
+    ['.', '.'],
+    ['foo//bar', 'foo/bar'],
+    ['/../x', '/x'],
+    ['../x', '../x'],
+    ['foo/..', '.'],
+    ['//foo', '/foo'],
+    ['/foo/', '/foo'],
+  ])('normalizes %j', (value, expected) => {
+    expect(normalizePosixPath(value)).toBe(expected)
+  })
+
+  it('joins fixed POSIX path segments', () => {
+    expect(joinPosixPath('/Applications', 'GitHub Copilot.app')).toBe(
+      '/Applications/GitHub Copilot.app'
+    )
+    expect(joinPosixPath('/home/user/', 'Applications', 'app')).toBe(
+      '/home/user/Applications/app'
+    )
   })
 })

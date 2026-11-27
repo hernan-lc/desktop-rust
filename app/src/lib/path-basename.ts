@@ -122,3 +122,33 @@ export function isHostPathAbsolute(
     /^[a-zA-Z]:[\\/]/.test(path)
   )
 }
+
+/** Lexically normalize a POSIX path without preserving a trailing slash. */
+export function normalizePosixPath(path: string): string {
+  if (path.length === 0) {
+    return '.'
+  }
+  const absolute = path.startsWith('/')
+  const parts: string[] = []
+  for (const part of path.split('/')) {
+    if (part.length === 0 || part === '.') {
+      continue
+    }
+    if (part === '..') {
+      if (parts.length > 0 && parts[parts.length - 1] !== '..') {
+        parts.pop()
+      } else if (!absolute) {
+        parts.push(part)
+      }
+    } else {
+      parts.push(part)
+    }
+  }
+  const joined = parts.join('/')
+  return absolute ? `/${joined}` : joined.length === 0 ? '.' : joined
+}
+
+/** Join fixed POSIX path segments and lexically normalize the result. */
+export function joinPosixPath(...segments: ReadonlyArray<string>): string {
+  return normalizePosixPath(segments.filter(Boolean).join('/'))
+}

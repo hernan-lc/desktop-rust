@@ -1,19 +1,23 @@
 import { backend } from '../../backend/client'
 import { hostHomeDirectory } from '../host-environment'
-import { isAbsolute, join, normalize } from 'path'
+import {
+  isHostPathAbsolute,
+  joinPosixPath,
+  normalizePosixPath,
+} from '../path-basename'
 
 const bundleIdentifier = 'com.github.githubapp'
 const appName = 'GitHub Copilot.app'
 
 /** Resolve a configured app bundle to its GitHub CLI executable. */
 export function getCopilotAppExecutable(path: string): string | null {
-  if (!isAbsolute(path) || path.includes('\0')) {
+  if (!isHostPathAbsolute(path, 'posix') || path.includes('\0')) {
     return null
   }
 
-  const normalized = normalize(path).replace(/\/$/, '')
+  const normalized = normalizePosixPath(path)
   if (normalized.endsWith('.app')) {
-    return join(normalized, 'Contents', 'MacOS', 'github')
+    return joinPosixPath(normalized, 'Contents', 'MacOS', 'github')
   }
 
   return normalized.endsWith('.app/Contents/MacOS/github') ? normalized : null
@@ -26,8 +30,8 @@ export function getCopilotAppCandidates(
 ): ReadonlyArray<string> {
   return [
     ...(found === null ? [] : [found]),
-    join('/Applications', appName),
-    join(homeDirectory, 'Applications', appName),
+    joinPosixPath('/Applications', appName),
+    joinPosixPath(homeDirectory, 'Applications', appName),
   ]
 }
 
