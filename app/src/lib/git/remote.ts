@@ -2,7 +2,6 @@ import { Repository } from '../../models/repository'
 import { IRemote } from '../../models/remote'
 import { getSymbolicRef } from './refs'
 import { backend } from '../../backend/client'
-import { resolve } from 'path'
 import { withRepositoryGitOperation } from './repository-operation'
 
 /**
@@ -18,7 +17,7 @@ export async function getRemotes(
   const remotes = await withRepositoryGitOperation(
     repository.path,
     'read',
-    () => backend().repositorySafeFetchRemotes(resolve(repository.path)),
+    () => backend().repositorySafeFetchRemotes(repository.path),
     true
   )
   if (remotes === null) {
@@ -70,7 +69,7 @@ async function manageRemote(
   const result = await withRepositoryGitOperation(
     repository.path,
     'mutation',
-    () => backend().manageRepositoryRemote(resolve(repository.path), action),
+    () => backend().manageRepositoryRemote(repository.path, action),
     true
   )
   if (result !== 'updated') {
