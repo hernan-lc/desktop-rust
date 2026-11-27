@@ -98,14 +98,21 @@ export function gitPathExtension(path: string): string {
  * remains responsible for normalization, canonicalization, and rejecting unsafe
  * destinations before the path is used.
  */
-export function joinUserHostPath(base: string, child: string): string {
-  if (base.length === 0) {
-    return child
+export function joinUserHostPath(
+  base: string,
+  ...children: ReadonlyArray<string>
+): string {
+  let result = base
+  for (const child of children) {
+    if (result.length === 0) {
+      result = child
+    } else if (result.endsWith('/') || (__WIN32__ && result.endsWith('\\'))) {
+      result = `${result}${child}`
+    } else {
+      result = `${result}${__WIN32__ ? '\\' : '/'}${child}`
+    }
   }
-  if (base.endsWith('/') || (__WIN32__ && base.endsWith('\\'))) {
-    return `${base}${child}`
-  }
-  return `${base}${__WIN32__ ? '\\' : '/'}${child}`
+  return result
 }
 
 /** Return whether a host path is absolute for the current platform. */
