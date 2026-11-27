@@ -1,5 +1,4 @@
-import { describe, it } from 'vitest'
-import { nodeCompatibleMethod } from '../helpers/node-compatible-mock'
+import { describe, it, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { Account } from '../../src/models/account'
 import { AccountsStore } from '../../src/lib/stores/accounts-store'
@@ -171,12 +170,10 @@ describe('Refreshing Git credentials', () => {
     const { store } = await setup(undefined, async () => {
       throw new OAuthRefreshRejectedError()
     })
-    const prompt = nodeCompatibleMethod(
-      t,
-      trampolineUIHelper,
-      'promptForRepositoryAccount',
-      async () => undefined
-    )
+    const prompt = vi
+      .spyOn(trampolineUIHelper, 'promptForRepositoryAccount')
+      .mockResolvedValue(undefined)
+    t.onTestFinished(() => prompt.mockRestore())
     const invalidated = new Array<Account>()
     store.onTokenInvalidated(a => invalidated.push(a))
 
@@ -191,7 +188,7 @@ describe('Refreshing Git credentials', () => {
     assert.deepEqual(await store.getAll(), [])
     // Signing out offers to sign back in, so the helper doesn't prompt too.
     assert.equal(invalidated.length, 1)
-    assert.equal(prompt.mock.callCount(), 0)
+    assert.equal(prompt.mock.calls.length, 0)
     assert.ok(rejected)
   })
 })
@@ -259,7 +256,8 @@ describe('Refreshing Copilot session credentials', () => {
 
   it('aligns staggered sessions with the SDK cached-token refresh deadline', async t => {
     let clock = now
-    nodeCompatibleMethod(t, Date, 'now', () => clock)
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    t.onTestFinished(() => dateNow.mockRestore())
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',
@@ -300,7 +298,8 @@ describe('Refreshing Copilot session credentials', () => {
   })
 
   it('renews when rounding down would reach the SDK rejection boundary', async t => {
-    nodeCompatibleMethod(t, Date, 'now', () => now)
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    t.onTestFinished(() => dateNow.mockRestore())
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',
@@ -317,7 +316,8 @@ describe('Refreshing Copilot session credentials', () => {
   })
 
   it('reports whole seconds without overstating the buffered token lifetime', async t => {
-    nodeCompatibleMethod(t, Date, 'now', () => now)
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    t.onTestFinished(() => dateNow.mockRestore())
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',
@@ -334,7 +334,8 @@ describe('Refreshing Copilot session credentials', () => {
   })
 
   it('renews at the inclusive SDK margin plus safety and rounding buffers', async t => {
-    nodeCompatibleMethod(t, Date, 'now', () => now)
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    t.onTestFinished(() => dateNow.mockRestore())
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',
@@ -352,7 +353,8 @@ describe('Refreshing Copilot session credentials', () => {
 
   for (const lifetime of [3660, 3660.5, NaN, Infinity]) {
     it(`rejects renewed credentials with an unusable lifetime of ${lifetime} seconds`, async t => {
-      nodeCompatibleMethod(t, Date, 'now', () => now)
+      const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now)
+      t.onTestFinished(() => dateNow.mockRestore())
       const { store, renewals } = await setup(undefined, async () => ({
         ...renewed(),
         expiresAt: now + lifetime * 1000,
@@ -387,7 +389,8 @@ describe('Refreshing Copilot session credentials', () => {
 
   it('follows renewal within its originating credential session', async t => {
     let clock = now
-    nodeCompatibleMethod(t, Date, 'now', () => clock)
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    t.onTestFinished(() => dateNow.mockRestore())
     const { store, renewals } = await setup({
       accessToken: account.token,
       refreshToken: 'old-refresh',

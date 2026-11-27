@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
-import { afterEach, beforeEach, describe, it } from 'vitest'
-import { nodeCompatibleMethod } from '../../helpers/node-compatible-mock'
+import { afterEach, beforeEach, describe, it, TestContext, vi } from 'vitest'
 import * as React from 'react'
 import { Account, getAccountKey } from '../../../src/models/account'
 import { IAccountTokenExpiration } from '../../../src/lib/credential-sessions'
@@ -24,6 +23,11 @@ const initial: IAccountTokenExpiration = {
   originalExpiresAt: now + 8 * 60 * 60_000,
   isOverridden: false,
 }
+function mockDateNow(t: TestContext, value: number) {
+  const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => value)
+  t.onTestFinished(() => dateNow.mockRestore())
+}
+
 type TestDispatcher = Pick<
   Dispatcher,
   'getAccountTokenExpirationForTesting' | 'setAccountTokenExpirationForTesting'
@@ -102,7 +106,7 @@ describe('TestTokenExpirationDialog', () => {
   })
 
   it('presets update the editable local date and time without applying an override', async t => {
-    nodeCompatibleMethod(t, Date, 'now', () => now)
+    mockDateNow(t, now)
     const { dispatcher, writes } = createDispatcher()
     renderDialog(dispatcher)
     await waitFor(() => assert.equal(dateInput().disabled, false))
@@ -147,7 +151,7 @@ describe('TestTokenExpirationDialog', () => {
   })
 
   it('disables applying empty dates but permits an expired preset', async t => {
-    nodeCompatibleMethod(t, Date, 'now', () => now)
+    mockDateNow(t, now)
     const { dispatcher, writes } = createDispatcher()
     renderDialog(dispatcher)
     await waitFor(() => assert.equal(dateInput().disabled, false))
@@ -230,12 +234,12 @@ describe('TestTokenExpirationDialog', () => {
     const pending = new Promise<IAccountTokenExpiration>(resolve => {
       finish = resolve
     })
-    nodeCompatibleMethod(
-      t,
-      dispatcher,
-      'getAccountTokenExpirationForTesting',
-      async (selected: Account) => (selected === account ? pending : initial)
-    )
+    const readExpiration = vi
+      .spyOn(dispatcher, 'getAccountTokenExpirationForTesting')
+      .mockImplementation(async (selected: Account) =>
+        selected === account ? pending : initial
+      )
+    t.onTestFinished(() => readExpiration.mockRestore())
     const view = renderDialog(dispatcher)
     view.rerender(
       <TestTokenExpirationDialog
@@ -261,15 +265,13 @@ describe('TestTokenExpirationDialog', () => {
       2,
       'Mona'
     )
-    const reads = nodeCompatibleMethod(
-      t,
-      dispatcher,
-      'getAccountTokenExpirationForTesting',
-      async (selected: Account) => ({
+    const reads = vi
+      .spyOn(dispatcher, 'getAccountTokenExpirationForTesting')
+      .mockImplementation(async (selected: Account) => ({
         ...initial,
         expiresAt: selected === account ? now : initial.expiresAt,
-      })
-    )
+      }))
+    t.onTestFinished(() => reads.mockRestore())
     renderDialog(dispatcher, [account, enterprise])
     await waitFor(() => assert.equal(dateInput().disabled, false))
     fireEvent.change(screen.getByLabelText('Account'), {
@@ -278,7 +280,7 @@ describe('TestTokenExpirationDialog', () => {
     await waitFor(() =>
       assert.equal(new Date(dateInput().value).getTime(), initial.expiresAt)
     )
-    assert.equal(reads.mock.calls[1].arguments[0], enterprise)
+    assert.equal(reads.mock.calls[1][0], enterprise)
     assert.deepEqual(writes, [])
   })
 
@@ -295,12 +297,10 @@ describe('TestTokenExpirationDialog', () => {
         'true'
       )
     )
-    nodeCompatibleMethod(
-      t,
-      dispatcher,
-      'getAccountTokenExpirationForTesting',
-      async () => initial
-    )
+    const readExpiration = vi
+      .spyOn(dispatcher, 'getAccountTokenExpirationForTesting')
+      .mockResolvedValue(initial)
+    t.onTestFinished(() => readExpiration.mockRestore())
     view.rerender(
       <TestTokenExpirationDialog
         accounts={[account.withToken('rotated-token')]}
@@ -316,14 +316,12 @@ describe('TestTokenExpirationDialog', () => {
 
   it('shows metadata load errors', async t => {
     const { dispatcher } = createDispatcher()
-    nodeCompatibleMethod(
-      t,
-      dispatcher,
-      'getAccountTokenExpirationForTesting',
-      async () => {
+    const readExpiration = vi
+      .spyOn(dispatcher, 'getAccountTokenExpirationForTesting')
+      .mockImplementation(async () => {
         throw new Error('Test controls unavailable')
-      }
-    )
+      })
+    t.onTestFinished(() => readExpiration.mockRestore())
     renderDialog(dispatcher)
     assert.equal(
       (await screen.findByRole('alert', { hidden: true })).textContent,
@@ -334,14 +332,12 @@ describe('TestTokenExpirationDialog', () => {
 
   it('shows apply errors and allows retrying without dismissing', async t => {
     const { dispatcher } = createDispatcher()
-    nodeCompatibleMethod(
-      t,
-      dispatcher,
-      'setAccountTokenExpirationForTesting',
-      async () => {
+    const writeExpiration = vi
+      .spyOn(dispatcher, 'setAccountTokenExpirationForTesting')
+      .mockImplementation(async () => {
         throw new Error('Token renewal is in progress.')
-      }
-    )
+      })
+    t.onTestFinished(() => writeExpiration.mockRestore())
     renderDialog(dispatcher)
     await waitFor(() => assert.equal(dateInput().disabled, false))
     applyExpiry()
