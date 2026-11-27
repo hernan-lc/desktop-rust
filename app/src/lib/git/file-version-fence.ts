@@ -1,7 +1,11 @@
 import { lstatSync, realpathSync, readdirSync, opendirSync } from '../../web/fs'
 import { lstat, realpath } from '../../web/fs-promises'
+import {
+  hostPathParentDirectory,
+  joinUserHostPath,
+  platformPathBasename,
+} from '../path-basename'
 import { isErrnoException } from '../errno-exception'
-import { basename, dirname, join } from 'path'
 
 interface IBigIntMetadata {
   readonly dev: bigint
@@ -156,12 +160,15 @@ export async function captureMutableFileRoutingFence(
   paths: ReadonlyArray<string>
 ): Promise<() => void> {
   const verifyParents = await captureFileVersionFence(
-    paths.map(path => dirname(path))
+    paths.map(path => hostPathParentDirectory(path))
   )
   const files = await Promise.all(
     [...new Set(paths)].map(async path => ({
       path,
-      physical: join(await realpath(dirname(path)), basename(path)),
+      physical: joinUserHostPath(
+        await realpath(hostPathParentDirectory(path)),
+        platformPathBasename(path)
+      ),
     }))
   )
   const verify = () => {
@@ -216,7 +223,7 @@ async function captureTreeRoutingFence(
   allowHardLinks: boolean
 ): Promise<() => void> {
   const verifyParents = await captureFileVersionFence(
-    paths.map(path => dirname(path))
+    paths.map(path => hostPathParentDirectory(path))
   )
   const verify = () => {
     verifyParents()
@@ -258,7 +265,7 @@ async function captureTreeRoutingFence(
               let child = directory.readSync()
               while (child !== null) {
                 checkBudget(path)
-                pending.push(join(path, child.name))
+                pending.push(joinUserHostPath(path, child.name))
                 // eslint-disable-next-line no-sync
                 child = directory.readSync()
               }
@@ -269,7 +276,7 @@ async function captureTreeRoutingFence(
           } else {
             // eslint-disable-next-line no-sync
             for (const child of readdirSync(path)) {
-              pending.push(join(path, child))
+              pending.push(joinUserHostPath(path, child))
             }
           }
         }
