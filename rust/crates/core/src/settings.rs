@@ -227,9 +227,12 @@ pub async fn set_git_setting(
             bail!("invalid value for {key}");
         }
         if key == "init.defaultbranch" {
-            let checked =
-                process::run(path, &args(&["check-ref-format", "--branch", value])).await?;
-            if value.starts_with('-') || value.contains("@{") || checked.code != 0 {
+            let checked = process::run(
+                path,
+                &args(&["check-ref-format", &format!("refs/heads/{value}")]),
+            )
+            .await?;
+            if value.contains("@{") || checked.code != 0 {
                 bail!("invalid default branch");
             }
         }

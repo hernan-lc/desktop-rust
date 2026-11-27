@@ -1688,15 +1688,12 @@ pub async fn initialize_desktop_repository(path: &Path, branch: &str) -> Result<
         "repository path must name a directory"
     );
     anyhow::ensure!(
-        !branch.is_empty()
-            && branch.len() <= 4096
-            && !branch.starts_with('-')
-            && !branch.contains("@{"),
+        !branch.is_empty() && branch.len() <= 4096 && !branch.contains("@{"),
         "invalid default branch"
     );
     let check = process::initialization_command(
         &std::env::current_dir()?,
-        &args(&["check-ref-format", "--branch", branch]),
+        &args(&["check-ref-format", &format!("refs/heads/{branch}")]),
     )
     .await?;
     anyhow::ensure!(check.code == 0, "invalid default branch");
