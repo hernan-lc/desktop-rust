@@ -1,5 +1,5 @@
 import { pathExists } from '../path-exists'
-import { join } from 'path'
+import { joinUserHostPath } from '../path-basename'
 import { which } from '../executable-path'
 import { bash, cmd, powershell } from './shell-escape'
 import type { SupportedHooksEnvShell } from './config'
@@ -19,16 +19,16 @@ export const findGitBash = async () => {
   let bashPath: string | null = null
 
   if (gitPath?.toLowerCase().endsWith('\\cmd\\git.exe')) {
-    bashPath = join(gitPath, '../../usr/bin/bash.exe')
+    bashPath = joinUserHostPath(gitPath, '../../usr/bin/bash.exe')
   } else if (gitPath?.toLowerCase().endsWith('\\mingw64\\bin\\git.exe')) {
-    bashPath = join(gitPath, '../../../usr/bin/bash.exe')
+    bashPath = joinUserHostPath(gitPath, '../../../usr/bin/bash.exe')
   } else {
     const HKLM = HKEY.HKEY_LOCAL_MACHINE
     const values = enumerateValues(HKLM, 'SOFTWARE\\GitForWindows')
     const installPath = values.find(v => v.name === 'InstallPath')
 
     if (installPath?.type === RegistryValueType.REG_SZ) {
-      bashPath = join(installPath.data, 'usr/bin/bash.exe')
+      bashPath = joinUserHostPath(installPath.data, 'usr/bin/bash.exe')
     }
   }
 
