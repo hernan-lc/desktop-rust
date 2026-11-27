@@ -45,7 +45,6 @@ import {
   gitPathToHostPath,
   joinRepositoryFilePath,
 } from '../../lib/path-basename'
-import { basename } from 'path'
 import { Commit, ICommitContext } from '../../models/commit'
 import {
   RebaseConflictState,
@@ -893,7 +892,7 @@ export class FilterChangesList extends React.Component<
     }
 
     const firstFile = files[0]
-    const fileName = basename(firstFile.path)
+    const fileName = gitPathBasename(firstFile.path)
 
     switch (firstFile.status.kind) {
       case AppFileStatusKind.New:
