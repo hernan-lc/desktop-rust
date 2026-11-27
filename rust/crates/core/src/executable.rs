@@ -164,21 +164,41 @@ fn registry_string(
 }
 
 #[cfg(windows)]
-fn registry_key_exists(root: windows_sys::Win32::System::Registry::HKEY, subkey: &str) -> bool {
+fn registry_value_count(
+    root: windows_sys::Win32::System::Registry::HKEY,
+    subkey: &str,
+) -> Option<u32> {
     use windows_sys::Win32::{
         Foundation::ERROR_SUCCESS,
-        System::Registry::{KEY_READ, RegCloseKey, RegOpenKeyExW},
+        System::Registry::{KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryInfoKeyW},
     };
     let subkey = wide(subkey);
     let mut key = std::ptr::null_mut();
     let status = unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, KEY_READ, &mut key) };
-    if status == ERROR_SUCCESS {
-        unsafe {
-            RegCloseKey(key);
-        }
-        return true;
+    if status != ERROR_SUCCESS {
+        return None;
     }
-    false
+    let mut count = 0_u32;
+    let status = unsafe {
+        RegQueryInfoKeyW(
+            key,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut count,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    unsafe {
+        RegCloseKey(key);
+    }
+    (status == ERROR_SUCCESS).then_some(count)
 }
 
 /// Read Git for Windows' install location without exposing registry access to the renderer.
@@ -263,7 +283,7 @@ pub async fn windows_shell_registry_metadata() -> Result<Value> {
                 "cygwin_rootdir": read(HKEY_LOCAL_MACHINE, "SOFTWARE\\Cygwin\\setup", "rootdir", string_flags)?,
                 "cygwin32_rootdir": read(HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Cygwin\\setup", "rootdir", string_flags)?,
                 "warp_installation_path": read(HKEY_CURRENT_USER, "Software\\Warp.dev\\Warp", "InstallationPath", string_flags)?,
-                "warp_key_exists": registry_key_exists(HKEY_CURRENT_USER, "Software\\Warp.dev\\Warp"),
+                "warp_value_count": registry_value_count(HKEY_CURRENT_USER, "Software\\Warp.dev\\Warp"),
                 "alacritty_icon": read(HKEY_CLASSES_ROOT, "Directory\\Background\\shell\\Open Alacritty here", "Icon", string_flags)?,
             }));
         }
@@ -276,7 +296,7 @@ pub async fn windows_shell_registry_metadata() -> Result<Value> {
             "cygwin_rootdir": null,
             "cygwin32_rootdir": null,
             "warp_installation_path": null,
-            "warp_key_exists": false,
+            "warp_value_count": null,
             "alacritty_icon": null,
         }))
     })

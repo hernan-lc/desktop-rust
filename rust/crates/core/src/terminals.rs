@@ -602,7 +602,10 @@ async fn resolve_windows_terminals() -> Result<Vec<WindowsTerminal>> {
             });
         }
     }
-    if metadata.get("warp_key_exists").and_then(Value::as_bool) == Some(true) {
+    if matches!(
+        metadata.get("warp_value_count").and_then(Value::as_u64),
+        Some(count) if count > 0
+    ) {
         let installation = metadata_string(&metadata, "warp_installation_path").map(PathBuf::from);
         let local = windows_env_path("LocalAppData")
             .map(|path| path.join("warp").join("Warp").join("warp.exe"));

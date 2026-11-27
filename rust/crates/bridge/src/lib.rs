@@ -330,7 +330,6 @@ enum ManagementOperation {
     },
     GitForWindowsInstallPath,
     WindowsCopilotInstallMetadata,
-    WindowsShellRegistryMetadata,
     ReleaseChangelog {
         #[serde(default)]
         channel: Option<desktop_core::ReleaseNotesChannel>,
@@ -802,9 +801,6 @@ async fn execute(
         }
         ApplicationOperation::Management(WindowsCopilotInstallMetadata) => {
             desktop_core::windows_copilot_install_metadata().await
-        }
-        ApplicationOperation::Management(WindowsShellRegistryMetadata) => {
-            desktop_core::windows_shell_registry_metadata().await
         }
         ApplicationOperation::Management(ReleaseChangelog { channel, limit }) => {
             anyhow::ensure!(
