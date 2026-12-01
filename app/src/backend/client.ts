@@ -4887,6 +4887,23 @@ export class BackendClient {
           )
     } catch (error) {
       const result = toBackendError(error)
+      const fencePrefix = 'ASSISTED_COMMIT_FENCE_MISMATCH: '
+      if (result.message.startsWith(fencePrefix)) {
+        let path: unknown
+        try {
+          path = JSON.parse(result.message.slice(fencePrefix.length))
+        } catch {
+          // An invalid host payload remains an ordinary backend error.
+        }
+        if (typeof path === 'string') {
+          throw new BackendError({
+            code: 'assisted_commit_file_version_mismatch',
+            message: `Repository metadata changed before push entry: ${path}`,
+            retryable: false,
+            details: { path },
+          })
+        }
+      }
       // The host prefixes lock failures with the Node-style errno the lock
       // callers branch on (`EEXIST`, `ENOENT`, `EBADF`); surface it as `code`.
       const errno = /^([A-Z][A-Z0-9]{1,15}): /.exec(result.message)?.[1]
@@ -4895,6 +4912,74 @@ export class BackendClient {
         message: result.message,
         retryable: result.retryable,
         details: result.details,
+      })
+    }
+  }
+
+  /** Capture a reusable host metadata/routing certificate. Release after use. */
+  async repositoryAssistedCommitFenceCapture(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>,
+    mode: 'versions' | 'mutable_file' | 'mutable_tree' | 'object_tree',
+    budget = 4096
+  ): Promise<string> {
+    const value = await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_fence_capture',
+      paths,
+      mode,
+      budget,
+    })
+    if (
+      !isRecord(value) ||
+      typeof value.fence_id !== 'string' ||
+      !/^[0-9a-f-]{36}$/.test(value.fence_id)
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit fence capture response',
+        retryable: false,
+      })
+    }
+    return value.fence_id
+  }
+
+  /** Recheck without consuming the fence. Null means all certified paths match. */
+  async repositoryAssistedCommitFenceVerify(
+    repositoryPath: string,
+    fenceId: string
+  ): Promise<string | null> {
+    const value = await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_fence_verify',
+      fence_id: fenceId,
+    })
+    if (
+      !isRecord(value) ||
+      (value.mismatched_path !== null &&
+        typeof value.mismatched_path !== 'string')
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit fence verify response',
+        retryable: false,
+      })
+    }
+    return value.mismatched_path
+  }
+
+  /** Explicitly retire a host-held fence; repeated release is harmless. */
+  async repositoryAssistedCommitFenceRelease(
+    repositoryPath: string,
+    fenceId: string
+  ): Promise<void> {
+    const value = await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_fence_release',
+      fence_id: fenceId,
+    })
+    if (!isRecord(value) || Object.keys(value).length !== 0) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit fence release response',
+        retryable: false,
       })
     }
   }
@@ -5268,8 +5353,7 @@ export class BackendClient {
         input.account.login.length > 256 ||
         /[\x00-\x1f\x7f-\x9f]/.test(input.account.login) ||
         !Number.isSafeInteger(input.account.id) ||
-        input.account.id <= 0 ||
-        input.account.id > 9_007_199_254_740_991)
+        input.account.id <= 0)
     ) {
       throw new BackendError({
         code: 'invalid_request',
@@ -10484,6 +10568,7 @@ export class BackendClient {
   async pushRepositoryRemote(
     repositoryPath: string,
     request: {
+      readonly fence_ids?: ReadonlyArray<string>
       readonly remote: string
       readonly expected_url: string
       readonly local_branch: string
@@ -10544,8 +10629,7 @@ export class BackendClient {
         request.account.login.length > 256 ||
         /[\x00-\x1f\x7f-\x9f]/.test(request.account.login) ||
         !Number.isSafeInteger(request.account.id) ||
-        request.account.id <= 0 ||
-        request.account.id > 9_007_199_254_740_991)
+        request.account.id <= 0)
     ) {
       throw new BackendError({
         code: 'invalid_request',

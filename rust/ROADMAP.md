@@ -78,7 +78,7 @@ machinery, test fixtures, and release infrastructure remain migration work.
 - [x] Reach zero measured renderer imports for `dugite`, `os`, `crypto`, and
       `keytar`.
 - [ ] Reach zero measured renderer imports for `fs`, `child_process`,
-      `async_hooks`, `net`, `path`, and `registry-js`. Current: `fs` 6
+      `async_hooks`, `net`, `path`, and `registry-js`. Current: `fs` 5
       (assisted-commit transaction machinery; needs the Rust-owned
       transaction), `async_hooks` 1 (ambient Node fallback), `net` 1
       (trampoline server), others 0.

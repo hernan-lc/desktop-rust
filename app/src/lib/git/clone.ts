@@ -339,15 +339,17 @@ async function cloneCore(
   )
   const proxy = backendRemoteProxy(await envForProxy(url))
   // A verified account scopes host-native HTTPS credentials to the clone URL;
-  // without one the renderer trampoline remains the credential path.
+  // without one the renderer trampoline remains the credential path. The host
+  // only accepts account credentials for HTTPS endpoints, so SSH, file, and
+  // plain HTTP transports keep their existing credential path.
   const account =
-    options.account === undefined
-      ? undefined
-      : {
+    options.account !== undefined && url.startsWith('https://')
+      ? {
           host: new URL(getHTMLURL(options.account.endpoint)).host,
           login: options.account.login,
           id: options.account.id,
         }
+      : undefined
   try {
     const execute = async (trampolineEnvironment?: object): Promise<void> =>
       backend().cloneRepository(

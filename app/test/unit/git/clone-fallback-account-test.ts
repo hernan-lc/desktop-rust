@@ -15,6 +15,7 @@ vi.mock('../../../src/backend/client', () => ({
     canonicalMutationPath: async (path: string) => path,
     cloneRepository: observed.native,
     gitVersion: async () => '2.50.0',
+    repositoryType: async () => 'missing',
   }),
 }))
 vi.mock('../../../src/lib/git/core', async importOriginal => ({
@@ -116,6 +117,29 @@ describe('clone fallback account', () => {
     })
     assert.strictEqual(input.trampoline, undefined)
     assert.strictEqual(getPort.mock.calls.length, 0)
+  })
+
+  it('keeps the existing credential path for non-HTTPS clones with an account', async () => {
+    const account = {
+      endpoint: 'https://api.github.com',
+      login: 'bob',
+      id: 7,
+    }
+    for (const url of [
+      'git@github.com:owner/repo.git',
+      'file:///tmp/source',
+      'http://github.com/owner/repo',
+    ]) {
+      await clone(url, '/tmp/clone-test', {
+        defaultBranch: 'main',
+        account,
+      })
+    }
+    assert.strictEqual(observed.calls, 0)
+    assert.strictEqual(observed.native.mock.calls.length, 3)
+    for (const call of observed.native.mock.calls) {
+      assert.strictEqual(call[0].account, undefined)
+    }
   })
 
   it('falls back to native credentials when no trampoline socket exists', async () => {
