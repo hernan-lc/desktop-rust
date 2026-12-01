@@ -162,6 +162,9 @@ impl Repository {
             Err(_) => anyhow::bail!("Cannot review pre-push hook"),
         };
         let before = file.metadata()?;
+        if before.is_file() && before.mode() & 0o111 == 0 {
+            return Ok(b"missing".to_vec());
+        }
         ensure!(
             before.is_file() && before.len() <= 1024 * 1024,
             "Pre-push hook cannot be safely reviewed"
@@ -708,6 +711,29 @@ mod tests {
         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
         let (updated_basis, _) = repo.renderer_push_review(&request).await.unwrap();
         assert_ne!(basis, updated_basis);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn non_executable_pre_push_is_ignored_until_its_mode_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        let hook = src.join(".git/hooks/pre-push");
+        fs::File::create(&hook)
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o644)).unwrap();
+        request.require_hook_callbacks = true;
+        let repo = Repository::open(&src).await.unwrap();
+        let (basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        let (inactive_basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        assert_eq!(basis, inactive_basis);
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let (active_basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        assert_ne!(basis, active_basis);
     }
 
     #[cfg(unix)]
