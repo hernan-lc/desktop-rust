@@ -836,7 +836,6 @@ impl Repository {
                 sign_off,
                 allow_empty,
                 environment,
-                hook_environment,
                 interactive_hook_decision,
             } => {
                 return self
@@ -846,7 +845,6 @@ impl Repository {
                         sign_off,
                         allow_empty,
                         &environment,
-                        hook_environment.as_ref(),
                         interactive_hook_decision,
                     )
                     .await;

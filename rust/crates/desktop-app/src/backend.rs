@@ -120,8 +120,6 @@ struct ReadRequest {
     #[serde(default)]
     allow_empty: Option<bool>,
     #[serde(default)]
-    hook_environment: Option<desktop_backend::RendererHookEnvironment>,
-    #[serde(default)]
     interactive_hook_decision: Option<bool>,
     #[serde(default)]
     request_id: Option<uuid::Uuid>,
@@ -1547,11 +1545,6 @@ impl Backend {
                     "allow_empty only applies to assisted commit creation".into(),
                 ));
             }
-            if request.hook_environment.is_some() {
-                return Err(AppError::BadArgs(
-                    "hook_environment only applies to assisted commit creation".into(),
-                ));
-            }
             if request.interactive_hook_decision.is_some() {
                 return Err(AppError::BadArgs(
                     "interactive_hook_decision only applies to assisted commit creation".into(),
@@ -2166,7 +2159,6 @@ impl Backend {
                     sign_off: request.sign_off.unwrap_or(false),
                     allow_empty: request.allow_empty.unwrap_or(false),
                     environment: request.environment.unwrap_or_default(),
-                    hook_environment: request.hook_environment,
                     interactive_hook_decision: request.interactive_hook_decision.unwrap_or(false),
                 },
                 ReadMethod::AssistedCommitValidateMessages

@@ -510,30 +510,18 @@ pub(crate) async fn run_assisted_private_commit(
     args: &[OsString],
     input: Vec<u8>,
     environment: &std::collections::BTreeMap<String, Option<String>>,
-    hook_environment: Option<&crate::RendererHookEnvironment>,
     checkpoint: &str,
     #[cfg(unix)] mut proxy: Option<crate::hook_proxy::HookProxy>,
 ) -> Result<RawOutput> {
     let mut command = git_native_paths(None);
     apply_environment(&mut command, environment)?;
-    if let Some(hooks) = hook_environment {
-        hooks.validate()?;
-        command
-            .env("PROCESS_PROXY_PORT", hooks.process_proxy_port.to_string())
-            .env("PROCESS_PROXY_TOKEN", &hooks.process_proxy_token)
-            .env("GIT_CONFIG_PARAMETERS", &hooks.config_parameters);
-    } else {
-        command.env_remove("PROCESS_PROXY_PORT");
-        command.env_remove("PROCESS_PROXY_TOKEN");
-    }
+    command.env_remove("PROCESS_PROXY_PORT");
+    command.env_remove("PROCESS_PROXY_TOKEN");
     #[cfg(unix)]
     let trace = if std::env::var_os("GIT_TRACE2_EVENT").is_none() {
         if let Some((sender, request_id)) = crate::hook_progress::sender() {
             let mut probe = git_native_paths(None);
             apply_environment(&mut probe, environment)?;
-            if let Some(hooks) = hook_environment {
-                probe.env("GIT_CONFIG_PARAMETERS", &hooks.config_parameters);
-            }
             let configured = run_command(
                 path,
                 probe,
@@ -840,21 +828,17 @@ pub(crate) async fn run_bound_remote_fetch_with_proxy(
         proxy,
         None,
         None,
-        None,
     )
     .await
     .map(|(output, _)| output)
 }
 
-/// Pull may carry a renderer-owned hook interception environment. Its
-/// configuration is merged with Desktop's credential routing rather than
-/// replacing it.
+/// Run a remote pull with Desktop's credential routing and host-resolved proxy.
 pub(crate) async fn run_bound_remote_pull(
     path: &Path,
     args: &[OsString],
     report_progress: bool,
     proxy: Option<&crate::RendererProxy>,
-    hook_environment: Option<&crate::RendererHookEnvironment>,
 ) -> Result<RawOutput> {
     run_bound_remote_operation(
         path,
@@ -864,7 +848,6 @@ pub(crate) async fn run_bound_remote_pull(
         false,
         None,
         proxy,
-        hook_environment,
         None,
         None,
     )
@@ -877,7 +860,6 @@ pub(crate) struct BoundRemotePushOptions<'a> {
     pub(crate) observe_hooks: bool,
     pub(crate) hook_proxy: Option<crate::hook_proxy::HookProxy>,
     pub(crate) proxy: Option<&'a crate::RendererProxy>,
-    pub(crate) hook_environment: Option<&'a crate::RendererHookEnvironment>,
     pub(crate) trampoline: Option<&'a crate::RendererCloneTrampoline>,
     pub(crate) operation_config_parameters: Option<&'a str>,
 }
@@ -894,7 +876,6 @@ pub(crate) async fn run_bound_remote_push(
         observe_hooks,
         hook_proxy,
         proxy,
-        hook_environment,
         trampoline,
         operation_config_parameters,
     } = options;
@@ -906,7 +887,6 @@ pub(crate) async fn run_bound_remote_push(
         observe_hooks,
         hook_proxy,
         proxy,
-        hook_environment,
         trampoline,
         operation_config_parameters,
     )
@@ -922,7 +902,6 @@ async fn run_bound_remote_operation(
     observe_hooks: bool,
     mut hook_proxy: Option<crate::hook_proxy::HookProxy>,
     proxy: Option<&crate::RendererProxy>,
-    hook_environment: Option<&crate::RendererHookEnvironment>,
     trampoline: Option<&crate::RendererCloneTrampoline>,
     operation_config_parameters: Option<&str>,
 ) -> Result<(RawOutput, bool)> {
@@ -966,15 +945,7 @@ async fn run_bound_remote_operation(
             command.env_remove(variable);
         }
     }
-    if let Some(hooks) = hook_environment {
-        hooks.validate()?;
-        command.env("PROCESS_PROXY_PORT", hooks.process_proxy_port.to_string());
-        command.env("PROCESS_PROXY_TOKEN", &hooks.process_proxy_token);
-        let parameters = crate::git_credentials::parameters_with_operation_configuration(
-            std::ffi::OsString::from(&hooks.config_parameters),
-        );
-        command.env("GIT_CONFIG_PARAMETERS", parameters);
-    } else if let Some(trampoline) = trampoline {
+    if let Some(trampoline) = trampoline {
         let parameters = crate::git_credentials::parameters_with_operation_configuration(
             std::ffi::OsString::from(&trampoline.config_parameters),
         );
@@ -2202,7 +2173,6 @@ mod tests {
                 &args,
                 b"message\n".to_vec(),
                 &Default::default(),
-                None,
                 "assisted-test",
                 #[cfg(unix)]
                 None,
@@ -2266,7 +2236,6 @@ mod tests {
                 &args,
                 b"message\n".to_vec(),
                 &environment,
-                None,
                 "assisted-test",
                 #[cfg(unix)]
                 None,

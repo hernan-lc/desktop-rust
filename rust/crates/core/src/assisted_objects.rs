@@ -699,7 +699,6 @@ impl Repository {
         sign_off: bool,
         allow_empty: bool,
         environment: &BTreeMap<String, Option<String>>,
-        hook_environment: Option<&crate::RendererHookEnvironment>,
         interactive_hook_decision: bool,
     ) -> Result<Value> {
         anyhow::ensure!(
@@ -719,13 +718,6 @@ impl Repository {
                 "unsupported assisted commit environment key"
             );
         }
-        if let Some(hooks) = hook_environment {
-            hooks.validate()?;
-        }
-        anyhow::ensure!(
-            !interactive_hook_decision || hook_environment.is_none(),
-            "cannot combine native and renderer hook decisions"
-        );
         #[cfg(unix)]
         let proxy = if interactive_hook_decision && crate::hook_progress::sender().is_some() {
             let hooks = self.resolve_hooks_path(environment).await?;
@@ -762,7 +754,6 @@ impl Repository {
             &command,
             message,
             environment,
-            hook_environment,
             &checkpoint,
             #[cfg(unix)]
             proxy,

@@ -325,17 +325,10 @@ impl Repository {
         if let Some(proxy) = &request.proxy {
             proxy.validate()?;
         }
-        if let Some(hooks) = &request.hook_environment {
-            hooks.validate()?;
-            ensure!(
-                !request.require_hook_callbacks && !request.interactive_hook_decision,
-                "Renderer hook interception replaces native hook callbacks"
-            );
-        }
         if let Some(trampoline) = &request.trampoline {
             trampoline.validate()?;
             ensure!(
-                request.assisted.is_none() && request.hook_environment.is_none(),
+                request.assisted.is_none(),
                 "Push trampoline credentials cannot be combined with hooks or assisted publication"
             );
         }
@@ -616,7 +609,6 @@ impl Repository {
                 observe_hooks: trace_hooks,
                 hook_proxy: proxy,
                 proxy: request.proxy.as_ref(),
-                hook_environment: request.hook_environment.as_ref(),
                 trampoline: request.trampoline.as_ref(),
                 operation_config_parameters: request
                     .assisted
@@ -683,7 +675,6 @@ mod tests {
                 require_hook_callbacks: false,
                 interactive_hook_decision: false,
                 proxy: None,
-                hook_environment: None,
                 trampoline: None,
                 assisted: None,
             };
