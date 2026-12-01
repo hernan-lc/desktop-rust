@@ -15,7 +15,6 @@ use std::{
 use tokio::io::unix::AsyncFd;
 
 const CAPTURE_LIMIT: u64 = 24 * 1024;
-const MAX_ENTRIES: usize = 4096;
 
 fn quote(value: &[u8]) -> Vec<u8> {
     let mut quoted = vec![b'\''];
@@ -103,71 +102,39 @@ impl HookProxy {
                 AsyncFd::register_with_interest(pipe(&request_path)?, tokio::io::Interest::READABLE)
             }?;
             let response = pipe(&response_path)?;
-            let mut count = 0usize;
-            let mut pre_push_wrapped = false;
-            for entry in fs::read_dir(hooks)? {
-                count += 1;
-                ensure!(
-                    count <= MAX_ENTRIES,
-                    "too many files in the hooks directory"
-                );
-                let entry = entry?;
-                let source = entry.path();
-                let metadata = match fs::metadata(&source) {
-                    Ok(value) => value,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error.into()),
-                };
-                if !metadata.is_file() || metadata.mode() & 0o111 == 0 {
-                    continue;
-                }
-                let name: OsString = entry.file_name();
+            {
                 let mut script = b"#!".to_vec();
                 script.extend_from_slice(shell);
                 script.extend_from_slice(b"\nif [ \"${DESKTOP_RS_GIT_BASE_PARAMETERS_PRESENT:-0}\" = 1 ]; then\n GIT_CONFIG_PARAMETERS=$DESKTOP_RS_GIT_BASE_PARAMETERS\nelse\n GIT_CONFIG_PARAMETERS=\nfi\nGIT_CONFIG_PARAMETERS=\"${GIT_CONFIG_PARAMETERS:+$GIT_CONFIG_PARAMETERS }'color.ui'='false'\"\nexport GIT_CONFIG_PARAMETERS\n");
-                if name == "pre-push" {
-                    pre_push_wrapped = true;
-                    script.extend_from_slice(b"( ");
-                    script.extend(quote(source.as_os_str().as_bytes()));
-                    script.extend_from_slice(b" \"$@\"; printf '%s\\n' \"$?\" > ");
-                    script.extend(quote(status.as_os_str().as_bytes()));
-                    // Save only a bounded prefix, then keep draining the pipe
-                    // so a verbose hook is never killed by SIGPIPE.
-                    script.extend_from_slice(b" ) 2>&1 | ");
-                    script.extend(quote(tee.as_os_str().as_bytes()));
-                    script.extend_from_slice(b" /dev/stderr | { ");
-                    script.extend(quote(dd.as_os_str().as_bytes()));
-                    script.extend_from_slice(b" bs=1024 count=1024 of=");
-                    script.extend(quote(capture.as_os_str().as_bytes()));
-                    script.extend_from_slice(b" 2>/dev/null; capture_status=$?; ");
-                    script.extend(quote(cat.as_os_str().as_bytes()));
-                    script.extend_from_slice(b" >/dev/null; drain_status=$?; [ \"$capture_status\" -eq 0 ] && [ \"$drain_status\" -eq 0 ]; }\npipe_status=$?\nIFS= read -r status < ");
-                    script.extend(quote(status.as_os_str().as_bytes()));
-                    script.extend_from_slice(b" || exit 1\n[ \"$pipe_status\" -eq 0 ] || exit 1\n[ \"$status\" -eq 0 ] && exit 0\nprintf 'failed\\n' > ");
-                    script.extend(quote(request_path.as_os_str().as_bytes()));
-                    script.extend_from_slice(b" || exit \"$status\"\nIFS= read -r decision < ");
-                    script.extend(quote(response_path.as_os_str().as_bytes()));
-                    script.extend_from_slice(b" || exit \"$status\"\n[ \"$decision\" = ignore ] && exit 0\nexit \"$status\"\n");
-                } else {
-                    let quoted = quote(source.as_os_str().as_bytes());
-                    script.extend_from_slice(b"if [ -f ");
-                    script.extend(&quoted);
-                    script.extend_from_slice(b" ] && [ -x ");
-                    script.extend(&quoted);
-                    script.extend_from_slice(b" ]; then exec ");
-                    script.extend(&quoted);
-                    script.extend_from_slice(b" \"$@\"; fi\nexit 0\n");
-                }
-                let destination = directory.join(name);
+                script.extend_from_slice(b"( ");
+                script.extend(quote(pre_push.as_os_str().as_bytes()));
+                script.extend_from_slice(b" \"$@\"; printf '%s\\n' \"$?\" > ");
+                script.extend(quote(status.as_os_str().as_bytes()));
+                // Save only a bounded prefix, then keep draining the pipe
+                // so a verbose hook is never killed by SIGPIPE.
+                script.extend_from_slice(b" ) 2>&1 | ");
+                script.extend(quote(tee.as_os_str().as_bytes()));
+                script.extend_from_slice(b" /dev/stderr | { ");
+                script.extend(quote(dd.as_os_str().as_bytes()));
+                script.extend_from_slice(b" bs=1024 count=1024 of=");
+                script.extend(quote(capture.as_os_str().as_bytes()));
+                script.extend_from_slice(b" 2>/dev/null; capture_status=$?; ");
+                script.extend(quote(cat.as_os_str().as_bytes()));
+                script.extend_from_slice(b" >/dev/null; drain_status=$?; [ \"$capture_status\" -eq 0 ] && [ \"$drain_status\" -eq 0 ]; }\npipe_status=$?\nIFS= read -r status < ");
+                script.extend(quote(status.as_os_str().as_bytes()));
+                script.extend_from_slice(b" || exit 1\n[ \"$pipe_status\" -eq 0 ] || exit 1\n[ \"$status\" -eq 0 ] && exit 0\nprintf 'failed\\n' > ");
+                script.extend(quote(request_path.as_os_str().as_bytes()));
+                script.extend_from_slice(b" || exit \"$status\"\nIFS= read -r decision < ");
+                script.extend(quote(response_path.as_os_str().as_bytes()));
+                script.extend_from_slice(b" || exit \"$status\"\n[ \"$decision\" = ignore ] && exit 0\nexit \"$status\"\n");
                 let mut file = OpenOptions::new()
                     .write(true)
                     .create_new(true)
                     .mode(0o700)
-                    .open(destination)?;
+                    .open(directory.join("pre-push"))?;
                 file.write_all(&script)?;
                 file.set_permissions(fs::Permissions::from_mode(0o700))?;
             }
-            ensure!(pre_push_wrapped, "pre-push hook changed during proxy setup");
             // A hook may be installed while Git waits for the decision. Proxy
             // the standard hook names too, checking the original path at call
             // time. Server-side hooks are resolved in the remote repository.
@@ -201,9 +168,6 @@ impl HookProxy {
                 "post-index-change",
             ] {
                 let destination = directory.join(name);
-                if destination.exists() {
-                    continue;
-                }
                 let source = hooks.join(name);
                 let quoted = quote(source.as_os_str().as_bytes());
                 let mut script = b"#!".to_vec();
@@ -221,6 +185,7 @@ impl HookProxy {
                     .mode(0o700)
                     .open(destination)?;
                 file.write_all(&script)?;
+                file.set_permissions(fs::Permissions::from_mode(0o700))?;
             }
             Ok(Self {
                 directory: directory.clone(),

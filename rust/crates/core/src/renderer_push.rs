@@ -960,10 +960,17 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn interactive_pre_push_drains_large_successful_hook_output() {
+    async fn interactive_pre_push_drains_large_output_in_a_busy_hooks_directory() {
         use std::os::unix::fs::PermissionsExt;
         let (fixture, mut request) = Fixture::new();
         let src = fixture.0.join("source");
+        for index in 0..4097 {
+            fs::write(
+                src.join(".git/hooks").join(format!("unrelated-{index}")),
+                b"",
+            )
+            .unwrap();
+        }
         let hook = src.join(".git/hooks/pre-push");
         fs::write(&hook, "#!/bin/sh\nhead -c 1572864 /dev/zero\n").unwrap();
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
