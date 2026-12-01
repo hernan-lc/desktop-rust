@@ -1,10 +1,8 @@
 //! Typed Git hook discovery. The host owns repository configuration probing and
 //! executable-file inspection so renderer hook interception does not need a
 //! generic Git runner or direct filesystem access.
-use crate::{
-    Repository, args, assisted_head::assisted_push_config_environment_key, paths::lexically_normal,
-};
-use anyhow::Result;
+use crate::{Repository, args, assisted_head::assisted_push_config_environment_key, os_from_bytes};
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -40,29 +38,32 @@ const HOOK_NAMES: &[&str] = &[
     "post-index-change",
 ];
 
-fn resolve_repository_path(repository: &Path, value: &str) -> Result<PathBuf> {
+fn resolve_repository_path(repository: &Path, value: &[u8]) -> Result<PathBuf> {
     anyhow::ensure!(
-        value.len() <= 65536 && !value.contains('\0'),
+        value.len() <= 65536 && !value.contains(&0),
         "Invalid hooks path"
     );
-    let path = PathBuf::from(value);
-    Ok(lexically_normal(if path.is_absolute() {
+    if value.is_empty() {
+        return Ok(repository.to_path_buf());
+    }
+    let path = PathBuf::from(os_from_bytes(value)?);
+    // Lexically collapsing `..` would change paths through symlinked directories.
+    Ok(if path.is_absolute() {
         path
     } else {
         repository.join(path)
-    }))
+    })
 }
 
-fn output_line(output: &[u8], what: &str) -> Result<String> {
+fn output_line<'a>(output: &'a [u8], what: &str) -> Result<&'a [u8]> {
     anyhow::ensure!(output.len() <= 65536, "{what} exceeds limit");
-    let text = String::from_utf8_lossy(output);
-    let text = text.strip_suffix('\n').unwrap_or(&text);
-    let text = text.strip_suffix('\r').unwrap_or(text);
-    anyhow::ensure!(
-        !text.is_empty() && !text.contains(['\n', '\r', '\0']),
-        "invalid {what}"
-    );
-    Ok(text.to_owned())
+    let text = output
+        .strip_suffix(b"\n")
+        .context("missing Git hooks path terminator")?;
+    #[cfg(windows)]
+    let text = text.strip_suffix(b"\r").unwrap_or(text);
+    anyhow::ensure!(!text.is_empty() && !text.contains(&0), "invalid {what}");
+    Ok(text)
 }
 
 fn hook_name(file_name: &str) -> Option<&'static str> {
@@ -116,37 +117,36 @@ impl Repository {
 
         let configured = self
             .run_with_environment(
-                &args(&["config", "-z", "--get", "core.hooksPath"]),
+                &args(&["config", "-z", "--type=path", "--get", "core.hooksPath"]),
                 environment,
             )
             .await?;
-        let path = if configured.code == 0 {
-            let first = configured
-                .stdout
-                .split(|byte| *byte == 0)
-                .next()
-                .unwrap_or_default();
-            Some(String::from_utf8_lossy(first).into_owned())
-        } else {
-            None
-        };
-        let path = match path {
-            Some(path) => path,
-            None => {
+        let path = match configured.code {
+            0 => resolve_repository_path(
+                &self.path,
+                configured
+                    .stdout
+                    .strip_suffix(b"\0")
+                    .context("missing Git hooks path terminator")?,
+            )?,
+            1 => {
                 let fallback = self
                     .run_with_environment(&args(&["rev-parse", "--git-path", "hooks"]), environment)
                     .await?;
                 anyhow::ensure!(fallback.code == 0, "Cannot resolve the hooks path");
-                output_line(&fallback.stdout, "hooks path")?
+                resolve_repository_path(&self.path, output_line(&fallback.stdout, "hooks path")?)?
             }
+            _ => anyhow::bail!("Cannot resolve configured Git hooks path"),
         };
-        let path = resolve_repository_path(&self.path, &path)?;
         anyhow::ensure!(path.as_os_str().len() <= 65536, "Hooks path exceeds limit");
+        let display_path = path
+            .to_str()
+            .context("Git hooks path cannot be represented by the renderer")?;
 
         let mut hooks = Vec::new();
         let entries = match std::fs::read_dir(&path) {
             Ok(entries) => entries,
-            Err(_) => return Ok(json!({"path": path.to_string_lossy(), "hooks": hooks})),
+            Err(_) => return Ok(json!({"path": display_path, "hooks": hooks})),
         };
         for entry in entries {
             let Ok(entry) = entry else {
@@ -176,7 +176,7 @@ impl Repository {
         hooks.sort_unstable();
         hooks.dedup();
         Ok(json!({
-            "path": path.to_string_lossy(),
+            "path": display_path,
             "hooks": hooks,
         }))
     }

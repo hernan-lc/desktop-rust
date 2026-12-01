@@ -39,37 +39,15 @@ function hookDiscoveryEnvironment(
   )
 }
 
-/** Resolve the same traditional hook directory used for discovery. */
-export const getRepoHooksPath = async (
+/** Discover executable hooks and their directory in a single host read. */
+export function discoverRepoHooks(
   path: string,
+  filter?: ReadonlyArray<string>,
   env?: Record<string, string | undefined>
-) =>
-  (
-    await backend().repositoryRendererHooks(
-      path,
-      undefined,
-      hookDiscoveryEnvironment(env)
-    )
-  ).path
-
-/**
- * Returns the names of executable Git hooks found in the given repository.
- *
- * @param path   The file system path to the Git repository (root of working
- *               directory).
- * @param filter An optional array of hook names to filter the results.
- *               Including '*' will return all hooks.
- * @param env    The same Git environment as the operation being intercepted.
- */
-export async function* getRepoHooks(
-  path: string,
-  filter?: string[],
-  env?: Record<string, string | undefined>
-) {
-  const { hooks } = await backend().repositoryRendererHooks(
+): Promise<{ readonly path: string; readonly hooks: ReadonlyArray<string> }> {
+  return backend().repositoryRendererHooks(
     path,
     filter,
     hookDiscoveryEnvironment(env)
   )
-  yield* hooks
 }

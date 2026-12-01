@@ -3,7 +3,7 @@ import { hostTemporaryDirectory } from '../host-environment'
 import { joinUserHostPath } from '../path-basename'
 import { createProxyProcessServer, getProxyCommandPath } from 'process-proxy'
 import type { IGitExecutionOptions } from '../git/core'
-import { getRepoHooks, getRepoHooksPath } from './get-repo-hooks'
+import { discoverRepoHooks } from './get-repo-hooks'
 import { createHooksProxy } from './hooks-proxy'
 import { getShellEnv } from './get-shell-env'
 import { quoteGitConfigParameter } from './git-config-parameters'
@@ -71,15 +71,15 @@ export async function withHooksEnv<T>(
     return fn(opts?.env)
   }
 
-  const hooks = await Array.fromAsync(
-    getRepoHooks(path, opts.interceptHooks, opts.env)
+  const { hooks, path: originalHooksPath } = await discoverRepoHooks(
+    path,
+    opts.interceptHooks,
+    opts.env
   )
 
   if (hooks.length === 0) {
     return fn(opts?.env)
   }
-
-  const originalHooksPath = await getRepoHooksPath(path, opts.env)
 
   const ext = __WIN32__ ? '.exe' : ''
   const processProxyPath = getProxyCommandPath()

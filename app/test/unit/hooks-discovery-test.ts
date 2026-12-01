@@ -12,10 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import {
-  getRepoHooks,
-  getRepoHooksPath,
-} from '../../src/lib/hooks/get-repo-hooks'
+import { discoverRepoHooks } from '../../src/lib/hooks/get-repo-hooks'
 import { quoteGitConfigParameter } from '../../src/lib/hooks/git-config-parameters'
 
 describe.skipIf(process.platform === 'win32')('Git hook discovery', () => {
@@ -38,16 +35,20 @@ describe.skipIf(process.platform === 'win32')('Git hook discovery', () => {
     execFileSync('git', ['config', '--add', 'core.hooksPath', 'custom-hooks'], {
       cwd: root,
     })
-    expect(await getRepoHooksPath(root)).toBe(hooks)
-    expect(await Array.fromAsync(getRepoHooks(root))).toEqual(['pre-commit'])
+    await expect(discoverRepoHooks(root)).resolves.toEqual({
+      path: hooks,
+      hooks: ['pre-commit'],
+    })
   })
 
   it('preserves an empty configured hooks path as the repository root', async () => {
     root = mkdtempSync(join(tmpdir(), 'desktop-hooks-empty-'))
     execFileSync('git', ['init', '-q', root])
     execFileSync('git', ['config', 'core.hooksPath', ''], { cwd: root })
-    expect(await getRepoHooksPath(root)).toBe(root)
-    expect(await Array.fromAsync(getRepoHooks(root))).toEqual([])
+    await expect(discoverRepoHooks(root)).resolves.toEqual({
+      path: root,
+      hooks: [],
+    })
   })
 
   it('uses hook path configuration supplied through the operation environment', async () => {
@@ -60,10 +61,52 @@ describe.skipIf(process.platform === 'win32')('Git hook discovery', () => {
     const env = {
       GIT_CONFIG_PARAMETERS: quoteGitConfigParameter(`core.hooksPath=${hooks}`),
     }
-    expect(await getRepoHooksPath(root, env)).toBe(hooks)
-    expect(await Array.fromAsync(getRepoHooks(root, undefined, env))).toEqual([
-      'commit-msg',
-    ])
+    await expect(discoverRepoHooks(root, undefined, env)).resolves.toEqual({
+      path: hooks,
+      hooks: ['commit-msg'],
+    })
+  })
+
+  it('expands tilde in configured hook paths using the operation home', async () => {
+    root = mkdtempSync(join(tmpdir(), 'desktop-hooks-home-'))
+    execFileSync('git', ['init', '-q', root])
+    const home = join(root, 'home')
+    const hooks = join(home, 'configured-hooks')
+    mkdirSync(hooks, { recursive: true })
+    writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\nexit 0\n', {
+      mode: 0o755,
+    })
+    execFileSync('git', ['config', 'core.hooksPath', '~/configured-hooks'], {
+      cwd: root,
+    })
+    const env = { HOME: home }
+    await expect(discoverRepoHooks(root, undefined, env)).resolves.toEqual({
+      path: hooks,
+      hooks: ['pre-commit'],
+    })
+  })
+
+  it('preserves symlinked parent components in configured hook paths', async () => {
+    root = mkdtempSync(join(tmpdir(), 'desktop-hooks-symlink-path-'))
+    execFileSync('git', ['init', '-q', root])
+    const hooks = join(root, 'nested', 'hooks')
+    mkdirSync(hooks, { recursive: true })
+    mkdirSync(join(root, 'nested', 'child'))
+    symlinkSync(join('nested', 'child'), join(root, 'alias'))
+    writeFileSync(join(hooks, 'pre-commit'), '#!/bin/sh\nexit 0\n', {
+      mode: 0o755,
+    })
+    execFileSync('git', ['config', 'core.hooksPath', 'alias/../hooks'], {
+      cwd: root,
+    })
+    const result = await discoverRepoHooks(root)
+    expect(result.hooks).toEqual(['pre-commit'])
+    expect(result.path).toBe(`${root}/alias/../hooks`)
+    expect(
+      execFileSync('git', ['-C', result.path, 'rev-parse', '--show-prefix'], {
+        encoding: 'utf8',
+      })
+    ).toBe('nested/hooks/\n')
   })
 
   it('skips non-executable files, unknown names, and empty filters', async () => {
@@ -76,8 +119,8 @@ describe.skipIf(process.platform === 'win32')('Git hook discovery', () => {
     chmodSync(join(hooks, 'not-a-hook'), 0o755)
     writeFileSync(join(hooks, 'post-merge.exe'), '#!/bin/sh\nexit 0\n')
     chmodSync(join(hooks, 'post-merge.exe'), 0o755)
-    expect(await Array.fromAsync(getRepoHooks(root, []))).toEqual([])
-    expect(await Array.fromAsync(getRepoHooks(root))).toEqual(['post-merge'])
+    expect((await discoverRepoHooks(root, [])).hooks).toEqual([])
+    expect((await discoverRepoHooks(root)).hooks).toEqual(['post-merge'])
   })
 
   it('finds executable symlinked hooks but skips missing and directory targets', async () => {
@@ -92,12 +135,14 @@ describe.skipIf(process.platform === 'win32')('Git hook discovery', () => {
     mkdirSync(join(root, 'hook-directory'))
     symlinkSync(join(root, 'hook-directory'), join(hooks, 'post-commit'))
     expect(
-      await Array.fromAsync(
-        getRepoHooks(root, ['pre-commit', 'commit-msg', 'post-commit'])
-      )
+      (
+        await discoverRepoHooks(root, [
+          'pre-commit',
+          'commit-msg',
+          'post-commit',
+        ])
+      ).hooks
     ).toEqual(['pre-commit'])
-    expect(await Array.fromAsync(getRepoHooks(root, ['*']))).toEqual([
-      'pre-commit',
-    ])
+    expect((await discoverRepoHooks(root, ['*'])).hooks).toEqual(['pre-commit'])
   })
 })
