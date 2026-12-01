@@ -1617,8 +1617,13 @@ fn commit_event_value(
         CommitEvent::HookDecision {
             decision_id,
             output,
+            hook_name,
         } => {
-            json!({"event":"hook_decision", "request_id":request_id, "decision_id":decision_id, "output":output})
+            let mut payload = json!({"event":"hook_decision", "request_id":request_id, "decision_id":decision_id, "output":output});
+            if let Some(hook_name) = hook_name {
+                payload["hook_name"] = json!(hook_name);
+            }
+            payload
         }
         CommitEvent::Output {
             checkpoint_id,
@@ -1716,6 +1721,27 @@ mod retained_staging_tests {
             retained_staging_path_value(std::path::Path::new("/tmp/stage")),
             json!("/tmp/stage")
         );
+    }
+
+    #[test]
+    fn hook_decision_event_preserves_optional_hook_identity() {
+        let decision_id = "decision".to_owned();
+        for hook_name in [None, Some("pre-push")] {
+            let event = commit_event_value(
+                42,
+                desktop_core::hook_progress::CommitEvent::HookDecision {
+                    decision_id: decision_id.clone(),
+                    output: String::new(),
+                    hook_name,
+                },
+            );
+            assert_eq!(event["request_id"], 42);
+            assert_eq!(
+                event.get("hook_name").and_then(serde_json::Value::as_str),
+                hook_name
+            );
+            assert_eq!(event.get("hook_name").is_some(), hook_name.is_some());
+        }
     }
 
     #[cfg(unix)]

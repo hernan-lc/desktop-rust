@@ -17,6 +17,7 @@ pub enum CommitEvent {
     HookDecision {
         decision_id: String,
         output: String,
+        hook_name: Option<&'static str>,
     },
     Output {
         checkpoint_id: String,

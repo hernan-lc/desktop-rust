@@ -174,6 +174,7 @@ impl Repository {
                         CommitEvent::HookDecision {
                             decision_id: decision.id(),
                             output: String::new(),
+                            hook_name: None,
                         },
                     ))
                     .await

@@ -612,9 +612,14 @@ fn run_channel(
                 desktop_backend::hook_progress::CommitEvent::HookDecision {
                     decision_id,
                     output,
+                    hook_name,
                 } => {
                     if let Some((proxy, id)) = &progress_target {
-                        let _ = proxy.send_event(AppEvent::RpcProgress { id: *id, payload: json!({"event":"hook_decision","decision_id":decision_id,"output":output}) });
+                        let mut payload = json!({"event":"hook_decision","decision_id":decision_id,"output":output});
+                        if let Some(hook_name) = hook_name {
+                            payload["hook_name"] = json!(hook_name);
+                        }
+                        let _ = proxy.send_event(AppEvent::RpcProgress { id: *id, payload });
                     }
                 }
                 desktop_backend::hook_progress::CommitEvent::Output {

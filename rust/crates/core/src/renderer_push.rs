@@ -86,6 +86,7 @@ async fn approve_push_entry() -> anyhow::Result<()> {
             crate::hook_progress::CommitEvent::HookDecision {
                 decision_id: decision.id(),
                 output: String::new(),
+                hook_name: None,
             },
         ))
         .await
@@ -782,9 +783,11 @@ mod tests {
                     crate::hook_progress::CommitEvent::HookDecision {
                         decision_id,
                         output,
+                        hook_name,
                     },
                 )) = receiver.recv().await
                 {
+                    assert_eq!(hook_name, Some("pre-push"));
                     use base64::Engine as _;
                     assert!(
                         String::from_utf8(

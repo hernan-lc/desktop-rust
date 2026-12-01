@@ -222,6 +222,7 @@ impl HookProxy {
         let event = crate::hook_progress::CommitEvent::HookDecision {
             decision_id: decision.id(),
             output: STANDARD.encode(safe),
+            hook_name: Some("pre-push"),
         };
         let cancellation = crate::cancellation::Cancellation::current();
         let sent = tokio::select! {
