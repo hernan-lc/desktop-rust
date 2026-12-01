@@ -503,9 +503,8 @@ pub async fn run_commit(path: &Path, args: &[OsString]) -> Result<RawOutput> {
     .await
 }
 
-/// Run an assisted commit inside its private object view. Hook callbacks are
-/// owned by the renderer process proxy; this host operation only streams bounded
-/// terminal output and supplies the frozen private environment.
+/// Run an assisted commit inside its private object view, streaming bounded
+/// terminal output and native hook progress to the owning request.
 pub(crate) async fn run_assisted_private_commit(
     path: &Path,
     args: &[OsString],
@@ -526,6 +525,38 @@ pub(crate) async fn run_assisted_private_commit(
         command.env_remove("PROCESS_PROXY_PORT");
         command.env_remove("PROCESS_PROXY_TOKEN");
     }
+    #[cfg(unix)]
+    let trace = if std::env::var_os("GIT_TRACE2_EVENT").is_none() {
+        if let Some((sender, request_id)) = crate::hook_progress::sender() {
+            let mut probe = git_native_paths(None);
+            apply_environment(&mut probe, environment)?;
+            if let Some(hooks) = hook_environment {
+                probe.env("GIT_CONFIG_PARAMETERS", &hooks.config_parameters);
+            }
+            let configured = run_command(
+                path,
+                probe,
+                &crate::args(&["config", "--get", "trace2.eventTarget"]),
+                None,
+                65536,
+                None,
+            )
+            .await;
+            if configured.is_ok_and(|output| output.code == 1) {
+                crate::hook_trace::Trace::start_temporary(checkpoint, sender, request_id).ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    if let Some(trace) = &trace {
+        command.env("GIT_TRACE2_EVENT", trace.path());
+    }
     let live = crate::hook_progress::sender().map(|(sender, request_id)| LiveOutput {
         sender,
         request_id,
@@ -534,7 +565,7 @@ pub(crate) async fn run_assisted_private_commit(
         emit_clone_progress: false,
         extra_redactions: Vec::new(),
     });
-    Box::pin(run_command_inner(
+    let result = Box::pin(run_command_inner(
         path,
         command,
         args,
@@ -545,7 +576,12 @@ pub(crate) async fn run_assisted_private_commit(
         None,
         live,
     ))
-    .await
+    .await;
+    #[cfg(unix)]
+    if let Some(trace) = trace {
+        trace.finish().await;
+    }
+    result
 }
 
 /// Run a commit against a private index while preserving Git's normal hook
@@ -2079,6 +2115,138 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn assisted_commit_emits_request_owned_hook_progress() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let root =
+            std::env::temp_dir().join(format!("desktop-assisted-hooks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let _cleanup = Cleanup(root.clone());
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let hook = root.join(".git/hooks/pre-commit");
+        std::fs::write(&hook, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let args = crate::args(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=.git/hooks",
+            "commit",
+            "--allow-empty",
+            "-F",
+            "-",
+        ]);
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
+        let output = crate::hook_progress::scope(
+            sender.clone(),
+            42,
+            run_assisted_private_commit(
+                &root,
+                &args,
+                b"message\n".to_vec(),
+                &Default::default(),
+                None,
+                "assisted-test",
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            output.code,
+            0,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let mut hooks = Vec::new();
+        while let Ok((request, event)) = receiver.try_recv() {
+            if let crate::hook_progress::CommitEvent::Hook(hook) = event {
+                hooks.push((request, hook.checkpoint_id, hook.hook_name, hook.status));
+            }
+        }
+        assert_eq!(
+            hooks,
+            [
+                (
+                    42,
+                    "assisted-test".to_owned(),
+                    "pre-commit".to_owned(),
+                    "started"
+                ),
+                (
+                    42,
+                    "assisted-test".to_owned(),
+                    "pre-commit".to_owned(),
+                    "finished"
+                )
+            ]
+        );
+
+        let user_trace = root.join("user-trace.json");
+        let global_config = root.join("trace-global-config");
+        let system_config = root.join("trace-system-config");
+        std::fs::write(
+            &global_config,
+            format!("[trace2]\n eventTarget = {}\n", user_trace.display()),
+        )
+        .unwrap();
+        std::fs::write(&system_config, "").unwrap();
+        let mut environment = std::collections::BTreeMap::new();
+        environment.insert(
+            "GIT_CONFIG_GLOBAL".to_owned(),
+            Some(global_config.to_string_lossy().into_owned()),
+        );
+        environment.insert(
+            "GIT_CONFIG_SYSTEM".to_owned(),
+            Some(system_config.to_string_lossy().into_owned()),
+        );
+        let output = crate::hook_progress::scope(
+            sender,
+            42,
+            run_assisted_private_commit(
+                &root,
+                &args,
+                b"message\n".to_vec(),
+                &environment,
+                None,
+                "assisted-test",
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            output.code,
+            0,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let trace = std::fs::read_to_string(&user_trace).unwrap();
+        assert!(trace.contains("\"event\":\"child_start\""));
+        assert!(trace.contains("\"hook_name\":\"pre-commit\""));
+        let mut private_hooks = 0;
+        while let Ok((_, event)) = receiver.try_recv() {
+            if matches!(event, crate::hook_progress::CommitEvent::Hook(_)) {
+                private_hooks += 1;
+            }
+        }
+        assert_eq!(private_hooks, 0);
     }
 
     #[cfg(unix)]
