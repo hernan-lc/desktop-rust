@@ -37,8 +37,9 @@ machinery, test fixtures, and release infrastructure remain migration work.
 
 ### R2 — Remaining runtime ownership
 
-- [ ] Replace renderer hook-environment capture, `printenvz`, and process-proxy
-      ownership with typed Rust operations.
+- [x] Route Unix login-shell environment capture through a typed Rust operation.
+- [ ] Move Windows hook-environment capture and the remaining process-proxy
+      ownership into Rust.
 - [ ] Move remaining trampoline credential/environment ownership into Rust.
 - [ ] Resolve exact remote-configuration versus typed transport admission and
       finish the cross-Git destination guard.

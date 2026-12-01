@@ -1,4 +1,4 @@
-import { getShell } from './get-shell'
+import { getWindowsShell } from './get-shell'
 import { joinUserHostPath } from '../path-basename'
 import { spawn } from '../../web/child_process'
 import type { SupportedHooksEnvShell } from './config'
@@ -19,7 +19,7 @@ const getShellEnvFromRendererProcess = async (
   shellKind: SupportedHooksEnvShell | undefined,
   printenvzPath: string
 ): Promise<ShellEnvResult> => {
-  const shellInfo = await getShell(shellKind)
+  const shellInfo = await getWindowsShell(shellKind)
 
   if (!shellInfo) {
     return { kind: 'failure', shellKind }
@@ -90,19 +90,19 @@ const getShellEnvFromRendererProcess = async (
   })
 }
 
+/** Capture the hook environment; the executable override is only used by the Windows compatibility tests. */
 export const getShellEnv = async (
   cwd?: string,
   shellKind?: SupportedHooksEnvShell,
   printenvzPath?: string
 ): Promise<ShellEnvResult> => {
-  if (printenvzPath === undefined && !__WIN32__) {
+  if (!__WIN32__) {
     return backend().shellEnvironment(cwd, shellKind)
   }
 
-  const ext = __WIN32__ ? '.exe' : ''
   return getShellEnvFromRendererProcess(
     cwd,
     shellKind,
-    printenvzPath ?? joinUserHostPath(__dirname, `printenvz${ext}`)
+    printenvzPath ?? joinUserHostPath(__dirname, 'printenvz.exe')
   )
 }

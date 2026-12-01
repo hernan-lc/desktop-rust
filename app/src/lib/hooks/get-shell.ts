@@ -90,7 +90,7 @@ const findPowerShellShell = async (
   return { shell: pwshPath, args, quoteCommand }
 }
 
-const findWindowsShell = async (
+export const getWindowsShell = async (
   shellKind: SupportedHooksEnvShell = 'cmd'
 ): Promise<Shell | undefined> => {
   switch (shellKind) {
@@ -104,20 +104,4 @@ const findWindowsShell = async (
     default:
       return assertNever(shellKind, `Unsupported shell kind: ${shellKind}`)
   }
-}
-
-export const getShell = async (
-  shellKind?: SupportedHooksEnvShell
-): Promise<Shell | undefined> => {
-  if (__WIN32__) {
-    return findWindowsShell(shellKind)
-  }
-
-  // For our purposes quoting using bash rules should be sufficient,
-  // we only need to pass a path to an executable that we control.
-  // Should we start using this to quote commands that Git gives us
-  // those are quite innocuous as well (like shas and paths). There
-  // shouldn't be any user input in there.
-  const { args, quoteCommand } = bash
-  return { shell: process.env.SHELL ?? '/bin/sh', args, quoteCommand }
 }

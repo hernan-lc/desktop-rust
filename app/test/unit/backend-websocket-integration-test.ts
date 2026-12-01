@@ -103,6 +103,54 @@ async function waitFor(
   }
 }
 
+async function connectHooksShell(
+  cwd: string,
+  shell: string
+): Promise<BackendClient> {
+  server = spawn(
+    path.resolve('rust/target/debug/desktop-rs'),
+    [
+      '--config',
+      path.join(cwd, 'registry.json'),
+      'serve',
+      '--empty',
+      '--port',
+      '0',
+    ],
+    {
+      env: {
+        ...process.env,
+        HOME: cwd,
+        SHELL: shell,
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: path.join(cwd, 'global-config'),
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    }
+  )
+  const lines = createInterface({ input: server.stderr! })
+  const line = await bounded(
+    new Promise<string>((resolve, reject) => {
+      lines.once('line', resolve)
+      server!.once('error', reject)
+      server!.once('exit', code =>
+        reject(new Error(`bridge exited before startup: ${code}`))
+      )
+    })
+  )
+  dom = new JSDOM('', {
+    url: line.startsWith('Open ') ? line.slice(5) : '',
+  })
+  vi.stubGlobal('window', dom.window)
+  vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
+  vi.stubGlobal('WebSocket', dom.window.WebSocket)
+  vi.stubGlobal('location', dom.window.location)
+  const client = new BackendClient()
+  clients.push(client)
+  await bounded(client.waitReady())
+  return client
+}
+
 afterEach(async () => {
   route.client = undefined
   for (const value of clients.splice(0)) value.close()
@@ -139,47 +187,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       directory = await mkdtemp(
         path.join(tmpdir(), 'desktop-shell-env-bridge-')
       )
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: {
-            ...process.env,
-            HOME: directory,
-            SHELL: '/bin/sh',
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: path.join(directory, 'global-config'),
-          },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      dom = new JSDOM('', {
-        url: line.startsWith('Open ') ? line.slice(5) : '',
-      })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
+      const client = await connectHooksShell(directory, '/bin/sh')
       const result = await bounded(client.shellEnvironment(directory), 15_000)
       expect(result.kind).toBe('success')
       if (result.kind === 'success') {
@@ -187,6 +195,40 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           key => key.toLowerCase() === 'path'
         )
         expect(pathKey).toBeTruthy()
+      }
+    }, 20_000)
+
+    it('rejects valid shell output when the hooks shell exits unsuccessfully', async () => {
+      directory = await mkdtemp(
+        path.join(tmpdir(), 'desktop-shell-env-bridge-')
+      )
+      const shell = path.join(directory, 'hooks-shell')
+      await writeFile(
+        shell,
+        '#!/bin/sh\nprintf "%s\\n" "--printenvz--begin"\nprintf "PATH=/example\\0\\n"\nprintf "%s\\n" "--printenvz--end"\nexec 1>&-\nsleep 0.1\nexit 7\n',
+        { mode: 0o700 }
+      )
+      const client = await connectHooksShell(directory, shell)
+      await expect(bounded(client.shellEnvironment(directory))).rejects.toThrow(
+        'hooks shell exited unsuccessfully'
+      )
+    }, 20_000)
+
+    it('captures the hooks environment despite verbose shell diagnostics', async () => {
+      directory = await mkdtemp(
+        path.join(tmpdir(), 'desktop-shell-env-bridge-')
+      )
+      const shell = path.join(directory, 'hooks-shell')
+      await writeFile(
+        shell,
+        '#!/bin/sh\ni=0\nwhile [ "$i" -lt 4096 ]; do printf "%064d" "$i" >&2; i=$((i + 1)); done\nDESKTOP_HOOK_FIXTURE=ready\nexport DESKTOP_HOOK_FIXTURE\nexec /bin/sh -c "$2"\n',
+        { mode: 0o700 }
+      )
+      const client = await connectHooksShell(directory, shell)
+      const result = await bounded(client.shellEnvironment(directory))
+      expect(result.kind).toBe('success')
+      if (result.kind === 'success') {
+        expect(result.env.DESKTOP_HOOK_FIXTURE).toBe('ready')
       }
     }, 20_000)
 
