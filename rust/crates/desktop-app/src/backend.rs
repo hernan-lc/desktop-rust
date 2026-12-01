@@ -122,6 +122,8 @@ struct ReadRequest {
     #[serde(default)]
     hook_environment: Option<desktop_backend::RendererHookEnvironment>,
     #[serde(default)]
+    interactive_hook_decision: Option<bool>,
+    #[serde(default)]
     request_id: Option<uuid::Uuid>,
     #[serde(default)]
     deadline_ms: Option<u64>,
@@ -1545,6 +1547,11 @@ impl Backend {
                     "hook_environment only applies to assisted commit creation".into(),
                 ));
             }
+            if request.interactive_hook_decision.is_some() {
+                return Err(AppError::BadArgs(
+                    "interactive_hook_decision only applies to assisted commit creation".into(),
+                ));
+            }
         }
         if !matches!(
             &request.method,
@@ -2155,6 +2162,7 @@ impl Backend {
                     allow_empty: request.allow_empty.unwrap_or(false),
                     environment: request.environment.unwrap_or_default(),
                     hook_environment: request.hook_environment,
+                    interactive_hook_decision: request.interactive_hook_decision.unwrap_or(false),
                 },
                 ReadMethod::AssistedCommitValidateMessages
                     if request.include_untracked.is_none()

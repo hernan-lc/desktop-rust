@@ -688,9 +688,10 @@ impl Repository {
         Ok(json!({"sha":entry["sha"],"tree":native_tree}))
     }
 
-    /// Run one hook-aware commit in the private assisted object view. The
-    /// renderer retains hook decisions through its process proxy; the host owns
-    /// process execution, input bounds, and output streaming.
+    /// Run one hook-aware commit in the private assisted object view. Either
+    /// the renderer retains hook decisions through its process proxy or native
+    /// interactive hooks are decided through request-owned host progress; the
+    /// host owns process execution, input bounds, and output streaming.
     pub(crate) async fn assisted_commit_create(
         &self,
         message_base64: &str,
@@ -699,6 +700,7 @@ impl Repository {
         allow_empty: bool,
         environment: &BTreeMap<String, Option<String>>,
         hook_environment: Option<&crate::RendererHookEnvironment>,
+        interactive_hook_decision: bool,
     ) -> Result<Value> {
         anyhow::ensure!(
             message_base64.len() <= 2 * 1024 * 1024,
@@ -720,6 +722,30 @@ impl Repository {
         if let Some(hooks) = hook_environment {
             hooks.validate()?;
         }
+        anyhow::ensure!(
+            !interactive_hook_decision || hook_environment.is_none(),
+            "cannot combine native and renderer hook decisions"
+        );
+        #[cfg(unix)]
+        let proxy = if interactive_hook_decision && crate::hook_progress::sender().is_some() {
+            let hooks = self.resolve_hooks_path(environment).await?;
+            let shell = self
+                .run_with_environment(&args(&["var", "GIT_SHELL_PATH"]), environment)
+                .await?;
+            anyhow::ensure!(shell.code == 0, "Cannot resolve Git shell");
+            let shell = shell.stdout.strip_suffix(b"\n").unwrap_or(&shell.stdout);
+            crate::hook_proxy::HookProxy::create_for(
+                &hooks,
+                shell,
+                if skip_hooks {
+                    &["prepare-commit-msg"]
+                } else {
+                    &["pre-commit", "prepare-commit-msg", "commit-msg"]
+                },
+            )?
+        } else {
+            None
+        };
         let mut command = args(&["commit", "-F", "-"]);
         if skip_hooks {
             command.push("--no-verify".into());
@@ -738,6 +764,8 @@ impl Repository {
             environment,
             hook_environment,
             &checkpoint,
+            #[cfg(unix)]
+            proxy,
         )
         .await?;
         Ok(json!({

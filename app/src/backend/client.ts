@@ -4542,6 +4542,9 @@ export class BackendClient {
         ...(options.hookEnvironment === undefined
           ? {}
           : { hook_environment: options.hookEnvironment }),
+        ...(options.onHookFailure === undefined
+          ? {}
+          : { interactive_hook_decision: true }),
       },
       {
         signal: options.signal,

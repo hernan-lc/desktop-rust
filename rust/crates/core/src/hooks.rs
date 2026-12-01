@@ -84,27 +84,10 @@ fn is_hook_file(path: &Path) -> bool {
 }
 
 impl Repository {
-    pub(crate) async fn renderer_hooks(
+    pub(crate) async fn resolve_hooks_path(
         &self,
-        filter: &Option<Vec<String>>,
         environment: &BTreeMap<String, Option<String>>,
-    ) -> Result<Value> {
-        for key in environment.keys() {
-            anyhow::ensure!(
-                assisted_push_config_environment_key(key),
-                "unsupported hook discovery environment key"
-            );
-        }
-        if let Some(filter) = filter {
-            anyhow::ensure!(filter.len() <= 256, "Invalid hook filter");
-            for name in filter {
-                anyhow::ensure!(
-                    !name.is_empty() && name.len() <= 256 && !name.contains('\0'),
-                    "Invalid hook filter"
-                );
-            }
-        }
-
+    ) -> Result<PathBuf> {
         let configured = self
             .run_with_environment(
                 &args(&["config", "-z", "--type=path", "--get", "core.hooksPath"]),
@@ -129,6 +112,31 @@ impl Repository {
             _ => anyhow::bail!("Cannot resolve configured Git hooks path"),
         };
         anyhow::ensure!(path.as_os_str().len() <= 65536, "Hooks path exceeds limit");
+        Ok(path)
+    }
+
+    pub(crate) async fn renderer_hooks(
+        &self,
+        filter: &Option<Vec<String>>,
+        environment: &BTreeMap<String, Option<String>>,
+    ) -> Result<Value> {
+        for key in environment.keys() {
+            anyhow::ensure!(
+                assisted_push_config_environment_key(key),
+                "unsupported hook discovery environment key"
+            );
+        }
+        if let Some(filter) = filter {
+            anyhow::ensure!(filter.len() <= 256, "Invalid hook filter");
+            for name in filter {
+                anyhow::ensure!(
+                    !name.is_empty() && name.len() <= 256 && !name.contains('\0'),
+                    "Invalid hook filter"
+                );
+            }
+        }
+
+        let path = self.resolve_hooks_path(environment).await?;
         let display_path = path
             .to_str()
             .context("Git hooks path cannot be represented by the renderer")?;

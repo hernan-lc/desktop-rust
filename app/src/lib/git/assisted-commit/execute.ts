@@ -530,6 +530,7 @@ export async function executeAssistedCommitPlan(
         callbackErrors.push(error)
       }
       let hookAbortRequested = false
+      let hookAborted = false
       let activeHook: object | undefined
       try {
         const result = await backend().repositoryAssistedCommitCreate(
@@ -561,6 +562,33 @@ export async function executeAssistedCommitPlan(
                 callbackErrors.push(error)
               }
             },
+            ...(options.onHookFailure === undefined
+              ? {}
+              : {
+                  onHookFailure: async (name: string, output: Uint8Array) => {
+                    const cancelled = () =>
+                      hookAbortRequested || options.signal?.aborted === true
+                    if (cancelled()) {
+                      return 'abort' as const
+                    }
+                    try {
+                      const decision = await options.onHookFailure?.(
+                        name,
+                        Buffer.from(output)
+                      )
+                      if (cancelled()) {
+                        return 'abort' as const
+                      }
+                      hookAborted = decision === 'abort'
+                      return decision === 'ignore'
+                        ? ('ignore' as const)
+                        : ('abort' as const)
+                    } catch (error) {
+                      callbackErrors.push(error)
+                      return 'abort' as const
+                    }
+                  },
+                }),
             onOutput: output => notifyOutput(output.bytes),
           }
         )
@@ -600,8 +628,10 @@ export async function executeAssistedCommitPlan(
         sha === expectedTip
       ) {
         throw new AssistedCommitError(
-          'commit-failed',
-          'Git could not create the planned assisted commit',
+          hookAborted ? 'hook-aborted' : 'commit-failed',
+          hookAborted
+            ? 'Commit hook failure was declined'
+            : 'Git could not create the planned assisted commit',
           {
             cause:
               callbackErrors.length === 0

@@ -837,6 +837,7 @@ impl Repository {
                 allow_empty,
                 environment,
                 hook_environment,
+                interactive_hook_decision,
             } => {
                 return self
                     .assisted_commit_create(
@@ -846,6 +847,7 @@ impl Repository {
                         allow_empty,
                         &environment,
                         hook_environment.as_ref(),
+                        interactive_hook_decision,
                     )
                     .await;
             }

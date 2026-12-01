@@ -167,7 +167,19 @@ impl HookProxy {
                     script.extend(quote(request_path.as_os_str().as_bytes()));
                     script.extend_from_slice(b" || exit \"$status\"\nIFS= read -r decision < ");
                     script.extend(quote(response_path.as_os_str().as_bytes()));
-                    script.extend_from_slice(b" || exit \"$status\"\n[ \"$decision\" = ignore ] && exit 0\nexit \"$status\"\n");
+                    script.extend_from_slice(b" || exit \"$status\"\n");
+                    if name == "pre-push" {
+                        script.extend_from_slice(b"[ \"$decision\" = ignore ] && exit 0\n");
+                    } else {
+                        script.extend_from_slice(
+                            b"if [ \"$decision\" = ignore ]; then\n printf '%s\\n' ",
+                        );
+                        script.extend(quote(
+                            format!("{name} hook failure ignored by user").as_bytes(),
+                        ));
+                        script.extend_from_slice(b" >&2\n exit 0\nfi\n");
+                    }
+                    script.extend_from_slice(b"exit \"$status\"\n");
                 } else {
                     script.extend_from_slice(b"if [ -f ");
                     script.extend(&quoted);

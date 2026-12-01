@@ -582,6 +582,8 @@ pub enum Operation {
         environment: std::collections::BTreeMap<String, Option<String>>,
         #[serde(default)]
         hook_environment: Option<RendererHookEnvironment>,
+        #[serde(default)]
+        interactive_hook_decision: bool,
     },
     AssistedCommitValidateMessages {
         initial_sha: Option<String>,

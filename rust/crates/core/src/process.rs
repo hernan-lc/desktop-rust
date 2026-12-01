@@ -512,6 +512,7 @@ pub(crate) async fn run_assisted_private_commit(
     environment: &std::collections::BTreeMap<String, Option<String>>,
     hook_environment: Option<&crate::RendererHookEnvironment>,
     checkpoint: &str,
+    #[cfg(unix)] mut proxy: Option<crate::hook_proxy::HookProxy>,
 ) -> Result<RawOutput> {
     let mut command = git_native_paths(None);
     apply_environment(&mut command, environment)?;
@@ -557,6 +558,29 @@ pub(crate) async fn run_assisted_private_commit(
     if let Some(trace) = &trace {
         command.env("GIT_TRACE2_EVENT", trace.path());
     }
+    #[cfg(unix)]
+    let proxy_args = if let Some(proxy) = &proxy {
+        match environment.get("GIT_CONFIG_PARAMETERS") {
+            Some(Some(parameters)) => {
+                command
+                    .env("DESKTOP_RS_GIT_BASE_PARAMETERS_PRESENT", "1")
+                    .env("DESKTOP_RS_GIT_BASE_PARAMETERS", parameters);
+            }
+            Some(None) => {
+                command
+                    .env("DESKTOP_RS_GIT_BASE_PARAMETERS_PRESENT", "0")
+                    .env_remove("DESKTOP_RS_GIT_BASE_PARAMETERS");
+            }
+            None => {}
+        };
+        let mut proxied = proxy.configuration();
+        proxied.extend_from_slice(args);
+        Some(proxied)
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let args = proxy_args.as_deref().unwrap_or(args);
     let live = crate::hook_progress::sender().map(|(sender, request_id)| LiveOutput {
         sender,
         request_id,
@@ -565,7 +589,7 @@ pub(crate) async fn run_assisted_private_commit(
         emit_clone_progress: false,
         extra_redactions: Vec::new(),
     });
-    let result = Box::pin(run_command_inner(
+    let work = Box::pin(run_command_inner(
         path,
         command,
         args,
@@ -575,8 +599,23 @@ pub(crate) async fn run_assisted_private_commit(
         None,
         None,
         live,
-    ))
-    .await;
+    ));
+    #[cfg(unix)]
+    let result = if let Some(proxy) = proxy.as_mut() {
+        let decisions = async {
+            loop {
+                proxy.decide().await?;
+            }
+        };
+        tokio::select! {
+            result = work => result,
+            error = decisions => error,
+        }
+    } else {
+        work.await
+    };
+    #[cfg(not(unix))]
+    let result = work.await;
     #[cfg(unix)]
     if let Some(trace) = trace {
         trace.finish().await;
@@ -2165,6 +2204,8 @@ mod tests {
                 &Default::default(),
                 None,
                 "assisted-test",
+                #[cfg(unix)]
+                None,
             ),
         )
         .await
@@ -2227,6 +2268,8 @@ mod tests {
                 &environment,
                 None,
                 "assisted-test",
+                #[cfg(unix)]
+                None,
             ),
         )
         .await
