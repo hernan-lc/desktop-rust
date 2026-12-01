@@ -2773,38 +2773,7 @@ impl Backend {
         job: ReadJob,
         progress: Option<Arc<dyn Fn(desktop_backend::hook_progress::CommitEvent) + Send + Sync>>,
     ) -> Result<Value> {
-        let progress = if matches!(
-            &job.operation,
-            BackendOperation::GitInfo(GitInfoOperation::CommitCheckpoint {
-                operation: Operation::PublishSelectedCommit { .. },
-                ..
-            }) | BackendOperation::GitInfo(GitInfoOperation::FetchRemote {
-                operation: Operation::RendererFetch { .. }
-                    | Operation::RendererPull { .. }
-                    | Operation::RendererPush { .. },
-                ..
-            }) | BackendOperation::GitInfo(
-                GitInfoOperation::Clone { .. }
-                    | GitInfoOperation::CloneSelected { .. }
-                    | GitInfoOperation::UpdateRefTransaction { .. }
-            ) | BackendOperation::Repository(Operation::AssistedCommitCreate { .. })
-                | BackendOperation::GitInfo(
-                    GitInfoOperation::ContinueCherryPick {
-                        operation: Operation::RendererCherryPickContinue { .. },
-                        ..
-                    } | GitInfoOperation::StartCherryPick {
-                        operation: Operation::RendererCherryPickStart { .. },
-                        ..
-                    } | GitInfoOperation::ContinueRebase {
-                        operation: Operation::RendererRebaseContinue { .. },
-                        ..
-                    } | GitInfoOperation::StartRebase {
-                        operation: Operation::RendererRebaseStart { .. }
-                            | Operation::RendererRebaseInteractive { .. },
-                        ..
-                    }
-                )
-        ) {
+        let progress = if request_progress_operations(&job.operation) {
             progress
         } else {
             None
@@ -3324,6 +3293,43 @@ impl Backend {
             self.runtime.block_on(work)
         }
     }
+}
+
+/// Operations that emit request-scoped commit, fetch or hook events and must
+/// keep the progress callback instead of letting it be broadcast.
+fn request_progress_operations(operation: &BackendOperation) -> bool {
+    matches!(
+        operation,
+        BackendOperation::GitInfo(GitInfoOperation::CommitCheckpoint {
+            operation: Operation::PublishSelectedCommit { .. },
+            ..
+        }) | BackendOperation::GitInfo(GitInfoOperation::FetchRemote {
+            operation: Operation::RendererFetch { .. }
+                | Operation::RendererPull { .. }
+                | Operation::RendererPush { .. },
+            ..
+        }) | BackendOperation::GitInfo(
+            GitInfoOperation::Clone { .. }
+                | GitInfoOperation::CloneSelected { .. }
+                | GitInfoOperation::UpdateRefTransaction { .. }
+        ) | BackendOperation::Repository(Operation::AssistedCommitCreate { .. })
+            | BackendOperation::GitInfo(
+                GitInfoOperation::ContinueCherryPick {
+                    operation: Operation::RendererCherryPickContinue { .. },
+                    ..
+                } | GitInfoOperation::StartCherryPick {
+                    operation: Operation::RendererCherryPickStart { .. },
+                    ..
+                } | GitInfoOperation::ContinueRebase {
+                    operation: Operation::RendererRebaseContinue { .. },
+                    ..
+                } | GitInfoOperation::StartRebase {
+                    operation: Operation::RendererRebaseStart { .. }
+                        | Operation::RendererRebaseInteractive { .. },
+                    ..
+                }
+            )
+    )
 }
 
 #[cfg(test)]
