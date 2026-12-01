@@ -1248,6 +1248,9 @@ impl Backend {
                     | Operation::AssistedCommitLockConsume { .. }
                     | Operation::AssistedCommitLockWrite { .. }
                     | Operation::AssistedCommitInstallFile { .. }
+                    | Operation::AssistedCommitFenceCapture { .. }
+                    | Operation::AssistedCommitFenceVerify { .. }
+                    | Operation::AssistedCommitFenceRelease { .. }
             )
         {
             return Err(AppError::BadArgs(
@@ -3511,6 +3514,17 @@ mod tests {
             let target = root.join(".git").join("index.staged");
             backend.read(admit(json!({"method":"assisted_commit_install_file","lock_id":lock_id,"target_path":target,"expected_pre_state":"missing"})).unwrap()).unwrap();
             assert_eq!(fs::read(&target).unwrap(), b"hello");
+            for mode in ["versions", "mutable_file", "mutable_tree", "object_tree"] {
+                let acquired = backend.read(admit(json!({"method":"assisted_commit_fence_capture", "paths":[target], "mode":mode, "budget":4096})).unwrap()).unwrap();
+                let fence_id = &acquired["fence_id"];
+                for _ in 0..2 {
+                    assert!(backend.read(admit(json!({"method":"assisted_commit_fence_verify", "fence_id":fence_id})).unwrap()).unwrap()["mismatched_path"].is_null());
+                }
+                assert_eq!(backend.read(admit(json!({"method":"assisted_commit_fence_release", "fence_id":fence_id})).unwrap()).unwrap(), json!({}));
+                assert!(backend.read(admit(json!({"method":"assisted_commit_fence_verify", "fence_id":fence_id})).unwrap()).is_err());
+            }
+            assert!(admit(json!({"method":"assisted_commit_fence_capture", "paths":[target], "mode":"unknown", "budget":4096})).is_err());
+            assert!(admit(json!({"method":"assisted_commit_fence_verify", "fence_id":12})).is_err());
             fs::remove_dir_all(root).unwrap();
         }).unwrap().join().unwrap();
     }

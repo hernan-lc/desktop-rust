@@ -618,6 +618,10 @@ impl Repository {
         if request.assisted.is_some() {
             approve_push_entry().await?;
         }
+        // All awaited review and entry-approval work is over. The command
+        // preparation below reaches spawn without yielding; certify here, not
+        // at request admission, where awaited hooks/review could hide drift.
+        self.verify_assisted_commit_fences(&request.fence_ids)?;
         let (output, hook_failed) = process::run_bound_remote_push(
             &self.path,
             &command,
@@ -681,6 +685,7 @@ mod tests {
             let url = root.join("remote.git").to_string_lossy().into_owned();
             git(&src, &["remote", "add", "origin", &url]);
             let request = RendererPushRequest {
+                fence_ids: vec![],
                 remote: "origin".into(),
                 expected_url: url,
                 local_branch: "main".into(),
@@ -703,6 +708,42 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn host_fence_precondition_rejects_drift_before_push_mutation() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        let repo = Repository::open(&src).await.unwrap();
+        let captured = repo
+            .assisted_commit_fence_capture(
+                vec![src.join("file").to_str().unwrap().into()],
+                crate::protocol::AssistedCommitFenceMode::Versions,
+                4096,
+            )
+            .await
+            .unwrap();
+        let id = captured["fence_id"].as_str().unwrap().to_owned();
+        request.fence_ids = vec![id.clone()];
+        let preview = repo.renderer_push_preview(&request).await.unwrap();
+        let basis = preview["basis"].as_str().unwrap();
+        fs::write(src.join("file"), "changed after review").unwrap();
+        let error = repo.renderer_push(&request, basis).await.unwrap_err();
+        assert!(
+            error.is::<crate::file_version_fence::FenceMismatch>(),
+            "{error:#}"
+        );
+        let remote = std::process::Command::new("git")
+            .arg("-C")
+            .arg(fixture.0.join("remote.git"))
+            .args(["show-ref", "--verify", "refs/heads/main"])
+            .output()
+            .unwrap();
+        assert!(
+            !remote.status.success(),
+            "Push must not update the remote before fencing"
+        );
+        repo.assisted_commit_fence_release(&id).unwrap();
     }
 
     #[cfg(unix)]

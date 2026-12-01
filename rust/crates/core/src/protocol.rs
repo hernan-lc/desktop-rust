@@ -125,6 +125,16 @@ pub struct AssistedCommitIndexTreeEntry {
     pub sha: Option<String>,
 }
 
+/// Metadata certification policy for reusable assisted-commit fences.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistedCommitFenceMode {
+    Versions,
+    MutableFile,
+    MutableTree,
+    ObjectTree,
+}
+
 /// Typed operations shared by the CLI, browser transport, and native shell.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
@@ -634,6 +644,20 @@ pub enum Operation {
         branch_ref: String,
         #[serde(default)]
         environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    /// Capture a reusable host-held metadata/routing certification.
+    AssistedCommitFenceCapture {
+        paths: Vec<String>,
+        mode: AssistedCommitFenceMode,
+        budget: u32,
+    },
+    /// Recheck a certification without consuming it.
+    AssistedCommitFenceVerify {
+        fence_id: String,
+    },
+    /// Retire a certification after its transaction has finished.
+    AssistedCommitFenceRelease {
+        fence_id: String,
     },
     /// Exclusively create a lock file and pin its (dev, ino) identity.
     AssistedCommitLockAcquire {
@@ -1556,6 +1580,9 @@ impl std::fmt::Debug for RendererAssistedPush {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RendererPushRequest {
+    /// Host certificates rechecked after renderer entry approval and before spawn.
+    #[serde(default)]
+    pub fence_ids: Vec<String>,
     pub remote: String,
     pub expected_url: String,
     pub local_branch: String,

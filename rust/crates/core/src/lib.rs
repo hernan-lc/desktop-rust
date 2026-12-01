@@ -85,6 +85,7 @@ pub use lfs_operations::{LfsTransferRequest, lfs_install, lfs_tool_status};
 mod paths;
 mod remote_discovery;
 pub use remote_discovery::{ManagedRemoteAction, safe_fetch_remotes, safe_remote_url};
+mod file_version_fence;
 mod owned_lock;
 mod ref_lock;
 mod refs;
@@ -907,6 +908,21 @@ impl Repository {
                 return self
                     .assisted_commit_push_paths(&branch_ref, &environment)
                     .await;
+            }
+            Operation::AssistedCommitFenceCapture {
+                paths,
+                mode,
+                budget,
+            } => {
+                return self
+                    .assisted_commit_fence_capture(paths, mode, budget)
+                    .await;
+            }
+            Operation::AssistedCommitFenceVerify { fence_id } => {
+                return self.assisted_commit_fence_verify(fence_id).await;
+            }
+            Operation::AssistedCommitFenceRelease { fence_id } => {
+                return self.assisted_commit_fence_release(&fence_id);
             }
             Operation::AssistedCommitLockAcquire {
                 path,
@@ -1800,6 +1816,9 @@ impl Repository {
             | AssistedCommitRefs
             | AssistedCommitIndexEntries
             | AssistedCommitGitPath { .. }
+            | AssistedCommitFenceCapture { .. }
+            | AssistedCommitFenceVerify { .. }
+            | AssistedCommitFenceRelease { .. }
             | AssistedCommitLockAcquire { .. }
             | AssistedCommitLockRelease { .. }
             | AssistedCommitLockConsume { .. }

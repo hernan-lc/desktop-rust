@@ -2,6 +2,7 @@ import assert from 'node:assert'
 import { afterEach, beforeAll, beforeEach, describe, it, vi } from 'vitest'
 import * as FileSystem from 'fs/promises'
 import { join } from 'path'
+import { backend } from '../../../src/backend/client'
 import {
   installNodeHostBridge,
   uninstallNodeHostBridge,
@@ -41,6 +42,83 @@ beforeAll(async () => {
 describe('assisted selected-file completion fence', () => {
   beforeEach(() => installNodeHostBridge())
   afterEach(() => uninstallNodeHostBridge())
+
+  it('retains a host fence across repeated verification and detects real drift', async t => {
+    const repository = await fixtures.seed(t, { file: 'before\n' })
+    const path = join(repository.path, 'file')
+    const client = backend()
+    const id = await client.repositoryAssistedCommitFenceCapture(
+      repository.path,
+      [path],
+      'versions'
+    )
+    try {
+      assert.strictEqual(
+        await client.repositoryAssistedCommitFenceVerify(repository.path, id),
+        null
+      )
+      assert.strictEqual(
+        await client.repositoryAssistedCommitFenceVerify(repository.path, id),
+        null
+      )
+      await FileSystem.writeFile(path, 'changed on disk\n')
+      assert.strictEqual(
+        await client.repositoryAssistedCommitFenceVerify(repository.path, id),
+        path
+      )
+      assert.strictEqual(
+        await client.repositoryAssistedCommitFenceVerify(repository.path, id),
+        path
+      )
+    } finally {
+      await client.repositoryAssistedCommitFenceRelease(repository.path, id)
+    }
+    await assert.rejects(
+      client.repositoryAssistedCommitFenceVerify(repository.path, id),
+      /released fence/
+    )
+  })
+
+  it('host mutable routes allow file replacement but reject shared hardlinks', async t => {
+    const repository = await fixtures.seed(t, { file: 'before\n' })
+    const path = join(repository.path, 'file')
+    const client = backend()
+    const id = await client.repositoryAssistedCommitFenceCapture(
+      repository.path,
+      [path],
+      'mutable_file'
+    )
+    try {
+      await FileSystem.unlink(path)
+      assert.strictEqual(
+        await client.repositoryAssistedCommitFenceVerify(repository.path, id),
+        null
+      )
+      await FileSystem.writeFile(path, 'owned replacement\n')
+      assert.strictEqual(
+        await client.repositoryAssistedCommitFenceVerify(repository.path, id),
+        null
+      )
+      await FileSystem.link(path, join(repository.path, 'shared'))
+      assert.strictEqual(
+        await client.repositoryAssistedCommitFenceVerify(repository.path, id),
+        path
+      )
+      await assert.rejects(
+        client.repositoryAssistedCommitFenceCapture(
+          repository.path,
+          [path],
+          'mutable_file'
+        ),
+        error =>
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'assisted_commit_file_version_mismatch'
+      )
+    } finally {
+      await client.repositoryAssistedCommitFenceRelease(repository.path, id)
+    }
+  })
 
   it('rejects an earlier selected file changed while a later file is being verified', async t => {
     const repository = await fixtures.seed(t, {
