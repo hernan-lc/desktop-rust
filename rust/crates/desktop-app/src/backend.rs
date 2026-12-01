@@ -1275,7 +1275,7 @@ impl Backend {
                 return Err(AppError::BadArgs("Invalid clone recovery ID".into()));
             }
         }
-        let is_fetch = matches!(
+        let is_long_remote_operation = matches!(
             &request.operation,
             GitInfoOperation::FetchRemote {
                 operation: Operation::RendererFetch { .. }
@@ -1283,10 +1283,15 @@ impl Backend {
                     | Operation::RendererPush { .. }
                     | Operation::RendererRemoteHead { .. },
                 ..
-            } | GitInfoOperation::CloneSelected { .. }
+            } | GitInfoOperation::Clone { .. }
+                | GitInfoOperation::CloneSelected { .. }
                 | GitInfoOperation::RecoverClone { .. }
         );
-        let maximum = if is_fetch { 3_600_000 } else { 60_000 };
+        let maximum = if is_long_remote_operation {
+            3_600_000
+        } else {
+            60_000
+        };
         let duration = request.deadline_ms.unwrap_or(maximum);
         if !(1..=maximum).contains(&duration) {
             return Err(AppError::BadArgs(format!(
@@ -4115,6 +4120,14 @@ mod tests {
                 ])
                 .is_err()
         );
+        let clone = |deadline| {
+            backend.admit_git_info(vec![json!({
+                "deadline_ms": deadline,
+                "operation":{"type":"clone", "url":"file:///src", "path":"/dst", "recursive":true, "report_progress":false}
+            })])
+        };
+        assert!(clone(3_600_000).is_ok());
+        assert!(clone(3_600_001).is_err());
     }
 
     #[test]
