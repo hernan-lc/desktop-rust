@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import type { IGitStringExecutionOptions } from '../../helpers/legacy-git'
 import { clone } from '../../../src/lib/git/clone'
+import { trampolineServer } from '../../../src/lib/trampoline/trampoline-server'
 
 const observed = vi.hoisted(() => ({
   executionOptions: undefined as IGitStringExecutionOptions | undefined,
@@ -93,5 +94,16 @@ describe('clone fallback account', () => {
       defaultBranch: 'main',
     })
     assertNativeClone()
+  })
+
+  it('falls back to native credentials when no trampoline socket exists', async () => {
+    // The webview `net` stub cannot open a socket and reports port zero.
+    vi.spyOn(trampolineServer, 'getPort').mockResolvedValue(null)
+    await clone('https://github.com/owner/repo', '/tmp/clone-test', {
+      defaultBranch: 'main',
+    })
+    assert.strictEqual(observed.calls, 0)
+    assert.strictEqual(observed.native.mock.calls.length, 1)
+    assert.strictEqual(observed.native.mock.calls[0][0].trampoline, undefined)
   })
 })

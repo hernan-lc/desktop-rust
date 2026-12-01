@@ -277,11 +277,21 @@ export async function clone(
 
 export function cloneTrampolineEnvironment(
   environment: object
-): ICloneTrampolineEnvironment {
+): ICloneTrampolineEnvironment | undefined {
   const values = environment as Record<string, unknown>
+  // The webview `net` stub reports port zero when no socket can be opened.
+  // Without a listening trampoline server there is nothing to hand to Git;
+  // run with native credentials instead of failing the operation.
+  const port = values.DESKTOP_PORT
+  if (
+    !Number.isInteger(port) ||
+    (port as number) < 1 ||
+    (port as number) > 65535
+  ) {
+    return undefined
+  }
   const gitSshCommand = values.GIT_SSH_COMMAND
   if (
-    typeof values.DESKTOP_PORT !== 'number' ||
     typeof values.DESKTOP_TRAMPOLINE_TOKEN !== 'string' ||
     typeof values.GIT_USER_AGENT !== 'string' ||
     typeof values.SSH_ASKPASS !== 'string' ||
@@ -292,7 +302,7 @@ export function cloneTrampolineEnvironment(
     throw new TypeError('Invalid clone trampoline environment')
   }
   return {
-    desktop_port: values.DESKTOP_PORT,
+    desktop_port: port as number,
     trampoline_token: values.DESKTOP_TRAMPOLINE_TOKEN,
     user_agent: values.GIT_USER_AGENT,
     ssh_askpass: values.SSH_ASKPASS,
