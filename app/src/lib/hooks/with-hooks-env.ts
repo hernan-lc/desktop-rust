@@ -26,10 +26,6 @@ const memoizedGetShellEnv = memoizeOne(
   }
 )
 
-type HookProxyAddress = {
-  readonly port: number
-}
-
 export type RendererHookEnvironment = {
   readonly config_parameters: string
   readonly process_proxy_port: number
@@ -81,44 +77,57 @@ export async function withHooksEnv<T>(
     return fn(opts?.env)
   }
 
-  const ext = __WIN32__ ? '.exe' : ''
-  const processProxyPath = getProxyCommandPath()
-
   const token = crypto.randomUUID()
-  const tmpHooksDir = await mkdtemp(
-    joinUserHostPath(hostTemporaryDirectory(), 'desktop-git-hooks-')
-  )
-  const hooksProxy = createHooksProxy(
-    cwd =>
-      memoizedGetShellEnv(
-        getGitHookEnvShell(),
-        cwd,
-        // We always cache environment per token (i.e. per operation, e.g commit, apply, etc)
-        // but we can optionally cache it over multiple operations in the same repository if the user
-        // has enabled that setting.
-        getCacheHooksEnv() ? 'global' : token
-      ),
-    tmpHooksDir,
-    opts?.onHookProgress,
-    opts?.onHookFailure,
-    opts?.env?.GIT_CONFIG_PARAMETERS,
-    originalHooksPath
-  )
-
+  let tmpHooksDir: string | undefined
+  let hooksProxy: ReturnType<typeof createHooksProxy> | undefined
   const server = createProxyProcessServer(
-    conn =>
+    conn => {
+      if (hooksProxy === undefined) {
+        conn.exit(1).catch(() => {})
+        return
+      }
       hooksProxy(conn).catch(err => {
         log.error(`hooks proxy failed:`, err)
         conn.exit(1).catch(() => {})
-      }),
+      })
+    },
     { validateConnection: async receivedToken => receivedToken === token }
   )
-  const port = await new Promise<number>(resolve => {
-    server.listen(0, '127.0.0.1', () =>
-      resolve((server.address() as HookProxyAddress).port)
-    )
-  })
   try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', () => {
+        server.removeListener('error', reject)
+        resolve()
+      })
+    })
+    const address = server.address()
+    if (typeof address !== 'object' || address === null || address.port === 0) {
+      // Wry cannot host a TCP listener in the renderer. Leave Git's hooks in place.
+      return await fn(opts.env)
+    }
+    const ext = __WIN32__ ? '.exe' : ''
+    const processProxyPath = getProxyCommandPath()
+    tmpHooksDir = await mkdtemp(
+      joinUserHostPath(hostTemporaryDirectory(), 'desktop-git-hooks-')
+    )
+    hooksProxy = createHooksProxy(
+      cwd =>
+        memoizedGetShellEnv(
+          getGitHookEnvShell(),
+          cwd,
+          // We always cache environment per token (i.e. per operation, e.g commit, apply, etc)
+          // but we can optionally cache it over multiple operations in the same repository if the user
+          // has enabled that setting.
+          getCacheHooksEnv() ? 'global' : token
+        ),
+      tmpHooksDir,
+      opts.onHookProgress,
+      opts.onHookFailure,
+      opts.env?.GIT_CONFIG_PARAMETERS,
+      originalHooksPath
+    )
+    const { port } = address
     for (const hook of hooks) {
       await cp(processProxyPath, joinUserHostPath(tmpHooksDir, `${hook}${ext}`))
     }
@@ -138,9 +147,11 @@ export async function withHooksEnv<T>(
     })
   } finally {
     server.close()
-    // Clean up the temporary directory
-    await rm(tmpHooksDir, { recursive: true, force: true }).catch(() => {
-      // Ignore errors
-    })
+    if (tmpHooksDir !== undefined) {
+      // Clean up the temporary directory
+      await rm(tmpHooksDir, { recursive: true, force: true }).catch(() => {
+        // Ignore errors
+      })
+    }
   }
 }

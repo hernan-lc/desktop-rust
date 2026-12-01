@@ -62,13 +62,7 @@ export class Socket extends Emitter {
 }
 
 export class Server extends Emitter {
-  /**
-   * Never accepts a connection. The renderer starts a credential trampoline
-   * server before every git command; in the webview that server cannot
-   * exist, and the Rust shell strips the settings that would point git at
-   * it (see `git_environment` in desktop-core/src/io.rs). Reporting
-   * "listening" keeps that startup path working.
-   */
+  /** Browser shims may observe startup, but port zero signals that no socket was opened. */
   public listen(...args: any[]) {
     const callback = args[args.length - 1]
     queueMicrotask(() => {
