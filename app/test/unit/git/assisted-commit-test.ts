@@ -1442,6 +1442,51 @@ describe('git/assisted-commit', () => {
     )
   })
 
+  it.skipIf(process.platform === 'win32')(
+    'settles a native hook before recovering an abort requested from progress',
+    async t => {
+      const repository = await seed(t, { file: 'old\n' })
+      const original = await tip(repository)
+      await writeFile(join(repository.path, 'file'), 'selected\n')
+      const input = await request(repository)
+      const originalIndex = await readFile(await indexPath(repository))
+      await writeHook(
+        repository,
+        'post-commit',
+        'sleep 0.05\nprintf settled > hook-settled'
+      )
+      const statuses: string[] = []
+      await assert.rejects(
+        single(repository, input, {
+          onHookProgress: progress => {
+            statuses.push(progress.status)
+            if (
+              progress.status === 'started' &&
+              progress.hookName === 'post-commit'
+            ) {
+              progress.abort()
+            }
+          },
+        }),
+        error =>
+          error instanceof AssistedCommitError &&
+          error.code === 'cancelled' &&
+          error.recovery?.createdCommits.length === 1 &&
+          error.recovery?.history === 'unchanged'
+      )
+      assert.deepStrictEqual(statuses, ['started', 'finished'])
+      assert.strictEqual(
+        await readFile(join(repository.path, 'hook-settled'), 'utf8'),
+        'settled'
+      )
+      assert.strictEqual(await tip(repository), original)
+      assert.deepStrictEqual(
+        await readFile(await indexPath(repository)),
+        originalIndex
+      )
+    }
+  )
+
   it('does not abandon in-flight Git when a terminal observer throws', async t => {
     const repository = await seed(t, { file: 'old\n' })
     const original = await tip(repository)

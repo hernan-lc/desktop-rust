@@ -244,6 +244,36 @@ describe('WebSocket backend transport', () => {
     unsubscribe()
   })
 
+  it('forwards validated assisted hook progress only to the owning request', async () => {
+    const { client: value, socket } = await connected()
+    const onHookProgress = vi.fn()
+    const pending = value.repositoryAssistedCommitCreate('/repo', 'message', {
+      skipHooks: false,
+      signOff: false,
+      allowEmpty: false,
+      onHookProgress,
+    })
+    const id = socket.sent.at(-1)!.id
+    const base = {
+      event: 'commit_hook_progress',
+      checkpoint_id: '12345678-1234-4234-8234-123456789abc',
+      hook_name: 'pre-commit',
+    }
+    socket.message({ ...base, request_id: Number(id) + 1, status: 'started' })
+    socket.message({ ...base, request_id: id, status: 'invalid' })
+    socket.message({ ...base, request_id: id, status: 'started' })
+    socket.message({ ...base, request_id: id, status: 'finished' })
+    socket.message({
+      id,
+      result: { code: 0, stdout_base64: '', stderr_base64: '' },
+    })
+    await pending
+    expect(onHookProgress.mock.calls).toEqual([
+      [{ hookName: 'pre-commit', status: 'started' }],
+      [{ hookName: 'pre-commit', status: 'finished' }],
+    ])
+  })
+
   it('sends typed ref-lock context reads and validates their response', async () => {
     const { client: value, socket } = await connected()
     const expected = 'a'.repeat(40)

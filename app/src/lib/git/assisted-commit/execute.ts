@@ -529,6 +529,8 @@ export async function executeAssistedCommitPlan(
       } catch (error) {
         callbackErrors.push(error)
       }
+      let hookAbortRequested = false
+      let activeHook: object | undefined
       try {
         const result = await backend().repositoryAssistedCommitCreate(
           data.repository.path,
@@ -540,6 +542,25 @@ export async function executeAssistedCommitPlan(
               snapshot.analysis.changes.length === 0 &&
               data.request.allowEmptyCommit,
             environment: objectReadEnvironment(data.environment),
+            onHookProgress: progress => {
+              const token = {}
+              activeHook = progress.status === 'started' ? token : undefined
+              try {
+                options.onHookProgress?.(
+                  progress.status === 'started'
+                    ? {
+                        hookName: progress.hookName,
+                        status: 'started',
+                        abort: () => {
+                          if (activeHook === token) hookAbortRequested = true
+                        },
+                      }
+                    : { hookName: progress.hookName, status: progress.status }
+                )
+              } catch (error) {
+                callbackErrors.push(error)
+              }
+            },
             onOutput: output => notifyOutput(output.bytes),
           }
         )
@@ -552,6 +573,8 @@ export async function executeAssistedCommitPlan(
         }
       } catch (error) {
         commitError = error
+      } finally {
+        activeHook = undefined
       }
       // Even a failing command can have advanced its private ref. Always observe
       // it after Git settles; never infer ownership from commit's console output.
@@ -567,6 +590,9 @@ export async function executeAssistedCommitPlan(
         await options.onVerifyCommit?.(createdCommit)
       }
       checkAssistedCommitCancellation(options.signal)
+      if (hookAbortRequested) {
+        throw new AssistedCommitError('cancelled', 'Assisted commit cancelled')
+      }
       if (
         commitError !== undefined ||
         callbackErrors.length > 0 ||

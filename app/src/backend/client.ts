@@ -4502,6 +4502,10 @@ export class BackendClient {
       readonly environment?: Record<string, string | undefined>
       readonly hookEnvironment?: IHookEnvironmentRequest
       readonly signal?: AbortSignal
+      readonly onHookProgress?: (event: {
+        readonly hookName: string
+        readonly status: 'started' | 'finished' | 'failed'
+      }) => void
       readonly onOutput?: (output: {
         readonly stream: 'stdout' | 'stderr'
         readonly bytes: Uint8Array
@@ -4537,8 +4541,31 @@ export class BackendClient {
         signal: options.signal,
         deadlineMs: 3_600_000,
         onCommitEvent: event => {
+          if (!isRecord(event)) return
           if (
-            isRecord(event) &&
+            event.event === 'commit_hook_progress' &&
+            typeof event.checkpoint_id === 'string' &&
+            /^[a-f0-9-]{36}$/.test(event.checkpoint_id) &&
+            typeof event.hook_name === 'string' &&
+            [
+              'pre-commit',
+              'prepare-commit-msg',
+              'commit-msg',
+              'post-commit',
+              'post-rewrite',
+              'pre-auto-gc',
+            ].includes(event.hook_name) &&
+            (event.status === 'started' ||
+              event.status === 'finished' ||
+              event.status === 'failed')
+          ) {
+            options.onHookProgress?.({
+              hookName: event.hook_name,
+              status: event.status,
+            })
+            return
+          }
+          if (
             event.event === 'commit_output' &&
             (event.stream === 'stdout' || event.stream === 'stderr') &&
             typeof event.data === 'string' &&
