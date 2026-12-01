@@ -459,10 +459,11 @@ export class CloneRepository extends React.Component<
       }
     } catch {
       if (this.mounted) {
-        this.setState({
+        this.setState(state => ({
           nativeMessage:
+            state.nativeMessage ??
             'Unable to read clone recovery history. Inspect the destination before retrying.',
-        })
+        }))
       }
     }
   }
@@ -493,12 +494,18 @@ export class CloneRepository extends React.Component<
         recovery.mutationPath,
         recovery.stagePath
       )
-      if (this.mounted) {
-        this.setState({
-          nativeMessage: `Recovered ${result.path}. Add it as an existing repository to open it. Private staging retained at ${result.staging}.`,
-          loading: false,
-          nativeOperation: false,
-        })
+      try {
+        await this.openNativeClone(result.path)
+        return
+      } catch {
+        if (this.mounted) {
+          this.setState({
+            nativeMessage: `Recovered ${result.path}. Add it as an existing repository to open it. Private staging retained at ${result.staging}.`,
+            loading: false,
+            nativeOperation: false,
+            nativeProgress: null,
+          })
+        }
       }
     } catch (error) {
       if (this.mounted) {
@@ -511,6 +518,28 @@ export class CloneRepository extends React.Component<
       }
     }
     await this.refreshNativeRecoveries()
+  }
+
+  /** Add and select only after the native destination is ready to open. */
+  private openNativeClone = async (path: string) => {
+    const added = await this.props.dispatcher.addRepositories([path])
+    const repository = added[0]
+    if (repository === undefined) {
+      throw new Error('The cloned repository could not be added.')
+    }
+    const selected = await this.props.dispatcher.selectRepository(repository)
+    if (selected === null) {
+      throw new Error('The cloned repository could not be selected.')
+    }
+    if (this.mounted) {
+      this.setState({
+        loading: false,
+        nativeOperation: false,
+        nativeProgress: null,
+      })
+      this.props.dispatcher.closeFoldout(FoldoutType.Repository)
+      this.props.onDismissed()
+    }
   }
 
   private onPathChanged = (path: string) => {
@@ -1070,13 +1099,39 @@ export class CloneRepository extends React.Component<
             }
           }
         )
-        if (this.mounted) {
-          this.setState({
-            loading: false,
-            nativeOperation: false,
-            nativeProgress: null,
-            nativeMessage: `Cloned ${result.path}. Add it as an existing repository to open it. Private staging retained at ${result.staging}.`,
-          })
+        try {
+          const recoveries = await listNativeCloneRecoveries()
+          // Bind the recovery to this attempt, not an older clone at this path.
+          const recovery = recoveries.find(
+            item =>
+              (item.destination === result.path ||
+                item.mutationPath === result.path) &&
+              item.stagePath === result.staging
+          )
+          if (
+            recovery === undefined ||
+            !recovery.recoverable ||
+            recovery.mutationPath === null ||
+            recovery.stagePath === null
+          ) {
+            throw new Error('The cloned repository is not ready to recover.')
+          }
+          await recoverNativeClone(
+            recovery.id,
+            recovery.mutationPath,
+            recovery.stagePath
+          )
+          await this.openNativeClone(result.path)
+          return
+        } catch {
+          if (this.mounted) {
+            this.setState({
+              loading: false,
+              nativeOperation: false,
+              nativeProgress: null,
+              nativeMessage: `Cloned ${result.path}. Add it as an existing repository to open it. Private staging retained at ${result.staging}.`,
+            })
+          }
         }
       } catch (error) {
         if (this.mounted) {

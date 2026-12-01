@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   readdir: vi.fn(),
   clone: vi.fn(),
   recoveries: vi.fn(),
+  recover: vi.fn(),
 }))
 
 vi.mock('fs/promises', async importOriginal => ({
@@ -43,6 +44,7 @@ vi.mock('../../src/ui/clone-repository/native-clone', async importOriginal => ({
   >()),
   listNativeCloneRecoveries: mocks.recoveries,
   nativeClone: mocks.clone,
+  recoverNativeClone: mocks.recover,
 }))
 vi.mock('../../src/ui/clone-repository/clone-github-repository', () => ({
   CloneGithubRepository: ({
@@ -119,6 +121,9 @@ describe.each(['ws', 'wry'])('native clone dialog over %s', transport => {
       .mockReset()
       .mockRejectedValue(new Error('legacy filesystem unavailable'))
     mocks.recoveries.mockReset().mockResolvedValue([])
+    mocks.recover
+      .mockReset()
+      .mockResolvedValue({ path: '/clones/final', staging: '/clones/.stage' })
     mocks.clone
       .mockReset()
       .mockResolvedValue({ path: '/clones/final', staging: '/clones/.stage' })
@@ -233,6 +238,193 @@ describe.each(['ws', 'wry'])('native clone dialog over %s', transport => {
       true
     )
   })
+
+  it.each([
+    'success',
+    'list',
+    'missing',
+    'unrecoverable',
+    'recover',
+    'add',
+    'select',
+  ])(
+    'completes a fresh clone or preserves manual recovery on %s',
+    async step => {
+      const recovery = {
+        id: 'current',
+        destination: '/clones/final',
+        mutationPath: '/clones/final',
+        stagePath: '/clones/.stage',
+        recoverable: step !== 'unrecoverable',
+      }
+      const repository = { id: 1 }
+      const dispatcher = {
+        addRepositories: vi
+          .fn()
+          .mockResolvedValue(step === 'add' ? [] : [repository]),
+        selectRepository: vi
+          .fn()
+          .mockResolvedValue(step === 'select' ? null : repository),
+        closeFoldout: vi.fn(),
+      }
+      const dismissed = vi.fn()
+      const account = new Account(
+        'alice',
+        'https://api.github.com',
+        'token',
+        [],
+        '',
+        12,
+        ''
+      )
+      render(
+        <CloneRepository
+          dispatcher={dispatcher as unknown as Dispatcher}
+          onDismissed={dismissed}
+          accounts={[account]}
+          initialURL="https://github.com/alice/project.git"
+          selectedTab={CloneRepositoryTab.GitHub}
+          selectedAccount={account}
+          onTabSelected={vi.fn()}
+          apiRepositories={new Map()}
+          onRefreshRepositories={vi.fn()}
+          isTopMost={true}
+        />
+      )
+      const path = await screen.findByRole('textbox', { name: 'Local path' })
+      await waitFor(() =>
+        expect(path).toHaveProperty('value', '/clones/project')
+      )
+      fireEvent.click(
+        screen.getByRole('checkbox', {
+          name: /Clone with the selected account/,
+        })
+      )
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: 'Clone' })
+        ).not.toHaveProperty('disabled', true)
+      )
+      if (step === 'list') {
+        mocks.recoveries.mockRejectedValue(new Error('history unavailable'))
+      } else {
+        mocks.recoveries.mockResolvedValue(
+          step === 'missing'
+            ? []
+            : [
+                { ...recovery, id: 'older', stagePath: '/clones/.old-stage' },
+                recovery,
+              ]
+        )
+      }
+      if (step === 'recover') {
+        mocks.recover.mockRejectedValue(new Error('recovery failed'))
+      }
+      let finishSelection: (() => void) | undefined
+      if (step === 'success') {
+        dispatcher.selectRepository.mockImplementation(
+          () =>
+            new Promise(resolve => {
+              finishSelection = () => resolve(repository)
+            })
+        )
+      }
+      fireEvent.click(screen.getByRole('button', { name: 'Clone' }))
+      if (step === 'success') {
+        await waitFor(() => expect(finishSelection).toBeDefined())
+        expect(screen.getByRole('button', { name: 'Close' })).toHaveProperty(
+          'disabled',
+          true
+        )
+        expect(dismissed).not.toHaveBeenCalled()
+        await act(async () => finishSelection?.())
+        await waitFor(() => expect(dismissed).toHaveBeenCalledOnce())
+        expect(mocks.recover).toHaveBeenCalledWith(
+          'current',
+          '/clones/final',
+          '/clones/.stage'
+        )
+        expect(dispatcher.addRepositories).toHaveBeenCalledWith([
+          '/clones/final',
+        ])
+        expect(dispatcher.selectRepository).toHaveBeenCalledWith(repository)
+        expect(dispatcher.closeFoldout).toHaveBeenCalledOnce()
+        expect(mocks.recover.mock.invocationCallOrder[0]).toBeLessThan(
+          dispatcher.addRepositories.mock.invocationCallOrder[0]
+        )
+      } else {
+        await waitFor(() =>
+          expect(screen.getByRole('status').textContent).toBe(
+            'Cloned /clones/final. Add it as an existing repository to open it. Private staging retained at /clones/.stage.'
+          )
+        )
+        expect(dismissed).not.toHaveBeenCalled()
+        expect(dispatcher.closeFoldout).not.toHaveBeenCalled()
+        expect(mocks.recoveries.mock.calls.length).toBeGreaterThanOrEqual(3)
+      }
+      expect(screen.getByRole('button', { name: 'Close' })).not.toHaveProperty(
+        'disabled',
+        true
+      )
+    }
+  )
+
+  it.each([true, false])(
+    'opens a manually recovered clone (add succeeds: %s)',
+    async succeeds => {
+      mocks.recoveries.mockResolvedValue([
+        {
+          id: 'manual',
+          destination: '/clones/final',
+          mutationPath: '/clones/final',
+          stagePath: '/clones/.stage',
+          recoverable: true,
+        },
+      ])
+      const repository = { id: 1 }
+      const dispatcher = {
+        addRepositories: vi
+          .fn()
+          .mockResolvedValue(succeeds ? [repository] : []),
+        selectRepository: vi.fn().mockResolvedValue(repository),
+        closeFoldout: vi.fn(),
+      }
+      const dismissed = vi.fn()
+      render(
+        <CloneRepository
+          dispatcher={dispatcher as unknown as Dispatcher}
+          onDismissed={dismissed}
+          accounts={[]}
+          initialURL={null}
+          selectedTab={CloneRepositoryTab.GitHub}
+          selectedAccount={null}
+          onTabSelected={vi.fn()}
+          apiRepositories={new Map()}
+          onRefreshRepositories={vi.fn()}
+          isTopMost={true}
+        />
+      )
+      fireEvent.click(await screen.findByRole('button', { name: 'Recover' }))
+      if (succeeds) {
+        await waitFor(() => expect(dismissed).toHaveBeenCalledOnce())
+        expect(dispatcher.selectRepository).toHaveBeenCalledWith(repository)
+        expect(dispatcher.closeFoldout).toHaveBeenCalledOnce()
+      } else {
+        await waitFor(() =>
+          expect(screen.getByRole('status').textContent).toBe(
+            'Recovered /clones/final. Add it as an existing repository to open it. Private staging retained at /clones/.stage.'
+          )
+        )
+        expect(dismissed).not.toHaveBeenCalled()
+      }
+      expect(mocks.recover).toHaveBeenCalledWith(
+        'manual',
+        '/clones/final',
+        '/clones/.stage'
+      )
+      expect(dispatcher.addRepositories).toHaveBeenCalledWith(['/clones/final'])
+    }
+  )
 
   it('does not start a clone if the dialog unmounts during preparation', async () => {
     const account = new Account(
