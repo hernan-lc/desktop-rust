@@ -144,11 +144,23 @@ impl Repository {
             }
             Err(_) => anyhow::bail!("Cannot review pre-push hook"),
         };
-        let file = std::fs::OpenOptions::new()
+        let file = match std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(&path)
-            .map_err(|_| anyhow::anyhow!("Cannot review pre-push hook"))?;
+        {
+            Ok(file) => file,
+            Err(error)
+                if link.file_type().is_symlink()
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+            {
+                return Ok(b"missing".to_vec());
+            }
+            Err(_) => anyhow::bail!("Cannot review pre-push hook"),
+        };
         let before = file.metadata()?;
         ensure!(
             before.is_file() && before.len() <= 1024 * 1024,
@@ -678,6 +690,24 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dangling_pre_push_hook_is_absent_but_a_new_target_invalidates_review() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        let target = src.join(".git/hooks/target");
+        symlink(&target, src.join(".git/hooks/pre-push")).unwrap();
+        request.require_hook_callbacks = true;
+        let repo = Repository::open(&src).await.unwrap();
+        assert_eq!(repo.pre_push_hook_fingerprint().await.unwrap(), b"missing");
+        let (basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        fs::write(&target, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let (updated_basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        assert_ne!(basis, updated_basis);
     }
 
     #[cfg(unix)]
