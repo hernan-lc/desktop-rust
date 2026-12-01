@@ -22,6 +22,7 @@ import {
 import {
   acquireAssistedCommitGitLease,
   getAssistedCommitProtectedPaths,
+  type IRepositoryGitScope,
   isRepositoryAffectedByAssistedCommit,
   isRepositoryGitMutationInProgress,
   protectAssistedCommitResources,
@@ -127,8 +128,8 @@ export class AssistedCommitPush {
         BranchType.Local,
         destination.branchRef
       )
-      outcome = await lease.run(() =>
-        withRepositoryGitErrorPropagation(async () => {
+      outcome = await lease.run(scope =>
+        withRepositoryGitErrorPropagation(async strictScope => {
           if (this.state.cache.get(run.repository).isPushPullFetchInProgress) {
             throw new AssistedCommitPushError(
               'Finish the current network operation before retrying push'
@@ -142,6 +143,7 @@ export class AssistedCommitPush {
             branch,
             destination.remote,
             {
+              scope: strictScope,
               assistedCommit: {
                 expectedTip,
                 remoteRef: destination.remoteRef,
@@ -255,7 +257,7 @@ export class AssistedCommitPush {
                 verifyAssistedCommitPushOwner(destination),
             }
           )
-        })
+        }, scope)
       )
     } catch (error) {
       outcome = { kind: 'error', error }
@@ -502,14 +504,16 @@ export class AssistedCommitPush {
         run.hookFailure?.resolve('abort')
         const deferredRepository = this.readers.takeRefresh(repository)
         if (deferredRepository !== undefined) {
-          const refresh = () =>
+          const refresh = (scope?: IRepositoryGitScope) =>
             withAcceptedAliasFence(
               run,
               [requestedRepository, deferredRepository ?? repository],
-              () =>
-                withRepositoryGitErrorPropagation(() =>
-                  this.repository.refreshAll(run.repository)
-                )
+              fencedScope =>
+                withRepositoryGitErrorPropagation(
+                  () => this.repository.refreshAll(run.repository, fencedScope),
+                  fencedScope
+                ),
+              scope
             )
           if (run.lease === undefined) {
             await withRepositoryGitOperation(

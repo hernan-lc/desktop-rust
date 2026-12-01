@@ -102,7 +102,8 @@ export async function getAssistedCommitExecutionMetadata(
             description: commit.description ?? '',
             trailers: data.request.trailers,
           },
-          configuration
+          configuration,
+          data.scope
         )
       )
     }
@@ -292,7 +293,8 @@ async function recover(
         data.snapshot.originalHead.sha,
         'rollback: interrupted assisted commits',
         () => verifyHead(data, ownedTip),
-        assistedCommitGitRoutingEnvironment()
+        assistedCommitGitRoutingEnvironment(),
+        data.scope
       )
       await verifyHead(data, data.snapshot.originalHead.sha)
       history = 'restored'
@@ -459,7 +461,8 @@ export async function executeAssistedCommitPlan(
             description: commit.description ?? '',
             trailers: data.request.trailers,
           },
-          { env: data.environment }
+          { env: data.environment },
+          data.scope
         )
       )
     }
@@ -667,7 +670,8 @@ export async function executeAssistedCommitPlan(
             await verifySelectedFiles(data)
             checkAssistedCommitCancellation(options.signal)
           },
-          assistedCommitGitRoutingEnvironment()
+          assistedCommitGitRoutingEnvironment(),
+          data.scope
         )
       } catch (error) {
         try {

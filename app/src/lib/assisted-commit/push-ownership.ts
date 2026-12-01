@@ -3,7 +3,10 @@ import {
   prepareAssistedCommitPushOwner,
   verifyAssistedCommitPushOwner,
 } from '../git/assisted-commit-push'
-import { withRepositoryGitSpawnFence } from '../git/repository-operation'
+import {
+  type IRepositoryGitScope,
+  withRepositoryGitSpawnFence,
+} from '../git/repository-operation'
 import type { IAssistedCommitRun } from './types'
 /** Fence the original accepted repository before native access and publication. */
 export function verifyAcceptedOwner(run: IAssistedCommitRun | undefined): void {
@@ -14,20 +17,26 @@ export function verifyAcceptedOwner(run: IAssistedCommitRun | undefined): void {
 /** Fence the original accepted repository before native access and publication. */
 export function withAcceptedSpawnFence<T>(
   run: IAssistedCommitRun | undefined,
-  operation: () => T
+  operation: (scope: IRepositoryGitScope | undefined) => T,
+  scope?: IRepositoryGitScope
 ): T {
   return run?.finalized && run.pushDestination?.kind === 'configured'
-    ? withRepositoryGitSpawnFence(() => verifyAcceptedOwner(run), operation)
-    : operation()
+    ? withRepositoryGitSpawnFence(
+        () => verifyAcceptedOwner(run),
+        operation,
+        scope
+      )
+    : operation(scope)
 }
 /** Fence the original accepted repository before native access and publication. */
 export async function withAcceptedAliasFence<T>(
   run: IAssistedCommitRun,
   repositories: ReadonlyArray<Repository>,
-  operation: () => Promise<T>
+  operation: (scope: IRepositoryGitScope | undefined) => Promise<T>,
+  scope?: IRepositoryGitScope
 ): Promise<T> {
   if (!run.finalized || run.pushDestination?.kind !== 'configured') {
-    return operation()
+    return operation(scope)
   }
   const destination = run.pushDestination
   const aliases = await Promise.all(
@@ -41,7 +50,7 @@ export async function withAcceptedAliasFence<T>(
       alias()
     }
   }
-  const result = await withRepositoryGitSpawnFence(verify, operation)
+  const result = await withRepositoryGitSpawnFence(verify, operation, scope)
   verify()
   return result
 }

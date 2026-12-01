@@ -13,6 +13,7 @@ import {
   type ICloneTrampolineEnvironment,
 } from '../../backend/client'
 import {
+  type IRepositoryGitScope,
   withRepositoryGitOperation,
   withoutRepositoryGitAccess,
 } from './repository-operation'
@@ -85,6 +86,8 @@ export type PushOptions = {
     readonly pushURLSource: AssistedCommitPushURLSource
     readonly prepareForSpawn: () => Promise<() => void>
   }
+  /** Explicit repository Git ownership for runtimes without async context. */
+  readonly scope?: IRepositoryGitScope
 } & HookCallbackOptions
 
 /** Pin the original native URL collection without logging URL credentials. */
@@ -323,7 +326,9 @@ export async function push(
               : async () => verifyAssistedSpawn?.()
           )
         },
-        true
+        true,
+        undefined,
+        options?.scope
       )
       if (failure !== undefined) {
         const notice =

@@ -148,7 +148,9 @@ describe('Rust push routing', () => {
         '/repo',
         'mutation',
         expect.any(Function),
-        true
+        true,
+        undefined,
+        undefined
       )
       expect(mocks.push).toHaveBeenCalledWith(
         '/repo',

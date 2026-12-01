@@ -32,11 +32,14 @@ interface IRepositoryOperationContext {
   readonly beforeSpawn?: () => void
 }
 
+/** Explicit ownership passed through asynchronous repository work. */
+export type IRepositoryGitScope = IRepositoryOperationContext
+
 /** Exclusive Desktop Git ownership, retained until completion or verified recovery. */
 export interface IAssistedCommitGitLease {
   /** Run transaction work without granting its observers Git ownership. */
   readonly run: <T>(
-    operation: () => Promise<T>,
+    operation: (scope: IRepositoryGitScope) => Promise<T>,
     readOnly?: boolean
   ) => Promise<T>
   /** Resume deferred readers. Only call after all owned Git work has settled. */
@@ -145,8 +148,11 @@ function forget(repository: IRepositoryOperations): void {
   }
 }
 
-function hasAccess(repository: IRepositoryOperations): boolean {
-  let context = contexts.getStore()
+function hasAccess(
+  repository: IRepositoryOperations,
+  scope?: IRepositoryGitScope
+): boolean {
+  let context = scope ?? contexts.getStore()
   while (context !== undefined) {
     if (
       context.repository === repository &&
@@ -167,9 +173,12 @@ export function isRepositoryGitPaused(path: string): boolean {
 }
 
 /** Internal callers already admitted before the lease must be allowed to finish draining. */
-export function hasRepositoryGitOperationAccess(path: string): boolean {
+export function hasRepositoryGitOperationAccess(
+  path: string,
+  scope?: IRepositoryGitScope
+): boolean {
   const repository = lookup(path)
-  return repository !== undefined && hasAccess(repository)
+  return repository !== undefined && hasAccess(repository, scope)
 }
 
 /** Reject competing Desktop mutations, including non-Git work preceding a command. */
@@ -421,10 +430,10 @@ export function withoutRepositoryGitAccess<T>(operation: () => T): T {
 }
 
 /** Command-local read-only refresh; never changes process.env or Git configuration. */
-export function getRepositoryGitReadEnvironment():
-  | { readonly GIT_OPTIONAL_LOCKS: string }
-  | undefined {
-  return contexts.getStore()?.readOnly === true
+export function getRepositoryGitReadEnvironment(
+  scope?: IRepositoryGitScope
+): { readonly GIT_OPTIONAL_LOCKS: string } | undefined {
+  return (scope ?? contexts.getStore())?.readOnly === true
     ? { GIT_OPTIONAL_LOCKS: '0' }
     : undefined
 }
@@ -432,46 +441,54 @@ export function getRepositoryGitReadEnvironment():
 /** Additional certification never grants access beyond the current admitted operation. */
 export function withRepositoryGitSpawnFence<T>(
   beforeSpawn: () => void,
-  operation: () => T
+  operation: (scope: IRepositoryGitScope) => T,
+  scope?: IRepositoryGitScope
 ): T {
-  const current = contexts.getStore()
+  const current = scope ?? contexts.getStore()
   if (current === undefined) {
     throw new Error('Git spawn certification requires an owned operation scope')
   }
-  return contexts.run(
-    {
-      ...current,
-      beforeSpawn: () => {
-        current.beforeSpawn?.()
-        beforeSpawn()
-      },
+  const child: IRepositoryGitScope = {
+    ...current,
+    beforeSpawn: () => {
+      current.beforeSpawn?.()
+      beforeSpawn()
     },
-    operation
-  )
+  }
+  return contexts.run(child, () => operation(child))
 }
 
 /** Check scoped ownership immediately before native execution. */
-export function verifyRepositoryGitSpawnFence(): void {
-  contexts.getStore()?.beforeSpawn?.()
+export function verifyRepositoryGitSpawnFence(
+  scope?: IRepositoryGitScope
+): void {
+  ;(scope ?? contexts.getStore())?.beforeSpawn?.()
 }
 
 /** Required assisted reconciliation must never turn Git failures into undefined. */
-export function getRepositoryGitErrorPropagation(): boolean {
-  return contexts.getStore()?.propagateErrors === true
+export function getRepositoryGitErrorPropagation(
+  scope?: IRepositoryGitScope
+): boolean {
+  return (scope ?? contexts.getStore())?.propagateErrors === true
 }
 
 /** Scope strict error reporting and optional-lock-free reconciliation to an owned read. */
-export function withRepositoryGitErrorPropagation<T>(operation: () => T): T {
-  const current = contexts.getStore()
+export function withRepositoryGitErrorPropagation<T>(
+  operation: (scope: IRepositoryGitScope) => T,
+  scope?: IRepositoryGitScope
+): T {
+  const current = scope ?? contexts.getStore()
   if (current === undefined) {
     throw new Error(
       'Strict Git reconciliation requires an owned operation scope'
     )
   }
-  return contexts.run(
-    { ...current, readOnly: true, propagateErrors: true },
-    operation
-  )
+  const child: IRepositoryGitScope = {
+    ...current,
+    readOnly: true,
+    propagateErrors: true,
+  }
+  return contexts.run(child, () => operation(child))
 }
 
 /**
@@ -486,14 +503,16 @@ export async function withRepositoryGitOperation<T>(
   kind: 'read' | 'mutation',
   operation: () => Promise<T>,
   trackNested: boolean = false,
-  beforeAdmission?: () => void
+  beforeAdmission?: () => void,
+  scope?: IRepositoryGitScope
 ): Promise<T> {
-  verifyRepositoryGitSpawnFence()
+  const current = scope ?? contexts.getStore()
+  verifyRepositoryGitSpawnFence(current)
   beforeAdmission?.()
   const repository = await repositoryOperations(path)
-  verifyRepositoryGitSpawnFence()
+  verifyRepositoryGitSpawnFence(current)
   beforeAdmission?.()
-  const admitted = hasAccess(repository)
+  const admitted = hasAccess(repository, current)
   if (
     !admitted &&
     kind === 'mutation' &&
@@ -509,7 +528,10 @@ export async function withRepositoryGitOperation<T>(
     return operation()
   }
   while (!admitted && repository.lease !== undefined) {
-    if (kind === 'mutation') {
+    if (
+      kind === 'mutation' ||
+      (!contexts.supportsAsyncPropagation && current === undefined)
+    ) {
       throw new AssistedCommitError(
         'busy',
         'An assisted commit run owns this repository'
@@ -518,7 +540,7 @@ export async function withRepositoryGitOperation<T>(
     repository.waiters++
     try {
       await repository.lease.released
-      verifyRepositoryGitSpawnFence()
+      verifyRepositoryGitSpawnFence(current)
       beforeAdmission?.()
     } finally {
       repository.waiters--
@@ -531,10 +553,10 @@ export async function withRepositoryGitOperation<T>(
       {
         repository,
         owner: pending,
-        readOnly: contexts.getStore()?.readOnly,
-        parent: contexts.getStore(),
-        propagateErrors: contexts.getStore()?.propagateErrors,
-        beforeSpawn: contexts.getStore()?.beforeSpawn,
+        readOnly: current?.readOnly,
+        parent: current,
+        propagateErrors: current?.propagateErrors,
+        beforeSpawn: current?.beforeSpawn,
       },
       operation
     )
@@ -600,7 +622,6 @@ export async function acquireAssistedCommitGitLease(
   protectedPaths: ReadonlyArray<string> = [path],
   beforeSpawn?: () => void
 ): Promise<IAssistedCommitGitLease> {
-  requireRepositoryGitAsyncOwnership()
   const repository = await repositoryOperations(path)
   if (repository.lease !== undefined) {
     throw new AssistedCommitError(
@@ -636,10 +657,13 @@ export async function acquireAssistedCommitGitLease(
           'Assisted commit Git ownership was released'
         )
       }
-      return contexts.run(
-        { repository, owner: lease, readOnly, beforeSpawn },
-        operation
-      )
+      const scope: IRepositoryGitScope = {
+        repository,
+        owner: lease,
+        readOnly,
+        beforeSpawn,
+      }
+      return contexts.run(scope, () => operation(scope))
     },
     release: () => {
       if (repository.lease === lease) {

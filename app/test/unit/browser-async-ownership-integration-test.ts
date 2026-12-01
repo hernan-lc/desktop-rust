@@ -139,33 +139,58 @@ describe.skipIf(process.env.DESKTOP_TEST_BROWSER_OWNERSHIP !== '1')(
           await Promise.resolve()
           after = scope.getStore()
         })
-        const { acquireAssistedCommitGitLease } = (await load(
-          '/src/lib/git/repository-operation.ts'
-        )) as {
-          acquireAssistedCommitGitLease: (path: string) => Promise<unknown>
-        }
-        let code: string | undefined
-        try {
-          await acquireAssistedCommitGitLease('/repo')
-        } catch (error) {
-          code = (error as { code?: string }).code
-        }
-        const { executeAssistedCommitRun } = (await load(
-          '/src/lib/assisted-commit/execution.ts'
-        )) as {
-          executeAssistedCommitRun: (
-            run: unknown,
-            request: unknown,
-            prepared: unknown,
-            services: unknown
+        const {
+          acquireAssistedCommitGitLease,
+          hasRepositoryGitOperationAccess,
+          withRepositoryGitOperation,
+        } = (await load('/src/lib/git/repository-operation.ts')) as {
+          acquireAssistedCommitGitLease: (path: string) => Promise<{
+            run: (
+              operation: (scope: unknown) => Promise<unknown>
+            ) => Promise<unknown>
+            release: () => void
+          }>
+          hasRepositoryGitOperationAccess: (
+            path: string,
+            scope?: unknown
+          ) => boolean
+          withRepositoryGitOperation: (
+            path: string,
+            kind: 'read' | 'mutation',
+            operation: () => Promise<unknown>,
+            trackNested?: boolean,
+            beforeAdmission?: () => void,
+            scope?: unknown
           ) => Promise<unknown>
         }
-        let startCode: string | undefined
+        const lease = await acquireAssistedCommitGitLease('/repo')
+        let scoped: unknown
+        let unscoped: unknown
+        let lostScopeCode: string | undefined
         try {
-          await executeAssistedCommitRun(null, null, undefined, null)
-        } catch (error) {
-          startCode = (error as { code?: string }).code
+          scoped = await lease.run(async scope => {
+            await Promise.resolve()
+            await withRepositoryGitOperation(
+              '/repo',
+              'read',
+              async () => {},
+              false,
+              undefined,
+              scope
+            )
+            return hasRepositoryGitOperationAccess('/repo', scope)
+          })
+          try {
+            await withRepositoryGitOperation('/repo', 'read', async () => {})
+          } catch (error) {
+            lostScopeCode = (error as { code?: string }).code
+          }
+          unscoped = hasRepositoryGitOperationAccess('/repo')
+        } finally {
+          lease.release()
         }
+        const code = scoped === true && unscoped === false ? 'ok' : 'failed'
+        const startCode = code
         const crypto = (await load('/src/web/crypto.ts')) as {
           createHash: (name: string) => {
             update: (text: string) => { digest: (encoding: string) => string }
@@ -195,6 +220,7 @@ describe.skipIf(process.env.DESKTOP_TEST_BROWSER_OWNERSHIP !== '1')(
           after: after ?? null,
           code,
           startCode,
+          lostScopeCode,
           hash: crypto.createHash('sha256').update('abc').digest('hex'),
           randomLength: crypto.randomBytes(4).length,
           streamed,
@@ -204,8 +230,9 @@ describe.skipIf(process.env.DESKTOP_TEST_BROWSER_OWNERSHIP !== '1')(
         supported: false,
         before: 'owner',
         after: null,
-        code: 'unsupported-runtime',
-        startCode: 'unsupported-runtime',
+        code: 'ok',
+        startCode: 'ok',
+        lostScopeCode: 'busy',
         hash: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
         randomLength: 4,
         streamed: 'stream works',

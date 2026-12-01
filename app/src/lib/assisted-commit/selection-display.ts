@@ -13,7 +13,10 @@ import {
 import { type AssistedCommitSelection, sameSelectionDiff } from './selection'
 import type { AssistedCommitState } from './state'
 import type { IAssistedCommitRun } from './types'
-import { verifyRepositoryGitSpawnFence } from '../git/repository-operation'
+import {
+  type IRepositoryGitScope,
+  verifyRepositoryGitSpawnFence,
+} from '../git/repository-operation'
 
 /** Result of verifying and installing the current display diff. */
 export type SelectionDisplayResult =
@@ -29,7 +32,8 @@ export async function updateWorkingDirectorySelectionDiff(
   repository: Repository,
   state: AssistedCommitState,
   selections: AssistedCommitSelection,
-  hideWhitespace: boolean
+  hideWhitespace: boolean,
+  scope?: IRepositoryGitScope
 ): Promise<SelectionDisplayResult> {
   const cache = state.cache
   const stateBeforeLoad = cache.get(repository)
@@ -74,7 +78,9 @@ export async function updateWorkingDirectorySelectionDiff(
     diff = await getWorkingDirectoryDiff(
       repository,
       selectedFileBeforeLoad,
-      hideWhitespace
+      hideWhitespace,
+      undefined,
+      scope
     )
   } catch (error) {
     if (
@@ -153,7 +159,8 @@ export async function updateWorkingDirectorySelectionDiff(
       repository,
       currentlySelectedFile,
       false,
-      { noTextconv: true }
+      { noTextconv: true },
+      scope
     )
     const latest = cache.get(repository).changesState
     if (
@@ -194,7 +201,8 @@ export async function updateWorkingDirectorySelectionDiff(
         repository,
         currentlySelectedFile,
         false,
-        { noTextconv: true }
+        { noTextconv: true },
+        scope
       )
       if (
         (canonical.kind !== DiffType.Text &&
@@ -267,7 +275,7 @@ export async function updateWorkingDirectorySelectionDiff(
 
   const newSelection =
     currentlySelectedFile.selection.withSelectableLines(selectableLines)
-  verifyRepositoryGitSpawnFence()
+  verifyRepositoryGitSpawnFence(scope)
   selections.inheritDisplaySelection(newSelection, basis, retainedBasis)
   cache.updateChangesState(repository, latest => {
     const unchanged = {

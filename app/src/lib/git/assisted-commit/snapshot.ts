@@ -836,6 +836,7 @@ export async function captureAssistedCommitSnapshot(
       baseTree,
       zeroId: '0'.repeat(baseTree.length),
       files,
+      scope: options.scope,
       phase: 'captured',
     }
     await verifyHead(data, head.sha)

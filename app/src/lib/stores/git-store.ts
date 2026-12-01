@@ -84,6 +84,7 @@ import { backend } from '../../backend/client'
 import { findForkedRemotesToPrune } from './helpers/find-forked-remotes-to-prune'
 import { findDefaultBranch } from '../find-default-branch'
 import {
+  type IRepositoryGitScope,
   withRepositoryGitOperation,
   withoutRepositoryGitAccess,
   getRepositoryGitErrorPropagation,
@@ -1250,20 +1251,30 @@ export class GitStore extends BaseStore {
 
   public async loadStatus(options?: {
     readonly propagateErrors: boolean
+    readonly scope?: IRepositoryGitScope
   }): Promise<IStatusResult | null> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadStatusCore(options)
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadStatusCore(options),
+      false,
+      undefined,
+      options?.scope
     )
   }
 
   private async loadStatusCore(options?: {
     readonly propagateErrors: boolean
+    readonly scope?: IRepositoryGitScope
   }): Promise<IStatusResult | null> {
     const strict =
-      options?.propagateErrors === true || getRepositoryGitErrorPropagation()
+      options?.propagateErrors === true ||
+      getRepositoryGitErrorPropagation(options?.scope)
     const status = strict
-      ? await getStatus(this.repository, true, true)
-      : await this.performFailableOperation(() => getStatus(this.repository))
+      ? await getStatus(this.repository, true, true, false, options?.scope)
+      : await this.performFailableOperation(() =>
+          getStatus(this.repository, true, false, false, options?.scope)
+        )
 
     if (!status) {
       if (strict) {

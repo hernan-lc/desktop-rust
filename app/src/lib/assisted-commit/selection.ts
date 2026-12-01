@@ -32,6 +32,7 @@ import {
   readAssistedCommitHead,
 } from '../git/assisted-commit'
 import {
+  type IRepositoryGitScope,
   protectAssistedCommitResources,
   withRepositoryGitErrorPropagation,
   withRepositoryGitOperation,
@@ -122,7 +123,8 @@ export class AssistedCommitSelection {
     repository: Repository,
     selectedFiles: ReadonlyArray<WorkingDirectoryFileChange> = this.cache.get(
       repository
-    ).changesState.workingDirectory.files
+    ).changesState.workingDirectory.files,
+    scope?: IRepositoryGitScope
   ): Promise<ReadonlyMap<string, ITextDiff | ILargeTextDiff>> {
     const certified = new Map<string, ITextDiff | ILargeTextDiff>()
     const files = selectedFiles.filter(
@@ -138,7 +140,7 @@ export class AssistedCommitSelection {
       if (authority?.text === null) {
         continue
       }
-      const diff = await this.getRecoveryDiff(repository, file)
+      const diff = await this.getRecoveryDiff(repository, file, scope)
       if (
         authority === undefined ||
         diff === null ||
@@ -180,7 +182,8 @@ export class AssistedCommitSelection {
   /** Certify restored masks before native manual staging consumes them. */
   public async verifyManual(
     repository: Repository,
-    files: ReadonlyArray<WorkingDirectoryFileChange>
+    files: ReadonlyArray<WorkingDirectoryFileChange>,
+    scope?: IRepositoryGitScope
   ): Promise<ReadonlyMap<string, ITextDiff | ILargeTextDiff>> {
     const restored = files.filter(file => this.restored.has(file.selection))
     if (restored.length === 0) {
@@ -205,8 +208,9 @@ export class AssistedCommitSelection {
       }
     }
     assertCurrentSelection()
-    const certified = await withRepositoryGitErrorPropagation(() =>
-      this.verifyRestored(repository, restored)
+    const certified = await withRepositoryGitErrorPropagation(
+      strictScope => this.verifyRestored(repository, restored, strictScope),
+      scope
     )
     assertCurrentSelection()
     return certified
@@ -215,66 +219,80 @@ export class AssistedCommitSelection {
   /** Bind requested masks to their original diff before snapshot capture. */
   public async verifyRequested(
     repository: Repository,
-    files: ReadonlyArray<WorkingDirectoryFileChange>
+    files: ReadonlyArray<WorkingDirectoryFileChange>,
+    scope?: IRepositoryGitScope
   ): Promise<ReadonlyArray<string>> {
     const protection = protectAssistedCommitResources(repository.path)
     try {
-      return await withRepositoryGitOperation(repository.path, 'read', () =>
-        withRepositoryGitErrorPropagation(async () => {
-          const versions = await getAssistedCommitInputVersions(
-            repository,
-            files
-          )
-          await this.verifyRestored(repository, files)
-          for (const file of files) {
-            const retained = this.bases.get(file.selection)
-            const type = file.selection.getSelectionType()
-            if (type !== DiffSelectionType.Partial && retained === undefined) {
-              continue
-            }
-            if (
-              type === DiffSelectionType.All &&
-              retained?.sourceSelectionType === DiffSelectionType.Partial
-            ) {
-              throw new AssistedCommitError(
-                'selection-changed',
-                'The original partial selection became whole-file selection during refresh. Review and reselect current changes.'
-              )
-            }
-            const basis =
-              retained?.text ?? this.restored.get(file.selection)?.text
-            const reviewedDiff =
-              retained?.displayedDiff ??
-              this.restored.get(file.selection)?.displayedDiff
-            const diff = await this.getRecoveryDiff(repository, file)
-            if (
-              basis === undefined ||
-              basis === null ||
-              diff === null ||
-              (diff.kind !== DiffType.Text &&
-                diff.kind !== DiffType.LargeText) ||
-              diff.text !== basis ||
-              (reviewedDiff !== undefined &&
-                !sameSelectionDiff(reviewedDiff, diff))
-            ) {
-              throw new AssistedCommitError(
-                'selection-changed',
-                'The selected partial diff no longer matches its original basis. Review and reselect current changes.'
-              )
-            }
-          }
-          const current = await getAssistedCommitInputVersions(
-            repository,
-            files
-          )
-          if (!arrayEquals(versions, current)) {
-            throw new AssistedCommitError(
-              'selection-changed',
-              'Selected files changed while their selection was being verified. Review and reselect current changes.'
+      return await withRepositoryGitOperation(
+        repository.path,
+        'read',
+        () =>
+          withRepositoryGitErrorPropagation(async strictScope => {
+            const versions = await getAssistedCommitInputVersions(
+              repository,
+              files
             )
-          }
-          return versions
-        })
+            await this.verifyRestored(repository, files, strictScope)
+            for (const file of files) {
+              const retained = this.bases.get(file.selection)
+              const type = file.selection.getSelectionType()
+              if (
+                type !== DiffSelectionType.Partial &&
+                retained === undefined
+              ) {
+                continue
+              }
+              if (
+                type === DiffSelectionType.All &&
+                retained?.sourceSelectionType === DiffSelectionType.Partial
+              ) {
+                throw new AssistedCommitError(
+                  'selection-changed',
+                  'The original partial selection became whole-file selection during refresh. Review and reselect current changes.'
+                )
+              }
+              const basis =
+                retained?.text ?? this.restored.get(file.selection)?.text
+              const reviewedDiff =
+                retained?.displayedDiff ??
+                this.restored.get(file.selection)?.displayedDiff
+              const diff = await this.getRecoveryDiff(
+                repository,
+                file,
+                strictScope
+              )
+              if (
+                basis === undefined ||
+                basis === null ||
+                diff === null ||
+                (diff.kind !== DiffType.Text &&
+                  diff.kind !== DiffType.LargeText) ||
+                diff.text !== basis ||
+                (reviewedDiff !== undefined &&
+                  !sameSelectionDiff(reviewedDiff, diff))
+              ) {
+                throw new AssistedCommitError(
+                  'selection-changed',
+                  'The selected partial diff no longer matches its original basis. Review and reselect current changes.'
+                )
+              }
+            }
+            const current = await getAssistedCommitInputVersions(
+              repository,
+              files
+            )
+            if (!arrayEquals(versions, current)) {
+              throw new AssistedCommitError(
+                'selection-changed',
+                'Selected files changed while their selection was being verified. Review and reselect current changes.'
+              )
+            }
+            return versions
+          }, scope),
+        false,
+        undefined,
+        scope
       )
     } finally {
       protection.release()
@@ -283,7 +301,8 @@ export class AssistedCommitSelection {
 
   /** Preserve verified selections when cancellation happens before capture. */
   public async certifyUncaptured(
-    run: IAssistedCommitSelectionSource
+    run: IAssistedCommitSelectionSource,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     const versions = await getAssistedCommitInputVersions(
       run.repository,
@@ -310,7 +329,7 @@ export class AssistedCommitSelection {
     >()
     for (const [index, file] of run.request.files.entries()) {
       if (file.selection.getSelectionType() === DiffSelectionType.Partial) {
-        const diff = await this.getRecoveryDiff(run.repository, file)
+        const diff = await this.getRecoveryDiff(run.repository, file, scope)
         const originalText =
           this.bases.get(file.selection)?.text ??
           this.restored.get(file.selection)?.text
@@ -364,15 +383,22 @@ export class AssistedCommitSelection {
   /** Read canonical diff only when the current display has identical semantics. */
   public async getRecoveryDiff(
     repository: Repository,
-    file: WorkingDirectoryFileChange
+    file: WorkingDirectoryFileChange,
+    scope?: IRepositoryGitScope
   ): Promise<IDiff | null> {
-    const canonical = await getWorkingDirectoryDiff(repository, file, false, {
-      noTextconv: true,
-    })
+    const canonical = await getWorkingDirectoryDiff(
+      repository,
+      file,
+      false,
+      { noTextconv: true },
+      scope
+    )
     const displayed = await getWorkingDirectoryDiff(
       repository,
       file,
-      this.hideWhitespace()
+      this.hideWhitespace(),
+      undefined,
+      scope
     )
     if (
       (canonical.kind === DiffType.Text ||
@@ -427,7 +453,8 @@ export class AssistedCommitSelection {
   /** Reconcile original selected changes against verified current files and history. */
   public async restore(
     run: IAssistedCommitSelectionSource,
-    history: 'original' | 'current' = 'original'
+    history: 'original' | 'current' = 'original',
+    scope?: IRepositoryGitScope
   ): Promise<boolean> {
     const current = this.cache.get(run.repository)
     const tip = current.branchesState.tip
@@ -485,7 +512,7 @@ export class AssistedCommitSelection {
       ) {
         const diff =
           previous.selection.getSelectionType() === DiffSelectionType.Partial
-            ? await this.getRecoveryDiff(run.repository, file)
+            ? await this.getRecoveryDiff(run.repository, file, scope)
             : null
         const text =
           diff !== null &&
@@ -531,7 +558,7 @@ export class AssistedCommitSelection {
             )
         )
       ) {
-        const diff = await this.getRecoveryDiff(run.repository, file)
+        const diff = await this.getRecoveryDiff(run.repository, file, scope)
         if (
           diff !== null &&
           (diff.kind === DiffType.Text || diff.kind === DiffType.LargeText)

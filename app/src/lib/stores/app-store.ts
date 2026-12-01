@@ -4,6 +4,7 @@ import {
   IAssistedCommitPushObserver,
 } from '../assisted-commit/types'
 import {
+  type IRepositoryGitScope,
   withRepositoryGitSpawnFence,
   verifyRepositoryGitSpawnFence,
 } from '../git/repository-operation'
@@ -896,14 +897,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
           this.statsStore.recordPush(
             getAccountForRepository(this.accounts, repository)
           ),
-        refresh: (repository, clearPartialState) =>
+        refresh: (repository, clearPartialState, scope) =>
           this.refreshAssistedCommitRepositoryCore(
             repository,
-            clearPartialState
+            clearPartialState,
+            scope
           ),
-        refreshAll: repository => this._refreshRepository(repository),
-        loadHistory: repository =>
-          this._loadChangedFilesForCurrentSelection(repository),
+        refreshAll: (repository, scope) =>
+          this._refreshRepository(repository, scope),
+        loadHistory: (repository, scope) =>
+          this._loadChangedFilesForCurrentSelection(repository, scope),
         recordCommit: (
           repository,
           initialState,
@@ -2207,15 +2210,22 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _loadChangedFilesForCurrentSelection(
-    repository: Repository
+    repository: Repository,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    return withRepositoryGitOperation(repository.path, 'read', () =>
-      this.loadChangedFilesForCurrentSelectionReadCore(repository)
+    return withRepositoryGitOperation(
+      repository.path,
+      'read',
+      () => this.loadChangedFilesForCurrentSelectionReadCore(repository, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async loadChangedFilesForCurrentSelectionReadCore(
-    repository: Repository
+    repository: Repository,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     const state = this.repositoryStateCache.get(repository)
     const { commitSelection } = state
@@ -2257,7 +2267,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         ? changesetData.files[0]
         : commitSelection.file
 
-    verifyRepositoryGitSpawnFence()
+    verifyRepositoryGitSpawnFence(scope)
     this.repositoryStateCache.updateCommitSelection(repository, () => ({
       file: firstFileOrDefault,
       changesetData,
@@ -2267,7 +2277,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.emitUpdate()
 
     if (firstFileOrDefault !== null) {
-      await this._changeFileSelection(repository, firstFileOrDefault)
+      await this._changeFileSelection(repository, firstFileOrDefault, scope)
     }
   }
 
@@ -2280,18 +2290,25 @@ export class AppStore extends TypedBaseStore<IAppState> {
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _changeFileSelection(
     repository: Repository,
-    file: CommittedFileChange
+    file: CommittedFileChange,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    return withRepositoryGitOperation(repository.path, 'read', () =>
-      this.changeFileSelectionReadCore(repository, file)
+    return withRepositoryGitOperation(
+      repository.path,
+      'read',
+      () => this.changeFileSelectionReadCore(repository, file, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async changeFileSelectionReadCore(
     repository: Repository,
-    file: CommittedFileChange
+    file: CommittedFileChange,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    verifyRepositoryGitSpawnFence()
+    verifyRepositoryGitSpawnFence(scope)
     this.repositoryStateCache.updateCommitSelection(repository, () => ({
       file,
       diff: null,
@@ -2347,7 +2364,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       return
     }
 
-    verifyRepositoryGitSpawnFence()
+    verifyRepositoryGitSpawnFence(scope)
     this.repositoryStateCache.updateCommitSelection(repository, () => ({
       diff,
     }))
@@ -3304,7 +3321,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
   public async _loadStatus(
     repository: Repository,
     clearPartialState: boolean = false,
-    propagateErrors: boolean = false
+    propagateErrors: boolean = false,
+    scope?: IRepositoryGitScope
   ): Promise<IStatusResult | null> {
     return this.assistedCommits.readers.loadStatus(
       repository,
@@ -3313,14 +3331,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
       async () => {
         const status = await this.gitStoreCache
           .get(repository)
-          .loadStatus({ propagateErrors })
+          .loadStatus({ propagateErrors, scope })
         this.updateSidebarIndicator(repository, status)
         if (status === null) {
           this.emitUpdate()
         }
         return status
       },
-      status => this.publishRepositoryStatus(repository, status)
+      status => this.publishRepositoryStatus(repository, status),
+      false,
+      scope
     )
   }
 
@@ -3954,9 +3974,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async refreshAssistedCommitRepositoryCore(
     repository: Repository,
-    clearPartialState: boolean
+    clearPartialState: boolean,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    const status = await this._loadStatus(repository, clearPartialState, true)
+    const status = await this._loadStatus(
+      repository,
+      clearPartialState,
+      true,
+      scope
+    )
     if (status === null) {
       throw new Error('Could not refresh the repository after assisted commits')
     }
@@ -3969,7 +3995,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       includingStatus: false,
       clearPartialState: false,
     })
-    await this._refreshRepository(repository)
+    await this._refreshRepository(repository, scope)
     if (clearPartialState) {
       this.repositoryStateCache.updateChangesState(repository, changes => ({
         workingDirectory: changes.workingDirectory.withIncludeAllFiles(false),
@@ -4485,13 +4511,21 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
-  public async _refreshRepository(repository: Repository): Promise<void> {
-    return this.assistedCommits.readers.refresh(repository, () =>
-      this.refreshRepositoryCore(repository)
+  public async _refreshRepository(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
+    return this.assistedCommits.readers.refresh(
+      repository,
+      () => this.refreshRepositoryCore(repository, scope),
+      scope
     )
   }
 
-  private async refreshRepositoryCore(repository: Repository): Promise<void> {
+  private async refreshRepositoryCore(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     if (repository.missing) {
       return
     }
@@ -4509,7 +4543,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         ) {
           await this._selectRepository(recoveredWorktree)
         } else {
-          await this._refreshRepository(recoveredWorktree)
+          await this._refreshRepository(recoveredWorktree, scope)
         }
 
         return
@@ -4537,7 +4571,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // if we cannot get a valid status it's a good indicator that the repository
     // is in a bad state - let's mark it as missing here and give up on the
     // further work
-    const status = await this._loadStatus(repository)
+    const status = await this._loadStatus(repository, false, false, scope)
 
     if (status === null) {
       await this._updateRepositoryMissing(repository, true)
@@ -6341,7 +6375,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
       } else {
         await withRepositoryGitSpawnFence(
           assistedObserver.verifyFollowUpOwner,
-          refresh
+          refresh,
+          options?.scope
         )
       }
     } catch (error) {

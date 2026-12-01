@@ -29,7 +29,10 @@ import { getMergeBase } from './merge'
 import { enableImagePreviewsForDDSFiles } from '../feature-flag'
 import { unstageAll } from './reset'
 import { preparePartialStagingDiffs, stageFiles } from './update-index'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  type IRepositoryGitScope,
+  withRepositoryGitOperation,
+} from './repository-operation'
 const NullTreeSHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 /**
@@ -363,7 +366,8 @@ export async function getWorkingDirectoryDiff(
   repository: Repository,
   file: WorkingDirectoryFileChange,
   hideWhitespaceInDiff: boolean = false,
-  options: { readonly noTextconv?: boolean } = {}
+  options: { readonly noTextconv?: boolean } = {},
+  scope?: IRepositoryGitScope
 ): Promise<IDiff> {
   const isSubmodule = file.status.submoduleStatus !== undefined
   const base =
@@ -385,7 +389,9 @@ export async function getWorkingDirectoryDiff(
         hideWhitespaceInDiff,
         options.noTextconv === true
       ),
-    true
+    true,
+    undefined,
+    scope
   )
   return buildDiff(
     Buffer.from(result.stdout, 'base64'),

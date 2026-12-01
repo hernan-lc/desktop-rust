@@ -18,7 +18,10 @@ import {
   statusItemsFromBackend,
 } from '../status-parser'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  type IRepositoryGitScope,
+  withRepositoryGitOperation,
+} from './repository-operation'
 import { DiffSelectionType, DiffSelection } from '../../models/diff'
 import { Repository } from '../../models/repository'
 import { IAheadBehind } from '../../models/branch'
@@ -208,9 +211,24 @@ export async function getStatus(
 ): Promise<IStatusResult | null>
 export async function getStatus(
   repository: Repository,
+  includeUntracked: boolean,
+  rejectOnError: true,
+  forCreation: boolean,
+  scope?: IRepositoryGitScope
+): Promise<IStatusResult>
+export async function getStatus(
+  repository: Repository,
+  includeUntracked: boolean,
+  rejectOnError: false,
+  forCreation?: boolean,
+  scope?: IRepositoryGitScope
+): Promise<IStatusResult | null>
+export async function getStatus(
+  repository: Repository,
   includeUntracked = true,
   rejectOnError = false,
-  forCreation = false
+  forCreation = false,
+  scope?: IRepositoryGitScope
 ): Promise<IStatusResult | null> {
   const parsed = await withRepositoryGitOperation(
     repository.path,
@@ -251,7 +269,9 @@ export async function getStatus(
     repository.path,
     'read',
     () => backend().repositoryStatusContext(repository.path, forCreation),
-    true
+    true,
+    undefined,
+    scope
   )
   const mergeHeadFound = context.mergeHeadFound
   const conflictedFilesInIndex = entries.filter(e =>
@@ -270,7 +290,9 @@ export async function getStatus(
         rebaseInternalState,
         forCreation
       ),
-    true
+    true,
+    undefined,
+    scope
   )
 
   // Map of files keyed on their paths.

@@ -1,3 +1,5 @@
+import type { IRepositoryGitScope } from '../repository-operation'
+
 /** Progress at safe transaction boundaries, suitable for AppStore integration. */
 export type AssistedCommitProgress =
   | { readonly kind: 'capturing' | 'validating' | 'rolling-back' }
@@ -18,6 +20,8 @@ export type AssistedCommitProgress =
 export interface IAssistedCommitOperationOptions {
   /** Cooperative cancellation checked before and after awaited operations. */
   readonly signal?: AbortSignal
+  /** Explicit repository Git ownership for runtimes without async context. */
+  readonly scope?: IRepositoryGitScope
   /** An awaited progress observer; observer failures interrupt the transaction. */
   readonly onProgress?: (
     progress: AssistedCommitProgress

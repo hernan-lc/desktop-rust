@@ -29,6 +29,9 @@ import {
   withRepositoryGitOperation,
   hasRepositoryGitOperationAccess,
   withRepositoryGitSpawnFence,
+  withRepositoryGitErrorPropagation,
+  getRepositoryGitErrorPropagation,
+  verifyRepositoryGitSpawnFence,
 } from '../../../src/lib/git/repository-operation'
 import { AssistedCommitError } from '../../../src/lib/git/assisted-commit'
 import {
@@ -46,6 +49,53 @@ import { createTempDirectory } from '../../helpers/temp'
 import { Repository } from '../../../src/models/repository'
 
 describe('assisted repository Git coordination', () => {
+  it('admits explicit lease scopes without ambient ownership', async t => {
+    const repository = await seed(t, { source: 'Source\n' })
+    const lease = await acquireAssistedCommitGitLease(repository.path)
+    t.onTestFinished(() => lease.release())
+    await lease.run(scope =>
+      withoutRepositoryGitAccess(async () => {
+        await Promise.resolve()
+        assert.equal(hasRepositoryGitOperationAccess(repository.path), false)
+        assert.equal(
+          hasRepositoryGitOperationAccess(repository.path, scope),
+          true
+        )
+        const value = await withRepositoryGitOperation(
+          repository.path,
+          'mutation',
+          async () => 'admitted',
+          false,
+          undefined,
+          scope
+        )
+        assert.equal(value, 'admitted')
+        await withRepositoryGitErrorPropagation(async strictScope => {
+          assert.equal(getRepositoryGitErrorPropagation(), true)
+          assert.equal(getRepositoryGitErrorPropagation(strictScope), true)
+          await withoutRepositoryGitAccess(async () => {
+            await Promise.resolve()
+            assert.deepEqual(getRepositoryGitReadEnvironment(strictScope), {
+              GIT_OPTIONAL_LOCKS: '0',
+            })
+            const fence = vi.fn()
+            await withRepositoryGitSpawnFence(
+              fence,
+              async fencedScope => {
+                await withoutRepositoryGitAccess(async () => {
+                  await Promise.resolve()
+                  verifyRepositoryGitSpawnFence(fencedScope)
+                })
+              },
+              strictScope
+            )
+            assert.equal(fence.mock.calls.length, 1)
+          })
+        }, scope)
+      })
+    )
+  })
+
   it('checks a retained negative owner fence before waiting on a foreign lease', async t => {
     const source = await seed(t, { source: 'Source\n' })
     const foreign = await seed(t, { foreign: 'Foreign\n' })

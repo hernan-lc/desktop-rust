@@ -4,6 +4,7 @@ import {
 } from '../git/assisted-commit-push'
 import {
   acquireAssistedCommitGitLease,
+  type IRepositoryGitScope,
   withRepositoryGitSpawnFence,
 } from '../git/repository-operation'
 import {
@@ -125,19 +126,22 @@ export function createAssistedCommitRecovery(
   /** Reconciliation propagates native failures rather than accepting stale UI state. */
   async function refresh(
     repository: Repository,
-    clearPartialState: boolean
+    clearPartialState: boolean,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    return withRepositoryGitErrorPropagation(() =>
-      host.refresh(repository, clearPartialState)
+    return withRepositoryGitErrorPropagation(
+      strictScope => host.refresh(repository, clearPartialState, strictScope),
+      scope
     )
   }
 
   /** Refresh current repository state before restoring verified selection authority. */
   async function restore(
     run: IAssistedCommitRun,
-    error: unknown
+    error: unknown,
+    scope?: IRepositoryGitScope
   ): Promise<boolean> {
-    await recovery.refresh(run.repository, false)
+    await recovery.refresh(run.repository, false, scope)
     const rollbackComplete =
       run.recovery !== undefined &&
       run.recovery.history !== 'interfered' &&
@@ -145,7 +149,11 @@ export function createAssistedCommitRecovery(
       run.recovery.errors.length === 0 &&
       run.recoveryCapability === undefined &&
       !run.cleanupPending
-    return selections.restore(run, rollbackComplete ? 'current' : 'original')
+    return selections.restore(
+      run,
+      rollbackComplete ? 'current' : 'original',
+      scope
+    )
   }
 
   /** Retry full recovery before cleanup-only capabilities, preserving original causes. */
@@ -197,7 +205,7 @@ export function createAssistedCommitRecovery(
       }
       const capability = run.recoveryCapability
       let verifyRecoveryAlias: (() => void) | undefined
-      const recover = async () => {
+      const recover = async (scope?: IRepositoryGitScope) => {
         if (state.retry === 'recovery') {
           if (capability !== undefined) {
             run.recovery = await rollbackAssistedCommitTransaction(capability)
@@ -222,7 +230,7 @@ export function createAssistedCommitRecovery(
           run.selectionFence = undefined
           selections.clearRestored(run.repository)
         }
-        return withRepositoryGitErrorPropagation(async () => {
+        return withRepositoryGitErrorPropagation(async strictScope => {
           if (run.finalized) {
             await getPush().completePublication(run)
             if (run.pushDestination?.kind === 'configured') {
@@ -234,10 +242,10 @@ export function createAssistedCommitRecovery(
           }
           const restore = async () => {
             if (run.finalized) {
-              await recovery.refresh(run.repository, true)
+              await recovery.refresh(run.repository, true, strictScope)
               return false
             }
-            return recovery.restore(run, state.error)
+            return recovery.restore(run, state.error, strictScope)
           }
           const restoreAndRefresh = async () => {
             const needsReview = await restore()
@@ -250,8 +258,10 @@ export function createAssistedCommitRecovery(
                   host.refreshAll(
                     run.finalized
                       ? run.repository
-                      : (deferredRepository ?? repository)
-                  )
+                      : (deferredRepository ?? repository),
+                    strictScope
+                  ),
+                strictScope
               )
             }
             if (!run.finalized) {
@@ -263,9 +273,10 @@ export function createAssistedCommitRecovery(
             ? restoreAndRefresh()
             : withRepositoryGitSpawnFence(
                 verifyRecoveryAlias,
-                restoreAndRefresh
+                restoreAndRefresh,
+                strictScope
               )
-        })
+        }, scope)
       }
       const needsReview =
         run.lease === undefined
@@ -447,7 +458,10 @@ export function createAssistedCommitRecovery(
       if (run.snapshotAuthorized !== true && run.inputVersions !== undefined) {
         try {
           if (run.lease !== undefined) {
-            await run.lease.run(() => selections.certifyUncaptured(run), true)
+            await run.lease.run(
+              scope => selections.certifyUncaptured(run, scope),
+              true
+            )
           } else {
             await selections.certifyUncaptured(run)
           }
@@ -510,7 +524,7 @@ export function createAssistedCommitRecovery(
       ) {
         try {
           selectionNeedsReview = await run.lease.run(
-            () => recovery.restore(run, error),
+            scope => recovery.restore(run, error, scope),
             true
           )
         } catch (refreshError) {
@@ -572,19 +586,21 @@ export function createAssistedCommitRecovery(
         const deferredRepository = readers.takeRefresh(repository)
         if (deferredRepository !== undefined) {
           try {
-            const refresh = () =>
+            const refresh = (scope?: IRepositoryGitScope) =>
               withAcceptedAliasFence(
                 run,
                 [deferredRepository ?? repository],
-                () =>
+                fencedScope =>
                   withRepositoryGitErrorPropagation(async () => {
                     await host.refreshAll(
                       run.finalized
                         ? run.repository
-                        : (deferredRepository ?? repository)
+                        : (deferredRepository ?? repository),
+                      fencedScope
                     )
                     await selections.verifyFence(run)
-                  })
+                  }, fencedScope),
+                scope
               )
             if (run.lease !== undefined) {
               await run.lease.run(refresh, true)

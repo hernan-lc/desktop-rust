@@ -1,6 +1,9 @@
 import { Repository } from '../../models/repository'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  type IRepositoryGitScope,
+  withRepositoryGitOperation,
+} from './repository-operation'
 import {
   acquireOwnedFileLock,
   IOwnedFileLease,
@@ -31,7 +34,8 @@ export async function updateRefWithVerification(
   newValue: string | null,
   reason: string,
   verify: () => Promise<void>,
-  environment?: Record<string, string | undefined>
+  environment?: Record<string, string | undefined>,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
   return preparedRefTransaction(
     repository,
@@ -40,7 +44,8 @@ export async function updateRefWithVerification(
     newValue,
     verify,
     reason,
-    environment
+    environment,
+    scope
   )
 }
 
@@ -139,7 +144,8 @@ async function preparedRefTransaction(
   newValue: string | null,
   action: (lock: IRefLock) => Promise<void>,
   reason?: string,
-  environment?: Record<string, string | undefined>
+  environment?: Record<string, string | undefined>,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
   let active = true
   const controller = new AbortController()
@@ -174,7 +180,9 @@ async function preparedRefTransaction(
             lock.assertHeld()
           }
         ),
-      true
+      true,
+      undefined,
+      scope
     )
   } catch (error) {
     controller.abort(error)

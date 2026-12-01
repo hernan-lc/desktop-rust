@@ -2,7 +2,10 @@ import { IGitExecutionOptions } from './core'
 import { Repository } from '../../models/repository'
 import { getConfigValue } from './config'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  type IRepositoryGitScope,
+  withRepositoryGitOperation,
+} from './repository-operation'
 
 /**
  * A representation of a Git commit message trailer.
@@ -101,7 +104,8 @@ export async function getTrailerSeparatorCharacters(
  */
 export async function parseTrailers(
   repository: Repository,
-  commitMessage: string
+  commitMessage: string,
+  scope?: IRepositoryGitScope
 ): Promise<ReadonlyArray<ITrailer>> {
   const trailers = await withRepositoryGitOperation(
     repository.path,
@@ -114,7 +118,9 @@ export async function parseTrailers(
         true,
         false
       ),
-    true
+    true,
+    undefined,
+    scope
   )
 
   if (trailers.length === 0) {
@@ -159,7 +165,8 @@ export async function mergeTrailers(
   commitMessage: string,
   trailers: ReadonlyArray<ITrailer>,
   unfold: boolean = false,
-  options?: Pick<IGitExecutionOptions, 'env'>
+  options?: Pick<IGitExecutionOptions, 'env'>,
+  scope?: IRepositoryGitScope
 ) {
   return withRepositoryGitOperation(
     repository.path,
@@ -181,6 +188,8 @@ export async function mergeTrailers(
             unfold,
             options.env
           ),
-    true
+    true,
+    undefined,
+    scope
   )
 }
