@@ -10,6 +10,7 @@ import { beforeAll as before, describe, it, vi } from 'vitest'
 import * as FileSystem from 'fs/promises'
 import { join } from 'path'
 import { backend } from '../../../src/backend/client'
+import { ChangesSelectionKind } from '../../../src/lib/app-state'
 
 let harness: typeof import('../../helpers/assisted-commit-run')
 let fixtures: typeof import('../../helpers/assisted-commit')
@@ -116,6 +117,74 @@ describe('assisted certified diff publication', () => {
     )
     assert.strictEqual(await fixtures.count(repository), 1)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'shows an unavailable working directory diff when the preview read fails',
+    async t => {
+      const source = await fixtures.seed(t, {
+        file: 'before\n',
+        '.gitattributes': 'file diff=broken\n',
+      })
+      await writeFile(join(source.path, 'file'), 'after\n')
+      const h = await harness.createAssistedCommitRunHarness(t)
+      const repository = await h.register(source)
+      const beforeRead = h.state(repository).changesState.selection
+      if (
+        beforeRead.kind !== ChangesSelectionKind.WorkingDirectory ||
+        beforeRead.selectedFileIDs.length !== 1
+      ) {
+        await h.appStore._selectWorkingDirectoryFiles(repository, [
+          h.request(repository).files[0],
+        ])
+      }
+
+      await h.assisted.readers.updateDiff(repository)
+      const initialChanges = h.state(repository).changesState
+      const initialSelection = initialChanges.selection
+      assert.ok(initialSelection.kind === ChangesSelectionKind.WorkingDirectory)
+      assert.strictEqual(initialSelection.diff?.kind, diffModels.DiffType.Text)
+      const selectedFileId = initialSelection.selectedFileIDs[0]
+      const selectedFile =
+        initialChanges.workingDirectory.findFileWithID(selectedFileId)
+      assert.ok(selectedFile !== null)
+      const fileSelection = selectedFile.selection
+
+      await fixtures.rawGit(repository, [
+        'config',
+        'diff.broken.textconv',
+        'false',
+      ])
+      await h.assisted.readers.updateDiff(repository)
+
+      const failedChanges = h.state(repository).changesState
+      const failedSelection = failedChanges.selection
+      assert.ok(failedSelection.kind === ChangesSelectionKind.WorkingDirectory)
+      assert.deepStrictEqual(failedSelection.diff, {
+        kind: diffModels.DiffType.Unrenderable,
+        reason: 'load-failed',
+      })
+      assert.strictEqual(
+        failedChanges.workingDirectory.findFileWithID(selectedFileId)
+          ?.selection,
+        fileSelection
+      )
+
+      await fixtures.rawGit(repository, [
+        'config',
+        '--unset',
+        'diff.broken.textconv',
+      ])
+      await h.assisted.readers.updateDiff(repository)
+      const recoveredSelection = h.state(repository).changesState.selection
+      assert.ok(
+        recoveredSelection.kind === ChangesSelectionKind.WorkingDirectory
+      )
+      assert.strictEqual(
+        recoveredSelection.diff?.kind,
+        diffModels.DiffType.Text
+      )
+    }
+  )
 })
 
 describe('assisted commit reader settlement and publication', () => {

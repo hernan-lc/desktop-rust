@@ -5,13 +5,17 @@ import { normalizeError } from '../normalize-error'
  * multiple calls to log.error.
  */
 export function formatError(error: Error, title?: string) {
-  error = normalizeError(error)
-
-  if (error.stack) {
-    return title ? `${title}\n${error.stack}` : error.stack.trim()
-  } else {
-    return title
-      ? `${title}\n${error.name}: ${error.message}`
-      : `${error.name}: ${error.message}`
-  }
+  const normalized = normalizeError(error)
+  const summary = normalized.message
+    ? `${normalized.name}: ${normalized.message}`
+    : normalized.name
+  const stack = normalized.stack?.trim()
+  const details = !stack
+    ? summary
+    : stack === summary ||
+        stack.startsWith(`${summary}\n`) ||
+        stack.startsWith(`${summary}\r\n`)
+      ? stack
+      : `${summary}\n${stack}`
+  return title ? `${title}\n${details}` : details
 }

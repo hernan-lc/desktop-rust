@@ -95,6 +95,9 @@ export interface IToolbarDropdownProps {
    */
   readonly dropdownContentRenderer: () => JSX.Element | null
 
+  /** An independent action displayed beside the dropdown trigger. */
+  readonly secondaryAction?: React.ReactNode
+
   /**
    * A callback which is invoked when the button's context menu
    * is activated. The source event is passed along and can be
@@ -513,6 +516,11 @@ export class ToolbarDropdown extends React.Component<
           {this.props.dropdownStyle !== ToolbarDropdownStyle.MultiOption &&
             this.renderDropdownArrow()}
         </ToolbarButton>
+        {this.props.secondaryAction != null && (
+          <div className="toolbar-dropdown-secondary-action">
+            {this.props.secondaryAction}
+          </div>
+        )}
         {this.props.dropdownStyle === ToolbarDropdownStyle.MultiOption &&
           this.renderDropdownArrow()}
       </div>

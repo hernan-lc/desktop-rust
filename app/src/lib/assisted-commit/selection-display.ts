@@ -1,4 +1,5 @@
-import { DiffSelectionType, DiffType } from '../../models/diff'
+import { BackendError } from '../../backend/client'
+import { DiffSelectionType, DiffType, type IDiff } from '../../models/diff'
 import type { Repository } from '../../models/repository'
 import { WorkingDirectoryStatus } from '../../models/status'
 import { ChangesSelectionKind } from '../app-state'
@@ -68,11 +69,37 @@ export async function updateWorkingDirectorySelectionDiff(
     return { kind: 'unchanged' }
   }
 
-  const diff = await getWorkingDirectoryDiff(
-    repository,
-    selectedFileBeforeLoad,
-    hideWhitespace
-  )
+  let diff: IDiff
+  try {
+    diff = await getWorkingDirectoryDiff(
+      repository,
+      selectedFileBeforeLoad,
+      hideWhitespace
+    )
+  } catch (error) {
+    if (
+      !(error instanceof BackendError) ||
+      state.selectionOwner(repository) !== undefined
+    ) {
+      throw error
+    }
+    const latest = cache.get(repository).changesState
+    if (
+      latest.selection !== selectionBeforeLoad ||
+      latest.workingDirectory.findFileWithID(selectedFileIdBeforeLoad) !==
+        selectedFileBeforeLoad
+    ) {
+      return { kind: 'unchanged' }
+    }
+    log.warn('Could not load the working directory diff', error)
+    cache.updateChangesState(repository, () => ({
+      selection: {
+        ...selectionBeforeLoad,
+        diff: { kind: DiffType.Unrenderable, reason: 'load-failed' },
+      },
+    }))
+    return { kind: 'updated' }
+  }
 
   const stateAfterLoad = cache.get(repository)
   const changesState = stateAfterLoad.changesState

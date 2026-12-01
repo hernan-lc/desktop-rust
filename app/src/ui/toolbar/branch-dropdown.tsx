@@ -240,9 +240,8 @@ export class BranchDropdown extends React.Component<IBranchDropdownProps> {
             onlyShowTooltipWhenOverflowed={true}
             isOverflowed={isDescriptionOverflowed}
             enableFocusTrap={enableFocusTrap}
-          >
-            {this.renderPullRequestInfo()}
-          </ToolbarDropdown>
+            secondaryAction={this.renderPullRequestInfo()}
+          />
           {this.props.showCIStatusPopover && this.renderPopover()}
         </>
       )
@@ -287,9 +286,8 @@ export class BranchDropdown extends React.Component<IBranchDropdownProps> {
             onlyShowTooltipWhenOverflowed={true}
             isOverflowed={isDescriptionOverflowed}
             enableFocusTrap={enableFocusTrap}
-          >
-            {this.renderPullRequestInfo()}
-          </ToolbarDropdown>
+            secondaryAction={this.renderPullRequestInfo()}
+          />
           {this.props.showCIStatusPopover && this.renderPopover()}
         </Resizable>
       </>
@@ -468,12 +466,11 @@ export class BranchDropdown extends React.Component<IBranchDropdownProps> {
     }
 
     const { target } = event
-    const prBadgeElem = document.getElementById('pr-badge')
     const rerunDialog = document.getElementById('rerun-check-runs')
     if (
       target !== null &&
       target instanceof Node &&
-      ((prBadgeElem !== null && prBadgeElem.contains(target)) ||
+      (this.badgeRef?.contains(target) === true ||
         (rerunDialog !== null && rerunDialog.contains(target)))
     ) {
       return

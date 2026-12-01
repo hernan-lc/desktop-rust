@@ -139,7 +139,7 @@ export class Diff extends React.Component<IDiffProps, IDiffState> {
           : this.renderLargeTextDiff()
       }
       case DiffType.Unrenderable:
-        return this.renderUnrenderableDiff()
+        return this.renderUnrenderableDiff(diff.reason)
       default:
         return assertNever(diff, `Unsupported diff type: ${diff}`)
     }
@@ -193,11 +193,15 @@ export class Diff extends React.Component<IDiffProps, IDiffState> {
     )
   }
 
-  private renderUnrenderableDiff() {
+  private renderUnrenderableDiff(reason?: 'load-failed') {
     return (
       <div className="panel empty large-diff">
         <img src={NoDiffImage} alt="" />
-        <p>The diff is too large to be displayed.</p>
+        <p>
+          {reason === 'load-failed'
+            ? 'Unable to load the diff for this file.'
+            : 'The diff is too large to be displayed.'}
+        </p>
       </div>
     )
   }
