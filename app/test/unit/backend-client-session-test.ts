@@ -29,6 +29,49 @@ describe('backend Copilot session cleanup', () => {
     Reflect.deleteProperty(window, '__desktop')
   })
 
+  it('keeps a Wry assisted commit request pending after host cancellation is requested', async () => {
+    let rejectHost: (error: unknown) => void = () => {}
+    const invokeWithProgress = vi.fn(
+      (_channel: string, _progress: (value: unknown) => void, _args: unknown) =>
+        new Promise((_resolve, reject) => {
+          rejectHost = reject
+        })
+    )
+    const send = vi.fn()
+    installWryBridge({ invoke: vi.fn(), invokeWithProgress, send })
+    const client = new BackendClient()
+    const controller = new AbortController()
+    const pending = client.repositoryAssistedCommitCreate('/repo', 'message', {
+      skipHooks: false,
+      signOff: false,
+      allowEmpty: false,
+      signal: controller.signal,
+    })
+    let settled = false
+    void pending.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      }
+    )
+    const request = invokeWithProgress.mock.calls[0][2] as {
+      readonly request_id: string
+    }
+    controller.abort()
+    expect(send).toHaveBeenCalledWith('desktop.backend.cancel', {
+      request_id: request.request_id,
+    })
+    for (let index = 0; index < 10; index++) {
+      await Promise.resolve()
+    }
+    expect(settled).toBe(false)
+    rejectHost({ code: 'cancelled', message: 'cancelled' })
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
+    expect(settled).toBe(true)
+  })
+
   it('falls back on an older Wry host only when the pull preview is unsupported', async () => {
     const invoke = vi.fn()
     installWryBridge({ invoke })

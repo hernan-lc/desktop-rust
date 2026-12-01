@@ -1375,6 +1375,11 @@ impl Backend {
             .try_into()
             .map_err(|_| AppError::BadArgs("backend read requires exactly one request".into()))?;
         let request: ReadRequest = serde_json::from_value(value)?;
+        let maximum = if matches!(&request.method, ReadMethod::AssistedCommitCreate) {
+            3_600_000
+        } else {
+            60_000
+        };
         if !matches!(&request.method, ReadMethod::RendererAuthors) && request.revisions.is_some() {
             return Err(AppError::BadArgs(
                 "revisions only apply to author reads".into(),
@@ -2695,11 +2700,11 @@ impl Backend {
                 }
             })
         };
-        let duration = request.deadline_ms.unwrap_or(60_000);
-        if !(1..=60_000).contains(&duration) {
-            return Err(AppError::BadArgs(
-                "deadline_ms must be between 1 and 60000".into(),
-            ));
+        let duration = request.deadline_ms.unwrap_or(maximum);
+        if !(1..=maximum).contains(&duration) {
+            return Err(AppError::BadArgs(format!(
+                "deadline_ms must be between 1 and {maximum}"
+            )));
         }
         let token = Cancellation::default();
         if let Some(id) = request.request_id {
@@ -4060,6 +4065,28 @@ mod tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn wry_assisted_commit_deadline_is_bounded_and_specific() {
+        let backend = Backend::new(16).unwrap();
+        let request = |deadline| json!({"repository_path":"/repo", "method":"assisted_commit_create", "message_base64":"bXNn", "deadline_ms":deadline});
+        assert!(backend.admit(vec![request(3_600_000)]).is_ok());
+        assert!(backend.admit(vec![request(3_600_001)]).is_err());
+        assert!(
+            backend
+                .admit(vec![
+                    json!({"repository_path":"/repo", "method":"status", "deadline_ms":60_000})
+                ])
+                .is_ok()
+        );
+        assert!(
+            backend
+                .admit(vec![
+                    json!({"repository_path":"/repo", "method":"status", "deadline_ms":60_001})
+                ])
+                .is_err()
+        );
     }
 
     #[test]

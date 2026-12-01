@@ -769,8 +769,12 @@ class WryTransport {
         isRecord(params) &&
         isRecord(params.operation) &&
         params.operation.type === 'update_ref_transaction'
+      const assistedCommit =
+        method === 'read' &&
+        isRecord(params) &&
+        params.method === 'assisted_commit_create'
       const maximum =
-        fetchMutation || cloneMutation
+        fetchMutation || cloneMutation || assistedCommit
           ? 3_600_000
           : refTransactionMutation
             ? 125_000
@@ -779,7 +783,7 @@ class WryTransport {
               : 60_000
       const deadline =
         opts.deadlineMs ??
-        (fetchMutation || cloneMutation
+        (fetchMutation || cloneMutation || assistedCommit
           ? 3_600_000
           : refTransactionMutation
             ? 125_000
@@ -930,7 +934,7 @@ class WryTransport {
           if (settled) return
           settled = true
           clearTimeout(timer)
-          opts.signal?.removeEventListener('abort', abort)
+          opts.signal?.removeEventListener('abort', onAbort)
           action()
         }
         const cancel = (code: string, message: string) => {
@@ -942,7 +946,7 @@ class WryTransport {
               retryable: false,
             })
             clearTimeout(timer)
-            opts.signal?.removeEventListener('abort', abort)
+            opts.signal?.removeEventListener('abort', onAbort)
             timer = setTimeout(
               () =>
                 finish(() =>
@@ -1027,7 +1031,16 @@ class WryTransport {
                                       ? 'Git LFS setup cancelled; inspect Git settings and hooks before retrying'
                                       : 'Backend operation cancelled'
           )
-        opts.signal?.addEventListener('abort', abort, { once: true })
+        const onAbort = assistedCommit
+          ? () => {
+              try {
+                this.cancel(requestId)
+              } catch {
+                /* Wait for the original request even if cancellation could not be sent. */
+              }
+            }
+          : abort
+        opts.signal?.addEventListener('abort', onAbort, { once: true })
         timer = setTimeout(
           () =>
             cancel(
@@ -1580,15 +1593,21 @@ class WebSocketTransport {
         onCommitEvent: opts.onCommitEvent,
       })
       if (opts.signal) {
-        onAbort = () =>
-          rejectAndCancel(
-            new BackendError({
-              code: 'cancelled',
-              message:
-                'Cancellation requested; inspect state before retrying a mutation',
-              retryable: false,
-            })
-          )
+        onAbort =
+          method === 'assisted_commit_create'
+            ? () => {
+                if (this.pending.has(id) && this.capabilities().cancel)
+                  this.cancel(id)
+              }
+            : () =>
+                rejectAndCancel(
+                  new BackendError({
+                    code: 'cancelled',
+                    message:
+                      'Cancellation requested; inspect state before retrying a mutation',
+                    retryable: false,
+                  })
+                )
         opts.signal.addEventListener('abort', onAbort, { once: true })
       }
       try {

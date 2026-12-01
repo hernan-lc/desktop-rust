@@ -274,6 +274,40 @@ describe('WebSocket backend transport', () => {
     ])
   })
 
+  it('keeps an assisted commit request pending after host cancellation is requested', async () => {
+    const { client: value, socket } = await connected()
+    const controller = new AbortController()
+    const pending = value.repositoryAssistedCommitCreate('/repo', 'message', {
+      skipHooks: false,
+      signOff: false,
+      allowEmpty: false,
+      signal: controller.signal,
+    })
+    let settled = false
+    void pending.then(
+      () => {
+        settled = true
+      },
+      () => {
+        settled = true
+      }
+    )
+    const id = socket.sent.at(-1)!.id as number
+    controller.abort()
+    const cancellation = socket.sent.find(
+      message => message.method === 'cancel'
+    )
+    expect(cancellation).toMatchObject({ method: 'cancel', request_id: id })
+    socket.message({ id: cancellation!.id, result: null })
+    for (let index = 0; index < 10; index++) {
+      await Promise.resolve()
+    }
+    expect(settled).toBe(false)
+    socket.message({ id, error: 'cancelled', error_code: 'cancelled' })
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
+    expect(settled).toBe(true)
+  })
+
   it('routes one assisted hook decision to its owning request', async () => {
     const { client: value, socket } = await connected()
     const onHookFailure = vi.fn(async () => 'ignore' as const)

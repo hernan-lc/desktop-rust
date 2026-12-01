@@ -531,6 +531,7 @@ export async function executeAssistedCommitPlan(
       }
       let hookAbortRequested = false
       let hookAborted = false
+      const hookCancellation = new AbortController()
       let activeHook: object | undefined
       try {
         const result = await backend().repositoryAssistedCommitCreate(
@@ -543,6 +544,7 @@ export async function executeAssistedCommitPlan(
               snapshot.analysis.changes.length === 0 &&
               data.request.allowEmptyCommit,
             environment: objectReadEnvironment(data.environment),
+            signal: hookCancellation.signal,
             onHookProgress: progress => {
               const token = {}
               activeHook = progress.status === 'started' ? token : undefined
@@ -553,7 +555,15 @@ export async function executeAssistedCommitPlan(
                         hookName: progress.hookName,
                         status: 'started',
                         abort: () => {
-                          if (activeHook === token) hookAbortRequested = true
+                          if (activeHook !== token) return
+                          hookAbortRequested = true
+                          if (
+                            progress.hookName === 'pre-commit' ||
+                            progress.hookName === 'prepare-commit-msg' ||
+                            progress.hookName === 'commit-msg'
+                          ) {
+                            hookCancellation.abort()
+                          }
                         },
                       }
                     : { hookName: progress.hookName, status: progress.status }
