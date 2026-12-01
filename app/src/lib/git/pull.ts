@@ -14,17 +14,6 @@ import {
 import { fetchFailureToGitError } from './fetch-error'
 import { pushTerminalChunk } from './push-terminal-chunk'
 import { getDescriptionForError, GitError } from './core'
-import { rendererHookEnvironment, withHooksEnv } from '../hooks/with-hooks-env'
-
-const pullInterceptHooks = [
-  'pre-merge-commit',
-  'prepare-commit-msg',
-  'commit-msg',
-  'post-merge',
-  'pre-rebase',
-  'pre-commit',
-  'post-rewrite',
-]
 
 /**
  * Pull from the specified remote.
@@ -144,59 +133,40 @@ export async function pull(
       repository.path,
       'mutation',
       () =>
-        withHooksEnv(
-          hookEnvironment =>
-            backend().pullRepositoryRemote(
-              repository.path,
-              {
-                remote: remote.name,
-                expected_url: remote.url,
-                no_verify: options?.noVerify ?? false,
-                report_progress: needsStreaming,
-                require_hook_callbacks: false,
-                ...(repository.gitHubRepository?.owner.login === undefined
-                  ? {}
-                  : {
-                      expected_saml_owner:
-                        repository.gitHubRepository.owner.login,
-                    }),
-                ...(proxy === undefined ? {} : { proxy }),
-                ...(rendererHookEnvironment(hookEnvironment) === undefined
-                  ? {}
-                  : {
-                      hook_environment:
-                        rendererHookEnvironment(hookEnvironment),
-                    }),
-              },
-              !needsStreaming
-                ? undefined
-                : chunk => {
-                    try {
-                      parser?.push(chunk)
-                    } catch {
-                      // Progress observers cannot terminate a pull.
-                    }
-                    if (chunk.stream === 'lfs') {
-                      return
-                    }
-                    const bytes = Uint8Array.from(atob(chunk.data), character =>
-                      character.charCodeAt(0)
-                    )
-                    notifyTerminal(
-                      decoders[chunk.stream].decode(bytes, { stream: true })
-                    )
-                  },
-              terminalObserver === undefined
-                ? undefined
-                : registerTerminalObserver
-            ),
+        backend().pullRepositoryRemote(
           repository.path,
           {
-            env: {},
-            interceptHooks: pullInterceptHooks,
-            onHookProgress: options?.onHookProgress,
-            onHookFailure: options?.onHookFailure,
-          }
+            remote: remote.name,
+            expected_url: remote.url,
+            no_verify: options?.noVerify ?? false,
+            report_progress: needsStreaming,
+            require_hook_callbacks: false,
+            ...(repository.gitHubRepository?.owner.login === undefined
+              ? {}
+              : {
+                  expected_saml_owner: repository.gitHubRepository.owner.login,
+                }),
+            ...(proxy === undefined ? {} : { proxy }),
+          },
+          !needsStreaming
+            ? undefined
+            : chunk => {
+                try {
+                  parser?.push(chunk)
+                } catch {
+                  // Progress observers cannot terminate a pull.
+                }
+                if (chunk.stream === 'lfs') {
+                  return
+                }
+                const bytes = Uint8Array.from(atob(chunk.data), character =>
+                  character.charCodeAt(0)
+                )
+                notifyTerminal(
+                  decoders[chunk.stream].decode(bytes, { stream: true })
+                )
+              },
+          terminalObserver === undefined ? undefined : registerTerminalObserver
         ),
       true
     )

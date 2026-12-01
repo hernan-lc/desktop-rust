@@ -4,7 +4,6 @@ import type { TerminalOutput } from '../../src/lib/git/core'
 
 const mocks = vi.hoisted(() => ({
   transport: 'ws',
-  hooksEnabled: false,
   detached: false,
   pull: vi.fn(),
   git: vi.fn(),
@@ -25,7 +24,6 @@ const mocks = vi.hoisted(() => ({
     async (): Promise<Record<string, string> | undefined> => undefined
   ),
   PreviewUnsupported: class extends Error {},
-  withHooksEnv: vi.fn(),
   GitError: class extends Error {
     public readonly result: unknown
     public constructor(result: { gitErrorDescription: string }) {
@@ -56,15 +54,6 @@ vi.mock('../../src/lib/git/environment', async importOriginal => ({
 vi.mock('../../src/lib/git/config', () => ({
   getConfigValue: async () => null,
 }))
-vi.mock('../../src/lib/hooks/config', () => ({
-  getHooksEnvEnabled: () => mocks.hooksEnabled,
-}))
-vi.mock('../../src/lib/hooks/with-hooks-env', async importOriginal => ({
-  ...(await importOriginal<
-    typeof import('../../src/lib/hooks/with-hooks-env')
-  >()),
-  withHooksEnv: mocks.withHooksEnv,
-}))
 vi.mock('../../src/lib/git/repository-operation', () => ({
   withRepositoryGitOperation: mocks.scope,
   withoutRepositoryGitAccess: mocks.without,
@@ -91,22 +80,10 @@ describe('Rust pull routing', () => {
       vi.stubEnv(key, undefined)
     }
     mocks.transport = 'ws'
-    mocks.hooksEnabled = false
     mocks.detached = false
     mocks.pull.mockReset().mockResolvedValue(undefined)
     mocks.git.mockReset().mockResolvedValue(undefined)
     mocks.proxy.mockReset().mockResolvedValue(undefined)
-    mocks.withHooksEnv.mockReset().mockImplementation(async run =>
-      run(
-        mocks.hooksEnabled
-          ? {
-              GIT_CONFIG_PARAMETERS: `'core.hooksPath=/tmp/hooks'`,
-              PROCESS_PROXY_PORT: '4321',
-              PROCESS_PROXY_TOKEN: 'hook-token',
-            }
-          : undefined
-      )
-    )
   })
   afterEach(() => {
     vi.unstubAllEnvs()
@@ -114,7 +91,7 @@ describe('Rust pull routing', () => {
   })
 
   it.each(['ws', 'wry'])(
-    'runs one reviewed pull through %s when hook environment is disabled',
+    'runs one reviewed pull through %s without requesting interactive hooks',
     async transport => {
       mocks.transport = transport
       Object.defineProperty(window, '__desktop', {
@@ -162,44 +139,6 @@ describe('Rust pull routing', () => {
       undefined
     )
   })
-
-  it.each(['ws', 'wry'])(
-    'forwards the configured hook environment through %s',
-    async transport => {
-      mocks.transport = transport
-      mocks.hooksEnabled = true
-      await pull(repository, remote, { onHookFailure: vi.fn() })
-      expect(mocks.pull).toHaveBeenCalledTimes(1)
-      expect(mocks.pull).toHaveBeenCalledWith(
-        '/repo',
-        expect.objectContaining({
-          hook_environment: {
-            config_parameters: `'core.hooksPath=/tmp/hooks'`,
-            process_proxy_port: 4321,
-            process_proxy_token: 'hook-token',
-          },
-        }),
-        undefined,
-        undefined
-      )
-      expect(mocks.git).not.toHaveBeenCalled()
-      expect(mocks.withHooksEnv).toHaveBeenCalledWith(
-        expect.any(Function),
-        '/repo',
-        expect.objectContaining({
-          interceptHooks: [
-            'pre-merge-commit',
-            'prepare-commit-msg',
-            'commit-msg',
-            'post-merge',
-            'pre-rebase',
-            'pre-commit',
-            'post-rewrite',
-          ],
-        })
-      )
-    }
-  )
 
   it('recognizes the enabled default in development and beta builds', async () => {
     const previousDev = __DEV__

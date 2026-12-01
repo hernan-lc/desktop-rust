@@ -40,22 +40,12 @@ import { pull } from '../../src/lib/git/pull'
 
 describe('pull hook callbacks', () => {
   it.each([false, true])(
-    'passes callbacks to the typed hook environment with progress enabled: %s',
+    'does not start the renderer hook proxy (progress observer: %s)',
     async withProgress => {
       mocks.pull.mockReset().mockResolvedValue(undefined)
-      let hookOptions: unknown
       mocks.withHooksEnv
         .mockReset()
-        .mockImplementation(
-          async (
-            run: () => Promise<unknown>,
-            _path: string,
-            options: unknown
-          ) => {
-            hookOptions = options
-            return run()
-          }
-        )
+        .mockRejectedValueOnce(new Error('renderer proxy unavailable'))
       const onHookProgress = vi.fn()
       const onHookFailure = vi.fn(async () => 'abort' as const)
       const onTerminalOutputAvailable = vi.fn()
@@ -69,23 +59,19 @@ describe('pull hook callbacks', () => {
           ...(withProgress ? { progressCallback: vi.fn() } : {}),
         }
       )
-      expect(hookOptions).toEqual(
-        expect.objectContaining({
-          onHookProgress,
-          onHookFailure,
-          interceptHooks: expect.arrayContaining([
-            'pre-merge-commit',
-            'pre-rebase',
-            'commit-msg',
-          ]),
-        })
-      )
+      expect(mocks.withHooksEnv).not.toHaveBeenCalled()
+      expect(onHookProgress).not.toHaveBeenCalled()
+      expect(onHookFailure).not.toHaveBeenCalled()
       expect(mocks.pull).toHaveBeenCalledWith(
         '/repo',
-        expect.objectContaining({ report_progress: true }),
+        expect.objectContaining({
+          report_progress: true,
+          require_hook_callbacks: false,
+        }),
         expect.any(Function),
         expect.any(Function)
       )
+      expect(mocks.pull.mock.calls[0][1]).not.toHaveProperty('hook_environment')
     }
   )
 })
