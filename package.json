@@ -30,6 +30,7 @@
     "build:prod": "node --import @oxc-node/core/register script/build-rust-production.ts",
     "package": "cross-env NODE_ENV=production RELEASE_CHANNEL=production DESKTOP_RUST_PACKAGE_PROFILE=release node --import @oxc-node/core/register script/package-rust.ts",
     "package:rust": "node --import @oxc-node/core/register script/package-rust.ts",
+    "install:linux": "node --import @oxc-node/core/register script/install-rust-linux.ts",
     "migration:status": "node --import @oxc-node/core/register script/migration-metrics.ts",
     "migration:check": "node --import @oxc-node/core/register script/migration-metrics.ts --check",
     "migration:baseline": "node --import @oxc-node/core/register script/migration-metrics.ts --update",

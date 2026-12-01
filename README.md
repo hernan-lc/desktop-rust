@@ -61,8 +61,19 @@ staged host is killed unexpectedly, a lock can remain: inspect its recorded
 owner and verify that no related host or build process is running before
 manually removing it. A force-killed packaging parent may leave its temporary
 Vite directory and child build process behind.
-`pnpm package` is the only
-packaging path.
+`pnpm package` is the only staging build path; the Linux installer reuses it.
+
+## Linux per-user installation
+
+`pnpm install:linux` builds and installs a per-user package and a GitHub
+Desktop (Rust) menu entry. Git, GTK 3, WebKitGTK 4.1 and xdg-utils are
+required; Git LFS is optional. On Arch/CachyOS, the corresponding packages are
+`git gtk3 webkit2gtk-4.1 xdg-utils`, with `git-lfs` optional. Close the app
+before reinstalling. The installer does not need root and the menu entry does
+not depend on this checkout. It does not change URL handler defaults; the
+existing OAuth limitations described above apply.
+
+## Development shell
 
 For development, `pnpm start` builds and starts the Rust shell and watches the
 Vite renderer, highlighter and IPC bootstrap. After a successful rebuild and
@@ -101,8 +112,8 @@ rules, and Biome formats the repository. Run `pnpm lint`, `pnpm check:types`,
 and `pnpm test` before handing off TypeScript changes.
 
 See [Rust development and commands](rust/README.md) and the
-[migration overview](rust/MIGRATION.md). Install scripts are never needed
-by the Rust shell; use `--ignore-scripts`.
+[migration overview](rust/MIGRATION.md). Dependency lifecycle scripts are not
+needed by the Rust shell; use `--ignore-scripts`.
 This is an in-progress fork, not an official GitHub Desktop release.
 
 ---
