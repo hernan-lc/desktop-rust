@@ -97,10 +97,11 @@ async fn renderer_shell_env_platform(
     fn quote(value: &[u8]) -> Vec<u8> {
         let mut quoted = vec![b'\''];
         for byte in value {
-            if *byte == b'\'' {
-                quoted.extend_from_slice(b"'\\''");
-            } else {
-                quoted.push(*byte);
+            match *byte {
+                b'\'' => quoted.extend_from_slice(b"'\\''"),
+                // Fish interprets backslashes inside single quotes, unlike POSIX shells.
+                b'\\' => quoted.extend_from_slice(b"'\\\\'"),
+                _ => quoted.push(*byte),
             }
         }
         quoted.push(b'\'');

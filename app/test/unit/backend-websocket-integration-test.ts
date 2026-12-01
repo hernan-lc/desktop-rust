@@ -8,6 +8,7 @@ import {
 import {
   mkdtemp,
   mkdir,
+  copyFile,
   readFile,
   readdir,
   rm,
@@ -105,10 +106,11 @@ async function waitFor(
 
 async function connectHooksShell(
   cwd: string,
-  shell: string
+  shell: string,
+  binary = path.resolve('rust/target/debug/desktop-rs')
 ): Promise<BackendClient> {
   server = spawn(
-    path.resolve('rust/target/debug/desktop-rs'),
+    binary,
     [
       '--config',
       path.join(cwd, 'registry.json'),
@@ -231,6 +233,38 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         expect(result.env.DESKTOP_HOOK_FIXTURE).toBe('ready')
       }
     }, 20_000)
+
+    const fishAvailable =
+      enabled &&
+      spawnSync('fish', ['--version'], { stdio: 'ignore' }).status === 0
+    it.skipIf(!fishAvailable)(
+      'captures the hooks shell environment from a Fish-quoted executable path',
+      async () => {
+        directory = await mkdtemp(
+          path.join(tmpdir(), 'desktop-shell-env-bridge-')
+        )
+        const executableDirectory = path.join(
+          directory,
+          String.raw`fish\\' desktop`
+        )
+        await mkdir(executableDirectory)
+        const binary = path.join(executableDirectory, 'desktop-rs')
+        await copyFile(path.resolve('rust/target/debug/desktop-rs'), binary)
+        const shell = path.join(directory, 'hooks-shell')
+        await writeFile(
+          shell,
+          '#!/bin/sh\nexport DESKTOP_HOOK_FIXTURE=fish\nexec fish --no-config "$@"\n',
+          { mode: 0o700 }
+        )
+        const client = await connectHooksShell(directory, shell, binary)
+        const result = await bounded(client.shellEnvironment(directory))
+        expect(result.kind).toBe('success')
+        if (result.kind === 'success') {
+          expect(result.env.DESKTOP_HOOK_FIXTURE).toBe('fish')
+        }
+      },
+      20_000
+    )
 
     it.skipIf(process.platform !== 'linux')(
       'uses system CA roots through a TLS proxy and rejects untrusted or mismatched certificates',
