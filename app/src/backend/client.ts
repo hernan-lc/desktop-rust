@@ -5089,11 +5089,45 @@ export class BackendClient {
       readonly proxy?: { readonly http?: string; readonly https?: string }
       readonly allow_protocol?: string
       readonly trampoline?: ICloneTrampolineEnvironment
+      readonly account?: {
+        readonly host: string
+        readonly login: string
+        readonly id: number
+      }
     },
     options: BackendRequestOptions = {}
   ): Promise<void> {
     validateRemoteProxy(input.proxy, 'clone')
     validateCloneTrampoline(input.trampoline)
+    if (
+      input.account !== undefined &&
+      (!isRecord(input.account) ||
+        typeof input.account.host !== 'string' ||
+        input.account.host.length === 0 ||
+        input.account.host.length > 4096 ||
+        /[\x00-\x1f\x7f-\x9f]/.test(input.account.host) ||
+        typeof input.account.login !== 'string' ||
+        input.account.login.length === 0 ||
+        input.account.login.length > 256 ||
+        /[\x00-\x1f\x7f-\x9f]/.test(input.account.login) ||
+        !Number.isSafeInteger(input.account.id) ||
+        input.account.id <= 0 ||
+        input.account.id > 9_007_199_254_740_991)
+    ) {
+      throw new BackendError({
+        code: 'invalid_request',
+        message: 'Invalid clone account',
+        retryable: false,
+      })
+    }
+    if (input.account !== undefined && input.trampoline !== undefined) {
+      throw new BackendError({
+        code: 'invalid_request',
+        message:
+          'Clone account credentials cannot be combined with trampoline credentials',
+        retryable: false,
+      })
+    }
     if (
       input.allow_protocol !== undefined &&
       (input.allow_protocol.length > 4096 ||

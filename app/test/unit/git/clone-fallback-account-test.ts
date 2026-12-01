@@ -96,6 +96,28 @@ describe('clone fallback account', () => {
     assertNativeClone()
   })
 
+  it('sends verified account credentials instead of a trampoline', async () => {
+    const getPort = vi.spyOn(trampolineServer, 'getPort')
+    await clone('https://github.com/owner/repo', '/tmp/clone-test', {
+      defaultBranch: 'main',
+      account: {
+        endpoint: 'https://api.github.com',
+        login: 'bob',
+        id: 7,
+      },
+    })
+    assert.strictEqual(observed.calls, 0)
+    assert.strictEqual(observed.native.mock.calls.length, 1)
+    const input = observed.native.mock.calls[0][0]
+    assert.deepStrictEqual(input.account, {
+      host: 'github.com',
+      login: 'bob',
+      id: 7,
+    })
+    assert.strictEqual(input.trampoline, undefined)
+    assert.strictEqual(getPort.mock.calls.length, 0)
+  })
+
   it('falls back to native credentials when no trampoline socket exists', async () => {
     // The webview `net` stub cannot open a socket and reports port zero.
     vi.spyOn(trampolineServer, 'getPort').mockResolvedValue(null)

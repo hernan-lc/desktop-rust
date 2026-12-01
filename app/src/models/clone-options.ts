@@ -12,6 +12,17 @@ export type CloneOptions = {
    * the one being cloned from.
    */
   readonly fallbackAccount?: IAccountIdentity
+
+  /**
+   * A verified account whose stored credentials the host may use for this
+   * clone's HTTPS transport. When present it replaces renderer trampoline
+   * credentials entirely.
+   */
+  readonly account?: {
+    readonly endpoint: string
+    readonly login: string
+    readonly id: number
+  }
 }
 
 /** Options for cloning a repository through the app. */

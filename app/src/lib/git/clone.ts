@@ -5,6 +5,7 @@ import type { IGitOutput, IGitProgress } from '../progress/git'
 import { FetchStreamProgressParser } from '../progress/fetch-stream'
 import { backend, type ICloneTrampolineEnvironment } from '../../backend/client'
 import { getDefaultBranch } from '../helpers/default-branch'
+import { getHTMLURL } from '../api'
 import { backendRemoteProxy, envForProxy } from './environment'
 import { withTrampolineEnv } from '../trampoline/trampoline-environment'
 import { normalizePosixPath } from '../path-basename'
@@ -337,41 +338,62 @@ async function cloneCore(
     progressCallback?.({ kind, title, value: 0 })
   )
   const proxy = backendRemoteProxy(await envForProxy(url))
+  // A verified account scopes host-native HTTPS credentials to the clone URL;
+  // without one the renderer trampoline remains the credential path.
+  const account =
+    options.account === undefined
+      ? undefined
+      : {
+          host: new URL(getHTMLURL(options.account.endpoint)).host,
+          login: options.account.login,
+          id: options.account.id,
+        }
   try {
-    await withTrampolineEnv(
-      async trampolineEnvironment =>
-        backend().cloneRepository(
-          {
-            url,
-            path,
-            default_branch: defaultBranch,
-            ...(options.branch === undefined ? {} : { branch: options.branch }),
-            ...(proxy === undefined ? {} : { proxy }),
-            ...(process.env.GIT_ALLOW_PROTOCOL === undefined
-              ? {}
-              : { allow_protocol: process.env.GIT_ALLOW_PROTOCOL }),
-            trampoline: cloneTrampolineEnvironment(trampolineEnvironment),
-          },
-          {
-            deadlineMs: 3_600_000,
-            ...(progressCallback === undefined
-              ? {}
-              : {
-                  onProgress: chunk => {
-                    try {
-                      parser?.push(chunk)
-                    } catch {
-                      // Progress observers cannot terminate a clone.
-                    }
-                  },
-                }),
-          }
-        ),
-      __dirname,
-      false,
-      undefined,
-      options.fallbackAccount
-    )
+    const execute = async (trampolineEnvironment?: object): Promise<void> =>
+      backend().cloneRepository(
+        {
+          url,
+          path,
+          default_branch: defaultBranch,
+          ...(options.branch === undefined ? {} : { branch: options.branch }),
+          ...(proxy === undefined ? {} : { proxy }),
+          ...(process.env.GIT_ALLOW_PROTOCOL === undefined
+            ? {}
+            : { allow_protocol: process.env.GIT_ALLOW_PROTOCOL }),
+          ...(account === undefined
+            ? {
+                trampoline: cloneTrampolineEnvironment(
+                  trampolineEnvironment ?? {}
+                ),
+              }
+            : { account }),
+        },
+        {
+          deadlineMs: 3_600_000,
+          ...(progressCallback === undefined
+            ? {}
+            : {
+                onProgress: chunk => {
+                  try {
+                    parser?.push(chunk)
+                  } catch {
+                    // Progress observers cannot terminate a clone.
+                  }
+                },
+              }),
+        }
+      )
+    if (account !== undefined) {
+      await execute()
+    } else {
+      await withTrampolineEnv(
+        trampolineEnvironment => execute(trampolineEnvironment),
+        __dirname,
+        false,
+        undefined,
+        options.fallbackAccount
+      )
+    }
   } finally {
     try {
       parser?.finish()

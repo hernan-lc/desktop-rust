@@ -1754,6 +1754,10 @@ pub struct CloneOptions {
     pub proxy: Option<crate::RendererProxy>,
     pub allow_protocol: Option<String>,
     pub trampoline: Option<crate::RendererCloneTrampoline>,
+    /// An explicitly chosen stored account for a repository that cannot yet
+    /// resolve its saved assignment. Only the identity crosses this boundary;
+    /// the credential broker opens the stored session natively.
+    pub account: Option<CloneAccount>,
 }
 
 /// An explicitly selected stored account; its numeric actor is verified before
@@ -2282,6 +2286,23 @@ pub async fn clone_repository_with_options(
     if let Some(trampoline) = &options.trampoline {
         trampoline.validate()?;
     }
+    if let Some(account) = &options.account {
+        crate::StoredAccount {
+            revision: 0,
+            assignment: crate::AccountAssignment::Assigned {
+                host: account.host.clone(),
+                login: account.login.clone(),
+                id: account.id,
+            },
+            association: None,
+            source_remote: None,
+        }
+        .validate()?;
+        anyhow::ensure!(
+            options.trampoline.is_none(),
+            "Clone account credentials cannot be combined with trampoline credentials"
+        );
+    }
     if url.is_empty()
         || url.starts_with('-')
         || url.contains(['\0', '\n', '\r'])
@@ -2341,15 +2362,39 @@ pub async fn clone_repository_with_options(
     }
     command.extend(args(&["--", url]));
     command.push(destination.as_os_str().to_owned());
-    let output = process::run_clone_with_transport(
-        parent,
-        &command,
-        options.report_progress,
-        options.proxy.as_ref(),
-        options.allow_protocol.as_deref(),
-        options.trampoline.as_ref(),
-    )
-    .await?;
+    let output = match &options.account {
+        Some(account) => {
+            #[cfg(unix)]
+            {
+                crate::git_credentials::clone::clone_with_account(
+                    parent,
+                    url,
+                    &command,
+                    account,
+                    options.default_branch.as_deref(),
+                    options.report_progress,
+                    options.proxy.as_ref(),
+                )
+                .await?
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = account;
+                bail!("Selected-account clone is unavailable on this platform")
+            }
+        }
+        None => {
+            process::run_clone_with_transport(
+                parent,
+                &command,
+                options.report_progress,
+                options.proxy.as_ref(),
+                options.allow_protocol.as_deref(),
+                options.trampoline.as_ref(),
+            )
+            .await?
+        }
+    };
     if output.code != 0 {
         bail!("{}", clone_failure_message(&output));
     }
@@ -2822,6 +2867,7 @@ mod tests {
                 proxy: None,
                 allow_protocol: None,
                 trampoline: None,
+                account: None,
             },
             CloneAccount {
                 host: host.clone(),
@@ -2899,6 +2945,7 @@ mod tests {
                 proxy: None,
                 allow_protocol: None,
                 trampoline: None,
+                account: None,
             },
             CloneAccount {
                 host: host.clone(),
@@ -2992,6 +3039,7 @@ mod tests {
                 proxy: None,
                 allow_protocol: None,
                 trampoline: None,
+                account: None,
             },
             CloneAccount {
                 host,
@@ -3104,6 +3152,7 @@ mod tests {
                 proxy: None,
                 allow_protocol: Some("file".into()),
                 trampoline: None,
+                account: None,
             },
         )
         .await
@@ -3368,6 +3417,103 @@ mod tests {
             .expect("clone open must fail");
         assert!(error.to_string().contains("Clone completed"));
         assert!(!format!("{error:?}").contains("synthetic-open-secret"));
+    }
+
+    fn valid_clone_account() -> CloneAccount {
+        CloneAccount {
+            host: "github.com".into(),
+            login: "alice".into(),
+            id: 42,
+        }
+    }
+
+    fn valid_clone_trampoline() -> crate::RendererCloneTrampoline {
+        crate::RendererCloneTrampoline {
+            desktop_port: 1,
+            trampoline_token: "token".into(),
+            user_agent: "agent".into(),
+            ssh_askpass: "askpass".into(),
+            display: ":0".into(),
+            git_ssh_command: None,
+            config_parameters: "'credential.helper=' 'credential.helper=desktop'".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_clone_account_rejects_trampoline_combination_and_bad_ids() {
+        let fixture = RegistryFixture::new();
+        let destination = fixture.directory.join("cloned");
+        for id in [0, 9_007_199_254_740_992] {
+            let error = clone_repository_with_options(
+                "https://github.com/owner/repo",
+                &destination,
+                CloneOptions {
+                    account: Some(CloneAccount {
+                        host: "github.com".into(),
+                        login: "alice".into(),
+                        id,
+                    }),
+                    ..CloneOptions::default()
+                },
+            )
+            .await
+            .err()
+            .expect("clone must reject invalid account IDs");
+            assert_eq!(error.to_string(), "Invalid repository account actor ID");
+        }
+        let error = clone_repository_with_options(
+            "https://github.com/owner/repo",
+            &destination,
+            CloneOptions {
+                trampoline: Some(valid_clone_trampoline()),
+                account: Some(valid_clone_account()),
+                ..CloneOptions::default()
+            },
+        )
+        .await
+        .err()
+        .expect("clone must reject account + trampoline");
+        assert_eq!(
+            error.to_string(),
+            "Clone account credentials cannot be combined with trampoline credentials"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ordinary_clone_account_rejects_mismatched_and_non_https_destinations() {
+        let fixture = RegistryFixture::new();
+        for (url, message) in [
+            (
+                "https://enterprise.example/owner/repo",
+                "Clone account belongs to a different host",
+            ),
+            (
+                "ssh://git@github.com/owner/repo",
+                "Assigned credentials require HTTPS",
+            ),
+            (
+                "file:///var/lib/repo.git",
+                "Assigned credentials require HTTPS",
+            ),
+        ] {
+            let destination = fixture
+                .directory
+                .join(format!("cloned-{}", uuid::Uuid::new_v4()));
+            let error = clone_repository_with_options(
+                url,
+                &destination,
+                CloneOptions {
+                    account: Some(valid_clone_account()),
+                    ..CloneOptions::default()
+                },
+            )
+            .await
+            .err()
+            .expect("clone must reject this destination");
+            assert_eq!(error.to_string(), message, "{url}");
+            assert!(!destination.join(".git").exists());
+        }
     }
 
     #[test]

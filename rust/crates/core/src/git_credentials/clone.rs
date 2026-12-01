@@ -120,71 +120,19 @@ impl Drop for Guard {
     }
 }
 
-/// Run only the network portion of a clone. No clone result is selected or
-/// persisted here. The caller owns binding the account, checkout and recovery.
+/// The tokenless Git configuration shared by every explicit-account clone:
+/// only the private broker helper may answer, hooks and templates are inert,
+/// and bounded transport settings are preserved from the user configuration.
+/// None of these values may be logged.
 #[cfg(unix)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Pinned paths, handles, account, and options are checked separately"
-)]
-pub(crate) async fn clone_no_checkout(
+async fn account_clone_config(
     path: &Path,
     url: &str,
-    destination: &Path,
-    destination_handle: &std::fs::File,
-    container_handle: &std::fs::File,
-    container: &Path,
-    branch: Option<&str>,
+    host: &str,
     default_branch: Option<&str>,
-    account: ChosenAccount<'_>,
-    progress: bool,
-) -> Result<()> {
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    use std::os::unix::fs::DirBuilderExt;
-    let id = account
-        .id
-        .filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
-        .context("A verified account ID is required for clone")?;
-    ensure!(
-        destination.is_absolute(),
-        "Clone destination must be absolute"
-    );
-    for value in [branch, default_branch].into_iter().flatten() {
-        ensure!(
-            !value.is_empty()
-                && value.len() <= 4096
-                && !value.starts_with('-')
-                && !value.chars().any(char::is_control),
-            "Invalid clone branch"
-        );
-    }
-    let endpoint = Endpoint::from_operation_url(url)?;
-    ensure!(
-        endpoint.kind == endpoint::EndpointKind::Git,
-        "Clone URL must name a repository"
-    );
-    ensure!(
-        endpoint
-            .origin
-            .authority()
-            .eq_ignore_ascii_case(account.host),
-        "Clone account belongs to a different host"
-    );
-    let version = crate::process::run(path, &crate::args(&["--version"])).await?;
-    ensure!(
-        version.code == 0 && supported_git(&version.stdout),
-        "Assigned HTTPS credentials require Git 2.46 or newer"
-    );
-    let identity = endpoint.identity();
-    let session = Session::open_for_account(path, &identity, Some(account))
-        .await?
-        .map_err(|_| anyhow::anyhow!(REFUSED))?;
-    ensure!(
-        session.repository_access(&identity).await?,
-        "Assigned account cannot access the requested repository"
-    );
+) -> Result<Vec<(String, String)>> {
     let mut config = vec![("credential.helper".into(), String::new())];
-    config.extend(configuration(account.host, &[])?);
+    config.extend(configuration(host, &[])?);
     // Preserve only bounded transport settings, with all inherited Git config
     // and environment discarded for the clone itself. Never log these values.
     for key in [
@@ -276,6 +224,297 @@ pub(crate) async fn clone_no_checkout(
         ("init.templateDir".into(), String::new()),
         ("http.followRedirects".into(), "false".into()),
     ]);
+    Ok(config)
+}
+
+/// Account and destination verification shared by every explicit-account
+/// clone. Returns the verified session and normalized host. Never logs
+/// secrets; the token stays inside the native session.
+#[cfg(unix)]
+async fn open_account_clone_session(
+    path: &Path,
+    url: &str,
+    account: &crate::CloneAccount,
+) -> Result<(Session, String)> {
+    let host = account.host.to_ascii_lowercase();
+    ensure!(
+        account.id > 0 && account.id <= 9_007_199_254_740_991,
+        "A verified account ID is required for clone"
+    );
+    let version = crate::process::run(path, &crate::args(&["--version"])).await?;
+    ensure!(
+        version.code == 0 && supported_git(&version.stdout),
+        "Assigned HTTPS credentials require Git 2.46 or newer"
+    );
+    ensure!(
+        std::env::var_os("GIT_SSL_NO_VERIFY").is_none(),
+        "Clone cannot use GIT_SSL_NO_VERIFY with an assigned account"
+    );
+    let endpoint = Endpoint::from_operation_url(url)?;
+    ensure!(
+        endpoint.kind == endpoint::EndpointKind::Git
+            && endpoint.origin.authority().eq_ignore_ascii_case(&host),
+        "Clone account belongs to a different host"
+    );
+    let identity = endpoint.identity();
+    auth_sources::check(path, std::slice::from_ref(&endpoint)).await?;
+    let session = Session::open_for_account(
+        path,
+        &identity,
+        Some(ChosenAccount {
+            host: &host,
+            login: &account.login,
+            id: Some(account.id),
+        }),
+    )
+    .await?
+    .map_err(|_| anyhow::anyhow!(REFUSED))?;
+    ensure!(
+        session.repository_access(&identity).await?,
+        "Assigned account cannot access the requested repository"
+    );
+    Ok((session, host))
+}
+
+fn proxy_environment_secrets() -> Vec<Vec<u8>> {
+    [
+        "https_proxy",
+        "HTTPS_PROXY",
+        "http_proxy",
+        "HTTP_PROXY",
+        "all_proxy",
+        "ALL_PROXY",
+    ]
+    .iter()
+    .filter_map(|key| std::env::var(key).ok())
+    .filter(|value| !value.is_empty())
+    .map(String::into_bytes)
+    .collect()
+}
+
+/// A private broker HOME removed when the clone scope ends. Its handles keep
+/// descriptor-pinned paths valid for the directory's whole lifetime.
+struct BrokerHome {
+    _handles: Vec<std::fs::File>,
+    directory: PathBuf,
+    cleanup: PathBuf,
+}
+
+impl Drop for BrokerHome {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.cleanup);
+    }
+}
+
+/// Create an isolated broker HOME beside the clone destination. On Linux the
+/// directory is pinned through an open descriptor so its path resolves to the
+/// same inode for the child even if a writer races the visible path.
+#[cfg(unix)]
+async fn create_broker_home(parent: &Path) -> Result<BrokerHome> {
+    let name = format!(".desktop-clone-broker-{}", uuid::Uuid::new_v4());
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let parent_handle = crate::registry::open_clone_parent(parent)?;
+        let pinned_parent =
+            crate::registry::pinned_clone_directory(&parent_handle, Path::new("/proc"))?;
+        let anchored = pinned_parent.join(&name);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&anchored)
+            .context("Cannot create private clone directory")?;
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&anchored)
+            .context("Cannot pin private clone HOME")?;
+        let pinned_home = crate::registry::pinned_clone_directory(&handle, Path::new("/proc"))?;
+        ensure!(
+            std::fs::canonicalize(&pinned_home)? == std::fs::canonicalize(parent.join(&name))?,
+            "Clone temporary HOME changed during creation"
+        );
+        Ok(BrokerHome {
+            _handles: vec![parent_handle, handle],
+            directory: pinned_home.clone(),
+            cleanup: pinned_home,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let temporary = parent.join(&name);
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&temporary)
+            .context("Cannot create private clone directory")?;
+        Ok(BrokerHome {
+            _handles: Vec::new(),
+            directory: temporary.clone(),
+            cleanup: temporary,
+        })
+    }
+}
+
+/// Run an ordinary direct-to-destination clone under an explicitly chosen
+/// stored account. The broker, isolated HOME and HTTPS-only grant match the
+/// staged selected clone, but Git itself creates the destination and performs
+/// checkout. `command` is the caller's complete clone argv. Never logs
+/// secrets; the token stays inside the native session.
+#[cfg(unix)]
+pub(crate) async fn clone_with_account(
+    path: &Path,
+    url: &str,
+    command: &[OsString],
+    account: &crate::CloneAccount,
+    default_branch: Option<&str>,
+    progress: bool,
+    proxy: Option<&crate::RendererProxy>,
+) -> Result<crate::process::RawOutput> {
+    let (session, host) = open_account_clone_session(path, url, account).await?;
+    let endpoint = Endpoint::from_operation_url(url)?;
+    let config = account_clone_config(path, url, &host, default_branch).await?;
+    let home = create_broker_home(path).await?;
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .context("Cannot start clone credential broker")?;
+    #[cfg(not(test))]
+    let helper = std::env::current_exe()?;
+    #[cfg(test)]
+    let helper = match std::env::var_os("DESKTOP_TEST_CLONE_HELPER") {
+        Some(path) => PathBuf::from(path),
+        None => std::env::current_exe()?,
+    };
+    let mut secrets = proxy_environment_secrets();
+    if let Some(proxy) = proxy {
+        secrets.extend(
+            [proxy.http.as_ref(), proxy.https.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|value| !value.is_empty())
+                .map(|value| value.clone().into_bytes()),
+        );
+    }
+    let lease = Arc::new(CloneLease {
+        endpoint,
+        login: account.login.clone(),
+        id: account.id,
+        account_path: path.to_owned(),
+        session: Arc::new(session),
+        config,
+        secrets,
+        address: listener.local_addr()?.to_string(),
+        capability: uuid::Uuid::new_v4().to_string(),
+        helper,
+        directory: home.directory.clone(),
+        cancellation: Cancellation::default(),
+    });
+    let broker_lease = lease.clone();
+    let parent_cancellation = Cancellation::current();
+    let broker = tokio::spawn(async move {
+        serve(listener, broker_lease, parent_cancellation).await;
+    });
+    let guard = Guard {
+        lease: lease.clone(),
+        broker: Some(broker),
+    };
+    let output = CURRENT
+        .scope(lease.clone(), async {
+            crate::process::run_clone_with_transport(path, command, progress, proxy, None, None)
+                .await
+        })
+        .await;
+    lease.cancellation.cancel();
+    drop(guard);
+    let output = output?;
+    let identity = lease.endpoint.identity();
+    let current = Session::open_for_account(
+        path,
+        &identity,
+        Some(ChosenAccount {
+            host: &host,
+            login: &account.login,
+            id: Some(account.id),
+        }),
+    )
+    .await?
+    .map_err(|_| anyhow::anyhow!(REFUSED))?;
+    let original = lease.session.redaction_secrets();
+    let refreshed = current.redaction_secrets();
+    ensure!(
+        original
+            .first()
+            .zip(refreshed.first())
+            .is_some_and(|(a, b)| constant_time_equal(a, b)),
+        "Selected account changed during clone; inspect the destination before retrying"
+    );
+    Cancellation::current().check()?;
+    Ok(output)
+}
+
+/// Run only the network portion of a clone. No clone result is selected or
+/// persisted here. The caller owns binding the account, checkout and recovery.
+#[cfg(unix)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Pinned paths, handles, account, and options are checked separately"
+)]
+pub(crate) async fn clone_no_checkout(
+    path: &Path,
+    url: &str,
+    destination: &Path,
+    destination_handle: &std::fs::File,
+    container_handle: &std::fs::File,
+    container: &Path,
+    branch: Option<&str>,
+    default_branch: Option<&str>,
+    account: ChosenAccount<'_>,
+    progress: bool,
+) -> Result<()> {
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    use std::os::unix::fs::DirBuilderExt;
+    let id = account
+        .id
+        .filter(|id| *id > 0 && *id <= 9_007_199_254_740_991)
+        .context("A verified account ID is required for clone")?;
+    ensure!(
+        destination.is_absolute(),
+        "Clone destination must be absolute"
+    );
+    for value in [branch, default_branch].into_iter().flatten() {
+        ensure!(
+            !value.is_empty()
+                && value.len() <= 4096
+                && !value.starts_with('-')
+                && !value.chars().any(char::is_control),
+            "Invalid clone branch"
+        );
+    }
+    let endpoint = Endpoint::from_operation_url(url)?;
+    ensure!(
+        endpoint.kind == endpoint::EndpointKind::Git,
+        "Clone URL must name a repository"
+    );
+    ensure!(
+        endpoint
+            .origin
+            .authority()
+            .eq_ignore_ascii_case(account.host),
+        "Clone account belongs to a different host"
+    );
+    let version = crate::process::run(path, &crate::args(&["--version"])).await?;
+    ensure!(
+        version.code == 0 && supported_git(&version.stdout),
+        "Assigned HTTPS credentials require Git 2.46 or newer"
+    );
+    let identity = endpoint.identity();
+    let session = Session::open_for_account(path, &identity, Some(account))
+        .await?
+        .map_err(|_| anyhow::anyhow!(REFUSED))?;
+    ensure!(
+        session.repository_access(&identity).await?,
+        "Assigned account cannot access the requested repository"
+    );
+    let config = account_clone_config(path, url, account.host, default_branch).await?;
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .context("Cannot start clone credential broker")?;

@@ -1240,7 +1240,7 @@ async fn execute(
             allow_protocol,
             trampoline,
             account: Some(account),
-        }) => {
+        }) if report_retained_staging => {
             anyhow::ensure!(
                 expected_repository.is_none(),
                 "Clone cannot use a selected-repository binding"
@@ -1267,6 +1267,7 @@ async fn execute(
                     proxy: None,
                     allow_protocol: None,
                     trampoline: None,
+                    account: None,
                 },
                 account,
             )
@@ -1331,13 +1332,9 @@ async fn execute(
                         proxy,
                         allow_protocol,
                         trampoline: trampoline.map(|value| *value),
+                        account,
                     };
-                    if account.is_some() {
-                        anyhow::bail!("Selected-account clone is not available yet")
-                    } else {
-                        desktop_core::clone_repository_with_options(&url, &destination, options)
-                            .await?
-                    }
+                    desktop_core::clone_repository_with_options(&url, &destination, options).await?
                 }
                 _ => unreachable!("handled above"),
             };
