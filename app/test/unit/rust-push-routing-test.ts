@@ -245,6 +245,56 @@ describe('Rust push routing', () => {
     )
   })
 
+  it.each(['ws', 'wry'])(
+    'forwards an explicit account through the native %s push contract',
+    async transport => {
+      mocks.transport = transport
+      await push(repository, remote, 'main', null, [], {
+        account: {
+          endpoint: 'https://api.github.com',
+          login: 'alice',
+          id: 42,
+        },
+      })
+      expect(mocks.git).not.toHaveBeenCalled()
+      expect(mocks.push).toHaveBeenCalledWith(
+        '/repo',
+        expect.objectContaining({
+          account: { host: 'github.com', login: 'alice', id: 42 },
+        }),
+        undefined,
+        undefined,
+        expect.any(Function),
+        undefined,
+        undefined,
+        undefined
+      )
+      expect(mocks.push.mock.calls[0][1]).not.toHaveProperty('trampoline')
+    }
+  )
+
+  it('preserves an enterprise account host in the native push contract', async () => {
+    await push(repository, remote, 'main', null, [], {
+      account: {
+        endpoint: 'https://ghe.example.com/api/v3',
+        login: 'alice',
+        id: 42,
+      },
+    })
+    expect(mocks.push).toHaveBeenCalledWith(
+      '/repo',
+      expect.objectContaining({
+        account: { host: 'ghe.example.com', login: 'alice', id: 42 },
+      }),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      undefined
+    )
+  })
+
   it('forwards an explicitly resolved proxy through the native push contract', async () => {
     mocks.transport = 'wry'
     mocks.proxy.mockResolvedValue({ https_proxy: 'http://proxy.invalid' })

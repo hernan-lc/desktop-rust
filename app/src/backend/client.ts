@@ -10305,6 +10305,11 @@ export class BackendClient {
       readonly interactive_hook_decision?: boolean
       readonly proxy?: RemoteProxy
       readonly trampoline?: ICloneTrampolineEnvironment
+      readonly account?: {
+        readonly host: string
+        readonly login: string
+        readonly id: number
+      }
       readonly assisted?: {
         readonly expected_tip: string
         readonly remote_ref: string
@@ -10336,6 +10341,38 @@ export class BackendClient {
     }
     validateRemoteProxy(request.proxy, 'push')
     validateCloneTrampoline(request.trampoline)
+    if (
+      request.account !== undefined &&
+      (!isRecord(request.account) ||
+        typeof request.account.host !== 'string' ||
+        request.account.host.length === 0 ||
+        request.account.host.length > 4096 ||
+        /[\x00-\x1f\x7f-\x9f]/.test(request.account.host) ||
+        typeof request.account.login !== 'string' ||
+        request.account.login.length === 0 ||
+        request.account.login.length > 256 ||
+        /[\x00-\x1f\x7f-\x9f]/.test(request.account.login) ||
+        !Number.isSafeInteger(request.account.id) ||
+        request.account.id <= 0 ||
+        request.account.id > 9_007_199_254_740_991)
+    ) {
+      throw new BackendError({
+        code: 'invalid_request',
+        message: 'Invalid push account',
+        retryable: false,
+      })
+    }
+    if (
+      request.account !== undefined &&
+      (request.trampoline !== undefined || request.assisted !== undefined)
+    ) {
+      throw new BackendError({
+        code: 'invalid_request',
+        message:
+          'Push account credentials cannot be combined with trampoline credentials or assisted publication',
+        retryable: false,
+      })
+    }
     if (request.trampoline !== undefined && request.assisted !== undefined) {
       throw new BackendError({
         code: 'invalid_request',

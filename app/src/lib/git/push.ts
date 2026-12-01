@@ -21,6 +21,7 @@ import { FetchStreamProgressParser } from '../progress/fetch-stream'
 import { fetchFailureToGitError } from './fetch-error'
 import { pushTerminalChunk } from './push-terminal-chunk'
 import { GitErrorKind } from './error-kind'
+import { getHTMLURL } from '../api'
 
 const uncertainPushes = new WeakSet<Error>()
 
@@ -76,6 +77,18 @@ export type PushOptions = {
 
   /** Renderer trampoline credential routing for repositories without an assigned account. */
   readonly trampoline?: ICloneTrampolineEnvironment
+
+  /**
+   * An explicitly chosen stored GitHub account for a repository that cannot
+   * yet resolve its saved assignment, such as a not-yet-registered tutorial
+   * repository. The native credential broker opens the stored session; the
+   * account token never crosses this boundary.
+   */
+  readonly account?: {
+    readonly endpoint: string
+    readonly login: string
+    readonly id: number
+  }
 
   /** Desktop-owned assisted entry; never enables force, tag, or submodule pushes. */
   readonly assistedCommit?: {
@@ -240,6 +253,15 @@ export async function push(
               ...(options?.trampoline === undefined
                 ? {}
                 : { trampoline: options.trampoline }),
+              ...(options?.account === undefined
+                ? {}
+                : {
+                    account: {
+                      host: new URL(getHTMLURL(options.account.endpoint)).host,
+                      login: options.account.login,
+                      id: options.account.id,
+                    },
+                  }),
               ...(assisted === undefined ||
               assistedConfigParameters === undefined
                 ? {}

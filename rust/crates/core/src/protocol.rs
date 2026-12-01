@@ -1521,6 +1521,12 @@ pub struct RendererPushRequest {
     pub proxy: Option<RendererProxy>,
     #[serde(default)]
     pub trampoline: Option<RendererCloneTrampoline>,
+    /// An explicitly chosen stored GitHub account for a repository that cannot
+    /// yet resolve its saved assignment, such as a not-yet-registered tutorial
+    /// repository. Only the account identity crosses this boundary; the
+    /// credential broker opens the stored session natively.
+    #[serde(default)]
+    pub account: Option<crate::CloneAccount>,
     #[serde(default)]
     pub assisted: Option<RendererAssistedPush>,
 }
@@ -1541,6 +1547,7 @@ impl std::fmt::Debug for RendererPushRequest {
             .field("interactive_hook_decision", &self.interactive_hook_decision)
             .field("proxy", &self.proxy)
             .field("trampoline", &self.trampoline)
+            .field("account", &self.account)
             .field("assisted", &self.assisted)
             .finish()
     }

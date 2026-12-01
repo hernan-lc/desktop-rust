@@ -6,8 +6,6 @@ import { getDefaultBranch } from '../../helpers/default-branch'
 import { pathExists } from '../../path-exists'
 import { backend } from '../../../backend/client'
 import { push } from '../../git/push'
-import { cloneTrampolineEnvironment } from '../../git/clone'
-import { withTrampolineEnv } from '../../trampoline/trampoline-environment'
 import { Repository } from '../../../models/repository'
 
 const nl = __WIN32__ ? '\r\n' : '\n'
@@ -65,24 +63,28 @@ async function pushRepo(
   progressCb(pushTitle, 0)
 
   // The tutorial repository isn't added to Desktop until after it's been
-  // pushed, so its account can't be resolved from its path yet.
-  await withTrampolineEnv(
-    async trampolineEnvironment =>
-      push(
-        new Repository(path, -1, null, false),
-        remote,
-        remoteBranchName,
-        null,
-        null,
-        {
-          trampoline: cloneTrampolineEnvironment(trampolineEnvironment),
-        },
-        progress => progressCb(pushTitle, progress.value, progress.description)
-      ),
-    path,
-    false,
-    undefined,
-    { endpoint: account.endpoint, login: account.login }
+  // pushed, so its account can't be resolved from its path yet. The explicit
+  // account identity is sent instead; the native credential broker opens the
+  // stored session without the token crossing the wire.
+  if (!Number.isSafeInteger(account.id) || account.id <= 0) {
+    throw new Error(
+      `The account ${account.login} on ${account.friendlyEndpoint} is missing its numeric identity; sign in again before creating a tutorial repository.`
+    )
+  }
+  await push(
+    new Repository(path, -1, null, false),
+    remote,
+    remoteBranchName,
+    null,
+    null,
+    {
+      account: {
+        endpoint: account.endpoint,
+        login: account.login,
+        id: account.id,
+      },
+    },
+    progress => progressCb(pushTitle, progress.value, progress.description)
   )
 }
 

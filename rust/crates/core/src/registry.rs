@@ -1758,7 +1758,7 @@ pub struct CloneOptions {
 
 /// An explicitly selected stored account; its numeric actor is verified before
 /// any clone transport receives credentials.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CloneAccount {
     pub host: String,

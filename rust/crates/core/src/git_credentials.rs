@@ -144,6 +144,11 @@ pub(crate) async fn scope<T>(
     if !needs_credentials(operation) {
         return work.await;
     }
+    if let Operation::RendererPush { request, .. } = operation
+        && let Some(account) = &request.account
+    {
+        return scope_explicit_push_account(repository, operation, account, work).await;
+    }
     let account = repository.account_store_state().await?;
     if matches!(account.view.assignment, AccountAssignment::Effective {}) {
         return work.await;
@@ -172,6 +177,77 @@ pub(crate) async fn scope<T>(
             checkout_head_remote: None,
             host,
             session: None,
+        },
+        work,
+    )
+    .await
+}
+
+/// Run a renderer push under an explicitly chosen stored account for a
+/// repository that cannot yet resolve its saved assignment. Verification
+/// mirrors the clone selected-account path: the account identity and the push
+/// destination host are checked, the stored session is opened natively, and
+/// access is proved before the broker grants this operation's collected push
+/// endpoints. No token crosses the renderer boundary.
+async fn scope_explicit_push_account<T>(
+    repository: &Repository,
+    operation: &Operation,
+    account: &crate::CloneAccount,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    ensure!(
+        account.id > 0 && account.id <= 9_007_199_254_740_991,
+        "A verified account ID is required for push"
+    );
+    let Operation::RendererPush { request, .. } = operation else {
+        unreachable!()
+    };
+    let version = crate::process::run(repository.path(), &crate::args(&["--version"])).await?;
+    ensure!(
+        version.code == 0 && supported_git(&version.stdout),
+        "Assigned HTTPS credentials require Git 2.46 or newer"
+    );
+    ensure!(
+        std::env::var_os("GIT_SSL_NO_VERIFY").is_none(),
+        "Push cannot use GIT_SSL_NO_VERIFY with an assigned account"
+    );
+    let host = account.host.to_ascii_lowercase();
+    let endpoint = Endpoint::from_operation_url(&request.expected_url)?;
+    ensure!(
+        endpoint.kind == endpoint::EndpointKind::Git
+            && endpoint.origin.authority().eq_ignore_ascii_case(&host),
+        "Push account belongs to a different host"
+    );
+    let identity = endpoint.identity();
+    let session = Session::open_for_account(
+        repository.path(),
+        &identity,
+        Some(ChosenAccount {
+            host: &host,
+            login: &account.login,
+            id: Some(account.id),
+        }),
+    )
+    .await?
+    .map_err(|_| anyhow::anyhow!(REFUSED))?;
+    ensure!(
+        session.repository_access(&identity).await?,
+        "Assigned account cannot access the requested repository"
+    );
+    let basis = repository.account_state().await?.view.basis;
+    scope_selected(
+        repository,
+        LeaseSelection {
+            basis,
+            assignment: AccountAssignment::Assigned {
+                host: host.clone(),
+                login: account.login.clone(),
+                id: account.id,
+            },
+            operation: operation.clone(),
+            checkout_head_remote: None,
+            host,
+            session: Some(Arc::new(session)),
         },
         work,
     )

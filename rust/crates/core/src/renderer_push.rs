@@ -332,6 +332,23 @@ impl Repository {
                 "Push trampoline credentials cannot be combined with hooks or assisted publication"
             );
         }
+        if let Some(account) = &request.account {
+            crate::StoredAccount {
+                revision: 0,
+                assignment: crate::AccountAssignment::Assigned {
+                    host: account.host.clone(),
+                    login: account.login.clone(),
+                    id: account.id,
+                },
+                association: None,
+                source_remote: None,
+            }
+            .validate()?;
+            ensure!(
+                request.trampoline.is_none() && request.assisted.is_none(),
+                "Push account credentials cannot be combined with trampoline credentials or assisted publication"
+            );
+        }
         if let Some(assisted) = &request.assisted {
             validate_assisted(assisted, &request.remote)?;
             ensure!(
@@ -676,6 +693,7 @@ mod tests {
                 interactive_hook_decision: false,
                 proxy: None,
                 trampoline: None,
+                account: None,
                 assisted: None,
             };
             (Self(root), request)
@@ -1096,6 +1114,118 @@ mod tests {
                 git(&src, &["rev-parse", "HEAD"])
             );
         }
+    }
+
+    fn explicit_account() -> crate::CloneAccount {
+        crate::CloneAccount {
+            host: "github.com".into(),
+            login: "alice".into(),
+            id: 42,
+        }
+    }
+
+    fn valid_trampoline() -> crate::RendererCloneTrampoline {
+        crate::RendererCloneTrampoline {
+            desktop_port: 1,
+            trampoline_token: "token".into(),
+            user_agent: "agent".into(),
+            ssh_askpass: "askpass".into(),
+            display: ":0".into(),
+            git_ssh_command: None,
+            config_parameters: "'credential.helper=' 'credential.helper=desktop'".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_account_rejects_trampoline_and_assisted_combinations() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        request.account = Some(explicit_account());
+        request.trampoline = Some(valid_trampoline());
+        let repo = Repository::open(&src).await.unwrap();
+        assert_eq!(
+            repo.renderer_push_review(&request)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Push account credentials cannot be combined with trampoline credentials or assisted publication"
+        );
+        request.trampoline = None;
+        request.assisted = Some(crate::RendererAssistedPush {
+            expected_tip: "0".repeat(40),
+            remote_ref: "refs/heads/main".into(),
+            raw_push_url: "https://example.invalid/owner/repo".into(),
+            push_url_source: "push-url".into(),
+            configured_url: "https://example.invalid/owner/repo".into(),
+            config_parameters: "'remote.origin.pushurl=' 'remote.origin.pushurl=https://example.invalid/owner/repo' 'remote.origin.mirror=false'".into(),
+        });
+        assert_eq!(
+            repo.renderer_push_review(&request)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Push account credentials cannot be combined with trampoline credentials or assisted publication"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_account_rejects_invalid_actor_ids() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        let repo = Repository::open(&src).await.unwrap();
+        for id in [0, 9_007_199_254_740_992] {
+            request.account = Some(crate::CloneAccount {
+                host: "github.com".into(),
+                login: "alice".into(),
+                id,
+            });
+            assert_eq!(
+                repo.renderer_push_review(&request)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "Invalid repository account actor ID"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_account_rejects_a_different_destination_host() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        request.account = Some(explicit_account());
+        // The review path would reject this URL against the configured remote;
+        // the credential scope must reject it against the chosen account first.
+        request.expected_url = "https://enterprise.example/owner/repo".into();
+        let repo = Repository::open(&src).await.unwrap();
+        let error = repo
+            .execute(crate::Operation::RendererPush {
+                request,
+                basis: "0".repeat(64),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Push account belongs to a different host"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_account_rejects_a_non_https_destination() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        request.account = Some(explicit_account());
+        request.expected_url = "ssh://git@github.com/owner/repo".into();
+        let repo = Repository::open(&src).await.unwrap();
+        assert!(
+            repo.execute(crate::Operation::RendererPush {
+                request,
+                basis: "0".repeat(64),
+            })
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]
