@@ -1,7 +1,7 @@
 import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import { GitErrorKind } from '../../../src/lib/git/error-kind'
-import { git } from '../../../src/lib/git'
+import { git } from '../../helpers/legacy-git'
 import { setupFixtureRepository } from '../../helpers/repositories'
 
 describe('git/core', () => {

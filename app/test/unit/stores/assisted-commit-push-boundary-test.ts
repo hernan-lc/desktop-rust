@@ -284,10 +284,10 @@ before(async () => {
     ...Dugite,
     exec: interceptingGitExec(actualExec),
   }))
-  vi.doMock('../../../src/lib/git/host-git-exec.ts', async () => {
+  vi.doMock('../../helpers/host-git-exec.ts', async () => {
     const actual = await vi.importActual<
-      typeof import('../../../src/lib/git/host-git-exec')
-    >('../../../src/lib/git/host-git-exec.ts')
+      typeof import('../../helpers/host-git-exec')
+    >('../../helpers/host-git-exec.ts')
     return {
       ...actual,
       exec: interceptingGitExec(actual.exec as InterceptedGitExec),

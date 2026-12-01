@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
-import type { IGitStringExecutionOptions } from '../../../src/lib/git/core'
+import type { IGitStringExecutionOptions } from '../../helpers/legacy-git'
 import { clone } from '../../../src/lib/git/clone'
 
 const observed = vi.hoisted(() => ({

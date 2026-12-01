@@ -5,7 +5,7 @@ import { cp, mkdir, realpath, symlink } from 'fs/promises'
 
 import { Repository } from '../../../src/models/repository'
 import { getRepositoryType } from '../../../src/lib/git/rev-parse'
-import { git } from '../../../src/lib/git/core'
+import { git } from '../../helpers/legacy-git'
 import {
   setupFixtureRepository,
   setupEmptyRepository,

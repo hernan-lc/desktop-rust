@@ -3,10 +3,10 @@ import {
   type TestCleanupContext as TestContext,
 } from './temp'
 import { Repository } from '../../src/models/repository'
-import { exec } from '../../src/lib/git/host-git-exec'
+import { exec } from './host-git-exec'
 import { makeCommit, switchTo } from './repository-scaffolding'
 import { glob, writeFile, cp, rename, rm } from 'fs/promises'
-import { git } from '../../src/lib/git'
+import { git } from './legacy-git'
 import { backend } from '../../src/backend/client'
 import { dirname, join } from 'path'
 

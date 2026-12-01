@@ -3,7 +3,7 @@ import assert from 'node:assert'
 import * as Path from 'path'
 
 import { Repository } from '../../../src/models/repository'
-import { git } from '../../../src/lib/git'
+import { git } from '../../helpers/legacy-git'
 
 import { setupFixtureRepository } from '../../helpers/repositories'
 import { mkdir, readFile } from 'fs/promises'

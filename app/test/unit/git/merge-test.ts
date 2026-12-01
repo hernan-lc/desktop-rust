@@ -14,7 +14,7 @@ import {
 } from '../../helpers/repositories'
 import { exec } from 'dugite'
 import { Repository } from '../../../src/models/repository'
-import { git } from '../../../src/lib/git/core'
+import { git } from '../../helpers/legacy-git'
 
 import { mergeBasis } from '../../helpers/rust-backend'
 

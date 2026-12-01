@@ -13,7 +13,7 @@ import {
   type TestCleanupContext,
 } from '../../helpers/temp'
 import { exec } from 'dugite'
-import { git } from '../../../src/lib/git'
+import { git } from '../../helpers/legacy-git'
 import { isGitError } from '../../../src/lib/git/core'
 import { mkdir, realpath, symlink, writeFile, unlink } from 'fs/promises'
 import {

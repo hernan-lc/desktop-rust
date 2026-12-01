@@ -34,7 +34,7 @@ import {
   rollbackAssistedCommitTransaction,
 } from '../../../src/lib/git/assisted-commit'
 import { getWorkingDirectoryDiff } from '../../../src/lib/git/diff'
-import { git } from '../../../src/lib/git/core'
+import { git } from '../../helpers/legacy-git'
 import {
   DiffLineType,
   DiffSelection,

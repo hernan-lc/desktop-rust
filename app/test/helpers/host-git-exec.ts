@@ -1,16 +1,12 @@
 // Host-owned Git execution adapter. Git itself runs in the Rust shell
 // (`desktop.io.git-exec`); the error tables and parsers are dugite's own.
-import { bundleUrl } from '../../web/bundle'
+import { bundleUrl } from '../../src/web/bundle'
 import {
   spawn as spawnProcess,
   type ChildProcess,
-} from '../../web/child_process'
-// @ts-ignore -- aliased to dugite's build output in vite.config.ts
-import * as errors from 'desktop-dugite/errors'
+} from '../../src/web/child_process'
 // @ts-ignore
 import * as parseErrorModule from 'desktop-dugite/parse-error'
-// @ts-ignore
-import * as badConfigModule from 'desktop-dugite/parse-bad-config-value-error-info'
 
 export class ExecError extends Error {
   readonly code?: string
@@ -37,11 +33,7 @@ export class ExecError extends Error {
   }
 }
 
-export const GitError = errors.GitError
-export const GitErrorRegexes = errors.GitErrorRegexes
 export const parseError = parseErrorModule.parseError
-export const parseBadConfigValueErrorInfo =
-  badConfigModule.parseBadConfigValueErrorInfo
 
 export interface IGitResult {
   readonly stdout: string | Buffer

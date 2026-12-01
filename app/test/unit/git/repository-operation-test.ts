@@ -11,7 +11,7 @@ import assert from 'node:assert'
 import { describe, it, vi } from 'vitest'
 import { realpath, symlink, writeFile, mkdir, rename } from 'fs/promises'
 import { join, parse, resolve, relative } from 'path'
-import { git } from '../../../src/lib/git/core'
+import { git } from '../../helpers/legacy-git'
 import {
   acquireAssistedCommitGitLease,
   assertRepositoryGitAvailable,

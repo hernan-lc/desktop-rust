@@ -66,7 +66,7 @@ const trampolineFallbackAccount = new Map<string, IAccountIdentity>()
 
 /**
  * The account to use when no account can be resolved from the repository at
- * the operation's path. See `IGitExecutionOptions.fallbackAccount`.
+ * the operation's path.
  */
 export const getTrampolineFallbackAccount = (token: string) =>
   trampolineFallbackAccount.get(token)
@@ -93,7 +93,6 @@ export const getCredentialUrl = (cred: Map<string, string>) => {
 }
 
 export const GitUserAgent = memoizeOne(() =>
-  // Can't use git() as that will call withTrampolineEnv which calls this method.
   // The host reports the exact Git executable its native operations use.
   backend()
     .gitVersion()
@@ -126,7 +125,7 @@ const fatalPromptsDisabledRe =
  *
  * @param fallbackAccount The account to use when no account can be resolved
  *                        from the repository at `path`. Only intended for
- *                        edge cases, see `IGitExecutionOptions.fallbackAccount`.
+ *                        edge cases.
  */
 export async function withTrampolineEnv<T>(
   fn: (env: object) => Promise<T>,

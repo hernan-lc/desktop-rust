@@ -4,7 +4,7 @@ import { beforeEach, describe, it } from 'vitest'
 import { writeFile } from 'node:fs/promises'
 import * as Path from 'node:path'
 
-import { git } from '../../../src/lib/git/core'
+import { git } from '../../helpers/legacy-git'
 import { getRemotes } from '../../../src/lib/git/remote'
 import { isolateGitConfig } from '../../helpers/git-config'
 import {

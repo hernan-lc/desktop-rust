@@ -9,7 +9,7 @@ export type CloneOptions = {
   /**
    * The account to authenticate with, since the repository being cloned
    * can't be resolved to an account assignment yet. The endpoint must match
-   * the one being cloned from. See `IGitExecutionOptions.fallbackAccount`.
+   * the one being cloned from.
    */
   readonly fallbackAccount?: IAccountIdentity
 }
