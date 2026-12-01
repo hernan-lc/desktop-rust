@@ -2,8 +2,21 @@
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::{ExitStatus, Stdio};
+#[cfg(unix)]
+use std::time::Duration;
+#[cfg(unix)]
+use tokio::io::AsyncReadExt;
+#[cfg(unix)]
+use tokio::process::Command;
+#[cfg(unix)]
+use tokio::time::Instant;
 
+#[cfg(unix)]
 const OUTPUT_LIMIT: usize = 1024 * 1024;
+#[cfg(unix)]
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
 const SHELL_KINDS: [&str; 4] = ["git-bash", "pwsh", "powershell", "cmd"];
 
 fn validate_shell_kind(shell_kind: Option<&str>) -> Result<()> {
@@ -11,6 +24,56 @@ fn validate_shell_kind(shell_kind: Option<&str>) -> Result<()> {
         anyhow::ensure!(SHELL_KINDS.contains(&kind), "unsupported hooks shell");
     }
     Ok(())
+}
+
+#[cfg(unix)]
+async fn capture(
+    command: &mut Command,
+    deadline: Instant,
+    limit: usize,
+) -> Result<(Vec<u8>, ExitStatus)> {
+    let cancellation = crate::cancellation::Cancellation::current();
+    cancellation.check()?;
+    anyhow::ensure!(Instant::now() < deadline, "hooks shell capture timed out");
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .process_group(0)
+        .spawn()?;
+    let mut group = crate::process::ProcessGroup::new(&child);
+    let stdout = child.stdout.take().context("capture hooks shell stdout")?;
+    let mut output = Vec::new();
+    let work = async {
+        stdout
+            .take((limit + 1) as u64)
+            .read_to_end(&mut output)
+            .await?;
+        anyhow::ensure!(output.len() <= limit, "hooks shell output is too large");
+        Ok::<_, anyhow::Error>(child.wait().await?)
+    };
+    let status = tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(anyhow::anyhow!(cancellation.message())),
+        result = tokio::time::timeout_at(deadline, work) => match result {
+            Ok(result) => result,
+            Err(_) => Err(anyhow::anyhow!("hooks shell capture timed out")),
+        },
+    };
+    match status {
+        Ok(status) => {
+            if status.success() {
+                group.disarm();
+            }
+            Ok((output, status))
+        }
+        Err(error) => {
+            group.terminate();
+            let _ = child.kill().await;
+            Err(error)
+        }
+    }
 }
 
 /// Capture the shell environment without renderer-controlled executables.
@@ -31,9 +94,6 @@ async fn renderer_shell_env_platform(
     use std::ffi::OsString;
     use std::io::ErrorKind;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
-    use std::process::Stdio;
-    use tokio::io::AsyncReadExt;
-
     fn quote(value: &[u8]) -> Vec<u8> {
         let mut quoted = vec![b'\''];
         for byte in value {
@@ -74,58 +134,28 @@ async fn renderer_shell_env_platform(
         Ok(path)
     }
 
-    async fn drain(
-        mut reader: impl tokio::io::AsyncRead + Unpin,
-        keep: usize,
-    ) -> std::io::Result<(Vec<u8>, bool)> {
-        let mut output = Vec::new();
-        let mut overflow = false;
-        let mut chunk = [0_u8; 8192];
-        loop {
-            let count = reader.read(&mut chunk).await?;
-            if count == 0 {
-                return Ok((output, overflow));
-            }
-            let remaining = keep.saturating_sub(output.len());
-            if remaining > 0 {
-                output.extend_from_slice(&chunk[..count.min(remaining)]);
-            }
-            overflow |= count > remaining;
-        }
-    }
-
     let cwd = cwd_path(cwd)?;
     let executable = std::env::current_exe()?.canonicalize()?;
     let shell = std::env::var_os("SHELL")
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| OsString::from("/bin/sh"));
-    let mut command = tokio::process::Command::new(&shell);
+    let deadline = Instant::now() + CAPTURE_TIMEOUT;
+    let mut command = Command::new(&shell);
     command
         .args([OsString::from("-ilc"), shell_command(&executable)?])
         .current_dir(&cwd)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    command.process_group(0);
-
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
+        .env_clear();
+    let (stdout, status) = match capture(&mut command, deadline, OUTPUT_LIMIT).await {
+        Ok(result) => result,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|cause| cause.kind() == ErrorKind::NotFound) =>
+        {
             return Ok(json!({"kind":"failure","shell_kind":shell_kind}));
         }
-        Err(error) => return Err(error).context("start hooks shell"),
+        Err(error) => return Err(error),
     };
-    let stdout = child.stdout.take().context("capture hooks shell stdout")?;
-    let stderr = child.stderr.take().context("capture hooks shell stderr")?;
-    let ((stdout, stdout_overflow), (_stderr, _), status) = tokio::try_join!(
-        drain(stdout, OUTPUT_LIMIT),
-        drain(stderr, 64 * 1024),
-        child.wait()
-    )?;
-    anyhow::ensure!(!stdout_overflow, "hooks shell output is too large");
     if !status.success() {
         bail!("hooks shell exited unsuccessfully");
     }
@@ -155,12 +185,17 @@ async fn renderer_shell_env_platform(
             environment.insert(name.to_owned(), Value::String(value.to_owned()));
         }
     }
-    enrich_git_exec_path(&mut environment).await;
+    enrich_git_exec_path(&mut environment, &cwd, deadline).await;
+    crate::cancellation::Cancellation::current().check()?;
     Ok(json!({"kind":"success","env":Value::Object(environment)}))
 }
 
 #[cfg(unix)]
-async fn enrich_git_exec_path(environment: &mut serde_json::Map<String, Value>) {
+async fn enrich_git_exec_path(
+    environment: &mut serde_json::Map<String, Value>,
+    cwd: &Path,
+    deadline: Instant,
+) {
     use std::os::unix::fs::PermissionsExt;
 
     if environment
@@ -181,7 +216,11 @@ async fn enrich_git_exec_path(environment: &mut serde_json::Map<String, Value>) 
     };
 
     for directory in std::env::split_paths(std::ffi::OsStr::new(path_value)) {
-        let candidate = directory.join("git");
+        if Instant::now() >= deadline || crate::cancellation::Cancellation::current().is_cancelled()
+        {
+            break;
+        }
+        let candidate = cwd.join(directory).join("git");
         let Ok(metadata) = std::fs::metadata(&candidate) else {
             continue;
         };
@@ -189,32 +228,20 @@ async fn enrich_git_exec_path(environment: &mut serde_json::Map<String, Value>) 
             continue;
         }
 
-        let mut command = tokio::process::Command::new(&candidate);
-        command
-            .arg("--exec-path")
-            .env_clear()
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
+        let mut command = Command::new(&candidate);
+        command.arg("--exec-path").current_dir(cwd).env_clear();
         for (name, value) in environment.iter() {
             if let Some(value) = value.as_str() {
                 command.env(name, value);
             }
         }
-        let output = match tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            command.output(),
-        )
-        .await
-        {
-            Ok(Ok(output)) => output,
-            _ => continue,
+        let Ok((output, status)) = capture(&mut command, deadline, 4096).await else {
+            continue;
         };
-        if !output.status.success() || output.stdout.len() > 4096 {
+        if !status.success() {
             continue;
         }
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = String::from_utf8_lossy(&output);
         let mut exec_path = stdout.as_ref();
         if let Some(stripped) = exec_path.strip_suffix('\n') {
             exec_path = stripped.strip_suffix('\r').unwrap_or(stripped);
@@ -258,24 +285,28 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let root =
-            std::env::temp_dir().join(format!("desktop-shell-env-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let git = root.join("git");
+            std::env::temp_dir().join(format!("desktop-shell-env-test-{}", uuid::Uuid::new_v4()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let git = bin.join("git");
         std::fs::write(
             &git,
-            "#!/bin/sh\nprintf '/opt/host-git/libexec/git-core\\n'\n",
+            "#!/bin/sh
+printf '/opt/host-git/libexec/git-core\n'
+",
         )
         .unwrap();
         let mut permissions = std::fs::metadata(&git).unwrap().permissions();
         permissions.set_mode(0o755);
         std::fs::set_permissions(&git, permissions).unwrap();
 
+        let deadline = tokio::time::Instant::now() + super::CAPTURE_TIMEOUT;
         let mut environment = serde_json::Map::new();
         environment.insert(
             "PATH".to_owned(),
-            serde_json::Value::String(root.display().to_string()),
+            serde_json::Value::String("bin".to_owned()),
         );
-        super::enrich_git_exec_path(&mut environment).await;
+        super::enrich_git_exec_path(&mut environment, &root, deadline).await;
         assert_eq!(
             environment.get("GIT_EXEC_PATH").and_then(|v| v.as_str()),
             Some("/opt/host-git/libexec/git-core")
@@ -285,11 +316,48 @@ mod tests {
             "GIT_EXEC_PATH".to_owned(),
             serde_json::Value::String(String::new()),
         );
-        super::enrich_git_exec_path(&mut environment).await;
+        super::enrich_git_exec_path(&mut environment, &root, deadline).await;
         assert_eq!(
             environment.get("GIT_EXEC_PATH").and_then(|v| v.as_str()),
             Some("/opt/host-git/libexec/git-core")
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_rejects_output_over_the_limit() {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "printf 123456789"]);
+        let deadline = tokio::time::Instant::now() + super::CAPTURE_TIMEOUT;
+
+        let error = super::capture(&mut command, deadline, 8).await.unwrap_err();
+
+        assert!(error.to_string().contains("output is too large"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn capture_timeout_terminates_the_process_group() {
+        let root = std::env::temp_dir().join(format!(
+            "desktop-shell-env-timeout-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let marker = root.join("marker");
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command
+            .args(["-c", "(sleep 1; : > marker) & wait"])
+            .current_dir(&root);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(250);
+
+        let error = super::capture(&mut command, deadline, 4096)
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("timed out"));
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        assert!(!marker.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }
