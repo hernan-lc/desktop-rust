@@ -13,7 +13,9 @@ import type { Dispatcher } from '../../src/ui/dispatcher'
 vi.mock('../../src/lib/trampoline/trampoline-environment', () => ({
   withTrampolineEnv: vi.fn(),
 }))
-vi.mock('../../src/lib/hooks/with-hooks-env', () => ({ withHooksEnv: vi.fn() }))
+vi.mock('../helpers/legacy-hooks/with-hooks-env', () => ({
+  withHooksEnv: vi.fn(),
+}))
 vi.mock('../../src/lib/custom-integration', () => ({}))
 
 describe('native fetch errors', () => {

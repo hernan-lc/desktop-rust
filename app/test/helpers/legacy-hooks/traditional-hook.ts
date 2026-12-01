@@ -2,7 +2,7 @@ import {
   spawn,
   type ChildProcess,
   type ISpawnOptions,
-} from '../../web/child_process'
+} from '../../../src/web/child_process'
 
 /** Execute one traditional hook using Git's POSIX shell fallback and stderr routing. */
 export function spawnTraditionalHook(

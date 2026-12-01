@@ -19,8 +19,8 @@ import {
   installNodeHostBridge,
   uninstallNodeHostBridge,
 } from '../helpers/node-host-bridge'
-import { spawnTraditionalHook } from '../../src/lib/hooks/traditional-hook'
-import { createHooksProxy } from '../../src/lib/hooks/hooks-proxy'
+import { spawnTraditionalHook } from '../helpers/legacy-hooks/traditional-hook'
+import { createHooksProxy } from '../helpers/legacy-hooks/hooks-proxy'
 import type { TerminalOutput } from '../../src/lib/git/core'
 
 describe.skipIf(process.platform === 'win32')(
@@ -91,7 +91,7 @@ describe.skipIf(process.platform === 'win32')(
       symlinkSync(target, traditional)
       const runner = join(root, 'runner.mjs')
       const helper = pathToFileURL(
-        resolve('app/src/lib/hooks/traditional-hook.ts')
+        resolve('app/test/helpers/legacy-hooks/traditional-hook.ts')
       ).href
       const hostBridge = pathToFileURL(
         resolve('app/test/helpers/node-host-bridge.ts')

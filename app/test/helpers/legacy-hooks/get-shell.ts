@@ -1,10 +1,10 @@
-import { pathExists } from '../path-exists'
-import { joinUserHostPath } from '../path-basename'
-import { which } from '../executable-path'
+import { pathExists } from '../../../src/lib/path-exists'
+import { joinUserHostPath } from '../../../src/lib/path-basename'
+import { which } from '../../../src/lib/executable-path'
 import { bash, cmd, powershell } from './shell-escape'
-import type { SupportedHooksEnvShell } from './config'
-import { assertNever } from '../fatal-error'
-import { backend } from '../../backend/client'
+import type { SupportedHooksEnvShell } from '../../../src/lib/hooks/config'
+import { assertNever } from '../../../src/lib/fatal-error'
+import { backend } from '../../../src/backend/client'
 
 type Shell = {
   shell: string

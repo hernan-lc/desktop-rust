@@ -45,9 +45,9 @@ vi.mock('fs/promises', async importOriginal => {
     rm: (...args: Parameters<typeof actual.rm>) => fsSpies.rm(...args),
   }
 })
-vi.mock('../../../src/lib/hooks/with-hooks-env', async importOriginal => ({
+vi.mock('../../helpers/legacy-hooks/with-hooks-env', async importOriginal => ({
   ...(await importOriginal<
-    typeof import('../../../src/lib/hooks/with-hooks-env')
+    typeof import('../../helpers/legacy-hooks/with-hooks-env')
   >()),
   withHooksEnv: hookProxy.wrap,
 }))

@@ -31,7 +31,7 @@ vi.mock('../../src/lib/hooks/get-repo-hooks', () => ({
   discoverRepoHooks: async () => ({ path: '/original', hooks: ['pre-push'] }),
 }))
 
-import { withHooksEnv } from '../../src/lib/hooks/with-hooks-env'
+import { withHooksEnv } from '../helpers/legacy-hooks/with-hooks-env'
 
 describe('withHooksEnv', () => {
   it('uses the original hooks when the renderer cannot open a proxy socket', async () => {

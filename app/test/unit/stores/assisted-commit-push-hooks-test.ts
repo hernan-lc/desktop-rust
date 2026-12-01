@@ -44,7 +44,7 @@ before(async () => {
     ...(await vi.importActual('dugite')),
     resolveGitBinary: () => resolveBinary(),
   }))
-  vi.doMock('../../../src/lib/hooks/get-shell-env.ts', async () => ({
+  vi.doMock('../../helpers/legacy-hooks/get-shell-env.ts', async () => ({
     getShellEnv: async () => ({
       kind: 'success',
       env: { ...process.env, GIT_EXEC_PATH: resolveExecPath() },

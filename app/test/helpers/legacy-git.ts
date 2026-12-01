@@ -16,7 +16,7 @@ import {
 import * as GitPerf from '../../src/ui/lib/git-perf'
 import { isErrnoException } from '../../src/lib/errno-exception'
 import { withTrampolineEnv } from '../../src/lib/trampoline/trampoline-environment'
-import { withHooksEnv } from '../../src/lib/hooks/with-hooks-env'
+import { withHooksEnv } from './legacy-hooks/with-hooks-env'
 import { coerceToString } from '../../src/lib/git/coerce-to-string'
 import { GitErrorKind as DugiteError } from '../../src/lib/git/error-kind'
 import { pushTerminalChunk } from '../../src/lib/git/push-terminal-chunk'

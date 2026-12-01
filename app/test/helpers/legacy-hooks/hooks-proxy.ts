@@ -1,14 +1,21 @@
-import { execFile, spawn, type ChildProcess } from '../../web/child_process'
+import {
+  execFile,
+  spawn,
+  type ChildProcess,
+} from '../../../src/web/child_process'
 import type { ProcessProxyConnection as Connection } from 'process-proxy'
-import type { HookCallbackOptions } from '../git'
+import type { HookCallbackOptions } from '../../../src/lib/git'
 import type { ShellEnvResult } from './get-shell-env'
-import { shellFriendlyNames } from './config'
-import { memoizeOne } from '../memoize-one'
-import { which } from '../executable-path'
-import { createReadStream, createWriteStream } from '../../web/fs'
+import { shellFriendlyNames } from '../../../src/lib/hooks/config'
+import { memoizeOne } from '../../../src/lib/memoize-one'
+import { which } from '../../../src/lib/executable-path'
+import { createReadStream, createWriteStream } from '../../../src/web/fs'
 import { spawnTraditionalHook } from './traditional-hook'
-import { hostProcessSignals } from '../host-environment'
-import { joinUserHostPath, platformPathBasename } from '../path-basename'
+import { hostProcessSignals } from '../../../src/lib/host-environment'
+import {
+  joinUserHostPath,
+  platformPathBasename,
+} from '../../../src/lib/path-basename'
 
 type PipedChildProcess = ChildProcess & {
   stdin: NonNullable<ChildProcess['stdin']>

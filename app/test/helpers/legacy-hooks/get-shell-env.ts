@@ -1,8 +1,8 @@
 import { getWindowsShell } from './get-shell'
-import { joinUserHostPath } from '../path-basename'
-import { spawn } from '../../web/child_process'
-import type { SupportedHooksEnvShell } from './config'
-import { backend } from '../../backend/client'
+import { joinUserHostPath } from '../../../src/lib/path-basename'
+import { spawn } from '../../../src/web/child_process'
+import type { SupportedHooksEnvShell } from '../../../src/lib/hooks/config'
+import { backend } from '../../../src/backend/client'
 
 export type ShellEnvResult =
   | {

@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, it } from 'vitest'
 import assert from 'node:assert'
-import { getShellEnv } from '../../src/lib/hooks/get-shell-env'
+import { getShellEnv } from '../helpers/legacy-hooks/get-shell-env'
 import { SupportedHooksEnvShell } from '../../src/lib/hooks/config'
 import { buildPrintenvz, getPrintenvzPath } from '../../../script/printenvz'
 import {

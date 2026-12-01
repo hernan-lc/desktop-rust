@@ -72,8 +72,8 @@ beforeAll(async () => {
         actual.exec(args, cwd, options),
     }
   })
-  vi.doMock('../../../src/lib/hooks/get-shell-env.ts', async () => ({
-    ...(await vi.importActual('../../../src/lib/hooks/get-shell-env.ts')),
+  vi.doMock('../../helpers/legacy-hooks/get-shell-env.ts', async () => ({
+    ...(await vi.importActual('../../helpers/legacy-hooks/get-shell-env.ts')),
     getShellEnv: async () => ({
       kind: 'success',
       env: {

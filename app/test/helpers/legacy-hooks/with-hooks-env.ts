@@ -1,19 +1,19 @@
-import { cp, mkdtemp, rm } from '../../web/fs-promises'
-import { hostTemporaryDirectory } from '../host-environment'
-import { joinUserHostPath } from '../path-basename'
+import { cp, mkdtemp, rm } from '../../../src/web/fs-promises'
+import { hostTemporaryDirectory } from '../../../src/lib/host-environment'
+import { joinUserHostPath } from '../../../src/lib/path-basename'
 import { createProxyProcessServer, getProxyCommandPath } from 'process-proxy'
-import type { IGitExecutionOptions } from '../git/core'
-import { discoverRepoHooks } from './get-repo-hooks'
+import type { IGitExecutionOptions } from '../../../src/lib/git/core'
+import { discoverRepoHooks } from '../../../src/lib/hooks/get-repo-hooks'
 import { createHooksProxy } from './hooks-proxy'
 import { getShellEnv } from './get-shell-env'
-import { quoteGitConfigParameter } from './git-config-parameters'
-import { memoizeOne } from '../memoize-one'
+import { quoteGitConfigParameter } from '../../../src/lib/hooks/git-config-parameters'
+import { memoizeOne } from '../../../src/lib/memoize-one'
 import {
   getCacheHooksEnv,
   getGitHookEnvShell,
   getHooksEnvEnabled,
   type SupportedHooksEnvShell,
-} from './config'
+} from '../../../src/lib/hooks/config'
 
 const memoizedGetShellEnv = memoizeOne(
   async (shellKind: SupportedHooksEnvShell, cwd: string, cacheKey: string) => {
@@ -25,38 +25,6 @@ const memoizedGetShellEnv = memoizeOne(
     return shellEnv
   }
 )
-
-export type RendererHookEnvironment = {
-  readonly config_parameters: string
-  readonly process_proxy_port: number
-  readonly process_proxy_token: string
-}
-
-/** Convert the ephemeral process-proxy environment into the typed host contract. */
-export function rendererHookEnvironment(
-  environment: Record<string, string | undefined> | undefined
-): RendererHookEnvironment | undefined {
-  const token = environment?.PROCESS_PROXY_TOKEN
-  const rawPort = environment?.PROCESS_PROXY_PORT
-  if (token === undefined && rawPort === undefined) {
-    return undefined
-  }
-  const port = Number(rawPort)
-  if (
-    token === undefined ||
-    token.length === 0 ||
-    !Number.isInteger(port) ||
-    port < 1 ||
-    port > 65535
-  ) {
-    throw new TypeError('Invalid hook interception environment')
-  }
-  return {
-    config_parameters: environment?.GIT_CONFIG_PARAMETERS ?? '',
-    process_proxy_port: port,
-    process_proxy_token: token,
-  }
-}
 
 export async function withHooksEnv<T>(
   fn: (env: Record<string, string | undefined> | undefined) => Promise<T>,

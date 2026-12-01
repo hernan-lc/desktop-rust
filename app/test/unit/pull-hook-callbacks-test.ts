@@ -20,9 +20,8 @@ vi.mock('../../src/lib/git/environment', () => ({
   envForProxy: async () => undefined,
   backendRemoteProxy: () => undefined,
 }))
-vi.mock('../../src/lib/hooks/with-hooks-env', () => ({
+vi.mock('../helpers/legacy-hooks/with-hooks-env', () => ({
   withHooksEnv: mocks.withHooksEnv,
-  rendererHookEnvironment: () => undefined,
 }))
 vi.mock('../../src/lib/git/repository-operation', () => ({
   withRepositoryGitOperation: async (
