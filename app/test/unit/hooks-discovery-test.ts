@@ -120,6 +120,10 @@ describe.skipIf(process.platform === 'win32')('Git hook discovery', () => {
     writeFileSync(join(hooks, 'post-merge.exe'), '#!/bin/sh\nexit 0\n')
     chmodSync(join(hooks, 'post-merge.exe'), 0o755)
     expect((await discoverRepoHooks(root, [])).hooks).toEqual([])
+    expect((await discoverRepoHooks(root)).hooks).toEqual([])
+    writeFileSync(join(hooks, 'post-merge'), '#!/bin/sh\nexit 0\n', {
+      mode: 0o755,
+    })
     expect((await discoverRepoHooks(root)).hooks).toEqual(['post-merge'])
   })
 

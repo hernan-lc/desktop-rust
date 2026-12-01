@@ -138,35 +138,10 @@ impl HookProxy {
             // A hook may be installed while Git waits for the decision. Proxy
             // the standard hook names too, checking the original path at call
             // time. Server-side hooks are resolved in the remote repository.
-            for name in [
-                "applypatch-msg",
-                "pre-applypatch",
-                "post-applypatch",
-                "pre-commit",
-                "pre-merge-commit",
-                "prepare-commit-msg",
-                "commit-msg",
-                "post-commit",
-                "pre-rebase",
-                "post-checkout",
-                "post-merge",
-                "pre-receive",
-                "update",
-                "proc-receive",
-                "post-receive",
-                "post-update",
-                "reference-transaction",
-                "push-to-checkout",
-                "pre-auto-gc",
-                "post-rewrite",
-                "sendemail-validate",
-                "fsmonitor-watchman",
-                "p4-changelist",
-                "p4-prepare-changelist",
-                "p4-post-changelist",
-                "p4-pre-submit",
-                "post-index-change",
-            ] {
+            for &name in crate::hooks::HOOK_NAMES {
+                if name == "pre-push" {
+                    continue;
+                }
                 let destination = directory.join(name);
                 let source = hooks.join(name);
                 let quoted = quote(source.as_os_str().as_bytes());

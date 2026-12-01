@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-const HOOK_NAMES: &[&str] = &[
+pub(crate) const HOOK_NAMES: &[&str] = &[
     "applypatch-msg",
     "pre-applypatch",
     "post-applypatch",
@@ -66,31 +66,21 @@ fn output_line<'a>(output: &'a [u8], what: &str) -> Result<&'a [u8]> {
     Ok(text)
 }
 
-fn hook_name(file_name: &str) -> Option<&'static str> {
-    let without_exe = file_name.strip_suffix(".exe").unwrap_or(file_name);
-    HOOK_NAMES.iter().copied().find(|hook| *hook == without_exe)
-}
-
-fn executable(path: &Path, link: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        let _ = path;
-        let _ = link;
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = if link.file_type().is_symlink() {
-            match std::fs::metadata(path) {
-                Ok(metadata) => metadata,
-                Err(_) => return false,
-            }
-        } else {
-            link.clone()
-        };
-        metadata.is_file() && metadata.mode() & 0o111 != 0
-    }
+fn is_hook_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|metadata| {
+        if !metadata.is_file() {
+            return false;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            metadata.permissions().mode() & 0o111 != 0
+        }
+        #[cfg(not(unix))]
+        {
+            true
+        }
+    })
 }
 
 impl Repository {
@@ -144,37 +134,25 @@ impl Repository {
             .context("Git hooks path cannot be represented by the renderer")?;
 
         let mut hooks = Vec::new();
-        let entries = match std::fs::read_dir(&path) {
-            Ok(entries) => entries,
-            Err(_) => return Ok(json!({"path": display_path, "hooks": hooks})),
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let file_name = entry.file_name();
-            let Some(file_name) = file_name.to_str() else {
-                continue;
-            };
-            let Some(name) = hook_name(file_name) else {
-                continue;
-            };
-            if filter.as_ref().is_some_and(|filter| {
-                !filter.contains(&"*".to_owned()) && !filter.iter().any(|item| item == name)
-            }) {
+        let all = filter
+            .as_ref()
+            .is_none_or(|names| names.iter().any(|name| name == "*"));
+        for &name in HOOK_NAMES {
+            if !all
+                && !filter
+                    .as_ref()
+                    .is_some_and(|names| names.iter().any(|item| item == name))
+            {
                 continue;
             }
-            let metadata = entry.metadata()?;
-            if !(metadata.is_file() || metadata.file_type().is_symlink()) {
-                continue;
-            }
-            if executable(&entry.path(), &metadata) {
+            let found = is_hook_file(&path.join(name));
+            #[cfg(windows)]
+            let found = found || is_hook_file(&path.join(format!("{name}.exe")));
+            if found {
                 hooks.push(name);
             }
-            anyhow::ensure!(hooks.len() <= HOOK_NAMES.len(), "Too many hooks");
         }
         hooks.sort_unstable();
-        hooks.dedup();
         Ok(json!({
             "path": display_path,
             "hooks": hooks,
