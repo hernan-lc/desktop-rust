@@ -274,6 +274,103 @@ describe('WebSocket backend transport', () => {
     ])
   })
 
+  it('routes one assisted hook decision to its owning request', async () => {
+    const { client: value, socket } = await connected()
+    const onHookFailure = vi.fn(async () => 'ignore' as const)
+    const pending = value.repositoryAssistedCommitCreate('/repo', 'message', {
+      skipHooks: false,
+      signOff: false,
+      allowEmpty: false,
+      onHookFailure,
+    })
+    const id = socket.sent.at(-1)!.id as number
+    const decisionId = '12345678-1234-4234-8234-123456789abc'
+    const event = {
+      event: 'hook_decision',
+      decision_id: decisionId,
+      hook_name: 'commit-msg',
+      output: 'aGk=',
+    }
+    socket.message({ ...event, request_id: id + 1 })
+    socket.message({ ...event, request_id: id })
+    socket.message({ ...event, request_id: id })
+    const decisions = () =>
+      socket.sent.filter(message => message.method === 'hook_decision')
+    await vi.waitFor(() => expect(decisions()).toHaveLength(1))
+    expect(decisions()[0]).toMatchObject({
+      request_id: id,
+      decision_id: decisionId,
+      ignore_failure: true,
+    })
+    expect(onHookFailure.mock.calls).toEqual([
+      ['commit-msg', Uint8Array.from([104, 105])],
+    ])
+    socket.message({
+      id,
+      result: { code: 0, stdout_base64: '', stderr_base64: '' },
+    })
+    await pending
+    expect(decisions()).toHaveLength(1)
+  })
+
+  it('rejects malformed assisted hook decisions and ignores late replies', async () => {
+    const { client: value, socket } = await connected()
+    let settle: (choice: 'abort' | 'ignore') => void = () => {}
+    const onHookFailure = vi.fn()
+    onHookFailure.mockRejectedValueOnce(new Error('declined'))
+    onHookFailure.mockImplementationOnce(
+      () =>
+        new Promise<'abort' | 'ignore'>(resolve => {
+          settle = resolve
+        })
+    )
+    const pending = value.repositoryAssistedCommitCreate('/repo', 'message', {
+      skipHooks: false,
+      signOff: false,
+      allowEmpty: false,
+      onHookFailure,
+    })
+    const id = socket.sent.at(-1)!.id as number
+    const event = (decisionId: string, hookName: string, output: string) => ({
+      event: 'hook_decision',
+      request_id: id,
+      decision_id: decisionId,
+      hook_name: hookName,
+      output,
+    })
+    socket.message(
+      event('22345678-1234-4234-8234-123456789abc', 'post-commit', 'aGk=')
+    )
+    socket.message(
+      event('32345678-1234-4234-8234-123456789abc', 'commit-msg', 'not-base64!')
+    )
+    socket.message(
+      event('42345678-1234-4234-8234-123456789abc', 'commit-msg', 'aGk=')
+    )
+    socket.message(
+      event('52345678-1234-4234-8234-123456789abc', 'commit-msg', 'aGk=')
+    )
+    const decisions = () =>
+      socket.sent.filter(message => message.method === 'hook_decision')
+    await vi.waitFor(() => expect(decisions()).toHaveLength(3))
+    expect(decisions().map(message => message.ignore_failure)).toEqual([
+      false,
+      false,
+      false,
+    ])
+    expect(onHookFailure).toHaveBeenCalledTimes(2)
+    socket.message({
+      id,
+      result: { code: 0, stdout_base64: '', stderr_base64: '' },
+    })
+    await pending
+    settle('ignore')
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(decisions()).toHaveLength(3)
+  })
+
   it('sends typed ref-lock context reads and validates their response', async () => {
     const { client: value, socket } = await connected()
     const expected = 'a'.repeat(40)

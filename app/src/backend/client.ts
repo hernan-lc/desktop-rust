@@ -4506,6 +4506,10 @@ export class BackendClient {
         readonly hookName: string
         readonly status: 'started' | 'finished' | 'failed'
       }) => void
+      readonly onHookFailure?: (
+        hookName: string,
+        output: Uint8Array
+      ) => Promise<'abort' | 'ignore'>
       readonly onOutput?: (output: {
         readonly stream: 'stdout' | 'stderr'
         readonly bytes: Uint8Array
@@ -4524,6 +4528,8 @@ export class BackendClient {
         retryable: false,
       })
     }
+    const decisions = new Set<string>()
+    let active = true
     const value = await this.repositoryRead(
       repositoryPath,
       'assisted_commit_create',
@@ -4542,6 +4548,62 @@ export class BackendClient {
         deadlineMs: 3_600_000,
         onCommitEvent: event => {
           if (!isRecord(event)) return
+          if (event.event === 'hook_decision') {
+            const decisionId = event.decision_id
+            const requestId = event.request_id
+            if (
+              typeof decisionId !== 'string' ||
+              !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(
+                decisionId
+              ) ||
+              decisions.has(decisionId)
+            )
+              return
+            const respond = (ignore: boolean) => {
+              if (!active) return
+              if (this.transport === 'wry')
+                this.wry!.hookDecision(decisionId, ignore)
+              else if (this.transport === 'ws' && typeof requestId === 'number')
+                this.sendHookDecision(requestId, decisionId, ignore)
+            }
+            if (decisions.size >= 256) {
+              respond(false)
+              return
+            }
+            decisions.add(decisionId)
+            const hookName = event.hook_name
+            const output = event.output
+            if (
+              typeof hookName !== 'string' ||
+              !['pre-commit', 'prepare-commit-msg', 'commit-msg'].includes(
+                hookName
+              ) ||
+              typeof output !== 'string' ||
+              output.length > 32768 ||
+              !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+                output
+              ) ||
+              options.onHookFailure === undefined
+            ) {
+              respond(false)
+              return
+            }
+            const bytes = Uint8Array.from(atob(output), char =>
+              char.charCodeAt(0)
+            )
+            void Promise.resolve()
+              .then(() =>
+                active ? options.onHookFailure?.(hookName, bytes) : 'abort'
+              )
+              .then(
+                choice => respond(choice === 'ignore'),
+                () => respond(false)
+              )
+              .catch(() => {
+                /* A closed transport cannot receive a decision. */
+              })
+            return
+          }
           if (
             event.event === 'commit_hook_progress' &&
             typeof event.checkpoint_id === 'string' &&
@@ -4581,7 +4643,9 @@ export class BackendClient {
           }
         },
       }
-    )
+    ).finally(() => {
+      active = false
+    })
     if (
       isRecord(value) &&
       typeof value.code === 'number' &&
