@@ -840,6 +840,11 @@ class WryTransport {
         isRecord(params) &&
         isRecord(params.operation) &&
         params.operation.type === 'initialize_repository'
+      const assistedCommitFileWrite =
+        method === 'git_info' &&
+        isRecord(params) &&
+        isRecord(params.operation) &&
+        params.operation.type === 'assisted_commit_file'
       const checkpointWrite =
         method === 'git_info' &&
         isRecord(params) &&
@@ -880,7 +885,8 @@ class WryTransport {
         discardWrite ||
         initialization ||
         checkpointWrite ||
-        recoveryWrite
+        recoveryWrite ||
+        assistedCommitFileWrite
       const nativeError = (error: unknown): BackendError => {
         const result = toBackendError(error)
         if (!mutating || !result.retryable) return result
@@ -4858,6 +4864,157 @@ export class BackendClient {
       })
     }
     return { paths: value.paths, matches: value.matches }
+  }
+
+  /** Run one typed assisted-commit file operation through the host. */
+  private async assistedCommitFile(
+    repositoryPath: string,
+    operation: Record<string, unknown>
+  ): Promise<unknown> {
+    try {
+      return this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: {
+              type: 'assisted_commit_file',
+              repository_path: repositoryPath,
+              operation,
+            },
+          })
+        : await this.repositoryRead(
+            repositoryPath,
+            operation.method as string,
+            operation
+          )
+    } catch (error) {
+      const result = toBackendError(error)
+      // The host prefixes lock failures with the Node-style errno the lock
+      // callers branch on (`EEXIST`, `ENOENT`, `EBADF`); surface it as `code`.
+      const errno = /^([A-Z][A-Z0-9]{1,15}): /.exec(result.message)?.[1]
+      throw new BackendError({
+        code: errno ?? result.code,
+        message: result.message,
+        retryable: result.retryable,
+        details: result.details,
+      })
+    }
+  }
+
+  /**
+   * Exclusively create a lock file owned by the host and pin its (dev, ino)
+   * identity. The descriptor stays host-side until release or install.
+   */
+  async repositoryAssistedCommitLockAcquire(
+    repositoryPath: string,
+    path: string,
+    mode?: number,
+    createParent = false
+  ): Promise<{
+    readonly lockId: number
+    readonly dev: number
+    readonly ino: number
+    readonly mode: number
+  }> {
+    const value = await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_lock_acquire',
+      path,
+      mode,
+      create_parent: createParent,
+    })
+    if (
+      !isRecord(value) ||
+      !Number.isSafeInteger(value.lock_id) ||
+      (value.lock_id as number) < 1 ||
+      !Number.isSafeInteger(value.dev) ||
+      !Number.isSafeInteger(Number(value.ino)) ||
+      !Number.isSafeInteger(value.mode)
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit lock acquire response',
+        retryable: false,
+      })
+    }
+    return {
+      lockId: value.lock_id as number,
+      dev: value.dev as number,
+      ino: Number(value.ino),
+      mode: value.mode as number,
+    }
+  }
+
+  /**
+   * Close the pinned descriptor and, unless the lock was consumed or
+   * `closeOnly` was requested, re-verify identity and unlink the lock path.
+   */
+  async repositoryAssistedCommitLockRelease(
+    repositoryPath: string,
+    lockId: number,
+    closeOnly = false
+  ): Promise<void> {
+    await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_lock_release',
+      lock_id: lockId,
+      close_only: closeOnly,
+    })
+  }
+
+  /** Mark a lock consumed so a later release cannot unlink a replacement. */
+  async repositoryAssistedCommitLockConsume(
+    repositoryPath: string,
+    lockId: number
+  ): Promise<void> {
+    await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_lock_consume',
+      lock_id: lockId,
+    })
+  }
+
+  /** Apply staged write/chmod/utimes/sync steps on the pinned descriptor. */
+  async repositoryAssistedCommitLockWrite(
+    repositoryPath: string,
+    lockId: number,
+    write: {
+      readonly data?: Uint8Array
+      readonly chmod?: number
+      readonly atimeMs?: number
+      readonly mtimeMs?: number
+      readonly sync?: boolean
+    }
+  ): Promise<void> {
+    await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_lock_write',
+      lock_id: lockId,
+      data_base64:
+        write.data === undefined
+          ? undefined
+          : Buffer.from(
+              write.data.buffer,
+              write.data.byteOffset,
+              write.data.byteLength
+            ).toString('base64'),
+      chmod: write.chmod,
+      atime_ms: write.atimeMs,
+      mtime_ms: write.mtimeMs,
+      sync: write.sync === true,
+    })
+  }
+
+  /**
+   * Verify the lock still owns its pinned inode, check the target pre-state,
+   * close the descriptor and install the staged file with a rename.
+   */
+  async repositoryAssistedCommitInstallFile(
+    repositoryPath: string,
+    lockId: number,
+    targetPath: string,
+    expectedPreState: 'unchanged' | 'may_exist' | 'missing'
+  ): Promise<void> {
+    await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_install_file',
+      lock_id: lockId,
+      target_path: targetPath,
+      expected_pre_state: expectedPreState,
+    })
   }
 
   /** Read a symbolic ref in the requested repository. */

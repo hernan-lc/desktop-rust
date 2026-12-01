@@ -5,7 +5,6 @@ import {
   readFile,
   readlink,
   realpath,
-  rename,
   unlink,
   writeFile,
 } from '../../../web/fs-promises'
@@ -710,6 +709,7 @@ export async function lockIndex(
   const path = `${data.indexPath}.lock`
   return acquireOwnedFileLock(
     path,
+    data.repository.path,
     data.originalIndex.mode,
     onOwnershipAcquired
   )
@@ -749,24 +749,15 @@ export async function installIndex(
     guard.assertHeld()
     return
   }
-  await lock.handle.writeFile(next.bytes)
+  await lock.handle.writeStaged(next.bytes, next.mode, next.timestamps)
   guard.assertHeld()
-  await lock.handle.chmod(next.mode)
-  if (next.timestamps !== undefined) {
-    await lock.handle.utimes(
-      next.timestamps.atimeMs / 1000,
-      next.timestamps.mtimeMs / 1000
-    )
-  }
-  await lock.handle.sync()
-  guard.assertHeld()
-  await verifyOwnedLock(lock)
+  // The renderer still byte-verifies the real index; the host then re-verifies
+  // the pinned lock identity, closes the descriptor and installs by rename in
+  // one operation, so no external writer can slip between close and rename.
   await verifyIndex(data, expected)
   guard.assertHeld()
-  await lock.handle.close()
+  await lock.handle.install(data.indexPath, 'may_exist')
   lock.closed = true
-  guard.assertHeld()
-  await rename(lock.path, data.indexPath)
   lock.consumed = true
   guard.assertHeld()
 }

@@ -85,6 +85,7 @@ pub use lfs_operations::{LfsTransferRequest, lfs_install, lfs_tool_status};
 mod paths;
 mod remote_discovery;
 pub use remote_discovery::{ManagedRemoteAction, safe_fetch_remotes, safe_remote_url};
+mod owned_lock;
 mod ref_lock;
 mod refs;
 mod renderer_cherry_pick;
@@ -905,6 +906,52 @@ impl Repository {
             } => {
                 return self
                     .assisted_commit_push_paths(&branch_ref, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitLockAcquire {
+                path,
+                mode,
+                create_parent,
+            } => {
+                return self
+                    .assisted_commit_lock_acquire(&path, mode, create_parent)
+                    .await;
+            }
+            Operation::AssistedCommitLockRelease {
+                lock_id,
+                close_only,
+            } => {
+                return self.assisted_commit_lock_release(lock_id, close_only).await;
+            }
+            Operation::AssistedCommitLockConsume { lock_id } => {
+                return self.assisted_commit_lock_consume(lock_id).await;
+            }
+            Operation::AssistedCommitLockWrite {
+                lock_id,
+                data_base64,
+                chmod,
+                atime_ms,
+                mtime_ms,
+                sync,
+            } => {
+                return self
+                    .assisted_commit_lock_write(
+                        lock_id,
+                        data_base64,
+                        chmod,
+                        atime_ms,
+                        mtime_ms,
+                        sync,
+                    )
+                    .await;
+            }
+            Operation::AssistedCommitInstallFile {
+                lock_id,
+                target_path,
+                expected_pre_state,
+            } => {
+                return self
+                    .assisted_commit_install_file(lock_id, &target_path, expected_pre_state)
                     .await;
             }
             Operation::RendererCommitDiff {
@@ -1753,6 +1800,11 @@ impl Repository {
             | AssistedCommitRefs
             | AssistedCommitIndexEntries
             | AssistedCommitGitPath { .. }
+            | AssistedCommitLockAcquire { .. }
+            | AssistedCommitLockRelease { .. }
+            | AssistedCommitLockConsume { .. }
+            | AssistedCommitLockWrite { .. }
+            | AssistedCommitInstallFile { .. }
             | AssistedCommitAttributeSource { .. }
             | AssistedCommitTreeEntry { .. }
             | AssistedCommitBlob { .. }

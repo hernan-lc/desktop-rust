@@ -1304,6 +1304,7 @@ export async function completeAssistedCommitPushPublication(
   try {
     const lock = await acquireOwnedFileLock(
       `${configPath}.lock`,
+      repository.path,
       mode,
       ownedLock => owned.locks.push(ownedLock)
     )
@@ -1398,9 +1399,7 @@ export async function completeAssistedCommitPushPublication(
         )
       }
     }
-    await lock.handle.writeFile(staged)
-    await lock.handle.chmod(mode)
-    await lock.handle.sync()
+    await lock.handle.writeStaged(staged, mode)
     const held = await lstat(lock.path)
     if (held.dev !== lock.stat.dev || held.ino !== lock.stat.ino) {
       throw new Error('Publication configuration lock was replaced')
@@ -1449,6 +1448,10 @@ export async function completeAssistedCommitPushPublication(
       )
     }
     await rename(lock.path, configPath)
+    await backend().repositoryAssistedCommitLockConsume(
+      repository.path,
+      lock.handle.lockId
+    )
     lock.consumed = true
     const original = originalOwnerProofs.get(destination)
     if (original === undefined) {

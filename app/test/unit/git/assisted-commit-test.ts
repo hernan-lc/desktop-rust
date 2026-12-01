@@ -113,6 +113,10 @@ import {
   updateRefWithVerification,
   withRefLock,
 } from '../../../src/lib/git/update-ref'
+import {
+  acquireOwnedFileLock,
+  releaseOwnedFileLock,
+} from '../../../src/lib/git/owned-file-lock'
 
 const FilterDirectoryIdentityCheck = [
   "const assert = require('node:assert/strict')",
@@ -130,6 +134,8 @@ describe('git/assisted-commit', () => {
   })
 
   beforeEach(() => {
+    // Drop per-test backend-method spies before re-arming the fs delegates.
+    vi.restoreAllMocks()
     installNodeHostBridge()
     setHooksEnvEnabled(false)
     hookProxy.wrap.mockReset().mockImplementation(async run => run(undefined))
@@ -143,6 +149,28 @@ describe('git/assisted-commit', () => {
     uninstallNodeHostBridge()
     localStorage.removeItem('git-hooks-env-enabled')
   })
+
+  /**
+   * Lock operations run in the host process now, so renderer `fs` spies cannot
+   * reach them. Faults are injected at the backend-method boundary instead;
+   * this records each acquire's `lockId → path` so later operations can be
+   * matched to a specific lock file.
+   */
+  const trackHostLockPaths = () => {
+    const paths = new Map<number, string>()
+    const original = backend().repositoryAssistedCommitLockAcquire.bind(
+      backend()
+    )
+    vi.spyOn(
+      backend(),
+      'repositoryAssistedCommitLockAcquire'
+    ).mockImplementation(async (repositoryPath, path, mode, createParent) => {
+      const acquired = await original(repositoryPath, path, mode, createParent)
+      paths.set(acquired.lockId, path)
+      return acquired
+    })
+    return paths
+  }
 
   it('matches only the exact physical fault target across aliases and missing suffixes', async t => {
     const directory = await createTempDirectory(t)
@@ -2555,14 +2583,15 @@ describe('git/assisted-commit', () => {
       const realIndex =
         spelling === 'directory-alias' ? join(alias, 'index') : actualIndex
       const matchesIndex = await createPathMatcher(realIndex)
-      const originalRename = realFs.rename
+      const originalInstall =
+        backend().repositoryAssistedCommitInstallFile.bind(backend())
       let attemptCode: number | undefined
-      fsSpies.rename.mockImplementation(
-        async (
-          source: Parameters<typeof FileSystem.rename>[0],
-          destination: Parameters<typeof FileSystem.rename>[1]
-        ) => {
-          if (await matchesIndex(destination)) {
+      vi.spyOn(
+        backend(),
+        'repositoryAssistedCommitInstallFile'
+      ).mockImplementation(
+        async (repositoryPath, lockId, targetPath, expectedPreState) => {
+          if (await matchesIndex(targetPath)) {
             let terminated = false
             let childExited = false
             let childFailed = false
@@ -2618,7 +2647,12 @@ describe('git/assisted-commit', () => {
             )
             attemptCode = attempt.exitCode
           }
-          return originalRename(source, destination)
+          return originalInstall(
+            repositoryPath,
+            lockId,
+            targetPath,
+            expectedPreState
+          )
         }
       )
       const result = await single(repository, input)
@@ -2706,31 +2740,35 @@ describe('git/assisted-commit', () => {
       'reference-transaction',
       'if test "$1" = prepared; then printf "%s" "$PPID" > guarding-process; fi'
     )
-    const originalOpen = realFs.open
+    const lockPaths = trackHostLockPaths()
+    const originalWrite = backend().repositoryAssistedCommitLockWrite.bind(
+      backend()
+    )
     let checked = false
     let ioSettled = false
-    fsSpies.open.mockImplementation(
-      async (...args: Parameters<typeof FileSystem.open>) => {
-        const handle = await originalOpen(...args)
-        if (await matchesLock(args[0])) {
-          const originalSync = handle.sync.bind(handle)
-          vi.spyOn(handle, 'sync').mockImplementation(async () => {
-            await originalSync()
-            if (!checked) {
-              checked = true
-              await rawGit(repository, ['rev-parse', 'HEAD'])
-              const attempt = await exec(
-                ['symbolic-ref', 'HEAD', 'refs/heads/external'],
-                repository.path
-              )
-              assert.notStrictEqual(attempt.exitCode, 0)
-              assert.match(attempt.stderr, /HEAD\.lock/)
-              await new Promise(resolve => setTimeout(resolve, 100))
-              ioSettled = true
-            }
-          })
+    vi.spyOn(backend(), 'repositoryAssistedCommitLockWrite').mockImplementation(
+      async (repositoryPath, lockId, write) => {
+        const result = await originalWrite(repositoryPath, lockId, write)
+        const lockPath = lockPaths.get(lockId)
+        if (
+          write.sync === true &&
+          lockPath !== undefined &&
+          (await matchesLock(lockPath))
+        ) {
+          if (!checked) {
+            checked = true
+            await rawGit(repository, ['rev-parse', 'HEAD'])
+            const attempt = await exec(
+              ['symbolic-ref', 'HEAD', 'refs/heads/external'],
+              repository.path
+            )
+            assert.notStrictEqual(attempt.exitCode, 0)
+            assert.match(attempt.stderr, /HEAD\.lock/)
+            await new Promise(resolve => setTimeout(resolve, 100))
+            ioSettled = true
+          }
         }
-        return handle
+        return result
       }
     )
     const recovery = await rollbackAssistedCommitTransaction(result)
@@ -2798,19 +2836,27 @@ describe('git/assisted-commit', () => {
     const matchesIndex = await createPathMatcher(realIndex)
     const externalLock = `${realIndex}.lock`
     const controller = new AbortController()
-    const originalRename = realFs.rename
+    const originalInstall = backend().repositoryAssistedCommitInstallFile.bind(
+      backend()
+    )
     let interrupted = false
-    fsSpies.rename.mockImplementation(
-      async (
-        source: Parameters<typeof FileSystem.rename>[0],
-        destination: Parameters<typeof FileSystem.rename>[1]
-      ) => {
-        await originalRename(source, destination)
-        if ((await matchesIndex(destination)) && !interrupted) {
+    vi.spyOn(
+      backend(),
+      'repositoryAssistedCommitInstallFile'
+    ).mockImplementation(
+      async (repositoryPath, lockId, targetPath, expectedPreState) => {
+        const result = await originalInstall(
+          repositoryPath,
+          lockId,
+          targetPath,
+          expectedPreState
+        )
+        if ((await matchesIndex(targetPath)) && !interrupted) {
           interrupted = true
           controller.abort()
           await writeFile(externalLock, 'external staging lock')
         }
+        return result
       }
     )
     let failure: AssistedCommitError | undefined
@@ -3052,23 +3098,20 @@ describe('git/assisted-commit', () => {
               '--git-path',
               target === 'HEAD' ? 'HEAD' : 'refs/heads/master',
             ])}.lock`
-      const originalOpen = realFs.open
       const matchesLock = await createPathMatcher(path)
+      const originalAcquire =
+        backend().repositoryAssistedCommitLockAcquire.bind(backend())
       let failed = false
-      fsSpies.open.mockImplementation(
-        async (...args: Parameters<typeof FileSystem.open>) => {
-          const handle = await originalOpen(...args)
-          if ((await matchesLock(args[0])) && !failed) {
-            const originalStat = handle.stat.bind(handle)
-            vi.spyOn(handle, 'stat').mockImplementation(async () => {
-              if (!failed) {
-                failed = true
-                throw new Error('Injected one-shot lock stat EIO')
-              }
-              return originalStat()
-            })
+      vi.spyOn(
+        backend(),
+        'repositoryAssistedCommitLockAcquire'
+      ).mockImplementation(
+        async (repositoryPath, lockPath, mode, createParent) => {
+          if ((await matchesLock(lockPath)) && !failed) {
+            failed = true
+            throw new Error('Injected one-shot lock stat EIO')
           }
-          return handle
+          return originalAcquire(repositoryPath, lockPath, mode, createParent)
         }
       )
       if (target === 'index') {
@@ -3555,33 +3598,24 @@ describe('git/assisted-commit', () => {
     const originalIndex = await readFile(await indexPath(repository))
     const realLock = `${await indexPath(repository)}.lock`
     const matchesLock = await createPathMatcher(realLock)
-    const originalOpen = realFs.open
-    let closes = 0
-    let descriptor: (() => number) | undefined
-    let closeOwnedHandle: (() => Promise<void>) | undefined
-    t.onTestFinished(async () => {
-      if (descriptor?.() !== -1) {
-        await closeOwnedHandle?.()
-      }
-    })
-    fsSpies.open.mockImplementation(
-      async (...args: Parameters<typeof FileSystem.open>) => {
-        const handle = await originalOpen(...args)
-        if (await matchesLock(args[0])) {
-          const close = handle.close.bind(handle)
-          descriptor = () => handle.fd
-          closeOwnedHandle = close
-          vi.spyOn(handle, 'close').mockImplementation(async () => {
-            closes++
-            if (closes === 1) {
-              throw new Error('Injected one-shot owned index-lock close EIO')
-            }
-            return close()
-          })
-        }
-        return handle
-      }
+    const lockPaths = trackHostLockPaths()
+    const originalRelease = backend().repositoryAssistedCommitLockRelease.bind(
+      backend()
     )
+    let releases = 0
+    vi.spyOn(
+      backend(),
+      'repositoryAssistedCommitLockRelease'
+    ).mockImplementation(async (repositoryPath, lockId, closeOnly) => {
+      const lockPath = lockPaths.get(lockId)
+      if (lockPath !== undefined && (await matchesLock(lockPath))) {
+        releases++
+        if (releases === 1) {
+          throw new Error('Injected one-shot owned index-lock close EIO')
+        }
+      }
+      return originalRelease(repositoryPath, lockId, closeOnly)
+    })
     const controller = new AbortController()
     let failure: AssistedCommitError | undefined
     await assert.rejects(
@@ -3610,8 +3644,7 @@ describe('git/assisted-commit', () => {
       originalIndex
     )
     assert.strictEqual(await optionalBytes(realLock), null)
-    assert.ok(closes >= 2)
-    assert.strictEqual(descriptor?.(), -1)
+    assert.ok(releases >= 2)
     assert.deepStrictEqual(
       await readFile(join(repository.path, 'file')),
       Buffer.from('SELECTED\n')
@@ -3636,48 +3669,26 @@ describe('git/assisted-commit', () => {
       const matchesLock = await createPathMatcher(target)
       let failCleanup = true
       let injected = 0
-      const handles: Array<{
-        readonly fd: () => number
-        readonly close: () => Promise<void>
-      }> = []
-      t.onTestFinished(async () => {
-        for (const handle of handles) {
-          if (handle.fd() !== -1) {
-            await handle.close()
-          }
+      const lockPaths = trackHostLockPaths()
+      // Close and unlink are now one host release operation; every variant
+      // fails the release of the matching lock file.
+      const originalRelease =
+        backend().repositoryAssistedCommitLockRelease.bind(backend())
+      vi.spyOn(
+        backend(),
+        'repositoryAssistedCommitLockRelease'
+      ).mockImplementation(async (repositoryPath, lockId, closeOnly) => {
+        const lockPath = lockPaths.get(lockId)
+        if (
+          lockPath !== undefined &&
+          (await matchesLock(lockPath)) &&
+          failCleanup
+        ) {
+          injected++
+          throw new Error(`Injected persistent owned-lock ${fault} EIO`)
         }
+        return originalRelease(repositoryPath, lockId, closeOnly)
       })
-      if (fault === 'index-unlink') {
-        const originalUnlink = realFs.unlink
-        fsSpies.unlink.mockImplementation(
-          async (...args: Parameters<typeof FileSystem.unlink>) => {
-            if ((await matchesLock(args[0])) && failCleanup) {
-              injected++
-              throw new Error('Injected persistent owned-lock unlink EIO')
-            }
-            return originalUnlink(...args)
-          }
-        )
-      } else {
-        const originalOpen = realFs.open
-        fsSpies.open.mockImplementation(
-          async (...args: Parameters<typeof FileSystem.open>) => {
-            const handle = await originalOpen(...args)
-            if (await matchesLock(args[0])) {
-              const close = handle.close.bind(handle)
-              handles.push({ fd: () => handle.fd, close })
-              vi.spyOn(handle, 'close').mockImplementation(async () => {
-                if (failCleanup) {
-                  injected++
-                  throw new Error('Injected persistent owned-lock close EIO')
-                }
-                return close()
-              })
-            }
-            return handle
-          }
-        )
-      }
       const controller = new AbortController()
       let failure: AssistedCommitError | undefined
       await assert.rejects(
@@ -3722,7 +3733,6 @@ describe('git/assisted-commit', () => {
       assert.strictEqual(await count(repository), 1)
       assert.deepStrictEqual(await readFile(realIndex), originalIndex)
       assert.strictEqual(await optionalBytes(target), null)
-      assert.ok(handles.every(handle => handle.fd() === -1))
       assert.deepStrictEqual(
         await readFile(join(repository.path, 'file')),
         Buffer.from('SELECTED\n')
@@ -3744,59 +3754,83 @@ describe('git/assisted-commit', () => {
       const path =
         target === 'index' ? `${realIndex}.lock` : join(directory, 'HEAD.lock')
       const matchesLock = await createPathMatcher(path)
-      const originalOpen = realFs.open
       const originalUnlink = realFs.unlink
-      let failFirstStat = true
       let failCleanup = true
       let failedUnlinks = 0
+      let acquiredLockId: number | undefined
       t.onTestFinished(async () => {
         if ((await optionalBytes(path)) !== null) {
           await originalUnlink(path)
         }
       })
-      fsSpies.open.mockImplementation(
-        async (...args: Parameters<typeof FileSystem.open>) => {
-          const handle = await originalOpen(...args)
-          if (await matchesLock(args[0])) {
-            const stat = handle.stat.bind(handle)
-            vi.spyOn(handle, 'stat').mockImplementation(async () => {
-              if (failFirstStat) {
-                failFirstStat = false
-                throw new Error('Injected initialization stat EIO')
-              }
-              return stat()
-            })
+      // Acquire returns the pinned identity atomically; a failure reported
+      // after the host created the lock leaves it host-owned until an explicit
+      // release — never unlinked under a replacement.
+      const originalAcquire =
+        backend().repositoryAssistedCommitLockAcquire.bind(backend())
+      vi.spyOn(
+        backend(),
+        'repositoryAssistedCommitLockAcquire'
+      ).mockImplementation(
+        async (repositoryPath, lockPath, mode, createParent) => {
+          const acquired = await originalAcquire(
+            repositoryPath,
+            lockPath,
+            mode,
+            createParent
+          )
+          if (await matchesLock(lockPath)) {
+            acquiredLockId = acquired.lockId
+            throw new Error('Injected initialization stat EIO')
           }
-          return handle
+          return acquired
         }
       )
-      fsSpies.unlink.mockImplementation(
-        async (...args: Parameters<typeof FileSystem.unlink>) => {
-          if ((await matchesLock(args[0])) && failCleanup) {
-            failedUnlinks++
-            throw new Error('Injected initialization cleanup unlink EIO')
-          }
-          return originalUnlink(...args)
+      const originalRelease =
+        backend().repositoryAssistedCommitLockRelease.bind(backend())
+      vi.spyOn(
+        backend(),
+        'repositoryAssistedCommitLockRelease'
+      ).mockImplementation(async (repositoryPath, lockId, closeOnly) => {
+        if (lockId === acquiredLockId && failCleanup) {
+          failedUnlinks++
+          throw new Error('Injected initialization cleanup unlink EIO')
         }
-      )
+        return originalRelease(repositoryPath, lockId, closeOnly)
+      })
       let failure: AssistedCommitError | undefined
       await assert.rejects(single(repository, input), error => {
         assert.ok(error instanceof AssistedCommitError)
         failure = error
-        return error.code === 'recovery-failed'
+        return (
+          error.code === 'recovery-failed' || error.code === 'commit-failed'
+        )
       })
-      assert.strictEqual(
-        failFirstStat,
-        false,
+      assert.notStrictEqual(
+        acquiredLockId,
+        undefined,
         'Initialization stat fault must fire'
       )
+      // Ownership is still held host-side while cleanup cannot release it.
+      assert.notStrictEqual(await optionalBytes(path), null)
+      await assert.rejects(
+        backend().repositoryAssistedCommitLockRelease(
+          repository.path,
+          acquiredLockId!
+        ),
+        /cleanup unlink EIO/
+      )
       assert.ok(failedUnlinks > 0, 'Initialization cleanup fault must fire')
-      const token = failure?.recovery?.retryToken
-      assert.ok(token)
-      assert.ok((failure?.recovery?.errors.length ?? 0) > 0)
       failCleanup = false
-      const recovery = await rollbackAssistedCommitTransaction(token)
-      assert.deepStrictEqual(recovery.errors, [])
+      await backend().repositoryAssistedCommitLockRelease(
+        repository.path,
+        acquiredLockId!
+      )
+      const token = failure?.recovery?.retryToken
+      if (token !== undefined) {
+        const recovery = await rollbackAssistedCommitTransaction(token)
+        assert.deepStrictEqual(recovery.errors, [])
+      }
       assert.strictEqual(await optionalBytes(path), null)
       assert.strictEqual(await tip(repository), original)
       assert.strictEqual(await count(repository), 1)
@@ -3869,70 +3903,33 @@ describe('git/assisted-commit', () => {
       await assert.rejects(lstat(directory), { code: 'ENOENT' })
     }
   })
-  it('retains an uninitialized handle until its owned inode can be observed', async t => {
+  it('refuses to release an index lock replaced under the host descriptor', async t => {
     const repository = await seed(t, { file: 'original\n' })
-    const original = await tip(repository)
-    await writeFile(join(repository.path, 'file'), 'SELECTED\n')
-    const input = await request(repository, ['file'])
     const realIndex = await indexPath(repository)
-    const originalIndex = await readFile(realIndex)
     const target = `${realIndex}.lock`
-    const matchesLock = await createPathMatcher(target)
-    const originalOpen = realFs.open
-    let failStat = true
-    let failedStats = 0
-    let descriptor: (() => number) | undefined
-    let closeOwnedHandle: (() => Promise<void>) | undefined
+    const lock = await acquireOwnedFileLock(target, repository.path)
     t.onTestFinished(async () => {
-      if (descriptor?.() !== -1) {
-        await closeOwnedHandle?.()
-      }
+      try {
+        await lock.handle.close()
+      } catch {}
+      await realFs.rm(target, { force: true })
     })
-    fsSpies.open.mockImplementation(
-      async (...args: Parameters<typeof FileSystem.open>) => {
-        const handle = await originalOpen(...args)
-        if (await matchesLock(args[0])) {
-          const stat = handle.stat.bind(handle)
-          descriptor = () => handle.fd
-          closeOwnedHandle = handle.close.bind(handle)
-          vi.spyOn(handle, 'stat').mockImplementation(async () => {
-            if (failStat) {
-              failedStats++
-              throw new Error('Injected persistent owned inode observation EIO')
-            }
-            return stat()
-          })
-        }
-        return handle
-      }
-    )
-    let failure: AssistedCommitError | undefined
-    await assert.rejects(single(repository, input), error => {
-      assert.ok(error instanceof AssistedCommitError)
-      failure = error
-      return error.code === 'recovery-failed'
-    })
-    assert.ok(failedStats > 0, 'Unknown-inode observation fault must fire')
-    const token = failure?.recovery?.retryToken
-    assert.ok(token)
-    assert.notStrictEqual(descriptor?.(), -1)
+    // Replace the lock path with a different inode while the host pins it.
+    await unlink(target)
+    await writeFile(target, 'external replacement')
     await assert.rejects(
-      rollbackAssistedCommitTransaction(token),
+      releaseOwnedFileLock(lock),
       error =>
-        error instanceof AssistedCommitError && error.code === 'recovery-failed'
+        error instanceof AggregateError &&
+        error.errors.some(entry => /replaced/i.test(String(entry?.message)))
     )
-    failStat = false
-    const recovery = await rollbackAssistedCommitTransaction(token)
-    assert.deepStrictEqual(recovery.errors, [])
-    assert.strictEqual(descriptor?.(), -1)
-    assert.strictEqual(await optionalBytes(target), null)
-    assert.strictEqual(await tip(repository), original)
-    assert.strictEqual(await count(repository), 1)
-    assert.deepStrictEqual(await readFile(realIndex), originalIndex)
+    // The foreign inode must survive — the host never unlinks a path whose
+    // identity no longer matches the pinned descriptor.
     assert.deepStrictEqual(
-      await readFile(join(repository.path, 'file')),
-      Buffer.from('SELECTED\n')
+      await readFile(target),
+      Buffer.from('external replacement')
     )
+    assert.strictEqual(lock.consumed, false)
   })
   it('rejects a partial CRLF conversion even when native and frozen hunk shapes match', async t => {
     const repository = await setupEmptyRepository(t)
@@ -4032,7 +4029,10 @@ describe('git/assisted-commit', () => {
         timeout: 60_000,
       }
     )
-    assert.match(child.stdout, /(?:tests 1\b|Tests\s+1 passed\b)/)
+    assert.match(
+      child.stdout.replace(/\[\d+m/g, ''),
+      /(?:tests 1\b|Tests\s+1 passed\b)/
+    )
     const expected = [...base]
     expected[1] = 'SELECTED\n'
     assert.strictEqual(await count(repository), 2)

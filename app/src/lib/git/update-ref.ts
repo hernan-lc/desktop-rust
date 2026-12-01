@@ -96,6 +96,7 @@ export async function withRefLock(
       const path = `${name}.lock`
       const owned = await acquireOwnedFileLock(
         path,
+        repository.path,
         undefined,
         onLockAcquired,
         true

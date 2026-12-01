@@ -104,6 +104,18 @@ pub struct PublishPreviewRequest {
     pub private: bool,
 }
 
+/// Required state of the rename target before an assisted-commit install.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistedCommitInstallPreState {
+    /// The target must still exist.
+    Unchanged,
+    /// The target may or may not exist.
+    MayExist,
+    /// The target must not exist.
+    Missing,
+}
+
 /// One typed addition or deletion in an assisted-commit scratch index.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -622,6 +634,44 @@ pub enum Operation {
         branch_ref: String,
         #[serde(default)]
         environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    /// Exclusively create a lock file and pin its (dev, ino) identity.
+    AssistedCommitLockAcquire {
+        path: String,
+        #[serde(default)]
+        mode: Option<u32>,
+        #[serde(default)]
+        create_parent: bool,
+    },
+    /// Close the pinned handle and, unless consumed, verify identity then unlink.
+    AssistedCommitLockRelease {
+        lock_id: u64,
+        #[serde(default)]
+        close_only: bool,
+    },
+    /// Mark a lock consumed so a later release cannot unlink a replacement.
+    AssistedCommitLockConsume {
+        lock_id: u64,
+    },
+    /// Write, chmod, utimes and/or sync a pinned lock handle in one call.
+    AssistedCommitLockWrite {
+        lock_id: u64,
+        #[serde(default)]
+        data_base64: Option<String>,
+        #[serde(default)]
+        chmod: Option<u32>,
+        #[serde(default)]
+        atime_ms: Option<f64>,
+        #[serde(default)]
+        mtime_ms: Option<f64>,
+        #[serde(default)]
+        sync: bool,
+    },
+    /// Verify lock identity, check the target's pre-state, then close and rename.
+    AssistedCommitInstallFile {
+        lock_id: u64,
+        target_path: String,
+        expected_pre_state: AssistedCommitInstallPreState,
     },
     MergeBase {
         first: String,

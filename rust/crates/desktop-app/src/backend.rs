@@ -384,6 +384,10 @@ enum GitInfoOperation {
         repository_path: String,
         operation: Operation,
     },
+    AssistedCommitFile {
+        repository_path: String,
+        operation: Operation,
+    },
     DeleteInitialHead {
         repository_path: String,
         operation: Operation,
@@ -828,6 +832,9 @@ impl Backend {
         | GitInfoOperation::UpdateIndex {
             repository_path, ..
         }
+        | GitInfoOperation::AssistedCommitFile {
+            repository_path, ..
+        }
         | GitInfoOperation::DeleteInitialHead {
             repository_path, ..
         }
@@ -1231,6 +1238,20 @@ impl Backend {
         {
             return Err(AppError::BadArgs(
                 "unsupported index update operation".into(),
+            ));
+        }
+        if let GitInfoOperation::AssistedCommitFile { operation, .. } = &request.operation
+            && !matches!(
+                operation,
+                Operation::AssistedCommitLockAcquire { .. }
+                    | Operation::AssistedCommitLockRelease { .. }
+                    | Operation::AssistedCommitLockConsume { .. }
+                    | Operation::AssistedCommitLockWrite { .. }
+                    | Operation::AssistedCommitInstallFile { .. }
+            )
+        {
+            return Err(AppError::BadArgs(
+                "unsupported assisted-commit file operation".into(),
             ));
         }
         if let GitInfoOperation::ResetSubmodules { operation, .. } = &request.operation
@@ -3192,6 +3213,10 @@ impl Backend {
                                 let repo = self.open_exact_registry_repository(&repository_path).await?;
                                 repo.execute(operation).await
                             }
+                            GitInfoOperation::AssistedCommitFile { repository_path, operation } => {
+                                let repo = self.open_exact_repository(&repository_path).await?;
+                                repo.execute(operation).await
+                            }
                             GitInfoOperation::DeleteInitialHead { repository_path, operation } => {
                                 let repo = self.open_exact_registry_repository(&repository_path).await?;
                                 repo.execute(operation).await
@@ -3457,6 +3482,35 @@ mod tests {
             assert_eq!(context["paths"].as_array().unwrap().len(), 2);
             assert!(backend.read_args(vec![json!({"repository_path":root,"method":"ref_lock_context","reference":"refs/heads/main"})]).is_err());
             assert!(backend.admit(vec![json!({"repository_path":root,"method":"status","expected_value":head})]).is_err());
+            fs::remove_dir_all(root).unwrap();
+        }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn wry_assisted_commit_file_operations_are_typed_and_repository_scoped() {
+        std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(|| {
+            use std::{fs, process::Command};
+            let root = std::env::temp_dir().join(format!("desktop-wry-assisted-file-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();
+            assert!(Command::new("git").arg("-C").arg(&root).args(["init","-q","-b","main"]).status().unwrap().success());
+            let backend = Backend::new(8).unwrap();
+            let admit = |operation: Value| {
+                backend.admit_git_info(vec![json!({"operation":{"type":"assisted_commit_file","repository_path":root,"operation":operation}})])
+            };
+            assert!(admit(json!({"method":"status"})).is_err());
+            // Admission passes; the typed operation rejects relative paths at run time.
+            let relative = admit(json!({"method":"assisted_commit_lock_acquire","path":"relative.lock"})).unwrap();
+            assert!(backend.read(relative).is_err());
+            let lock = root.join(".git").join("index.lock");
+            let acquired = backend
+                .read(admit(json!({"method":"assisted_commit_lock_acquire","path":lock,"mode":0o644,"create_parent":true})).unwrap())
+                .unwrap();
+            let lock_id = acquired["lock_id"].as_u64().unwrap();
+            assert!(lock.exists());
+            backend.read(admit(json!({"method":"assisted_commit_lock_write","lock_id":lock_id,"data_base64":"aGVsbG8=","sync":true})).unwrap()).unwrap();
+            let target = root.join(".git").join("index.staged");
+            backend.read(admit(json!({"method":"assisted_commit_install_file","lock_id":lock_id,"target_path":target,"expected_pre_state":"missing"})).unwrap()).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"hello");
             fs::remove_dir_all(root).unwrap();
         }).unwrap().join().unwrap();
     }
