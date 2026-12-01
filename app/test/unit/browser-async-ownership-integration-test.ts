@@ -40,7 +40,7 @@ afterEach(async () => {
 describe.skipIf(process.env.DESKTOP_TEST_BROWSER_OWNERSHIP !== '1')(
   'browser operation ownership',
   () => {
-    it('rejects the legacy lease and loads named crypto APIs in Chromium', async () => {
+    it('acquires an explicit-scope lease and loads named crypto APIs in Chromium', async () => {
       const probe = createServer()
       await new Promise<void>((resolve, reject) => {
         probe.once('error', reject)
@@ -115,6 +115,37 @@ describe.skipIf(process.env.DESKTOP_TEST_BROWSER_OWNERSHIP !== '1')(
           __SHA__: 'test',
           __UPDATES_URL__: '',
           log: { info() {}, warn() {}, error() {}, debug() {} },
+          // Minimal Wry host stand-in. `backend()` picks the Wry transport when
+          // `window.__desktop` exposes `invoke` + `on` and `__transport` is
+          // undefined, and it is created lazily on first use, so defining it
+          // here (before any module calls `backend()`) is enough. The Wry
+          // transport calls `invoke('desktop.backend.read', args)` where
+          // `args` is `{repository_path, method, request_id, deadline_ms}` and
+          // resolves with the raw host return value.
+          __desktop: {
+            __transport: undefined,
+            invoke(
+              channel: string,
+              args: { repository_path?: string; method?: string }
+            ) {
+              if (
+                channel === 'desktop.backend.read' &&
+                args?.method === 'canonical_mutation_path' &&
+                typeof args.repository_path === 'string'
+              ) {
+                return Promise.resolve(args.repository_path)
+              }
+              const error = new Error(
+                `Unsupported test backend call: ${channel} ${args?.method ?? ''}`
+              ) as Error & { code?: string; retryable?: boolean }
+              error.code = 'unsupported'
+              error.retryable = false
+              return Promise.reject(error)
+            },
+            on() {},
+            off() {},
+            send() {},
+          },
         })
         const load = new Function('url', 'return import(url)') as (
           url: string
