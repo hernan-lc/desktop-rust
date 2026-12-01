@@ -441,43 +441,16 @@ export function installNodeHostBridge() {
           const stdio = (options.stdio ?? ['pipe', 'pipe', 'pipe']).map(
             (mode: string) => (mode === 'ignore' ? 'ignore' : 'pipe')
           )
-          let env: Record<string, string | undefined> | undefined
-          if (options.useGitBinary === true) {
-            env = {
-              ...process.env,
-              GIT_TERMINAL_PROMPT: '0',
-              LANGUAGE: 'en',
-            }
-            for (const [key, value] of Object.entries(
-              (options.env ?? {}) as Record<string, string | null>
-            )) {
-              if (
-                key === 'LOCAL_GIT_DIRECTORY' ||
-                key === 'GIT_EXEC_PATH' ||
-                key === 'GIT_TEMPLATE_DIR'
-              ) {
-                continue
-              }
-              if (value === null || value === undefined) {
-                delete env[key]
-              } else {
-                env[key] = String(value)
-              }
-            }
-          } else {
-            const envEntries =
-              options.env === undefined
-                ? undefined
-                : (Object.entries(
+          const env =
+            options.env === undefined
+              ? undefined
+              : Object.fromEntries(
+                  Object.entries(
                     options.env as Record<string, string | null>
                   ).filter(
                     ([, value]) => value !== null && value !== undefined
-                  ) as Array<[string, string]>)
-            env =
-              envEntries === undefined
-                ? undefined
-                : Object.fromEntries(envEntries)
-          }
+                  ) as Array<[string, string]>
+                )
           let child: ReturnType<typeof nodeSpawn>
           try {
             child = nodeSpawn(options.command, options.args ?? [], {

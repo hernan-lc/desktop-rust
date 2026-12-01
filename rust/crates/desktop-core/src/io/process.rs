@@ -299,8 +299,6 @@ struct Entry {
     outputs: [Arc<OutputGate>; 2],
     /// Detached integration processes are not stopped when the renderer shuts down.
     detached: bool,
-    /// Git children are process-group leaders, so cancellation can reach hooks.
-    process_group: bool,
     /// The process-slot budget of the application that spawned the child.
     owner: Arc<ByteBudget>,
 }
@@ -327,12 +325,7 @@ fn id_of(o: &Value) -> Result<u64> {
 
 /// Clone out what a request needs, so the registry lock is never held while
 /// touching pipes or the child.
-type ProcessHandles = (
-    Arc<InputGate>,
-    Arc<Mutex<Child>>,
-    [Arc<OutputGate>; 2],
-    bool,
-);
+type ProcessHandles = (Arc<InputGate>, Arc<Mutex<Child>>, [Arc<OutputGate>; 2]);
 
 fn lookup(id: u64) -> Option<ProcessHandles> {
     registry()
@@ -344,7 +337,6 @@ fn lookup(id: u64) -> Option<ProcessHandles> {
                 entry.input.clone(),
                 entry.child.clone(),
                 entry.outputs.clone(),
-                entry.process_group,
             )
         })
 }
@@ -375,21 +367,16 @@ fn not_found(path: &str) -> AppError {
 /// Start a child. Only the startup occupies the caller; the child's lifetime
 /// holds one process slot until its exit has been reported.
 pub fn spawn(app: &DesktopApp, o: &Value) -> Result<Value> {
+    if o.get("useGitBinary").is_some() {
+        return Err(AppError::BadArgs("unsupported process spawn option".into()));
+    }
     let slot = app
         .resources
         .process_slots
         .try_acquire(1)
         .ok_or_else(|| busy("too many persistent processes are running"))?;
 
-    let use_git_binary = o
-        .get("useGitBinary")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let command = if use_git_binary {
-        app.git.binary.clone()
-    } else {
-        resolve_command(app, &string(o, "command")?)?
-    };
+    let command = resolve_command(app, &string(o, "command")?)?;
     let detached = o.get("detached").and_then(Value::as_bool).unwrap_or(false);
     let args: Vec<String> = o
         .get("args")
@@ -495,20 +482,7 @@ pub fn spawn(app: &DesktopApp, o: &Value) -> Result<Value> {
     {
         child_command.current_dir(cwd);
     }
-    if use_git_binary {
-        // Git inherits the host environment, never
-        // waits on an invisible terminal, uses untranslated messages, and the
-        // renderer's overlay passes through the Git-specific credential and
-        // bundled-path filters.
-        child_command.env("GIT_TERMINAL_PROMPT", "0");
-        child_command.env("LANGUAGE", "en");
-        for (key, value) in crate::io::git_environment(o.get("env")) {
-            match value {
-                Some(value) => child_command.env(key, value),
-                None => child_command.env_remove(key),
-            };
-        }
-    } else if let Some(env) = o.get("env").and_then(Value::as_object) {
+    if let Some(env) = o.get("env").and_then(Value::as_object) {
         child_command.env_clear();
         for (key, value) in env {
             if let Some(value) = value.as_str() {
@@ -532,13 +506,6 @@ pub fn spawn(app: &DesktopApp, o: &Value) -> Result<Value> {
         } else {
             Stdio::null()
         });
-
-    #[cfg(unix)]
-    if use_git_binary {
-        use std::os::unix::process::CommandExt;
-        // Cancellation reaches hook children in Git's group.
-        child_command.process_group(0);
-    }
 
     #[cfg(unix)]
     if detached {
@@ -653,7 +620,6 @@ pub fn spawn(app: &DesktopApp, o: &Value) -> Result<Value> {
             child: child.clone(),
             outputs,
             detached,
-            process_group: use_git_binary,
             owner: app.resources.process_slots.clone(),
         },
     );
@@ -753,7 +719,7 @@ fn signal_name(_status: &ExitStatus) -> Option<&'static str> {
 pub fn write(o: &Value) -> Result<Value> {
     let id = id_of(o)?;
     let bytes = base64_decode(&string(o, "data")?)?;
-    let Some((input, _, _, _)) = lookup(id) else {
+    let Some((input, _, _)) = lookup(id) else {
         return Err(AppError::msg("the process has already exited"));
     };
     match input.push(bytes) {
@@ -774,7 +740,7 @@ pub fn write(o: &Value) -> Result<Value> {
 /// only records the state, so it never waits behind a full pipe.
 pub fn end_input(o: &Value) -> Result<Value> {
     let id = id_of(o)?;
-    if let Some((input, _, _, _)) = lookup(id) {
+    if let Some((input, _, _)) = lookup(id) {
         input.end();
     }
     Ok(Value::Null)
@@ -797,7 +763,7 @@ pub fn ack(o: &Value) -> Result<Value> {
             ));
         }
     };
-    if let Some((_, _, outputs, _)) = lookup(id) {
+    if let Some((_, _, outputs)) = lookup(id) {
         outputs[index].ack(seq);
     }
     Ok(Value::Null)
@@ -807,7 +773,7 @@ pub fn ack(o: &Value) -> Result<Value> {
 /// `drain` is woken. Returns whether the signal was sent.
 pub fn kill(app: &DesktopApp, o: &Value) -> Result<Value> {
     let id = id_of(o)?;
-    let Some((input, child, _, process_group)) = lookup(id) else {
+    let Some((input, child, _)) = lookup(id) else {
         return Ok(json!(false));
     };
     if input.refuse() {
@@ -817,7 +783,6 @@ pub fn kill(app: &DesktopApp, o: &Value) -> Result<Value> {
     let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
     let signal = o.get("signal").and_then(Value::as_str).unwrap_or("SIGTERM");
 
-    // `Child::kill` always sends SIGKILL. Other signals go through `kill(1)`.
     #[cfg(unix)]
     if signal != "SIGKILL" {
         let flag = match signal {
@@ -825,31 +790,14 @@ pub fn kill(app: &DesktopApp, o: &Value) -> Result<Value> {
             "SIGHUP" => "-HUP",
             _ => "-TERM",
         };
-        let pid = child.id().to_string();
-        let mut sent = false;
-        if process_group {
-            sent = Command::new("kill")
-                .args([flag, "--", &format!("-{pid}")])
+        return Ok(json!(
+            Command::new("kill")
+                .args([flag, &child.id().to_string()])
                 .status()
-                .is_ok_and(|status| status.success());
-        }
-        sent = Command::new("kill")
-            .args([flag, &pid])
-            .status()
-            .is_ok_and(|status| status.success())
-            || sent;
-        return Ok(json!(sent));
+                .is_ok_and(|status| status.success())
+        ));
     }
     let _ = signal;
-    #[cfg(unix)]
-    if process_group {
-        let pid = child.id().to_string();
-        let group = Command::new("kill")
-            .args(["-KILL", "--", &format!("-{pid}")])
-            .status()
-            .is_ok_and(|status| status.success());
-        return Ok(json!(child.kill().is_ok() || group));
-    }
     Ok(json!(child.kill().is_ok()))
 }
 
@@ -872,12 +820,11 @@ pub fn shutdown(app: &DesktopApp) {
                     entry.input.clone(),
                     entry.child.clone(),
                     entry.outputs.clone(),
-                    entry.process_group,
                 ),
             )
         })
         .collect();
-    for (id, (input, child, outputs, process_group)) in entries {
+    for (id, (input, child, outputs)) in entries {
         if input.refuse() {
             app.host()
                 .emit(EVENT, json!([{ "id": id, "event": "drain" }]));
@@ -886,12 +833,6 @@ pub fn shutdown(app: &DesktopApp) {
             output.window.close();
         }
         let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
-        #[cfg(unix)]
-        if process_group {
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{}", child.id())])
-                .status();
-        }
         let _ = child.kill();
     }
     app.resources.process_slots.close();
@@ -1246,6 +1187,18 @@ mod tests {
             0,
             "a failed spawn gives its slot back"
         );
+    }
+
+    #[test]
+    fn process_spawn_rejects_the_retired_git_selector() {
+        let recorder = Arc::new(Recorder::default());
+        let app = app(&recorder);
+        let result = spawn(
+            &app,
+            &json!({"command": "/definitely/not/a/program", "args": ["--version"], "useGitBinary": true}),
+        );
+        assert!(matches!(result, Err(AppError::BadArgs(_))));
+        assert_eq!(app.resources.process_slots.used(), 0);
     }
 
     #[test]

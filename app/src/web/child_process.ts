@@ -503,8 +503,6 @@ export interface ISpawnOptions {
   signal?: AbortSignal
   argv0?: string
   windowsVerbatimArguments?: boolean
-  /** Use the host-configured Git binary and Git execution environment. */
-  useGitBinary?: boolean
 }
 
 function isArgumentList(
@@ -571,7 +569,6 @@ export function spawn(
       shell: options.shell,
       argv0: options.argv0,
       windowsVerbatimArguments: options.windowsVerbatimArguments,
-      useGitBinary: options.useGitBinary,
     })
     .then(
       ({

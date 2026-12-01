@@ -92,6 +92,27 @@ const newCancelId = () => {
   return (words[0] % 2 ** 21) * 2 ** 32 + words[1] + 1
 }
 
+function fixtureGitEnvironment(
+  overlay: Record<string, string | undefined> = {}
+) {
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: '0',
+    LANGUAGE: 'en',
+  } as Record<string, string | undefined>
+  for (const [key, value] of Object.entries(overlay)) {
+    if (
+      key === 'LOCAL_GIT_DIRECTORY' ||
+      key === 'GIT_EXEC_PATH' ||
+      key === 'GIT_TEMPLATE_DIR'
+    ) {
+      continue
+    }
+    env[key] = value
+  }
+  return env
+}
+
 function outputLength(chunk: string | Buffer): number {
   return typeof chunk === 'string' ? Buffer.byteLength(chunk) : chunk.length
 }
@@ -117,9 +138,8 @@ function execInteractive(
     const cwd = bundleUrl(path) === null ? path : undefined
     const child = spawnProcess('git', args, {
       cwd,
-      env: options.env,
+      env: fixtureGitEnvironment(options.env),
       signal: options.signal,
-      useGitBinary: true,
       stdio: 'pipe',
     })
     const stdout: Array<string | Buffer> = []
@@ -337,8 +357,7 @@ export function spawn(
 ): ChildProcess {
   return spawnProcess('git', args, {
     cwd: bundleUrl(path) === null ? path : undefined,
-    env: options?.env,
-    useGitBinary: true,
+    env: fixtureGitEnvironment(options?.env),
     stdio: 'pipe',
   })
 }

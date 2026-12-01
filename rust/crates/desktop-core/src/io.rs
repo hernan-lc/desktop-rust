@@ -251,30 +251,6 @@ fn unsigned(o: &Value, key: &str) -> Result<u64> {
         .ok_or_else(|| AppError::BadArgs(format!("`{key}` must be a non-negative integer")))
 }
 
-/// Translate the renderer's environment for a git child. `None` removes a
-/// variable (the renderer passes `undefined` for those).
-pub(crate) fn git_environment(env: Option<&Value>) -> Vec<(String, Option<String>)> {
-    let mut out = Vec::new();
-    let Some(map) = env.and_then(Value::as_object) else {
-        return out;
-    };
-
-    for (key, value) in map {
-        let value = match value {
-            Value::String(s) => Some(s.clone()),
-            Value::Null => None,
-            other => Some(other.to_string()),
-        };
-
-        match key.as_str() {
-            // Bundled-git locations inside the legacy shell app directory.
-            "LOCAL_GIT_DIRECTORY" | "GIT_EXEC_PATH" | "GIT_TEMPLATE_DIR" => {}
-            _ => out.push((key.clone(), value)),
-        }
-    }
-    out
-}
-
 // ---------------------------------------------------------------------------
 // http
 // ---------------------------------------------------------------------------
@@ -1217,38 +1193,6 @@ mod tests {
             assert!(Path::new(dir).is_dir());
             std::fs::remove_dir(dir).unwrap();
         }
-    }
-
-    #[test]
-    fn trampoline_settings_are_preserved_for_legacy_git_processes() {
-        let env = json!({
-            "DESKTOP_PORT": 12345,
-            "DESKTOP_TRAMPOLINE_TOKEN": "t",
-            "GIT_ASKPASS": "",
-            "LOCAL_GIT_DIRECTORY": "/__desktop_app__/git",
-            "TERM": "dumb",
-            "GIT_EDITOR": null,
-            "GIT_CONFIG_PARAMETERS": "'a.b=c' 'credential.helper=' 'credential.helper=desktop'",
-        });
-        let mut out = git_environment(Some(&env));
-        out.sort();
-        assert_eq!(
-            out,
-            vec![
-                ("DESKTOP_PORT".to_string(), Some("12345".to_string())),
-                (
-                    "DESKTOP_TRAMPOLINE_TOKEN".to_string(),
-                    Some("t".to_string())
-                ),
-                ("GIT_ASKPASS".to_string(), Some(String::new())),
-                (
-                    "GIT_CONFIG_PARAMETERS".to_string(),
-                    Some("'a.b=c' 'credential.helper=' 'credential.helper=desktop'".to_string())
-                ),
-                ("GIT_EDITOR".to_string(), None),
-                ("TERM".to_string(), Some("dumb".to_string())),
-            ]
-        );
     }
 
     #[test]
