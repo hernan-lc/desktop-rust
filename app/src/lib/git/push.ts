@@ -20,7 +20,6 @@ import { FetchStreamProgressParser } from '../progress/fetch-stream'
 import { fetchFailureToGitError } from './fetch-error'
 import { pushTerminalChunk } from './push-terminal-chunk'
 import { GitErrorKind } from './error-kind'
-import { rendererHookEnvironment, withHooksEnv } from '../hooks/with-hooks-env'
 
 const uncertainPushes = new WeakSet<Error>()
 
@@ -218,133 +217,110 @@ export async function push(
             assisted === undefined
               ? undefined
               : await assisted.prepareForSpawn()
-          return withHooksEnv(
-            hookEnvironment => {
-              const hooks = rendererHookEnvironment(hookEnvironment)
-              const useNativeHookCallbacks = hooks === undefined
-              return backend().pushRepositoryRemote(
-                repository.path,
-                {
-                  remote: remote.name,
-                  expected_url: assisted?.pushURL ?? remote.url,
-                  local_branch: localBranch,
-                  remote_branch: remoteBranch,
-                  tags: tagsToPush ?? [],
-                  force_with_lease: options?.forceWithLease ?? false,
-                  no_verify: options?.noVerify ?? false,
-                  report_progress: needsStreaming,
-                  require_hook_callbacks:
-                    useNativeHookCallbacks &&
-                    (options?.onHookProgress !== undefined ||
-                      options?.onHookFailure !== undefined ||
-                      options?.onTerminalOutputAvailable !== undefined),
-                  interactive_hook_decision:
-                    useNativeHookCallbacks &&
-                    options?.onHookFailure !== undefined,
-                  ...(proxy === undefined ? {} : { proxy }),
-                  ...(hooks === undefined ? {} : { hook_environment: hooks }),
-                  ...(options?.trampoline === undefined
-                    ? {}
-                    : { trampoline: options.trampoline }),
-                  ...(assisted === undefined ||
-                  assistedConfigParameters === undefined
-                    ? {}
-                    : {
-                        assisted: {
-                          expected_tip: assisted.expectedTip,
-                          remote_ref: assisted.remoteRef,
-                          raw_push_url: assisted.rawPushURL,
-                          push_url_source: assisted.pushURLSource,
-                          configured_url: remote.url,
-                          config_parameters: assistedConfigParameters,
-                        },
-                      }),
-                },
-                !needsStreaming
-                  ? undefined
-                  : chunk => {
-                      try {
-                        parser?.push(chunk)
-                      } catch {
-                        /* Progress observers cannot terminate a push. */
-                      }
-                      if (chunk.stream === 'lfs') return
-                      const bytes = Uint8Array.from(
-                        atob(chunk.data),
-                        character => character.charCodeAt(0)
-                      )
-                      const text = decoders[chunk.stream].decode(bytes, {
-                        stream: true,
-                      })
-                      notifyTerminal(text)
-                    },
-                options?.onTerminalOutputAvailable !== undefined
-                  ? async () => {
-                      try {
-                        withoutRepositoryGitAccess(() =>
-                          options?.onTerminalOutputAvailable?.(listener => {
-                            for (const chunk of terminalChunks) {
-                              try {
-                                withoutRepositoryGitAccess(() =>
-                                  listener(chunk)
-                                )
-                              } catch {
-                                /* Observers cannot terminate a push. */
-                              }
-                            }
-                            listeners.add(listener)
-                            return {
-                              unsubscribe: () => listeners.delete(listener),
-                            }
-                          })
-                        )
-                      } catch {
-                        /* Observer setup must not terminate a push. */
-                      }
-                    }
-                  : undefined,
-                event => {
-                  if (event.status === 'failed') failedHook = true
-                  try {
-                    withoutRepositoryGitAccess(() =>
-                      options?.onHookProgress?.(
-                        event.status === 'started'
-                          ? {
-                              hookName: event.hookName,
-                              status: 'started',
-                              abort: () => controller.abort(),
-                            }
-                          : { hookName: event.hookName, status: event.status }
-                      )
-                    )
-                  } catch {
-                    /* Hook observers cannot affect an active Git operation. */
-                  }
-                },
-                options?.onHookProgress === undefined
-                  ? undefined
-                  : controller.signal,
-                options?.onHookFailure === undefined
-                  ? undefined
-                  : output =>
-                      withoutRepositoryGitAccess(() =>
-                        options.onHookFailure!('pre-push', Buffer.from(output))
-                      ),
-                assisted === undefined
-                  ? undefined
-                  : async () => verifyAssistedSpawn?.()
-              )
-            },
+          return backend().pushRepositoryRemote(
             repository.path,
             {
-              env:
-                assistedConfigParameters === undefined
-                  ? {}
-                  : { GIT_CONFIG_PARAMETERS: assistedConfigParameters },
-              interceptHooks: ['pre-push'],
-              onHookProgress: options?.onHookProgress,
-              onHookFailure: options?.onHookFailure,
-            }
+              remote: remote.name,
+              expected_url: assisted?.pushURL ?? remote.url,
+              local_branch: localBranch,
+              remote_branch: remoteBranch,
+              tags: tagsToPush ?? [],
+              force_with_lease: options?.forceWithLease ?? false,
+              no_verify: options?.noVerify ?? false,
+              report_progress: needsStreaming,
+              require_hook_callbacks:
+                options?.onHookProgress !== undefined ||
+                options?.onHookFailure !== undefined ||
+                options?.onTerminalOutputAvailable !== undefined,
+              interactive_hook_decision: options?.onHookFailure !== undefined,
+              ...(proxy === undefined ? {} : { proxy }),
+              ...(options?.trampoline === undefined
+                ? {}
+                : { trampoline: options.trampoline }),
+              ...(assisted === undefined ||
+              assistedConfigParameters === undefined
+                ? {}
+                : {
+                    assisted: {
+                      expected_tip: assisted.expectedTip,
+                      remote_ref: assisted.remoteRef,
+                      raw_push_url: assisted.rawPushURL,
+                      push_url_source: assisted.pushURLSource,
+                      configured_url: remote.url,
+                      config_parameters: assistedConfigParameters,
+                    },
+                  }),
+            },
+            !needsStreaming
+              ? undefined
+              : chunk => {
+                  try {
+                    parser?.push(chunk)
+                  } catch {
+                    /* Progress observers cannot terminate a push. */
+                  }
+                  if (chunk.stream === 'lfs') return
+                  const bytes = Uint8Array.from(atob(chunk.data), character =>
+                    character.charCodeAt(0)
+                  )
+                  const text = decoders[chunk.stream].decode(bytes, {
+                    stream: true,
+                  })
+                  notifyTerminal(text)
+                },
+            options?.onTerminalOutputAvailable !== undefined
+              ? async () => {
+                  try {
+                    withoutRepositoryGitAccess(() =>
+                      options?.onTerminalOutputAvailable?.(listener => {
+                        for (const chunk of terminalChunks) {
+                          try {
+                            withoutRepositoryGitAccess(() => listener(chunk))
+                          } catch {
+                            /* Observers cannot terminate a push. */
+                          }
+                        }
+                        listeners.add(listener)
+                        return {
+                          unsubscribe: () => listeners.delete(listener),
+                        }
+                      })
+                    )
+                  } catch {
+                    /* Observer setup must not terminate a push. */
+                  }
+                }
+              : undefined,
+            event => {
+              if (event.status === 'failed') failedHook = true
+              try {
+                withoutRepositoryGitAccess(() =>
+                  options?.onHookProgress?.(
+                    event.status === 'started'
+                      ? {
+                          hookName: event.hookName,
+                          status: 'started',
+                          abort: () => controller.abort(),
+                        }
+                      : { hookName: event.hookName, status: event.status }
+                  )
+                )
+              } catch {
+                /* Hook observers cannot affect an active Git operation. */
+              }
+            },
+            options?.onHookProgress === undefined
+              ? undefined
+              : controller.signal,
+            options?.onHookFailure === undefined
+              ? undefined
+              : output =>
+                  withoutRepositoryGitAccess(() =>
+                    options.onHookFailure!('pre-push', Buffer.from(output))
+                  ),
+            assisted === undefined
+              ? undefined
+              : async () => verifyAssistedSpawn?.()
           )
         },
         true

@@ -9,17 +9,16 @@ const mocks = vi.hoisted(() => ({
     async (_path: string, _kind: string, run: () => Promise<unknown>) => run()
   ),
   detached: false,
-  without: vi.fn((run: () => void) => {
+  without: vi.fn((run: () => unknown) => {
     const previous = mocks.detached
     mocks.detached = true
     try {
-      run()
+      return run()
     } finally {
       mocks.detached = previous
     }
   }),
   environment: vi.fn(async () => ({})),
-  hooksEnabled: false,
   withHooksEnv: vi.fn(),
   proxy: vi.fn(
     async (): Promise<Record<string, string> | undefined> => undefined
@@ -108,18 +107,9 @@ describe('Rust push routing', () => {
     mocks.push.mockReset().mockResolvedValue(undefined)
     mocks.proxy.mockReset().mockResolvedValue(undefined)
     mocks.git.mockResolvedValue(undefined)
-    mocks.hooksEnabled = false
-    mocks.withHooksEnv.mockReset().mockImplementation(async run =>
-      run(
-        mocks.hooksEnabled
-          ? {
-              GIT_CONFIG_PARAMETERS: `'core.hooksPath=/tmp/hooks'`,
-              PROCESS_PROXY_PORT: '4321',
-              PROCESS_PROXY_TOKEN: 'hook-token',
-            }
-          : undefined
-      )
-    )
+    mocks.withHooksEnv
+      .mockReset()
+      .mockImplementation(async run => run(undefined))
   })
   afterEach(() => {
     vi.unstubAllEnvs()
@@ -208,54 +198,26 @@ describe('Rust push routing', () => {
     }
   )
 
-  it('forwards renderer hook interception through the native push contract', async () => {
-    mocks.hooksEnabled = true
-    await push(repository, remote, 'main', 'main', [], {
-      onHookFailure: async () => 'abort',
+  it('uses native hook decisions without setting up a renderer proxy', async () => {
+    mocks.transport = 'wry'
+    mocks.withHooksEnv.mockRejectedValueOnce(
+      new Error('renderer proxy unavailable')
+    )
+    const onHookFailure = vi.fn(async () => 'ignore' as const)
+    await push(repository, remote, 'main', 'main', [], { onHookFailure })
+    expect(mocks.withHooksEnv).not.toHaveBeenCalled()
+    expect(mocks.git).not.toHaveBeenCalled()
+    const call = mocks.push.mock.calls[0]
+    expect(call[1]).toMatchObject({
+      require_hook_callbacks: true,
+      interactive_hook_decision: true,
     })
-    expect(mocks.git).not.toHaveBeenCalled()
-    expect(mocks.push).toHaveBeenCalledWith(
-      '/repo',
-      expect.objectContaining({
-        require_hook_callbacks: false,
-        interactive_hook_decision: false,
-        hook_environment: {
-          config_parameters: `'core.hooksPath=/tmp/hooks'`,
-          process_proxy_port: 4321,
-          process_proxy_token: 'hook-token',
-        },
-      }),
-      undefined,
-      undefined,
-      expect.any(Function),
-      undefined,
-      expect.any(Function),
-      undefined
+    expect(call[1]).not.toHaveProperty('hook_environment')
+    expect(await call[6](new Uint8Array([65]))).toBe('ignore')
+    expect(onHookFailure).toHaveBeenCalledExactlyOnceWith(
+      'pre-push',
+      Buffer.from('A')
     )
-    expect(mocks.withHooksEnv).toHaveBeenCalledWith(
-      expect.any(Function),
-      '/repo',
-      expect.objectContaining({ interceptHooks: ['pre-push'] })
-    )
-  })
-
-  it('rejects invalid hook interception environments before pushing', async () => {
-    const invalidEnvironments: Array<Record<string, string | undefined>> = [
-      { PROCESS_PROXY_TOKEN: 'hook-token' },
-      { PROCESS_PROXY_PORT: '4321' },
-      { PROCESS_PROXY_PORT: '0', PROCESS_PROXY_TOKEN: 'hook-token' },
-      { PROCESS_PROXY_PORT: '65536', PROCESS_PROXY_TOKEN: 'hook-token' },
-      { PROCESS_PROXY_PORT: '4321', PROCESS_PROXY_TOKEN: '' },
-    ]
-
-    for (const environment of invalidEnvironments) {
-      mocks.withHooksEnv.mockImplementationOnce(async run => run(environment))
-      await expect(
-        push(repository, remote, 'main', 'main', [])
-      ).rejects.toThrow('Invalid hook interception environment')
-    }
-    expect(mocks.push).not.toHaveBeenCalled()
-    expect(mocks.git).not.toHaveBeenCalled()
   })
 
   it('forwards trampoline credentials through the native push contract', async () => {
