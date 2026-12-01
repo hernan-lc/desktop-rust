@@ -10,10 +10,6 @@ import { joinUserHostPath } from '../../path-basename'
 import { formatCommitMessage } from '../../format-commit-message'
 import { isErrnoException } from '../../errno-exception'
 import { HookCallbackOptions, TerminalOutput } from '../core'
-import {
-  rendererHookEnvironment,
-  withHooksEnv,
-} from '../../hooks/with-hooks-env'
 import { getAuthorIdentity, getCommitterIdentity } from '../var'
 import { updateRefWithVerification, withRefLock } from '../update-ref'
 import { IOwnedFileLease, releaseOwnedFileLock } from '../owned-file-lock'
@@ -446,7 +442,6 @@ export async function executeAssistedCommitPlan(
   let installedIndex: IIndexState | undefined
   const ownedLocks: IOwnedFileLease[] = []
   const callbackErrors: unknown[] = []
-  let hookAborted = false
   try {
     checkAssistedCommitCancellation(options.signal)
     await verifyHead(data, expectedTip)
@@ -535,71 +530,26 @@ export async function executeAssistedCommitPlan(
         callbackErrors.push(error)
       }
       try {
-        await withHooksEnv(
-          async hooksEnvironment => {
-            const result = await backend().repositoryAssistedCommitCreate(
-              data.repository.path,
-              messages[index],
-              {
-                skipHooks: data.request.skipCommitHooks,
-                signOff: data.request.signOffCommits,
-                allowEmpty:
-                  snapshot.analysis.changes.length === 0 &&
-                  data.request.allowEmptyCommit,
-                environment: objectReadEnvironment(data.environment),
-                hookEnvironment: rendererHookEnvironment(hooksEnvironment),
-                onOutput: output => notifyOutput(output.bytes),
-              }
-            )
-            if (result.code !== 0) {
-              commitError = new Error(
-                result.stderr.toString('utf8') ||
-                  result.stdout.toString('utf8') ||
-                  `Unknown error (exit code ${result.code})`
-              )
-            }
-          },
+        const result = await backend().repositoryAssistedCommitCreate(
           data.repository.path,
+          messages[index],
           {
-            env: data.environment,
-            interceptHooks: [
-              'pre-commit',
-              'prepare-commit-msg',
-              'commit-msg',
-              'post-commit',
-              'pre-auto-gc',
-            ],
-            onHookProgress: progress => {
-              try {
-                options.onHookProgress?.(progress)
-              } catch (error) {
-                callbackErrors.push(error)
-              }
-            },
-            onHookFailure:
-              options.onHookFailure === undefined
-                ? undefined
-                : async (name, output) => {
-                    const cancelled = () => options.signal?.aborted === true
-                    if (cancelled()) {
-                      return 'abort'
-                    }
-                    try {
-                      const decision = await options.onHookFailure?.(
-                        name,
-                        output
-                      )
-                      hookAborted = decision === 'abort'
-                      return cancelled() || decision !== 'ignore'
-                        ? 'abort'
-                        : 'ignore'
-                    } catch (error) {
-                      callbackErrors.push(error)
-                      return 'abort'
-                    }
-                  },
+            skipHooks: data.request.skipCommitHooks,
+            signOff: data.request.signOffCommits,
+            allowEmpty:
+              snapshot.analysis.changes.length === 0 &&
+              data.request.allowEmptyCommit,
+            environment: objectReadEnvironment(data.environment),
+            onOutput: output => notifyOutput(output.bytes),
           }
         )
+        if (result.code !== 0) {
+          commitError = new Error(
+            result.stderr.toString('utf8') ||
+              result.stdout.toString('utf8') ||
+              `Unknown error (exit code ${result.code})`
+          )
+        }
       } catch (error) {
         commitError = error
       }
@@ -624,10 +574,8 @@ export async function executeAssistedCommitPlan(
         sha === expectedTip
       ) {
         throw new AssistedCommitError(
-          hookAborted ? 'hook-aborted' : 'commit-failed',
-          hookAborted
-            ? 'Commit hook failure was declined'
-            : 'Git could not create the planned assisted commit',
+          'commit-failed',
+          'Git could not create the planned assisted commit',
           {
             cause:
               callbackErrors.length === 0
