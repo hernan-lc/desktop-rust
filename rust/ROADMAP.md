@@ -40,7 +40,10 @@ machinery, test fixtures, and release infrastructure remain migration work.
 - [x] Route Unix login-shell environment capture through a typed Rust operation.
 - [ ] Move Windows hook-environment capture and the remaining process-proxy
       ownership into Rust.
-- [ ] Move remaining trampoline credential/environment ownership into Rust.
+- [~] Move remaining trampoline credential/environment ownership into Rust.
+      Done: native explicit-account scopes cover selected clone, ordinary
+      HTTPS clone, push for unassigned repositories, and the tutorial push.
+      Remaining: SSH askpass and the generic renderer credential helper.
 - [ ] Resolve exact remote-configuration versus typed transport admission and
       finish the cross-Git destination guard.
 - [x] Stream live progress for rebase and cherry-pick.
@@ -48,8 +51,12 @@ machinery, test fixtures, and release infrastructure remain migration work.
 
 ### R3 — Assisted commit and Copilot
 
-- [ ] Replace the assisted-commit transaction's Node async-hooks ownership with
-      a Rust transaction and delete the async-hooks shim.
+- [~] Replace the assisted-commit transaction's Node async-hooks ownership
+      with explicit scoped ownership (done: `IRepositoryGitScope` threaded
+      through the lease and pipeline, verified in a real Chromium runtime and
+      a shimmed coordinator run). Still open: a fully Rust-owned transaction
+      that absorbs the renderer file fences/snapshots and deletes the
+      async-hooks shim.
 - [ ] Keep missing-alternate behavior strict at push and non-fatal for status
       and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
@@ -60,7 +67,9 @@ machinery, test fixtures, and release infrastructure remain migration work.
 
 - [ ] Complete PR, issue, check, workflow-run, enterprise, pagination, and
       network-failure behavior through the Rust broker or a reviewed `gh` path.
-- [ ] Replace remaining `keytar` shim credential flows with Rust credential storage.
+- [x] Replace remaining `keytar` shim credential flows with Rust credential
+      storage (host-owned `desktop.io.keychain-*` operations; renderer `keytar`
+      imports are at zero).
 - [ ] Migrate renderer HTTP/API callers to the Rust broker with cancellation,
       timeout, proxy, TLS, and rate-limit behavior.
 
@@ -69,7 +78,10 @@ machinery, test fixtures, and release infrastructure remain migration work.
 - [x] Reach zero measured renderer imports for `dugite`, `os`, `crypto`, and
       `keytar`.
 - [ ] Reach zero measured renderer imports for `fs`, `child_process`,
-      `async_hooks`, `net`, `path`, and `registry-js`.
+      `async_hooks`, `net`, `path`, and `registry-js`. Current: `fs` 6
+      (assisted-commit transaction machinery; needs the Rust-owned
+      transaction), `async_hooks` 1 (ambient Node fallback), `net` 1
+      (trampoline server), others 0.
 - [ ] Delete each `app/src/web/*` shim after production consumers and dependent
       tests no longer use it.
 
@@ -85,8 +97,11 @@ machinery, test fixtures, and release infrastructure remain migration work.
 
 ### R7 — Linux validation
 
-- [ ] Exercise real browser journeys for clone, commit, branch, stash, rebase,
+- [~] Exercise real browser journeys for clone, commit, branch, stash, rebase,
       and conflicts on large repositories, including Unicode and byte-exact names.
+      Validated under Xvfb: push (incl. hook decisions/cancel), pull, selected
+      HTTPS clone recovery, ordinary `file://` clone, assisted-commit hook
+      prompts, branch/stash/rebase-abort workflows, packaged relocation.
 - [ ] Validate cancellation, reconnects, and state consistency under load.
 - [ ] Review bridge authentication, path confinement, credential handling,
       request budgets, and sync-IPC exposure.
