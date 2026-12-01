@@ -496,7 +496,7 @@ pub fn spawn(app: &DesktopApp, o: &Value) -> Result<Value> {
         child_command.current_dir(cwd);
     }
     if use_git_binary {
-        // Match desktop.io.git-exec: Git inherits the host environment, never
+        // Git inherits the host environment, never
         // waits on an invisible terminal, uses untranslated messages, and the
         // renderer's overlay passes through the Git-specific credential and
         // bundled-path filters.
@@ -536,7 +536,7 @@ pub fn spawn(app: &DesktopApp, o: &Value) -> Result<Value> {
     #[cfg(unix)]
     if use_git_binary {
         use std::os::unix::process::CommandExt;
-        // Match git-exec: cancellation reaches hook children in Git's group.
+        // Cancellation reaches hook children in Git's group.
         child_command.process_group(0);
     }
 

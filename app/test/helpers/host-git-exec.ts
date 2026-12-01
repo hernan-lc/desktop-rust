@@ -1,5 +1,5 @@
-// Host-owned Git execution adapter. Git itself runs in the Rust shell
-// (`desktop.io.git-exec`); the error tables and parsers are dugite's own.
+// Test-only Git adapter backed by the Node host fixture; the production host
+// does not expose the generic one-shot Git RPC. Error parsing uses dugite.
 import { bundleUrl } from '../../src/web/bundle'
 import {
   spawn as spawnProcess,
