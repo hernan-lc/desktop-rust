@@ -393,6 +393,16 @@ machinery, test fixtures, and release infrastructure remain migration work.
       busy rejections surface as user-facing errors? probably yes for truly
       external operations — the continuation-originated case is the harness
       artifact); (c) thread scope into the hooks so the reads never fail.
+            UNVERIFIED LINK: `outcome.refreshError` originates in the deferred
+      refresh outcome machinery (push.ts:324-352), not directly from store
+      emissions. The exact path from the hook's emitted error to the
+      run's refreshError remains unverified — candidates: the deferred
+      refresh itself performs the same failing read (but probe captured
+      only ONE busy throw, so the read must be shared/memoized or the
+      emission is observed), or the coordinator subscribes to store
+      errors elsewhere. The next diagnosis must trace how refreshError
+      acquires the hook's busy error as its cause before choosing among
+      (a)/(b)/(c).
       NOTE: (b) mirrors the earlier production fix `58d41740f2` (busy
       admissions must not invalidate selections) — the same discrimination
       may be warranted for error emission, a genuine production-semantics
