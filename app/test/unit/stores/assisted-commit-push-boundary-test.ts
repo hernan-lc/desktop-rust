@@ -3193,14 +3193,15 @@ function nodeBackend(t: TestContext) {
             }
             return fs.readFile(path)
           }
+          const active = backend()
           const [entries, refEntries, objects, attributesPath, hooksPath, defaultShallow] =
             await Promise.all([
-              rustClient.repositoryAssistedCommitConfig(repo),
-              rustClient.repositoryAssistedCommitRefs(repo),
-              rustClient.repositoryAssistedCommitGitPath(repo, 'objects'),
-              rustClient.repositoryAssistedCommitGitPath(repo, 'info/attributes'),
-              rustClient.repositoryAssistedCommitGitPath(repo, 'hooks'),
-              rustClient.repositoryAssistedCommitGitPath(repo, 'shallow'),
+              active.repositoryAssistedCommitConfig(repo),
+              active.repositoryAssistedCommitRefs(repo),
+              active.repositoryAssistedCommitGitPath(repo, 'objects'),
+              active.repositoryAssistedCommitGitPath(repo, 'info/attributes'),
+              active.repositoryAssistedCommitGitPath(repo, 'hooks'),
+              active.repositoryAssistedCommitGitPath(repo, 'shallow'),
             ])
           const shallowSourceValue = passthrough['GIT_SHALLOW_FILE']
           const shallowSource =
