@@ -13,7 +13,7 @@ import { Commit } from '../../../src/models/commit'
 import { Repository } from '../../../src/models/repository'
 import { setupEmptyRepositoryDefaultMain } from '../../helpers/repositories'
 import { makeCommit } from '../../helpers/repository-scaffolding'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { getStatusOrThrow } from '../../helpers/status'
 import { createTempDirectory } from '../../helpers/temp'
 import {

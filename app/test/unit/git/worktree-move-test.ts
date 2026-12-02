@@ -2,7 +2,7 @@ import assert from 'node:assert'
 import * as Path from 'path'
 import { realpath } from 'fs/promises'
 import { describe, it, vi, type TestContext } from 'vitest'
-import * as dugite from 'dugite'
+import * as dugite from '../../helpers/host-git-exec'
 import { pathExists } from '../../../src/lib/path-exists'
 import { Repository } from '../../../src/models/repository'
 

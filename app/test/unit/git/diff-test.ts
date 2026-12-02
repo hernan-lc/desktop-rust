@@ -35,7 +35,7 @@ import {
 } from '../../../src/lib/git'
 import { getStatusOrThrow } from '../../helpers/status'
 
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { makeCommit, switchTo } from '../../helpers/repository-scaffolding'
 import { join } from 'node:path'
 

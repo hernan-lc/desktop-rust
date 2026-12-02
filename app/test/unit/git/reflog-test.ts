@@ -10,7 +10,7 @@ import {
   getBranchCheckouts,
 } from '../../../src/lib/git'
 import { setupFixtureRepository } from '../../helpers/repositories'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { offsetFromNow } from '../../../src/lib/offset-from'
 
 async function createAndCheckout(

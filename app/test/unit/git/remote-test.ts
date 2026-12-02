@@ -13,7 +13,7 @@ import {
   setupEmptyDirectory,
 } from '../../helpers/repositories'
 import { findDefaultRemote } from '../../../src/lib/stores/helpers/find-default-remote'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { isolateGitConfig } from '../../helpers/git-config'
 
 const setConfigValue = async (

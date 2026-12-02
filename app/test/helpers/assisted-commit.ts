@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import type { TestCleanupContext } from './temp'
-import { exec, IGitExecutionOptions } from 'dugite'
+import { exec, IGitExecutionOptions } from './host-git-exec'
 import { chmod, mkdir, readFile, realpath, writeFile } from 'fs/promises'
 import { basename, dirname, join, resolve } from 'path'
 import { fileURLToPath } from 'url'

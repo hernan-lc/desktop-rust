@@ -19,7 +19,7 @@ import { isRepositoryWithGitHubRepository } from '../../../src/models/repository
 import { createMockAPIRepository } from '../../helpers/mock-api'
 import type { ITestStores } from '../../helpers/app-store-test-harness'
 import type { TestStatsDatabase } from '../../helpers/databases/test-stats-database'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { mockMethod } from '../../helpers/mock-method'
 
 describe('AppStore repository accounts', () => {

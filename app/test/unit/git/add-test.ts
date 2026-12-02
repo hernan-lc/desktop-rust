@@ -2,7 +2,7 @@ import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import { readFile, writeFile } from 'fs/promises'
 import * as path from 'path'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 
 import { rawGit } from '../../helpers/assisted-commit'
 import { pathExists } from '../../../src/lib/path-exists'

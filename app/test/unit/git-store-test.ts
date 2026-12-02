@@ -2,7 +2,7 @@ import { beforeEach, describe, it, vi, type TestContext } from 'vitest'
 import assert from 'node:assert'
 import { readFile, unlink, writeFile } from 'fs/promises'
 import * as Path from 'path'
-import { exec } from 'dugite'
+import { exec } from '../helpers/host-git-exec'
 
 import { shell } from '../helpers/test-app-shell'
 import {

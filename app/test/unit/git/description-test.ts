@@ -10,7 +10,7 @@ import {
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import * as Path from 'node:path'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import {
   DefaultGitDescription,
   getGitDescription,

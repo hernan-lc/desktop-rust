@@ -8,7 +8,7 @@ import {
   setupEmptyRepository,
   setupFixtureRepository,
 } from '../../helpers/repositories'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { getStatusOrThrow } from '../../helpers/status'
 
 import { readFile, writeFile } from 'fs/promises'

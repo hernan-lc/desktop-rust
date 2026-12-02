@@ -2,7 +2,7 @@ import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import * as path from 'path'
 import { appendFile, writeFile } from 'fs/promises'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 
 import { Repository } from '../../../src/models/repository'
 

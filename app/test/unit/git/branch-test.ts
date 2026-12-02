@@ -14,7 +14,7 @@ import {
   IUnbornRepository,
 } from '../../../src/models/tip'
 import { GitStore } from '../../../src/lib/stores'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import {
   getBranchesPointedAt,
   createBranch,

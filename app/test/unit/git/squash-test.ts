@@ -19,7 +19,7 @@ import {
   uninstallNodeFileBridge,
 } from '../../helpers/node-fs-bridge'
 import { squash } from '../../../src/lib/git/squash'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { getStatusOrThrow } from '../../helpers/status'
 import { createTempDirectory } from '../../helpers/temp'
 

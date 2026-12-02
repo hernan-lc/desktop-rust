@@ -8,7 +8,7 @@ import {
   RebaseResult,
 } from '../../../src/lib/git/rebase'
 import { getCommits, getBranches } from '../../../src/lib/git'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { setupEmptyRepository } from '../../helpers/repositories'
 import {
   makeCommit,

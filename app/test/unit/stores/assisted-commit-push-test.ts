@@ -1,7 +1,7 @@
 import assert from 'node:assert'
 import { beforeAll as before, beforeEach, describe, it } from 'vitest'
 import { vi } from 'vitest'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 
 // Route the fault-injected fs/promises methods through spies: `t.mock.method`
 // cannot patch the ESM namespace under Vitest.

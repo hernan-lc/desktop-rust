@@ -12,7 +12,7 @@ import {
   createTempDirectory,
   type TestCleanupContext,
 } from '../../helpers/temp'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { git } from '../../helpers/legacy-git'
 import { isGitError } from '../../../src/lib/git/core'
 import { mkdir, realpath, symlink, writeFile, unlink } from 'fs/promises'

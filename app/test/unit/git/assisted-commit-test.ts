@@ -11,7 +11,7 @@ import {
   it,
 } from 'vitest'
 import { vi } from 'vitest'
-import { exec, IGitResult } from 'dugite'
+import { exec, IGitResult } from '../../helpers/host-git-exec'
 import { promises as FileSystem } from 'fs'
 
 // `t.mock.method` cannot patch the ESM namespace of `fs/promises` under Vitest.

@@ -22,7 +22,7 @@ import {
   PathspecMagicFileName,
 } from '../../helpers/repositories'
 
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import {
   WorkingDirectoryFileChange,
   AppFileStatusKind,
@@ -41,7 +41,7 @@ import { getStatusOrThrow } from '../../helpers/status'
 import { ManualConflictResolution } from '../../../src/models/manual-conflict-resolution'
 import { isConflictedFile } from '../../../src/lib/status'
 
-import { exec as execGit } from 'dugite'
+import { exec as execGit } from '../../helpers/host-git-exec'
 import { backend } from '../../../src/backend/client'
 import { reviewSelectedCommit } from '../../../src/lib/git/selected-commit-review'
 

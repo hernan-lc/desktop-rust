@@ -9,7 +9,7 @@ import {
   setupEmptyRepository,
 } from '../../helpers/repositories'
 import { Repository } from '../../../src/models/repository'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import {
   isUsingLFS,
   isTrackedByLFS,

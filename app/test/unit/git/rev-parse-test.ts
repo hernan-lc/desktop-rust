@@ -10,7 +10,7 @@ import {
   setupFixtureRepository,
   setupEmptyRepository,
 } from '../../helpers/repositories'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { createTempDirectory } from '../../helpers/temp'
 import { setupOwnershipCheck } from '../../helpers/ownership-check'
 import { addSafeDirectory } from '../../../src/lib/git/config'

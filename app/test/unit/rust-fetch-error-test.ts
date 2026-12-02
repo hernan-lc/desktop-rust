@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { GitError as DugiteError } from 'dugite'
+import { GitErrorKind as DugiteError } from '../../src/lib/git/error-kind'
 import { GitError, isAuthFailureError } from '../../src/lib/git/core'
 import { fetchFailureToGitError } from '../../src/lib/git/fetch-error'
 import { ErrorWithMetadata } from '../../src/lib/error-with-metadata'

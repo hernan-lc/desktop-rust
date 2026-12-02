@@ -3,7 +3,7 @@ import assert from 'node:assert'
 import * as path from 'path'
 import * as os from 'os'
 import { mkdtemp, rm, writeFile } from 'fs/promises'
-import { exec } from 'dugite'
+import { exec } from '../helpers/host-git-exec'
 import { DiffParser } from '../../src/lib/diff-parser'
 import {
   expandTextDiffHunk,

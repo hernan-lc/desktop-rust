@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { it } from 'vitest'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { getCommits } from '../../../src/lib/git/log'
 import { setupEmptyRepository } from '../../helpers/repositories'
 import { makeCommit } from '../../helpers/repository-scaffolding'

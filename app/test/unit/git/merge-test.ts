@@ -12,7 +12,7 @@ import {
   setupFixtureRepository,
   setupConflictedRepo,
 } from '../../helpers/repositories'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { Repository } from '../../../src/models/repository'
 import { git } from '../../helpers/legacy-git'
 

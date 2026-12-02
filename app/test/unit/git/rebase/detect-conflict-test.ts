@@ -1,6 +1,6 @@
 import { describe, it, type TestContext } from 'vitest'
 import assert from 'node:assert'
-import { exec } from 'dugite'
+import { exec } from '../../../helpers/host-git-exec'
 import { writeFile } from 'fs/promises'
 import * as Path from 'path'
 

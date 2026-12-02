@@ -250,6 +250,16 @@ function execInteractive(
 export async function exec(
   args: string[],
   path: string,
+  options: IGitBufferExecutionOptions & { readonly encoding: 'buffer' }
+): Promise<IGitBufferResult>
+export async function exec(
+  args: string[],
+  path: string,
+  options?: IGitStringExecutionOptions
+): Promise<IGitStringResult>
+export async function exec(
+  args: string[],
+  path: string,
   options?: IGitExecutionOptions
 ): Promise<any> {
   const signal = options?.signal

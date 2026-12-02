@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { describe, it, type TestContext } from 'vitest'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { Repository } from '../../../src/models/repository'
 import { AppFileStatusKind, FileChange } from '../../../src/models/status'
 import { DiffType } from '../../../src/models/diff'

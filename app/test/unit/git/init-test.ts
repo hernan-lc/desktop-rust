@@ -7,7 +7,7 @@ import { initGitRepository } from '../../../src/lib/git/init'
 import { getDefaultBranch } from '../../../src/lib/helpers/default-branch'
 import { getStatus } from '../../../src/lib/git'
 import { createTempDirectory } from '../../helpers/temp'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 
 describe('git/init', () => {
   it('creates a new git repository', async t => {

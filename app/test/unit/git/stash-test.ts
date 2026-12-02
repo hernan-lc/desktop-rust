@@ -4,7 +4,7 @@ import { appendFile, writeFile } from 'fs/promises'
 import * as path from 'path'
 import { Repository } from '../../../src/models/repository'
 import { setupEmptyRepository } from '../../helpers/repositories'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import {
   createDesktopStashMessage,
   createDesktopStashEntry,
