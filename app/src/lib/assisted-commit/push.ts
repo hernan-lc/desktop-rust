@@ -64,7 +64,8 @@ export class AssistedCommitPush {
   /** Capture the original branch and native push configuration before confirmation. */
   public readDestination(
     repository: Repository,
-    state: IRepositoryState
+    state: IRepositoryState,
+    scope?: IRepositoryGitScope
   ): Promise<AssistedCommitPushDestination> {
     const tip = state.branchesState.tip
     const ref =
@@ -75,7 +76,7 @@ export class AssistedCommitPush {
             ? tip.ref
             : `refs/heads/${tip.ref}`
           : null
-    return readAssistedCommitPushDestination(repository, ref)
+    return readAssistedCommitPushDestination(repository, ref, scope)
   }
 
   /** Continue verified local execution without accepting it before native push entry. */
@@ -165,7 +166,8 @@ export class AssistedCommitPush {
                       await prepareAssistedCommitPushDestination(
                         run.repository,
                         destination,
-                        result.head
+                        result.head,
+                        strictScope
                       )
                     return {
                       verify: async () => {
@@ -271,8 +273,8 @@ export class AssistedCommitPush {
                   progress: null,
                 })
               },
-              completePublication: () =>
-                this.completePublication(run, run.repository),
+              completePublication: scope =>
+                this.completePublication(run, run.repository, scope),
               verifyFollowUpOwner: () =>
                 verifyAssistedCommitPushOwner(destination),
             }
@@ -618,7 +620,8 @@ export class AssistedCommitPush {
   /** Finish retained post-ACK publication under the original resource admission. */
   public async completePublication(
     run: IAssistedCommitRun,
-    repository: Repository = run.repository
+    repository: Repository = run.repository,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     if (!run.pushPublicationPending) {
       return
@@ -631,7 +634,8 @@ export class AssistedCommitPush {
         repository,
         run.pushDestination,
         run.result.head,
-        run.publicationResources
+        run.publicationResources,
+        scope
       )
     } catch (error) {
       if (

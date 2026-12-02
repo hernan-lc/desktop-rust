@@ -1,7 +1,10 @@
 import { Repository } from '../../models/repository'
 import { Branch, BranchType, ITrackingBranch } from '../../models/branch'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /** Get all the branches. */
 export async function getBranches(
@@ -47,7 +50,8 @@ export async function getBranches(
  * behind or both), excluding the current branch.
  */
 export async function getBranchesDifferingFromUpstream(
-  repository: Repository
+  repository: Repository,
+  scope?: IRepositoryGitScope
 ): Promise<ReadonlyArray<ITrackingBranch>> {
   const prefixes = ['refs/heads', 'refs/remotes']
 
@@ -74,7 +78,9 @@ export async function getBranchesDifferingFromUpstream(
     repository.path,
     'read',
     async () => mapBranches(await read()),
-    true
+    true,
+    undefined,
+    scope
   )
 }
 

@@ -876,23 +876,27 @@ export class AppStore extends TypedBaseStore<IAppState> {
       {
         getCurrent: repository => this.gitStoreCache.get(repository).repository,
         push: (repository, branch, remote, options, observer) =>
-          this.withRefreshedGitHubRepository(repository, refreshed => {
-            if (
-              refreshed.id !== repository.id ||
-              refreshed.path !== repository.path
-            ) {
-              throw new Error(
-                'Repository identity changed while preparing push'
+          this.withRefreshedGitHubRepository(
+            repository,
+            refreshed => {
+              if (
+                refreshed.id !== repository.id ||
+                refreshed.path !== repository.path
+              ) {
+                throw new Error(
+                  'Repository identity changed while preparing push'
+                )
+              }
+              return this.performPushBranch(
+                refreshed,
+                branch,
+                remote,
+                options,
+                observer
               )
-            }
-            return this.performPushBranch(
-              refreshed,
-              branch,
-              remote,
-              options,
-              observer
-            )
-          }),
+            },
+            options.scope
+          ),
         recordPush: repository =>
           this.statsStore.recordPush(
             getAccountForRepository(this.accounts, repository)
@@ -5607,14 +5611,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * @returns repository model (hopefully with fresh `gitHubRepository` info)
    */
   private async repositoryWithRefreshedGitHubRepository(
-    repository: Repository
+    repository: Repository,
+    scope?: IRepositoryGitScope
   ): Promise<Repository> {
     const repoStore = this.repositoriesStore
     repository =
       (await repoStore.getAll()).find(r => r.id === repository.id) ?? repository
     const gitStore = this.gitStoreCache.get(repository)
     if (gitStore.defaultRemote === null) {
-      await gitStore.loadRemotes()
+      await gitStore.loadRemotes(scope)
     }
     const remote = gitStore.defaultRemote
     const parsed = remote === null ? null : parseRemote(remote.url)
@@ -6338,7 +6343,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         if (options?.assistedCommit === undefined) {
           gitStore.clearTagsToPush()
         }
-        await assistedObserver?.completePublication?.()
+        await assistedObserver?.completePublication?.(options?.scope)
         await gitStore.fetchRemotes(
           [remote],
           false,
@@ -6350,7 +6355,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
               })
             )
           },
-          options?.assistedCommit === undefined
+          options?.assistedCommit === undefined,
+          options?.scope
         )
         const title = __DARWIN__
           ? 'Refreshing Repository'
@@ -6365,7 +6371,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
         )
         await this.fastForwardBranches(
           repository,
-          options?.assistedCommit !== undefined
+          options?.assistedCommit !== undefined,
+          options?.scope
         )
         observe(() =>
           this.updatePushPullFetchProgress(repository, {
@@ -6671,11 +6678,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async fastForwardBranches(
     repository: Repository,
-    assistedCommit: boolean = false
+    assistedCommit: boolean = false,
+    scope?: IRepositoryGitScope
   ) {
     try {
-      const eligibleBranches =
-        await getBranchesDifferingFromUpstream(repository)
+      const eligibleBranches = await getBranchesDifferingFromUpstream(
+        repository,
+        scope
+      )
 
       await fastForwardBranches(repository, eligibleBranches, !assistedCommit)
     } catch (e) {
@@ -10890,7 +10900,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async withRefreshedGitHubRepository<T>(
     repository: Repository,
-    fn: (repository: Repository) => Promise<T>
+    fn: (repository: Repository) => Promise<T>,
+    scope?: IRepositoryGitScope
   ): Promise<T> {
     let updatedRepository = repository
     const account: Account | null = getAccountForRepository(
@@ -10903,8 +10914,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // association is out of date. So try again before we bail on providing an
     // authenticating user.
     if (!account) {
-      updatedRepository =
-        await this.repositoryWithRefreshedGitHubRepository(repository)
+      updatedRepository = await this.repositoryWithRefreshedGitHubRepository(
+        repository,
+        scope
+      )
     }
 
     return fn(updatedRepository)

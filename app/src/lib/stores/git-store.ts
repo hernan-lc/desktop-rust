@@ -1173,7 +1173,8 @@ export class GitStore extends BaseStore {
     remotes: ReadonlyArray<IRemote>,
     backgroundTask: boolean,
     progressCallback?: (fetchProgress: IFetchProgress) => void,
-    recurseSubmodules = true
+    recurseSubmodules = true,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     if (!remotes.length) {
       return
@@ -1196,7 +1197,8 @@ export class GitStore extends BaseStore {
             })
           }
         },
-        recurseSubmodules
+        recurseSubmodules,
+        scope
       )
     }
   }
@@ -1215,7 +1217,8 @@ export class GitStore extends BaseStore {
     remote: IRemote,
     backgroundTask: boolean,
     progressCallback?: (fetchProgress: IFetchProgress) => void,
-    recurseSubmodules = true
+    recurseSubmodules = true,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     const repo = this.repository
     const retryAction: RetryAction = {
@@ -1233,7 +1236,8 @@ export class GitStore extends BaseStore {
         )
         return true
       },
-      { backgroundTask, retryAction }
+      { backgroundTask, retryAction },
+      scope
     )
 
     // If the pull failed we shouldn't try to update the remote HEAD
@@ -1469,14 +1473,21 @@ export class GitStore extends BaseStore {
     this.emitUpdate()
   }
 
-  public async loadRemotes(): Promise<void> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadRemotesReadCore()
+  public async loadRemotes(scope?: IRepositoryGitScope): Promise<void> {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadRemotesReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async loadRemotesReadCore(): Promise<void> {
-    const remotes = await getRemotes(this.repository)
+  private async loadRemotesReadCore(
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
+    const remotes = await getRemotes(this.repository, scope)
     this._remotes = remotes
     this._defaultRemote = findDefaultRemote(remotes)
 

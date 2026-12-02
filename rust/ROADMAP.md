@@ -118,7 +118,17 @@ machinery, test fixtures, and release infrastructure remain migration work.
       concurrency test) and push-boundary from 111 to 99 failures with no
       push-pipeline changes at all. The mutation admission gate throw (the
       'protects these working files' site) is NOT covered by the reader
-      busy-throw instrumentation — instrument it too when iterating. End state once the inventory is converted:
+      busy-throw instrumentation — instrument it too when iterating.
+      Fourth iteration (push destination and refresh chains):
+      `readAssistedCommitPushDestination`/`prepare`/`completePublication`
+      now carry the scope into `getRemotes`, the push wiring passes
+      `options.scope` through `withRefreshedGitHubRepository` and the
+      observer's `completePublication`, and the post-push refresh
+      (`fetchRemotes`/`fetchRemote`/`fastForwardBranches`/
+      `getBranchesDifferingFromUpstream`) is threaded. Push-boundary
+      collapsed 111 → 22 probe failures across iterations three and four
+      while staying 114/114 in normal mode; residual worklist is the
+      remaining 22, same method. End state once the inventory is converted:
       delete the `createHook` init/before/after machinery in
       `repository-operation-context.ts` (keeping synchronous `run`/`exit`
       visibility, identical across realms), delete the `node:async_hooks`

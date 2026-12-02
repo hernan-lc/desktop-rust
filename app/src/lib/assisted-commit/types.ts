@@ -170,7 +170,7 @@ export type AssistedCommitPushOutcome =
 export interface IAssistedCommitPushObserver {
   readonly onProgress: (progress: IPushProgress) => void
   readonly onPushed: () => void
-  readonly completePublication?: () => Promise<void>
+  readonly completePublication?: (scope?: IRepositoryGitScope) => Promise<void>
   readonly verifyFollowUpOwner?: () => void | Promise<void>
 }
 

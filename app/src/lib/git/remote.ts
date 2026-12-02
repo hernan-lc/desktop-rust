@@ -2,7 +2,10 @@ import { Repository } from '../../models/repository'
 import { IRemote } from '../../models/remote'
 import { getSymbolicRef } from './refs'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /**
  * List the remotes, sorted alphabetically by `name`, for a repository.
@@ -12,13 +15,16 @@ import { withRepositoryGitOperation } from './repository-operation'
  * may be contacted.
  */
 export async function getRemotes(
-  repository: Repository
+  repository: Repository,
+  scope?: IRepositoryGitScope
 ): Promise<ReadonlyArray<IRemote>> {
   const remotes = await withRepositoryGitOperation(
     repository.path,
     'read',
     () => backend().repositorySafeFetchRemotes(repository.path),
-    true
+    true,
+    undefined,
+    scope
   )
   if (remotes === null) {
     throw new Error(

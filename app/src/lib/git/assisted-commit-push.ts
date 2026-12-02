@@ -39,6 +39,7 @@ import {
 import {
   assertAssistedCommitGitResourceAdmission,
   getAssistedCommitProtectedResources,
+  type IRepositoryGitScope,
 } from './repository-operation'
 import {
   acquireOwnedFileLock,
@@ -665,10 +666,15 @@ async function readConfigValues(
 /** Resolve the original branch's configured upstream, or Desktop's normal default remote. */
 export async function readAssistedCommitPushDestination(
   repository: Repository,
-  branchRef: string | null
+  branchRef: string | null,
+  scope?: IRepositoryGitScope
 ): Promise<AssistedCommitPushDestination> {
   try {
-    return await readAssistedCommitPushDestinationCore(repository, branchRef)
+    return await readAssistedCommitPushDestinationCore(
+      repository,
+      branchRef,
+      scope
+    )
   } catch (error) {
     if (
       !(error instanceof AssistedCommitFileVersionMismatchError) &&
@@ -688,7 +694,8 @@ export async function readAssistedCommitPushDestination(
 
 async function readAssistedCommitPushDestinationCore(
   repository: Repository,
-  branchRef: string | null
+  branchRef: string | null,
+  scope?: IRepositoryGitScope
 ): Promise<AssistedCommitPushDestination> {
   if (
     (process.env.GIT_REPLACE_REF_BASE !== undefined &&
@@ -726,7 +733,7 @@ async function readAssistedCommitPushDestinationCore(
   }
   const upstreamRemote = remoteValues[0] ?? null
   const upstreamRef = mergeValues[0] ?? null
-  const remotes = await getRemotes(repository)
+  const remotes = await getRemotes(repository, scope)
   const remote =
     upstreamRemote === null
       ? findDefaultRemote(remotes)
@@ -1245,7 +1252,8 @@ export async function completeAssistedCommitPushPublication(
   repository: Repository,
   destination: AssistedCommitPushDestination,
   head: IAssistedCommitHead,
-  owned: IAssistedCommitPublicationResources
+  owned: IAssistedCommitPublicationResources,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
   await cleanupAssistedCommitPublication(owned)
   if (destination.kind !== 'configured' || !destination.publishBranch) {
@@ -1331,7 +1339,7 @@ export async function completeAssistedCommitPushPublication(
       { cause: error, publicationStale: true }
     )
   })
-  const remote = (await getRemotes(repository)).find(
+  const remote = (await getRemotes(repository, scope)).find(
     remote => remote.name === destination.remote.name
   )
   if (remote === undefined) {
@@ -1600,7 +1608,8 @@ export async function completeAssistedCommitPushPublication(
 export async function prepareAssistedCommitPushDestination(
   requestedRepository: Repository,
   destination: AssistedCommitPushDestination,
-  head: IAssistedCommitHead
+  head: IAssistedCommitHead,
+  scope?: IRepositoryGitScope
 ): Promise<{
   verify: () => Promise<void>
   fenceIds: string[]
@@ -1671,7 +1680,8 @@ export async function prepareAssistedCommitPushDestination(
   }
   const current = await readAssistedCommitPushDestination(
     repository,
-    destination.branchRef
+    destination.branchRef,
+    scope
   )
   const currentHead = await readAssistedCommitHead(repository)
   if (

@@ -139,7 +139,7 @@ export class AssistedCommitCoordinator {
       undefined,
       async scope => ({
         pushDestination: initialState.changesState.pushAfterAssistedCommit
-          ? await this.push.readDestination(repository, initialState)
+          ? await this.push.readDestination(repository, initialState, scope)
           : undefined,
         versions: await this.selections.verifyRequested(
           repository,

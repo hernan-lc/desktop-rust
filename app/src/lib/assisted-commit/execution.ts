@@ -99,7 +99,8 @@ export async function executeAssistedCommitRun(
     if (run.pushAfterAssistedCommit && run.pushDestination === undefined) {
       run.pushDestination = await push.readDestination(
         repository,
-        run.initialState
+        run.initialState,
+        scope
       )
     }
     return selections.verifyRequested(repository, run.request.files, scope)
