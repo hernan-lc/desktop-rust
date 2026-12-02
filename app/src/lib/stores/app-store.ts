@@ -2267,7 +2267,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         ? changesetData.files[0]
         : commitSelection.file
 
-    verifyRepositoryGitSpawnFence(scope)
+    await verifyRepositoryGitSpawnFence(scope)
     this.repositoryStateCache.updateCommitSelection(repository, () => ({
       file: firstFileOrDefault,
       changesetData,
@@ -2308,7 +2308,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     file: CommittedFileChange,
     scope?: IRepositoryGitScope
   ): Promise<void> {
-    verifyRepositoryGitSpawnFence(scope)
+    await verifyRepositoryGitSpawnFence(scope)
     this.repositoryStateCache.updateCommitSelection(repository, () => ({
       file,
       diff: null,
@@ -2364,7 +2364,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       return
     }
 
-    verifyRepositoryGitSpawnFence(scope)
+    await verifyRepositoryGitSpawnFence(scope)
     this.repositoryStateCache.updateCommitSelection(repository, () => ({
       diff,
     }))

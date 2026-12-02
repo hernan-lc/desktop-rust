@@ -1,8 +1,6 @@
-import { lstatSync } from '../../../web/fs'
 import { Repository } from '../../../models/repository'
 import { IAssistedCommitHead } from '../../../models/assisted-commit'
 import { AppFileStatusKind } from '../../../models/status'
-import { isErrnoException } from '../../errno-exception'
 import { IRefLock } from '../update-ref'
 import {
   acquireOwnedFileLock,
@@ -346,51 +344,40 @@ export async function verifySelectedFiles(
       }
     })
   )
-  verifySelectedFileVersionsSync(data)
+  await verifySelectedFileVersions(data)
 }
 
-/** Non-yielding final backing fence after all awaited selected content/metadata reads. */
-export function verifySelectedFileVersionsSync(
+/** Final backing fence after all awaited selected content/metadata reads. */
+export async function verifySelectedFileVersions(
   data: IAssistedCommitData
-): void {
-  for (const file of data.files) {
-    let current: IFileMetadata | null
-    try {
-      // eslint-disable-next-line no-sync
-      current = lstatSync(
-        joinRepositoryFilePath(data.snapshot.repositoryPath, file.file.path)
-      ) as IFileMetadata
-    } catch (error) {
-      if (isErrnoException(error) && error.code === 'ENOENT') {
-        current = null
-      } else {
-        throw error
-      }
-    }
-    const expected = file.state
-    const matches =
-      expected.kind === 'missing'
-        ? current === null
-        : current !== null &&
-          (current.mode & 0o111) === expected.mode &&
-          (expected.kind === 'directory'
-            ? current.isDirectory()
-            : (expected.kind === 'file' || expected.kind === 'symlink') &&
-              (expected.kind === 'symlink'
-                ? current.isSymbolicLink()
-                : current.isFile()) &&
-              current.dev === expected.dev &&
-              current.ino === expected.ino &&
-              current.mtimeMs === expected.mtimeMs &&
-              current.ctimeMs === expected.ctimeMs)
-    if (!matches) {
-      throw new AssistedCommitError(
-        'selection-changed',
-        `Selected file changed at final acceptance fence: ${JSON.stringify(
-          file.file.path
-        )}`
-      )
-    }
+): Promise<void> {
+  const result = await backend().repositoryAssistedCommitSelectedFilesVerify(
+    data.repository.path,
+    data.files.map(({ file, state }) => ({
+      path: file.path,
+      expected: {
+        kind: state.kind,
+        mode: state.mode,
+        dev: state.kind === 'file' || state.kind === 'symlink' ? state.dev : 0,
+        ino: state.kind === 'file' || state.kind === 'symlink' ? state.ino : 0,
+        mtimeMs:
+          state.kind === 'file' || state.kind === 'symlink'
+            ? state.mtimeMs
+            : 0,
+        ctimeMs:
+          state.kind === 'file' || state.kind === 'symlink'
+            ? state.ctimeMs
+            : 0,
+      },
+    }))
+  )
+  if (result.kind !== 'ok') {
+    throw new AssistedCommitError(
+      result.kind === 'unsafe' ? 'unsafe-selection' : 'selection-changed',
+      `Selected file changed at final acceptance fence: ${JSON.stringify(
+        result.path
+      )}`
+    )
   }
 }
 

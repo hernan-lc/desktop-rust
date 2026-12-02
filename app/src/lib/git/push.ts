@@ -20,6 +20,7 @@ import {
 import { FetchStreamProgressParser } from '../progress/fetch-stream'
 import { fetchFailureToGitError } from './fetch-error'
 import { pushTerminalChunk } from './push-terminal-chunk'
+import { releaseAssistedCommitEntryFences } from './file-version-fence'
 import { GitErrorKind } from './error-kind'
 import { getHTMLURL } from '../api'
 
@@ -97,7 +98,11 @@ export type PushOptions = {
     readonly pushURL: string
     readonly rawPushURL: string
     readonly pushURLSource: AssistedCommitPushURLSource
-    readonly prepareForSpawn: () => Promise<() => void>
+    readonly prepareForSpawn: () => Promise<{
+      readonly enter: () => Promise<void>
+      readonly fenceIds: ReadonlyArray<string>
+      readonly releaseFenceIds: ReadonlyArray<string>
+    }>
   }
   /** Explicit repository Git ownership for runtimes without async context. */
   readonly scope?: IRepositoryGitScope
@@ -229,13 +234,18 @@ export async function push(
         repository.path,
         'mutation',
         async () => {
-          const verifyAssistedSpawn =
+          const prepared =
             assisted === undefined
               ? undefined
               : await assisted.prepareForSpawn()
-          return backend().pushRepositoryRemote(
+          const verifyAssistedSpawn = prepared?.enter
+          try {
+          return await backend().pushRepositoryRemote(
             repository.path,
             {
+              ...(prepared === undefined || prepared.fenceIds.length === 0
+                ? {}
+                : { fence_ids: prepared.fenceIds }),
               remote: remote.name,
               expected_url: assisted?.pushURL ?? remote.url,
               local_branch: localBranch,
@@ -347,6 +357,12 @@ export async function push(
               ? undefined
               : async () => verifyAssistedSpawn?.()
           )
+          } finally {
+            await releaseAssistedCommitEntryFences(
+              repository.path,
+              prepared?.releaseFenceIds
+            )
+          }
         },
         true,
         undefined,

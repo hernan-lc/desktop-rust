@@ -171,7 +171,7 @@ export interface IAssistedCommitPushObserver {
   readonly onProgress: (progress: IPushProgress) => void
   readonly onPushed: () => void
   readonly completePublication?: () => Promise<void>
-  readonly verifyFollowUpOwner?: () => void
+  readonly verifyFollowUpOwner?: () => void | Promise<void>
 }
 
 /** Completion of one exact run or manual-consumption owner. */

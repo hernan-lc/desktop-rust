@@ -968,6 +968,9 @@ impl Repository {
             Operation::AssistedCommitFenceVerify { fence_id } => {
                 return self.assisted_commit_fence_verify(fence_id).await;
             }
+            Operation::AssistedCommitFenceVerifyMany { fence_ids } => {
+                return self.assisted_commit_fence_verify_many(fence_ids).await;
+            }
             Operation::AssistedCommitFenceRelease { fence_id } => {
                 return self.assisted_commit_fence_release(&fence_id);
             }
@@ -1897,6 +1900,7 @@ impl Repository {
             | AssistedCommitGitPath { .. }
             | AssistedCommitFenceCapture { .. }
             | AssistedCommitFenceVerify { .. }
+            | AssistedCommitFenceVerifyMany { .. }
             | AssistedCommitFenceRelease { .. }
             | AssistedCommitLockAcquire { .. }
             | AssistedCommitLockRelease { .. }

@@ -1,4 +1,3 @@
-import { lstatSync } from '../../../web/fs'
 import { CommitIdentity } from '../../../models/commit-identity'
 import {
   IAssistedCommitHead,
@@ -8,12 +7,11 @@ import {
 import { backend } from '../../../backend/client'
 import { joinUserHostPath } from '../../path-basename'
 import { formatCommitMessage } from '../../format-commit-message'
-import { isErrnoException } from '../../errno-exception'
 import { HookCallbackOptions, TerminalOutput } from '../core'
 import { getAuthorIdentity, getCommitterIdentity } from '../var'
 import { updateRefWithVerification, withRefLock } from '../update-ref'
 import { IOwnedFileLease, releaseOwnedFileLock } from '../owned-file-lock'
-import { captureFileVersionFence } from '../file-version-fence'
+import { AssistedCommitFileVersionMismatchError } from '../file-version-fence'
 import {
   AssistedCommitError,
   checkAssistedCommitCancellation,
@@ -35,7 +33,7 @@ import {
   verifyHead,
   verifyIndex,
   verifySelectedFiles,
-  verifySelectedFileVersionsSync,
+  verifySelectedFileVersions,
 } from './git'
 import { IAssistedCommitOperationOptions } from './progress'
 import { disposeAssistedCommitSnapshot } from './snapshot'
@@ -1021,9 +1019,9 @@ export async function acceptVerifiedAssistedCommitTransaction(
  */
 export async function prepareAssistedCommitTransactionForPush(
   result: IAssistedCommitResult,
-  verifyDestination: () => Promise<() => void>,
+  verifyDestination: () => Promise<IPushEntryVerification>,
   options: IAssistedCommitOperationOptions = {}
-): Promise<() => void> {
+): Promise<IPushEntryVerification> {
   const transaction = completedTransactions.get(result)
   if (transaction === undefined || transaction.recovering) {
     throw new AssistedCommitError(
@@ -1031,9 +1029,11 @@ export async function prepareAssistedCommitTransactionForPush(
       'Assisted commit result is unavailable for push acceptance'
     )
   }
+  const fenceIds: string[] = []
+  const releaseFenceIds: string[] = []
   let indexLock: IOwnedIndexLock | undefined
-  let verifyBacking: (() => void) | undefined
-  let verifyRemote: (() => void) | undefined
+  let verifyBacking: (() => Promise<void>) | undefined
+  let remote: IPushEntryVerification | undefined
   let failed = false
   let failure: unknown
   try {
@@ -1052,18 +1052,38 @@ export async function prepareAssistedCommitTransactionForPush(
           result.head.ref ?? 'HEAD'
         )
         const packedRefs = await gitPath(data.repository, 'packed-refs')
-        verifyBacking = await captureFileVersionFence([
-          data.repository.path,
-          joinUserHostPath(data.repository.path, '.git'),
-          data.gitDirectory,
-          joinUserHostPath(data.gitDirectory, 'HEAD'),
-          joinUserHostPath(data.gitDirectory, 'commondir'),
-          joinUserHostPath(data.gitDirectory, 'gitdir'),
-          refPath,
-          packedRefs,
-          data.indexPath,
-        ])
-        verifyRemote = await verifyDestination()
+        const backingFence =
+          await backend().repositoryAssistedCommitFenceCapture(
+            data.repository.path,
+            [
+              data.repository.path,
+              joinUserHostPath(data.repository.path, '.git'),
+              data.gitDirectory,
+              joinUserHostPath(data.gitDirectory, 'HEAD'),
+              joinUserHostPath(data.gitDirectory, 'commondir'),
+              joinUserHostPath(data.gitDirectory, 'gitdir'),
+              refPath,
+              packedRefs,
+              data.indexPath,
+            ],
+            'versions',
+            4096
+          )
+        fenceIds.push(backingFence)
+        releaseFenceIds.push(backingFence)
+        verifyBacking = async () => {
+          const mismatched =
+            await backend().repositoryAssistedCommitFenceVerify(
+              data.repository.path,
+              backingFence
+            )
+          if (mismatched !== null) {
+            throw new AssistedCommitFileVersionMismatchError(mismatched)
+          }
+        }
+        remote = await verifyDestination()
+        fenceIds.push(...remote.fenceIds)
+        releaseFenceIds.push(...remote.releaseFenceIds)
         await ensureNoRepositoryOperation(data.repository)
         await verifyHead(data, transaction.expectedTip)
         await verifyIndex(data, transaction.installedIndex)
@@ -1071,7 +1091,7 @@ export async function prepareAssistedCommitTransactionForPush(
         checkAssistedCommitCancellation(options.signal)
         guard.assertHeld()
         try {
-          verifyBacking()
+          await verifyBacking()
         } catch (error) {
           throw new AssistedCommitError(
             'repository-changed',
@@ -1079,7 +1099,7 @@ export async function prepareAssistedCommitTransactionForPush(
             { cause: error }
           )
         }
-        verifyRemote()
+        await remote.verify()
       },
       owned => transaction.ownedLocks.push(owned)
     )
@@ -1088,6 +1108,16 @@ export async function prepareAssistedCommitTransactionForPush(
   } catch (error) {
     failed = true
     failure = error
+    await Promise.all(
+      releaseFenceIds.map(fenceId =>
+        backend()
+          .repositoryAssistedCommitFenceRelease(
+            transaction.data.repository.path,
+            fenceId
+          )
+          .catch(() => {})
+      )
+    )
     throw error
   } finally {
     if (indexLock !== undefined) {
@@ -1103,15 +1133,15 @@ export async function prepareAssistedCommitTransactionForPush(
     }
   }
   const backing = verifyBacking
-  const remote = verifyRemote
-  if (backing === undefined || remote === undefined) {
+  const destination = remote
+  if (backing === undefined || destination === undefined) {
     throw new AssistedCommitError(
       'disposed',
       'Push verification did not finish'
     )
   }
   let entered = false
-  return function acceptPushEntrySync() {
+  const enter = async () => {
     if (
       entered ||
       completedTransactions.get(result) !== transaction ||
@@ -1124,7 +1154,7 @@ export async function prepareAssistedCommitTransactionForPush(
     }
     checkAssistedCommitCancellation(options.signal)
     try {
-      backing()
+      await backing()
     } catch (error) {
       throw new AssistedCommitError(
         'repository-changed',
@@ -1132,16 +1162,30 @@ export async function prepareAssistedCommitTransactionForPush(
         { cause: error }
       )
     }
-    verifyAssistedPushParentsSync(transaction.data)
-    verifySelectedFileVersionsSync(transaction.data)
-    remote()
+    await verifyAssistedPushParents(transaction.data)
+    await verifySelectedFileVersions(transaction.data)
+    await destination.verify()
     finalizeAssistedCommitTransaction(result)
     entered = true
   }
+  return {
+    verify: enter,
+    fenceIds: [...new Set(fenceIds)],
+    releaseFenceIds: [...new Set(releaseFenceIds)],
+  }
+}
+
+/** A push-entry verification plus the host fence ids it certifies. */
+export interface IPushEntryVerification {
+  readonly verify: () => Promise<void>
+  readonly fenceIds: ReadonlyArray<string>
+  readonly releaseFenceIds: ReadonlyArray<string>
 }
 
 /** A matching leaf inode cannot authorize a newly substituted symlink ancestor. */
-function verifyAssistedPushParentsSync(data: IAssistedCommitData): void {
+async function verifyAssistedPushParents(
+  data: IAssistedCommitData
+): Promise<void> {
   const parents = new Set(
     data.files.flatMap(({ file }) => {
       const parts = file.path.split('/')
@@ -1155,22 +1199,15 @@ function verifyAssistedPushParentsSync(data: IAssistedCommitData): void {
         )
     })
   )
-  for (const path of parents) {
-    try {
-      // eslint-disable-next-line no-sync
-      const stat = lstatSync(path)
-      if (!stat.isDirectory() || stat.isSymbolicLink()) {
-        throw new AssistedCommitError(
-          'unsafe-selection',
-          `Selected path has an unsafe ancestor at push entry: ${path}`
-        )
-      }
-    } catch (error) {
-      if (isErrnoException(error) && error.code === 'ENOENT') {
-        continue
-      }
-      throw error
-    }
+  const result = await backend().repositoryAssistedCommitPushParentsVerify(
+    data.repository.path,
+    [...parents]
+  )
+  if (result.kind === 'unsafe') {
+    throw new AssistedCommitError(
+      'unsafe-selection',
+      `Selected path has an unsafe ancestor at push entry: ${result.path}`
+    )
   }
 }
 

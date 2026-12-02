@@ -17,8 +17,10 @@ import {
   prepareAssistedCommitPushDestination,
   prepareAssistedCommitPushOwner,
   readAssistedCommitPushDestination,
+  releaseAssistedCommitPushProofs,
   verifyAssistedCommitPushOwner,
 } from '../git/assisted-commit-push'
+import { releaseAssistedCommitEntryFences } from '../git/file-version-fence'
 import {
   acquireAssistedCommitGitLease,
   getAssistedCommitProtectedPaths,
@@ -165,9 +167,23 @@ export class AssistedCommitPush {
                         destination,
                         result.head
                       )
-                    return () => {
-                      requested?.()
-                      execution()
+                    return {
+                      verify: async () => {
+                        await requested?.verify()
+                        await execution.verify()
+                      },
+                      fenceIds: [
+                        ...new Set([
+                          ...(requested?.fenceIds ?? []),
+                          ...execution.fenceIds,
+                        ]),
+                      ],
+                      releaseFenceIds: [
+                        ...new Set([
+                          ...(requested?.releaseFenceIds ?? []),
+                          ...execution.releaseFenceIds,
+                        ]),
+                      ],
                     }
                   }
                   const enter = run.finalized
@@ -177,38 +193,42 @@ export class AssistedCommitPush {
                         verifyDestination,
                         { signal: run.controller.signal }
                       )
-                  return () => {
-                    if (this.state.runs.get(run.repository.id) !== run) {
-                      throw new AssistedCommitPushError(
-                        'Push retry belongs to an expired run'
-                      )
-                    }
-                    if (!run.finalized) {
-                      this.context.check(run)
-                    }
-                    this.context.assertPushAuthorization(run)
-                    enter()
-                    if (!run.finalized) {
-                      this.state.accept(run, {
-                        kind: 'pushing',
-                        runId: run.id,
-                        phase: 'push',
-                        progress: null,
-                      })
-                    } else {
-                      this.state.cache.updateChangesState(
-                        run.repository,
-                        () => ({
-                          assistedCommit: {
-                            kind: 'pushing',
-                            runId: run.id,
-                            phase: 'push',
-                            progress: null,
-                          },
+                  return {
+                    enter: async () => {
+                      if (this.state.runs.get(run.repository.id) !== run) {
+                        throw new AssistedCommitPushError(
+                          'Push retry belongs to an expired run'
+                        )
+                      }
+                      if (!run.finalized) {
+                        this.context.check(run)
+                      }
+                      this.context.assertPushAuthorization(run)
+                      await enter.verify()
+                      if (!run.finalized) {
+                        this.state.accept(run, {
+                          kind: 'pushing',
+                          runId: run.id,
+                          phase: 'push',
+                          progress: null,
                         })
-                      )
-                    }
-                    run.pushAttempted = true
+                      } else {
+                        this.state.cache.updateChangesState(
+                          run.repository,
+                          () => ({
+                            assistedCommit: {
+                              kind: 'pushing',
+                              runId: run.id,
+                              phase: 'push',
+                              progress: null,
+                            },
+                          })
+                        )
+                      }
+                      run.pushAttempted = true
+                    },
+                    fenceIds: enter.fenceIds,
+                    releaseFenceIds: enter.releaseFenceIds,
                   }
                 },
               },
@@ -393,7 +413,11 @@ export class AssistedCommitPush {
         attempted: run.pushAttempted === true,
       }
     }
-    let verifyAliases: ReadonlyArray<() => void>
+    let verifyAliases: ReadonlyArray<{
+      verify: () => Promise<void>
+      fenceIds: string[]
+      releaseFenceIds: string[]
+    }>
     try {
       this.context.assertPushAuthorization(run)
       verifyAliases = await Promise.all(
@@ -404,8 +428,8 @@ export class AssistedCommitPush {
             : [requestedRepository]),
         ].map(alias => prepareAssistedCommitPushOwner(alias, destination))
       )
-      for (const verify of verifyAliases) {
-        verify()
+      for (const alias of verifyAliases) {
+        await alias.verify()
       }
     } catch (error) {
       if (this.state.runs.get(repository.id) !== run) {
@@ -421,9 +445,9 @@ export class AssistedCommitPush {
     if (this.state.runs.get(repository.id) !== run) {
       return { kind: 'busy' }
     }
-    const verifyOwner = () => {
-      for (const verify of verifyAliases) {
-        verify()
+    const verifyOwner = async () => {
+      for (const alias of verifyAliases) {
+        await alias.verify()
       }
     }
     const state = this.state.cache.get(repository)
@@ -482,7 +506,7 @@ export class AssistedCommitPush {
           verifyOwner
         )
       )
-      verifyOwner()
+      await verifyOwner()
       run.lease = await acquireAssistedCommitGitLease(
         destination.path,
         run.protectedPaths,
@@ -500,7 +524,7 @@ export class AssistedCommitPush {
     } finally {
       run.reconciling = true
       try {
-        verifyOwner()
+        await verifyOwner()
         run.hookFailure?.resolve('abort')
         const deferredRepository = this.readers.takeRefresh(repository)
         if (deferredRepository !== undefined) {
@@ -557,6 +581,10 @@ export class AssistedCommitPush {
           }
         }
       } finally {
+        await releaseAssistedCommitEntryFences(
+          destination.path,
+          verifyAliases.flatMap(alias => alias.releaseFenceIds)
+        )
         run.lease?.release()
         run.lease = undefined
         run.finished = true
@@ -576,6 +604,7 @@ export class AssistedCommitPush {
           this.state.runs.get(repository.id) === run
         ) {
           this.state.runs.delete(repository.id)
+          await releaseAssistedCommitPushProofs(run.pushDestination)
         }
       }
     }

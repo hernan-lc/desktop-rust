@@ -1251,6 +1251,7 @@ impl Backend {
                     | Operation::AssistedCommitInstallFile { .. }
                     | Operation::AssistedCommitFenceCapture { .. }
                     | Operation::AssistedCommitFenceVerify { .. }
+                    | Operation::AssistedCommitFenceVerifyMany { .. }
                     | Operation::AssistedCommitFenceRelease { .. }
             )
         {

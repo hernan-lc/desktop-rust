@@ -275,7 +275,7 @@ export async function updateWorkingDirectorySelectionDiff(
 
   const newSelection =
     currentlySelectedFile.selection.withSelectableLines(selectableLines)
-  verifyRepositoryGitSpawnFence(scope)
+  await verifyRepositoryGitSpawnFence(scope)
   selections.inheritDisplaySelection(newSelection, basis, retainedBasis)
   cache.updateChangesState(repository, latest => {
     const unchanged = {

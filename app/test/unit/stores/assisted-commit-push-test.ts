@@ -94,8 +94,8 @@ describe('AppStore assisted push with real local remotes', () => {
       ): ReturnType<typeof host.push> => {
         const [, , , options, observer] = args
         assert.ok(options?.assistedCommit && observer)
-        const enter = await options.assistedCommit.prepareForSpawn()
-        enter()
+        const prepared = await options.assistedCommit.prepareForSpawn()
+        await prepared.enter()
         for (const [progress, expected] of [
           [parser.parse('Compressing objects: 100% (10/10), done.'), 0.2],
           [parser.parse('Writing objects: 50% (5/10)'), 0.55],

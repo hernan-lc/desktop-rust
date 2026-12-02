@@ -136,7 +136,7 @@ describe('frozen assisted push destination inputs', () => {
       { ref: remote.branchRef, sha: await tip(source) }
     )
     await writeFile(path, `${join(foreign.path, '.git', 'objects')}\n`)
-    assert.throws(enter, /changed/)
+    await assert.rejects(() => enter.verify(), /changed/)
     assert.strictEqual(await remote.tip(), remote.originalTip)
   })
 
@@ -155,10 +155,13 @@ describe('frozen assisted push destination inputs', () => {
       )
       assert.ok(destination.kind === 'configured')
       assert.ok(destination.routingPaths.includes(route))
-      verifyAssistedCommitPushOwner(destination)
+      await verifyAssistedCommitPushOwner(destination)
       await unlink(route)
       await symlink(join(foreign.path, '.git'), route, 'junction')
-      assert.throws(() => verifyAssistedCommitPushOwner(destination), /changed/)
+      await assert.rejects(
+        () => verifyAssistedCommitPushOwner(destination),
+        /changed/
+      )
     } finally {
       if (previous === undefined) {
         delete process.env.GIT_COMMON_DIR
@@ -185,10 +188,10 @@ describe('frozen assisted push destination inputs', () => {
       destination,
       { ref: remote.branchRef, sha: await tip(source) }
     )
-    enter()
+    await enter.verify()
     await unlink(route)
     await symlink(foreign.path, route, 'junction')
-    assert.throws(enter, /changed|alias/)
+    await assert.rejects(() => enter.verify(), /changed|alias/)
     assert.strictEqual(await remote.tip(), remote.originalTip)
   })
 
@@ -287,7 +290,7 @@ describe('frozen assisted push destination inputs', () => {
         ]),
         remote.path
       )
-      assert.throws(enter, /changed/)
+      await assert.rejects(() => enter.verify(), /changed/)
       assert.strictEqual(await remote.tip(), remote.originalTip)
     })
   }
@@ -329,7 +332,7 @@ describe('frozen assisted push destination inputs', () => {
         ]),
         remote.path
       )
-      assert.throws(enter, /changed/)
+      await assert.rejects(() => enter.verify(), /changed/)
     })
   }
 
@@ -366,7 +369,7 @@ describe('frozen assisted push destination inputs', () => {
     const replacement = join(await createTempDirectory(t), 'copied-common')
     await cp(originalCommon, replacement, { recursive: true })
     await writeFile(join(directory, 'commondir'), `${replacement}\n`)
-    assert.throws(enter, /changed/)
+    await assert.rejects(() => enter.verify(), /changed/)
     assert.strictEqual(await remote.tip(), remote.originalTip)
   })
 })

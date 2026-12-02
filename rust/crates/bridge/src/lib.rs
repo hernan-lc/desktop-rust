@@ -1549,6 +1549,7 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
                                 | Operation::AssistedCommitSelectedFilesVerify { .. }
                                 | Operation::AssistedCommitPushDirectoryScan { .. }
                                 | Operation::AssistedCommitFenceVerify { .. }
+                                | Operation::AssistedCommitFenceVerifyMany { .. }
                         )
                     );
                 if verification_read && verification_reads.len() < 8 {

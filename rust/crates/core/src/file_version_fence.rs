@@ -542,6 +542,42 @@ impl Repository {
         .await
     }
 
+    /// Verify several fences in one call, returning the first mismatched path.
+    /// Used by renderer verification windows where each round trip is costly.
+    pub(crate) async fn assisted_commit_fence_verify_many(
+        &self,
+        fence_ids: Vec<String>,
+    ) -> Result<Value> {
+        let repository = self.path.clone();
+        cancellation::blocking(move || {
+            ensure!(fence_ids.len() <= 65536, "Too many fence preconditions");
+            let certificates = {
+                let entries = fences().lock().unwrap_or_else(|e| e.into_inner());
+                fence_ids
+                    .iter()
+                    .map(|id| {
+                        let fence = entries.get(id).context("Unknown or released fence")?;
+                        ensure!(
+                            fence.repository == repository,
+                            "Fence belongs to another repository"
+                        );
+                        Ok(Arc::clone(fence))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
+            for fence in certificates {
+                if let Err(error) = fence.verify() {
+                    return match error.downcast_ref::<FenceMismatch>() {
+                        Some(mismatch) => Ok(json!({"mismatched_path": mismatch.0.to_string_lossy()})),
+                        None => Err(error),
+                    };
+                }
+            }
+            Ok(json!({"mismatched_path": null}))
+        })
+        .await
+    }
+
     pub(crate) async fn assisted_commit_fence_verify(&self, fence_id: String) -> Result<Value> {
         let repository = self.path.clone();
         cancellation::blocking(move || {

@@ -1,7 +1,9 @@
 import {
   AssistedCommitPushError,
   prepareAssistedCommitPushOwner,
+  releaseAssistedCommitPushProofs,
 } from '../git/assisted-commit-push'
+import { releaseAssistedCommitEntryFences } from '../git/file-version-fence'
 import {
   acquireAssistedCommitGitLease,
   type IRepositoryGitScope,
@@ -176,6 +178,13 @@ export function createAssistedCommitRecovery(
     run.settlement = createAssistedCommitSettlement()
     run.reconciling = true
     run.selectionReadError = undefined
+    let verifyRecoveryAlias:
+      | {
+          verify: () => Promise<void>
+          fenceIds: string[]
+          releaseFenceIds: string[]
+        }
+      | undefined
     try {
       owner.set(run, {
         kind: state.retry === 'recovery' ? 'rolling-back' : 'refreshing',
@@ -204,7 +213,6 @@ export function createAssistedCommitRecovery(
         )
       }
       const capability = run.recoveryCapability
-      let verifyRecoveryAlias: (() => void) | undefined
       const recover = async (scope?: IRepositoryGitScope) => {
         if (state.retry === 'recovery') {
           if (capability !== undefined) {
@@ -272,7 +280,7 @@ export function createAssistedCommitRecovery(
           return verifyRecoveryAlias === undefined
             ? restoreAndRefresh()
             : withRepositoryGitSpawnFence(
-                verifyRecoveryAlias,
+                verifyRecoveryAlias.verify,
                 restoreAndRefresh,
                 strictScope
               )
@@ -298,7 +306,7 @@ export function createAssistedCommitRecovery(
       if (run.selectionReadError !== undefined) {
         throw run.selectionReadError
       }
-      verifyRecoveryAlias?.()
+      await verifyRecoveryAlias?.verify()
       run.finished = true
       owner.cache.update(run.repository, () => ({
         isCommitting: false,
@@ -311,6 +319,7 @@ export function createAssistedCommitRecovery(
       } else {
         if (owner.runs.get(repository.id) === run) {
           owner.runs.delete(repository.id)
+          await releaseAssistedCommitPushProofs(run.pushDestination)
         }
         owner.cache.updateChangesState(run.repository, () => ({
           assistedCommit: { kind: 'idle' },
@@ -356,6 +365,12 @@ export function createAssistedCommitRecovery(
         }))
       }
     } finally {
+      await releaseAssistedCommitEntryFences(
+        run.pushDestination?.kind === 'configured'
+          ? run.pushDestination.path
+          : run.repository.path,
+        verifyRecoveryAlias?.releaseFenceIds
+      )
       run.finished = true
       run.settlement.complete()
       owner.updateErrorSettlement(run.repository)
@@ -396,6 +411,7 @@ export function createAssistedCommitRecovery(
       run.resourceProtection = undefined
       if (owner.runs.get(repository.id) === run) {
         owner.runs.delete(repository.id)
+        void releaseAssistedCommitPushProofs(run.pushDestination)
       }
       owner.cache.updateChangesState(repository, () => ({
         assistedCommit: { kind: 'idle' },
@@ -682,6 +698,7 @@ export function createAssistedCommitRecovery(
           owner.runs.get(repository.id) === run
         ) {
           owner.runs.delete(repository.id)
+          await releaseAssistedCommitPushProofs(run.pushDestination)
         }
       } else {
         owner.cache.update(repository, () => ({

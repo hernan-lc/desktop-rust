@@ -718,6 +718,10 @@ pub enum Operation {
     AssistedCommitFenceVerify {
         fence_id: String,
     },
+    /// Recheck several certifications in one call; returns the first mismatch.
+    AssistedCommitFenceVerifyMany {
+        fence_ids: Vec<String>,
+    },
     /// Retire a certification after its transaction has finished.
     AssistedCommitFenceRelease {
         fence_id: String,

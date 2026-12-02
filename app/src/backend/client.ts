@@ -4104,9 +4104,10 @@ export class BackendClient {
       'verified read'
     )
     if (
-      value.kind === 'ok' &&
-      value.physical === null &&
-      value.bytes_base64 === null
+      value.kind === 'missing_parent' ||
+      (value.kind === 'ok' &&
+        value.physical === null &&
+        value.bytes_base64 === null)
     ) {
       return { physical: null, bytes: null }
     }
@@ -5593,6 +5594,29 @@ export class BackendClient {
       throw new BackendError({
         code: 'invalid_response',
         message: 'Invalid assisted-commit fence verify response',
+        retryable: false,
+      })
+    }
+    return value.mismatched_path
+  }
+
+  /** Recheck several fences in one call; null means all certified paths match. */
+  async repositoryAssistedCommitFenceVerifyMany(
+    repositoryPath: string,
+    fenceIds: ReadonlyArray<string>
+  ): Promise<string | null> {
+    const value = await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_fence_verify_many',
+      fence_ids: fenceIds,
+    })
+    if (
+      !isRecord(value) ||
+      (value.mismatched_path !== null &&
+        typeof value.mismatched_path !== 'string')
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit fence verify-many response',
         retryable: false,
       })
     }

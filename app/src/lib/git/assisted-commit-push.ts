@@ -1,4 +1,3 @@
-import { lstat, open, realpath, rename, stat } from '../../web/fs-promises'
 import { hostHomeDirectory } from '../host-environment'
 import {
   hostPathParentDirectory,
@@ -6,14 +5,6 @@ import {
   joinUserHostPath,
   platformPathBasename,
 } from '../path-basename'
-import {
-  constants,
-  lstatSync,
-  readRegularFileVerifiedSync,
-  readdirSync,
-  realpathSync,
-  statSync,
-} from '../../web/fs'
 import { GitErrorKind } from './error-kind'
 import { Repository } from '../../models/repository'
 import { IRemote } from '../../models/remote'
@@ -25,7 +16,11 @@ import {
   quoteConfig,
 } from './assisted-commit/git'
 import { isGitError } from './core'
-import { backend } from '../../backend/client'
+import {
+  backend,
+  AssistedCommitPathLayoutError,
+  BackendError,
+} from '../../backend/client'
 import { isErrnoException } from '../errno-exception'
 import { getRemotes } from './remote'
 import {
@@ -108,8 +103,9 @@ export type AssistedCommitPushDestination =
 const originalOwnerProofs = new WeakMap<
   AssistedCommitPushDestination,
   {
-    readonly verify: () => void
+    readonly verify: () => Promise<void>
     readonly acceptConfiguration: (bytes: Buffer) => void
+    readonly fenceIds: ReadonlyArray<string>
   }
 >()
 /** A changed destination is a local push refusal, never permission to choose another remote. */
@@ -128,10 +124,11 @@ export class AssistedCommitPushError extends Error {
 }
 
 async function capturePublicationFileVersionFence(
+  repository: Repository,
   paths: ReadonlyArray<string>
-): Promise<() => void> {
+): Promise<() => Promise<void>> {
   try {
-    return await captureFileVersionFence(paths)
+    return await captureFileVersionFence(repository.path, paths)
   } catch (error) {
     if (!(error instanceof AssistedCommitFileVersionMismatchError)) {
       throw error
@@ -144,9 +141,9 @@ async function capturePublicationFileVersionFence(
 }
 
 /** Certify the original physical/routing owner for admitted post-push operations. */
-export function verifyAssistedCommitPushOwner(
+export async function verifyAssistedCommitPushOwner(
   destination: AssistedCommitPushDestination
-): void {
+): Promise<void> {
   const original = originalOwnerProofs.get(destination)
   if (original === undefined) {
     throw new AssistedCommitPushError(
@@ -155,7 +152,7 @@ export function verifyAssistedCommitPushOwner(
     )
   }
   try {
-    original.verify()
+    await original.verify()
   } catch (error) {
     if (
       !(error instanceof AssistedCommitFileVersionMismatchError) &&
@@ -170,32 +167,61 @@ export function verifyAssistedCommitPushOwner(
   }
 }
 
+/**
+ * Release retained publication-proof fences once their run can no longer verify.
+ *
+ * Mirrors the old closure lifetime: proofs die with their destination. Entry
+ * fences are released separately by the operation that captured them.
+ */
+export async function releaseAssistedCommitPushProofs(
+  destination: AssistedCommitPushDestination | undefined
+): Promise<void> {
+  if (destination === undefined || destination.kind !== 'configured') {
+    return
+  }
+  const original = originalOwnerProofs.get(destination)
+  if (original === undefined) {
+    return
+  }
+  originalOwnerProofs.delete(destination)
+  await Promise.all(
+    original.fenceIds.map(fenceId =>
+      backend()
+        .repositoryAssistedCommitFenceRelease(destination.path, fenceId)
+        .catch(() => {})
+    )
+  )
+}
+
 /** Certify a requested alias without executing Git through that alias. */
 export async function prepareAssistedCommitPushOwner(
   repository: Repository,
   destination: AssistedCommitPushDestination
-): Promise<() => void> {
+): Promise<{
+  verify: () => Promise<void>
+  fenceIds: string[]
+  releaseFenceIds: string[]
+}> {
   try {
     if (
       destination.kind !== 'configured' ||
       repository.id !== destination.repositoryId ||
-      (await realpath(repository.path)) !== destination.path
+      (await hostRealpath(repository, repository.path)) !== destination.path
     ) {
       throw new AssistedCommitPushError(
         'The requested repository alias changed and no longer identifies the original checkout.',
         { publicationStale: true }
       )
     }
-    const verifyAlias = await captureFileVersionFence([
+    const verifyAlias = await captureFileVersionFence(repository.path, [
       repository.path,
       joinUserHostPath(repository.path, '.git'),
     ])
-    const verify = () => {
-      verifyAssistedCommitPushOwner(destination)
+    const verify = async () => {
+      await verifyAssistedCommitPushOwner(destination)
       try {
-        verifyAlias()
-        // eslint-disable-next-line no-sync
-        if (realpathSync.native(repository.path) !== destination.path) {
+        await verifyAlias()
+        if ((await hostRealpath(repository, repository.path)) !== destination.path) {
           throw new AssistedCommitPushError(
             'The requested repository alias changed and no longer identifies the original checkout.',
             { publicationStale: true }
@@ -204,6 +230,7 @@ export async function prepareAssistedCommitPushOwner(
       } catch (error) {
         if (
           !(error instanceof AssistedCommitFileVersionMismatchError) &&
+          !(error instanceof AssistedCommitPushError && error.publicationStale) &&
           !(isErrnoException(error) && error.code === 'ENOENT') &&
           !isAssistedCommitPathLayoutError(error)
         ) {
@@ -215,8 +242,15 @@ export async function prepareAssistedCommitPushOwner(
         )
       }
     }
-    verify()
-    return verify
+    await verify()
+    return {
+      verify,
+      fenceIds: [
+        verifyAlias.fenceId,
+        ...(originalOwnerProofs.get(destination)?.fenceIds ?? []),
+      ],
+      releaseFenceIds: [verifyAlias.fenceId],
+    }
   } catch (error) {
     if (
       error instanceof AssistedCommitFileVersionMismatchError ||
@@ -269,107 +303,60 @@ function rebaseNativePath(base: string, path: string): string {
     : `${base}${__WIN32__ ? String.fromCharCode(92) : '/'}${path}`
 }
 
-async function readRegularConfigurationInput(path: string) {
-  try {
-    if (!(await stat(path)).isFile()) {
-      throw new AssistedCommitFileVersionMismatchError(path)
-    }
-    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
-    try {
-      const held = await handle.stat()
-      if (!held.isFile()) {
-        throw new AssistedCommitFileVersionMismatchError(path)
-      }
-      const physical = await realpath(path)
-      const bytes = await handle.readFile()
-      const current = await lstat(physical)
-      if (
-        !current.isFile() ||
-        current.dev !== held.dev ||
-        current.ino !== held.ino
-      ) {
-        throw new AssistedCommitFileVersionMismatchError(path)
-      }
-      return { physical, bytes }
-    } finally {
-      await handle.close()
-    }
-  } catch (error) {
-    if (isErrnoException(error) && error.code === 'ENOENT') {
-      let parent = hostPathParentDirectory(path)
-      for (;;) {
-        try {
-          if (!(await stat(parent)).isDirectory()) {
-            throw new AssistedCommitFileVersionMismatchError(path, {
-              cause: error,
-            })
-          }
-          break
-        } catch (ancestorError) {
-          if (
-            !isErrnoException(ancestorError) ||
-            ancestorError.code !== 'ENOENT'
-          ) {
-            throw ancestorError
-          }
-          const next = hostPathParentDirectory(parent)
-          if (next === parent) {
-            throw ancestorError
-          }
-          parent = next
-        }
-      }
-      return { physical: null, bytes: null }
-    }
-    if (isAssistedCommitPathLayoutError(error)) {
-      throw new AssistedCommitFileVersionMismatchError(path, { cause: error })
-    }
-    throw error
-  }
+function hostMissing(path: string, operation: string): Error {
+  return Object.assign(
+    new Error(`ENOENT: no such file or directory, ${operation} '${path}'`),
+    { code: 'ENOENT' }
+  )
 }
 
-function readRegularConfigurationInputSync(path: string) {
+/** Canonicalize an absolute host path; throws an ENOENT-coded error when missing. */
+async function hostRealpath(
+  repository: Repository,
+  path: string
+): Promise<string> {
+  const resolved = await backend().repositoryAssistedCommitRealpath(
+    repository.path,
+    path
+  )
+  if (resolved === null) {
+    throw hostMissing(path, 'realpath')
+  }
+  return resolved
+}
+
+/** lstat an absolute host path; throws an ENOENT-coded error when missing. */
+async function hostStat(repository: Repository, path: string) {
+  const stat = await backend().repositoryAssistedCommitStat(
+    repository.path,
+    path
+  )
+  if (stat === null) {
+    throw hostMissing(path, 'lstat')
+  }
+  return stat
+}
+
+const CONFIGURATION_READ_LIMIT = 64 * 1024 * 1024
+
+/**
+ * Certified configuration read: the host opens once, reads through the
+ * handle, resolves the physical target, and proves it still names the same
+ * file. A missing entry with a living directory ancestor reads as absent.
+ */
+async function readRegularConfigurationInput(
+  repository: Repository,
+  path: string
+): Promise<{ physical: string | null; bytes: Buffer | null }> {
   try {
-    // eslint-disable-next-line no-sync
-    const verified = readRegularFileVerifiedSync(path)
-    if (
-      !verified.stat.isFile() ||
-      verified.target === null ||
-      !verified.target.isFile() ||
-      !verified.matches
-    ) {
-      throw new AssistedCommitFileVersionMismatchError(path)
-    }
+    const verified = await backend().repositoryAssistedCommitVerifiedRead(
+      repository.path,
+      path,
+      CONFIGURATION_READ_LIMIT
+    )
     return { physical: verified.physical, bytes: verified.bytes }
   } catch (error) {
-    if (isErrnoException(error) && error.code === 'ENOENT') {
-      let parent = hostPathParentDirectory(path)
-      for (;;) {
-        try {
-          // eslint-disable-next-line no-sync
-          if (!statSync(parent).isDirectory()) {
-            throw new AssistedCommitFileVersionMismatchError(path, {
-              cause: error,
-            })
-          }
-          break
-        } catch (ancestorError) {
-          if (
-            !isErrnoException(ancestorError) ||
-            ancestorError.code !== 'ENOENT'
-          ) {
-            throw ancestorError
-          }
-          const next = hostPathParentDirectory(parent)
-          if (next === parent) {
-            throw ancestorError
-          }
-          parent = next
-        }
-      }
-      return { physical: null, bytes: null }
-    }
-    if (isAssistedCommitPathLayoutError(error)) {
+    if (error instanceof AssistedCommitPathLayoutError) {
       throw new AssistedCommitFileVersionMismatchError(path, { cause: error })
     }
     throw error
@@ -506,17 +493,15 @@ async function readPushResources(repository: Repository) {
     })
   }
   const resources = [
-    ...new Set(await Promise.all(routingPaths.map(path => realpath(path)))),
+    ...new Set(
+      await Promise.all(routingPaths.map(path => hostRealpath(repository, path)))
+    ),
   ].sort()
   const resourceIdentity = JSON.stringify(
     await Promise.all(
       resources.map(async path => {
-        const stat = await lstat(path, { bigint: true })
-        return [
-          stat.dev,
-          stat.ino,
-          (stat.mode as bigint) & BigInt(0o170000),
-        ].join(':')
+        const stat = await hostStat(repository, path)
+        return [stat.dev, stat.ino, stat.mode & 0o170000].join(':')
       })
     )
   )
@@ -532,6 +517,7 @@ async function readAlternateRoutingPaths(
     objectDirectories.map(async directory => ({
       directory,
       ...(await readRegularConfigurationInput(
+        repository,
         joinUserHostPath(directory, 'info', 'alternates')
       )),
     }))
@@ -819,6 +805,7 @@ async function readAssistedCommitPushDestinationCore(
     objectDirectories: discoveredObjectDirectories,
   } = await readPushResources(repository)
   const verifyAlternateFiles = await captureFileVersionFence(
+    repository.path,
     discoveredObjectDirectories.map(path =>
       joinUserHostPath(path, 'info', 'alternates')
     )
@@ -828,17 +815,18 @@ async function readAssistedCommitPushDestinationCore(
     discoveredObjectDirectories
   )
   const verifyAlternatePaths = await captureFileVersionFence(
+    repository.path,
     alternateRoutingPaths
   )
   const checkedAlternateRoutingPaths = await readAlternateRoutingPaths(
     repository,
     discoveredObjectDirectories
   )
-  const verifyAlternateRouting = () => {
-    verifyAlternateFiles()
-    verifyAlternatePaths()
+  const verifyAlternateRouting = async () => {
+    await verifyAlternateFiles()
+    await verifyAlternatePaths()
   }
-  verifyAlternateRouting()
+  await verifyAlternateRouting()
   if (
     JSON.stringify(checkedAlternateRoutingPaths) !==
     JSON.stringify(alternateRoutingPaths)
@@ -850,7 +838,7 @@ async function readAssistedCommitPushDestinationCore(
     })
   }
   const checkedResources = await readPushResources(repository)
-  verifyAlternateRouting()
+  await verifyAlternateRouting()
   if (
     JSON.stringify(checkedResources.routingPaths) !==
       JSON.stringify(routingPaths) ||
@@ -868,9 +856,15 @@ async function readAssistedCommitPushDestinationCore(
     assistedCommitGitRoutingEnvironment()
   )
   const configurationFile = pushPaths.config
-  const canonicalGitDirectory = await realpath(pushPaths.gitDirectory)
-  const configurationPath = await realpath(configurationFile)
-  const canonicalCommonDirectory = await realpath(pushPaths.commonDirectory)
+  const canonicalGitDirectory = await hostRealpath(
+    repository,
+    pushPaths.gitDirectory
+  )
+  const configurationPath = await hostRealpath(repository, configurationFile)
+  const canonicalCommonDirectory = await hostRealpath(
+    repository,
+    pushPaths.commonDirectory
+  )
   const shallowPaths = [
     joinUserHostPath(canonicalGitDirectory, 'shallow'),
     joinUserHostPath(canonicalCommonDirectory, 'shallow'),
@@ -890,14 +884,26 @@ async function readAssistedCommitPushDestinationCore(
       : [rebaseNativePath(repository.path, process.env.GIT_INDEX_FILE)]),
   ]
   const verifyMutableMetadata = await captureMutableFileRoutingFence(
+    repository.path,
     mutableMetadata
   ).catch(error => {
+    const mismatchPath =
+      error instanceof BackendError &&
+      error.code === 'assisted_commit_file_version_mismatch'
+        ? (error.details as { path?: unknown } | undefined)?.path
+        : undefined
     if (
-      isErrnoException(error) &&
-      error.code === 'ENOENT' &&
-      'path' in error &&
-      typeof error.path === 'string' &&
-      shallowPaths.some(path => hostPathParentDirectory(path) === error.path)
+      (isErrnoException(error) &&
+        error.code === 'ENOENT' &&
+        'path' in error &&
+        typeof error.path === 'string' &&
+        shallowPaths.some(
+          path => hostPathParentDirectory(path) === error.path
+        )) ||
+      (typeof mismatchPath === 'string' &&
+        shallowPaths.some(
+          path => hostPathParentDirectory(path) === mismatchPath
+        ))
     ) {
       throw new AssistedCommitFileVersionMismatchError(repository.path, {
         cause: error,
@@ -913,12 +919,14 @@ async function readAssistedCommitPushDestinationCore(
   ]
   const objectDirectories = discoveredObjectDirectories
   const verifyObjectRouting = await captureObjectDirectoryRoutingFence(
-    await Promise.all(objectDirectories.map(path => realpath(path)))
+    repository.path,
+    await Promise.all(objectDirectories.map(path => hostRealpath(repository, path)))
   )
-  const verifyHeadCondition = await captureFileVersionFence([
+  const verifyHeadCondition = await captureFileVersionFence(repository.path, [
     joinUserHostPath(canonicalGitDirectory, 'HEAD'),
   ])
   const headCondition = await readRegularConfigurationInput(
+    repository,
     joinUserHostPath(canonicalGitDirectory, 'HEAD')
   )
   if (
@@ -931,8 +939,11 @@ async function readAssistedCommitPushDestinationCore(
       ),
     })
   }
-  const verifyBranchCondition = () => {
-    const { bytes } = readRegularConfigurationInputSync(pushPaths.branch)
+  const verifyBranchCondition = async () => {
+    const { bytes } = await readRegularConfigurationInput(
+      repository,
+      pushPaths.branch
+    )
     if (bytes !== null && bytes.toString('utf8').startsWith('ref:')) {
       throw new AssistedCommitFileVersionMismatchError(repository.path, {
         cause: new AssistedCommitPushError(
@@ -941,38 +952,27 @@ async function readAssistedCommitPushDestinationCore(
       })
     }
   }
-  const verifyRefRouting = await captureMutableTreeRoutingFence([
-    joinUserHostPath(canonicalGitDirectory, 'refs'),
-    joinUserHostPath(canonicalGitDirectory, 'logs'),
-    joinUserHostPath(canonicalCommonDirectory, 'refs'),
-    joinUserHostPath(canonicalCommonDirectory, 'logs'),
-  ])
-  const verifyReplacementHistory = () => {
-    const pending = [pushPaths.replace]
-    while (pending.length > 0) {
-      const path = pending.pop()
-      if (path === undefined) {
-        break
-      }
-      try {
-        // eslint-disable-next-line no-sync
-        if (!lstatSync(path).isDirectory()) {
-          throw new AssistedCommitFileVersionMismatchError(path)
-        }
-        // eslint-disable-next-line no-sync
-        pending.push(
-          ...readdirSync(path).map((name: string) =>
-            joinUserHostPath(path, name)
-          )
-        )
-      } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-          continue
-        }
-        throw error
-      }
+  const verifyRefRouting = await captureMutableTreeRoutingFence(
+    repository.path,
+    [
+      joinUserHostPath(canonicalGitDirectory, 'refs'),
+      joinUserHostPath(canonicalGitDirectory, 'logs'),
+      joinUserHostPath(canonicalCommonDirectory, 'refs'),
+      joinUserHostPath(canonicalCommonDirectory, 'logs'),
+    ]
+  )
+  const verifyReplacementHistory = async () => {
+    const scan = await backend().repositoryAssistedCommitPushDirectoryScan(
+      repository.path,
+      pushPaths.replace
+    )
+    if (scan.kind === 'mismatch') {
+      throw new AssistedCommitFileVersionMismatchError(scan.path)
     }
-    const packed = readRegularConfigurationInputSync(pushPaths.packedRefs)
+    const packed = await readRegularConfigurationInput(
+      repository,
+      pushPaths.packedRefs
+    )
     if (
       packed.bytes
         ?.toString('utf8')
@@ -989,7 +989,7 @@ async function readAssistedCommitPushDestinationCore(
       async path => {
         try {
           return joinUserHostPath(
-            await realpath(hostPathParentDirectory(path)),
+            await hostRealpath(repository, hostPathParentDirectory(path)),
             platformPathBasename(path)
           )
         } catch (error) {
@@ -1010,7 +1010,7 @@ async function readAssistedCommitPushDestinationCore(
   const destination = Object.freeze({
     kind: 'configured',
     repositoryId: repository.id,
-    path: await realpath(repository.path),
+    path: await hostRealpath(repository, repository.path),
     resources: Object.freeze(resources),
     routingPaths: Object.freeze([
       ...new Set([
@@ -1060,7 +1060,7 @@ async function readAssistedCommitPushDestinationCore(
     repository.path,
     destination.admissionPaths
   )
-  const verifyOwner = await captureFileVersionFence([
+  const verifyOwner = await captureFileVersionFence(repository.path, [
     repository.path,
     joinUserHostPath(repository.path, '.git'),
     ...destination.resources,
@@ -1081,24 +1081,26 @@ async function readAssistedCommitPushDestinationCore(
       ...configurationInputs(repository, configuration),
     ]),
   ]
-  const verifyConfigurationVersions =
-    await captureFileVersionFence(configurationPaths)
+  const verifyConfigurationVersions = await captureFileVersionFence(
+    repository.path,
+    configurationPaths
+  )
   const inputs = await Promise.all(
     configurationPaths.map(async path => ({
       path,
-      ...(await readRegularConfigurationInput(path)),
+      ...(await readRegularConfigurationInput(repository, path)),
     }))
   )
   const checkedConfiguration = await readConfiguration(repository)
-  verifyConfigurationVersions()
-  verifyOwner()
-  verifyMutableMetadata()
-  verifyRefRouting()
-  verifyReplacementHistory()
-  verifyObjectRouting()
-  verifyAlternateRouting()
-  verifyHeadCondition()
-  verifyBranchCondition()
+  await verifyConfigurationVersions()
+  await verifyOwner()
+  await verifyMutableMetadata()
+  await verifyRefRouting()
+  await verifyReplacementHistory()
+  await verifyObjectRouting()
+  await verifyAlternateRouting()
+  await verifyHeadCondition()
+  await verifyBranchCondition()
   if (JSON.stringify(checkedConfiguration) !== JSON.stringify(configuration)) {
     throw new AssistedCommitFileVersionMismatchError(repository.path, {
       cause: new AssistedCommitPushError(
@@ -1106,35 +1108,59 @@ async function readAssistedCommitPushDestinationCore(
       ),
     })
   }
+  const proofFenceIds = [
+    verifyOwner.fenceId,
+    verifyMutableMetadata.fenceId,
+    verifyRefRouting.fenceId,
+    verifyObjectRouting.fenceId,
+    verifyAlternateFiles.fenceId,
+    verifyAlternatePaths.fenceId,
+    verifyHeadCondition.fenceId,
+    verifyConfigurationVersions.fenceId,
+  ]
   originalOwnerProofs.set(destination, {
-    verify: () => {
+    fenceIds: proofFenceIds,
+    verify: async () => {
       if (gitRoutingEnvironment() !== routing) {
         throw new AssistedCommitPushError(
           'The original Git repository routing environment changed',
           { publicationStale: true }
         )
       }
-      verifyOwner()
-      verifyMutableMetadata()
-      verifyRefRouting()
-      verifyReplacementHistory()
-      verifyObjectRouting()
-      verifyAlternateRouting()
-      verifyHeadCondition()
-      verifyBranchCondition()
-      for (const input of inputs) {
-        const { physical, bytes } = readRegularConfigurationInputSync(
-          input.path
+      const mismatched =
+        await backend().repositoryAssistedCommitFenceVerifyMany(
+          repository.path,
+          [
+            verifyOwner.fenceId,
+            verifyMutableMetadata.fenceId,
+            verifyRefRouting.fenceId,
+            verifyObjectRouting.fenceId,
+            verifyAlternateFiles.fenceId,
+            verifyAlternatePaths.fenceId,
+            verifyHeadCondition.fenceId,
+          ]
         )
-        if (
-          physical !== input.physical ||
-          (input.bytes === null
-            ? bytes !== null
-            : bytes === null || !bytes.equals(input.bytes))
-        ) {
-          throw new AssistedCommitFileVersionMismatchError(input.path)
-        }
+      if (mismatched !== null) {
+        throw new AssistedCommitFileVersionMismatchError(mismatched)
       }
+      await Promise.all([
+        verifyReplacementHistory(),
+        verifyBranchCondition(),
+        ...inputs.map(async input => {
+          const { physical, bytes } = await readRegularConfigurationInput(
+            repository,
+            input.path
+          )
+          if (
+            physical !== input.physical ||
+            (input.bytes === null
+              ? bytes !== null
+              : bytes === null || !bytes.equals(input.bytes))
+          ) {
+            throw new AssistedCommitFileVersionMismatchError(input.path)
+          }
+        }),
+      ])
     },
     acceptConfiguration: bytes => {
       for (const input of inputs) {
@@ -1173,7 +1199,7 @@ export async function completeAssistedCommitPushPublication(
         { publicationStale: true }
       )
     }
-    original.verify()
+    await original.verify()
   } catch (error) {
     if (
       !(error instanceof AssistedCommitFileVersionMismatchError) &&
@@ -1188,12 +1214,15 @@ export async function completeAssistedCommitPushPublication(
   }
   const environment = gitEnvironment()
   const verifyOwner = await capturePublicationFileVersionFence(
+    repository,
     originalPushBackingPaths(repository, destination)
   )
   const configurationFiles = await readConfigurationFiles(repository)
-  const verifyDefaultConfiguration =
-    await capturePublicationFileVersionFence(configurationFiles)
-  const verifyOriginalOwner = () => {
+  const verifyDefaultConfiguration = await capturePublicationFileVersionFence(
+    repository,
+    configurationFiles
+  )
+  const verifyOriginalOwner = async () => {
     try {
       if (gitEnvironment() !== environment) {
         throw new AssistedCommitPushError(
@@ -1201,8 +1230,8 @@ export async function completeAssistedCommitPushPublication(
           { publicationStale: true }
         )
       }
-      verifyOwner()
-      verifyDefaultConfiguration()
+      await verifyOwner()
+      await verifyDefaultConfiguration()
     } catch (error) {
       if (
         !(error instanceof AssistedCommitFileVersionMismatchError) &&
@@ -1266,7 +1295,7 @@ export async function completeAssistedCommitPushPublication(
   }
   if (
     repository.id !== destination.repositoryId ||
-    (await realpath(repository.path)) !== destination.path ||
+    (await hostRealpath(repository, repository.path)) !== destination.path ||
     JSON.stringify(resources.resources) !==
       JSON.stringify(destination.resources) ||
     resources.resourceIdentity !== destination.resourceIdentity ||
@@ -1289,16 +1318,16 @@ export async function completeAssistedCommitPushPublication(
     repository.path,
     'config'
   )
-  verifyOriginalOwner()
-  const configPath = await realpath(config)
+  await verifyOriginalOwner()
+  const configPath = await hostRealpath(repository, config)
   if (configPath !== destination.configurationPath) {
     throw new AssistedCommitPushError(
       'The original publication configuration owner changed. Review repository settings.',
       { publicationStale: true }
     )
   }
-  const mode = Number((await lstat(configPath)).mode) & 0o777
-  verifyOriginalOwner()
+  const mode = (await hostStat(repository, configPath)).mode & 0o777
+  await verifyOriginalOwner()
   let failed = false
   let failure: unknown
   try {
@@ -1322,7 +1351,7 @@ export async function completeAssistedCommitPushPublication(
         )
       }
     })()
-    const verify = await capturePublicationFileVersionFence([
+    const verify = await capturePublicationFileVersionFence(repository, [
       config,
       configPath,
       ...inputs,
@@ -1334,10 +1363,10 @@ export async function completeAssistedCommitPushPublication(
         { publicationStale: true }
       )
     }
-    const verifyConfiguration = () => {
-      verifyOriginalOwner()
+    const verifyConfiguration = async () => {
+      await verifyOriginalOwner()
       try {
-        verify()
+        await verify()
       } catch (error) {
         if (!(error instanceof AssistedCommitFileVersionMismatchError)) {
           throw error
@@ -1365,11 +1394,11 @@ export async function completeAssistedCommitPushPublication(
     }
     const missing = keys.filter((_, index) => values[index].length === 0)
     if (missing.length === 0) {
-      verifyConfiguration()
+      await verifyConfiguration()
       return
     }
-    const input = await readRegularConfigurationInput(configPath)
-    verifyConfiguration()
+    const input = await readRegularConfigurationInput(repository, configPath)
+    await verifyConfiguration()
     if (input.physical !== configPath || input.bytes === null) {
       throw new AssistedCommitFileVersionMismatchError(configPath)
     }
@@ -1400,42 +1429,58 @@ export async function completeAssistedCommitPushPublication(
       }
     }
     await lock.handle.writeStaged(staged, mode)
-    const held = await lstat(lock.path)
+    const held = await hostStat(repository, lock.path)
     if (held.dev !== lock.stat.dev || held.ino !== lock.stat.ino) {
       throw new Error('Publication configuration lock was replaced')
     }
-    verifyConfiguration()
+    await verifyConfiguration()
     await lock.handle.close()
     lock.closed = true
-    verifyConfiguration()
-    // eslint-disable-next-line no-sync
-    const closedLock = lstatSync(lock.path)
+    await verifyConfiguration()
+    const closedLock = await hostStat(repository, lock.path)
     if (
-      !closedLock.isFile() ||
-      closedLock.isSymbolicLink() ||
+      !closedLock.isFile ||
+      closedLock.isSymlink ||
       closedLock.dev !== lock.stat.dev ||
       closedLock.ino !== lock.stat.ino ||
-      (Number(closedLock.mode) & 0o777) !== mode
+      (closedLock.mode & 0o777) !== mode
     ) {
       throw new Error(
         'Publication configuration lock changed before installation'
       )
     }
-    // eslint-disable-next-line no-sync
-    const verified = readRegularFileVerifiedSync(lock.path)
-    const reading = verified.stat
-    const current = verified.target
+    const reading = await hostStat(repository, lock.path)
+    const verifiedRead = await backend()
+      .repositoryAssistedCommitVerifiedRead(
+        repository.path,
+        lock.path,
+        CONFIGURATION_READ_LIMIT
+      )
+      .catch(error => {
+        if (error instanceof AssistedCommitPathLayoutError) {
+          throw new Error(
+            'Publication configuration lock changed before installation'
+          )
+        }
+        throw error
+      })
+    const current =
+      verifiedRead.physical === null
+        ? null
+        : await hostStat(repository, verifiedRead.physical)
+    const verifiedBytes = verifiedRead.bytes
     if (
-      !verified.matches ||
+      verifiedRead.physical === null ||
+      verifiedBytes === null ||
       current === null ||
-      !reading.isFile() ||
+      !reading.isFile ||
       reading.dev !== lock.stat.dev ||
       reading.ino !== lock.stat.ino ||
-      (Number(reading.mode) & 0o777) !== mode ||
+      (reading.mode & 0o777) !== mode ||
       reading.size !== staged.length ||
-      !verified.bytes.equals(staged) ||
-      !current.isFile() ||
-      current.isSymbolicLink() ||
+      !verifiedBytes.equals(staged) ||
+      !current.isFile ||
+      current.isSymlink ||
       current.dev !== reading.dev ||
       current.ino !== reading.ino ||
       current.mode !== reading.mode ||
@@ -1447,7 +1492,11 @@ export async function completeAssistedCommitPushPublication(
         'Publication configuration lock changed before installation'
       )
     }
-    await rename(lock.path, configPath)
+    await backend().repositoryAssistedCommitRename(
+      repository.path,
+      lock.path,
+      configPath
+    )
     await backend().repositoryAssistedCommitLockConsume(
       repository.path,
       lock.handle.lockId
@@ -1490,7 +1539,11 @@ export async function prepareAssistedCommitPushDestination(
   requestedRepository: Repository,
   destination: AssistedCommitPushDestination,
   head: IAssistedCommitHead
-): Promise<() => void> {
+): Promise<{
+  verify: () => Promise<void>
+  fenceIds: string[]
+  releaseFenceIds: string[]
+}> {
   if (destination.kind === 'unavailable') {
     throw destination.error
   }
@@ -1500,9 +1553,13 @@ export async function prepareAssistedCommitPushDestination(
       'Original push ownership proof is unavailable'
     )
   }
-  let verifyRequested: () => void
+  let verifyRequested: {
+    verify: () => Promise<void>
+    fenceIds: string[]
+    releaseFenceIds: string[]
+  }
   try {
-    original.verify()
+    await original.verify()
     verifyRequested = await prepareAssistedCommitPushOwner(
       requestedRepository,
       destination
@@ -1529,6 +1586,7 @@ export async function prepareAssistedCommitPushDestination(
         )
   const environment = gitEnvironment()
   const verifyOwner = await captureFileVersionFence(
+    repository.path,
     originalPushBackingPaths(repository, destination)
   )
   const entries = await readConfiguration(repository)
@@ -1538,7 +1596,7 @@ export async function prepareAssistedCommitPushDestination(
       name => backend().repositoryAssistedCommitGitPath(repository.path, name)
     )
   )
-  const verifyFiles = await captureFileVersionFence([
+  const verifyFiles = await captureFileVersionFence(repository.path, [
     ...paths,
     ...configurationFiles,
     ...configurationInputs(repository, entries),
@@ -1609,22 +1667,39 @@ export async function prepareAssistedCommitPushDestination(
       'The configured URL cannot be preserved for assisted push. Local commits were kept. Review repository settings.'
     )
   }
-  return function verifyPushDestinationSync() {
-    if (gitEnvironment() !== environment) {
-      throw new AssistedCommitPushError(
-        'Git environment changed before push entry'
-      )
-    }
-    try {
-      verifyRequested()
-      original.verify()
-      verifyOwner()
-      verifyFiles()
-    } catch (error) {
-      throw new AssistedCommitPushError(
-        'Repository or push configuration changed before push entry. Local commits were kept.',
-        { cause: error }
-      )
-    }
+  return {
+    verify: async () => {
+      if (gitEnvironment() !== environment) {
+        throw new AssistedCommitPushError(
+          'Git environment changed before push entry'
+        )
+      }
+      try {
+        await verifyRequested.verify()
+        await original.verify()
+        await verifyOwner()
+        await verifyFiles()
+      } catch (error) {
+        throw new AssistedCommitPushError(
+          'Repository or push configuration changed before push entry. Local commits were kept.',
+          { cause: error }
+        )
+      }
+    },
+    fenceIds: [
+      ...new Set([
+        ...verifyRequested.fenceIds,
+        ...(original.fenceIds ?? []),
+        verifyOwner.fenceId,
+        verifyFiles.fenceId,
+      ]),
+    ],
+    releaseFenceIds: [
+      ...new Set([
+        ...verifyRequested.releaseFenceIds,
+        verifyOwner.fenceId,
+        verifyFiles.fenceId,
+      ]),
+    ],
   }
 }

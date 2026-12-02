@@ -53,14 +53,14 @@ describe('assisted local completion fence', () => {
     const result = await single(repository, await request(repository))
     const enter = await prepareAssistedCommitTransactionForPush(
       result,
-      async () => () => {}
+      async () => ({ verify: async () => {}, fenceIds: [], releaseFenceIds: [] })
     )
     const saved = join(await createTempDirectory(t), 'saved')
     const parent = join(repository.path, 'directory')
     await rename(parent, saved)
     await symlink(saved, parent, __WIN32__ ? 'junction' : 'dir')
-    assert.throws(
-      enter,
+    await assert.rejects(
+      () => enter.verify(),
       error =>
         error instanceof AssistedCommitError &&
         error.code === 'unsafe-selection'
@@ -89,7 +89,7 @@ describe('assisted local completion fence', () => {
             join(repository.path, '.git', 'refs', 'heads', 'master.lock')
           )
         )
-        return () => {}
+        return { verify: async () => {}, fenceIds: [], releaseFenceIds: [] }
       },
       { signal: controller.signal }
     )
@@ -99,8 +99,8 @@ describe('assisted local completion fence', () => {
       false
     )
     controller.abort()
-    assert.throws(
-      enter,
+    await assert.rejects(
+      () => enter.verify(),
       error =>
         error instanceof AssistedCommitError && error.code === 'cancelled'
     )
@@ -118,11 +118,11 @@ describe('assisted local completion fence', () => {
     const result = await single(repository, await request(repository))
     const enter = await prepareAssistedCommitTransactionForPush(
       result,
-      async () => () => {}
+      async () => ({ verify: async () => {}, fenceIds: [], releaseFenceIds: [] })
     )
-    enter()
-    assert.throws(
-      enter,
+    await enter.verify()
+    await assert.rejects(
+      () => enter.verify(),
       error => error instanceof AssistedCommitError && error.code === 'disposed'
     )
     await assert.rejects(
@@ -138,11 +138,11 @@ describe('assisted local completion fence', () => {
     const result = await single(repository, await request(repository))
     const enter = await prepareAssistedCommitTransactionForPush(
       result,
-      async () => () => {}
+      async () => ({ verify: async () => {}, fenceIds: [], releaseFenceIds: [] })
     )
     await writeFile(join(repository.path, 'selected'), 'changed before spawn\n')
-    assert.throws(
-      enter,
+    await assert.rejects(
+      () => enter.verify(),
       error =>
         error instanceof AssistedCommitError &&
         error.code === 'selection-changed'

@@ -72,7 +72,7 @@ export class AssistedCommitReaders {
   ): Promise<void> {
     const run = this.state.selectionOwner(repository)
     try {
-      verifyAcceptedOwner(run)
+      await verifyAcceptedOwner(run)
     } catch (error) {
       this.invalidate(repository, run, error)
       try {
@@ -140,7 +140,7 @@ export class AssistedCommitReaders {
       return this.read(repository, run, operation, scope)
     }
     try {
-      verifyAcceptedOwner(run)
+      await verifyAcceptedOwner(run)
     } catch (error) {
       this.invalidate(repository, run, error)
       try {
@@ -194,7 +194,7 @@ export class AssistedCommitReaders {
         () => verifyAcceptedOwner(run),
         scope
       )
-      verifyAcceptedOwner(run)
+      await verifyAcceptedOwner(run)
       return result
     } catch (error) {
       this.invalidate(repository, run, error)
@@ -263,7 +263,7 @@ export class AssistedCommitReaders {
     scope?: IRepositoryGitScope
   ): Promise<void> {
     try {
-      verifyAcceptedOwner(run)
+      await verifyAcceptedOwner(run)
       await this.updateDiff(run.repository)
       do {
         while (run.selectionReaders.size > 0) {
@@ -331,7 +331,7 @@ export class AssistedCommitReaders {
     }
     this.historyReaders.add(repository.id)
     try {
-      verifyAcceptedOwner(accepted)
+      await verifyAcceptedOwner(accepted)
       const execution = accepted?.repository ?? deferred
       const read = (readScope: IRepositoryGitScope | undefined) =>
         withRepositoryGitErrorPropagation(

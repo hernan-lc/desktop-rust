@@ -1,4 +1,5 @@
 import type { Repository } from '../../models/repository'
+import { releaseAssistedCommitEntryFences } from '../git/file-version-fence'
 import {
   prepareAssistedCommitPushOwner,
   verifyAssistedCommitPushOwner,
@@ -9,9 +10,11 @@ import {
 } from '../git/repository-operation'
 import type { IAssistedCommitRun } from './types'
 /** Fence the original accepted repository before native access and publication. */
-export function verifyAcceptedOwner(run: IAssistedCommitRun | undefined): void {
+export async function verifyAcceptedOwner(
+  run: IAssistedCommitRun | undefined
+): Promise<void> {
   if (run?.finalized && run.pushDestination?.kind === 'configured') {
-    verifyAssistedCommitPushOwner(run.pushDestination)
+    await verifyAssistedCommitPushOwner(run.pushDestination)
   }
 }
 /** Fence the original accepted repository before native access and publication. */
@@ -44,13 +47,20 @@ export async function withAcceptedAliasFence<T>(
       prepareAssistedCommitPushOwner(repository, destination)
     )
   )
-  const verify = () => {
-    verifyAcceptedOwner(run)
+  const verify = async () => {
+    await verifyAcceptedOwner(run)
     for (const alias of aliases) {
-      alias()
+      await alias.verify()
     }
   }
-  const result = await withRepositoryGitSpawnFence(verify, operation, scope)
-  verify()
-  return result
+  try {
+    const result = await withRepositoryGitSpawnFence(verify, operation, scope)
+    await verify()
+    return result
+  } finally {
+    await releaseAssistedCommitEntryFences(
+      destination.path,
+      aliases.flatMap(alias => alias.releaseFenceIds)
+    )
+  }
 }

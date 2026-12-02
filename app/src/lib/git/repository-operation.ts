@@ -29,7 +29,7 @@ interface IRepositoryOperationContext {
   readonly readOnly?: boolean
   readonly parent?: IRepositoryOperationContext
   readonly propagateErrors?: boolean
-  readonly beforeSpawn?: () => void
+  readonly beforeSpawn?: () => void | Promise<void>
 }
 
 /** Explicit ownership passed through asynchronous repository work. */
@@ -440,7 +440,7 @@ export function getRepositoryGitReadEnvironment(
 
 /** Additional certification never grants access beyond the current admitted operation. */
 export function withRepositoryGitSpawnFence<T>(
-  beforeSpawn: () => void,
+  beforeSpawn: () => void | Promise<void>,
   operation: (scope: IRepositoryGitScope) => T,
   scope?: IRepositoryGitScope
 ): T {
@@ -450,19 +450,19 @@ export function withRepositoryGitSpawnFence<T>(
   }
   const child: IRepositoryGitScope = {
     ...current,
-    beforeSpawn: () => {
-      current.beforeSpawn?.()
-      beforeSpawn()
+    beforeSpawn: async () => {
+      await current.beforeSpawn?.()
+      await beforeSpawn()
     },
   }
   return contexts.run(child, () => operation(child))
 }
 
 /** Check scoped ownership immediately before native execution. */
-export function verifyRepositoryGitSpawnFence(
+export async function verifyRepositoryGitSpawnFence(
   scope?: IRepositoryGitScope
-): void {
-  ;(scope ?? contexts.getStore())?.beforeSpawn?.()
+): Promise<void> {
+  await (scope ?? contexts.getStore())?.beforeSpawn?.()
 }
 
 /** Required assisted reconciliation must never turn Git failures into undefined. */
@@ -503,15 +503,15 @@ export async function withRepositoryGitOperation<T>(
   kind: 'read' | 'mutation',
   operation: () => Promise<T>,
   trackNested: boolean = false,
-  beforeAdmission?: () => void,
+  beforeAdmission?: () => void | Promise<void>,
   scope?: IRepositoryGitScope
 ): Promise<T> {
   const current = scope ?? contexts.getStore()
-  verifyRepositoryGitSpawnFence(current)
-  beforeAdmission?.()
+  await verifyRepositoryGitSpawnFence(current)
+  await beforeAdmission?.()
   const repository = await repositoryOperations(path)
-  verifyRepositoryGitSpawnFence(current)
-  beforeAdmission?.()
+  await verifyRepositoryGitSpawnFence(current)
+  await beforeAdmission?.()
   const admitted = hasAccess(repository, current)
   if (
     !admitted &&
@@ -540,8 +540,8 @@ export async function withRepositoryGitOperation<T>(
     repository.waiters++
     try {
       await repository.lease.released
-      verifyRepositoryGitSpawnFence(current)
-      beforeAdmission?.()
+      await verifyRepositoryGitSpawnFence(current)
+      await beforeAdmission?.()
     } finally {
       repository.waiters--
     }
@@ -620,7 +620,7 @@ export function assertAssistedCommitGitResourceAdmission(
 export async function acquireAssistedCommitGitLease(
   path: string,
   protectedPaths: ReadonlyArray<string> = [path],
-  beforeSpawn?: () => void
+  beforeSpawn?: () => void | Promise<void>
 ): Promise<IAssistedCommitGitLease> {
   const repository = await repositoryOperations(path)
   if (repository.lease !== undefined) {
