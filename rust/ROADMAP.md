@@ -353,7 +353,19 @@ machinery, test fixtures, and release infrastructure remain migration work.
       and how withAcceptedSpawnFence consumes the scope in this branch.
       Verify against 'returns acknowledged push with actual deferred
       refresh settlement error' first — it isolates the deferred path.- [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
-      (manual credential-gated check).
+
+      Experiment result: capturing the lease scope at acquisition and
+      threading it through that no-lease branch did NOT change any of
+      the twelve failures — the divergence is deeper in the refreshAll
+      chain (scope threading inside the store-level refresh internals,
+      or a different settlement mechanism entirely). The speculative
+      change was reverted uncommitted; do not re-attempt it without
+      first tracing whether refreshAll's inner reads receive the scope
+      at all. The correct next diagnostic: instrument
+      performFailableOperation to log when it swallows an error with no
+      propagateErrors visible, run the isolating test, and compare the
+      swallow sites between realms — that names the exact chain link
+      where the error channel diverges.      (manual credential-gated check).
 
 ### R4 — GitHub and credentials
 
