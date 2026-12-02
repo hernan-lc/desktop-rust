@@ -1544,6 +1544,11 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
                                 | Operation::AssistedCommitReadLink { .. }
                                 | Operation::AssistedCommitVerifiedRead { .. }
                                 | Operation::AssistedCommitSelectedFileState { .. }
+                                | Operation::AssistedCommitReadDir { .. }
+                                | Operation::AssistedCommitPushParentsVerify { .. }
+                                | Operation::AssistedCommitSelectedFilesVerify { .. }
+                                | Operation::AssistedCommitPushDirectoryScan { .. }
+                                | Operation::AssistedCommitFenceVerify { .. }
                         )
                     );
                 if verification_read && verification_reads.len() < 8 {
@@ -1667,7 +1672,9 @@ impl Active {
         );
         let verification_reads = matches!(
             &rpc.operation,
-            ApplicationOperation::Repository(Operation::RendererUpdateRefTransaction { .. })
+            ApplicationOperation::Repository(
+                Operation::RendererUpdateRefTransaction { .. } | Operation::RendererPush { .. }
+            )
         );
         let cancellation = Cancellation::default();
         let request_cancellation = cancellation.clone();

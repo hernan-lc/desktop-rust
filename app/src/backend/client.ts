@@ -4284,6 +4284,156 @@ export class BackendClient {
     })
   }
 
+  /** List directory entry names; `null` means the directory is missing. */
+  async repositoryAssistedCommitReadDir(
+    repositoryPath: string,
+    path: string
+  ): Promise<ReadonlyArray<string> | null> {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_read_dir', {
+        path,
+      }),
+      'readdir'
+    )
+    if (value.kind === 'missing') {
+      return null
+    }
+    if (
+      value.kind === 'ok' &&
+      Array.isArray(value.entries) &&
+      value.entries.length <= 100_000 &&
+      value.entries.every(
+        entry => typeof entry === 'string' && entry.length <= 4096
+      )
+    ) {
+      return value.entries as string[]
+    }
+    if (value.kind === 'invalid' && typeof value.message === 'string') {
+      throw new AssistedCommitPathLayoutError(value.message)
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid readdir response',
+      retryable: false,
+    })
+  }
+
+  /** Verify absolute parent paths are real directories. */
+  async repositoryAssistedCommitPushParentsVerify(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<{ readonly kind: 'ok' } | { readonly kind: 'unsafe'; readonly path: string }> {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_push_parents_verify',
+        { paths: [...paths] }
+      ),
+      'parents verify'
+    )
+    if (value.kind === 'ok') {
+      return { kind: 'ok' }
+    }
+    if (
+      value.kind === 'unsafe' &&
+      typeof value.path === 'string' &&
+      value.path.length <= 65536
+    ) {
+      return { kind: 'unsafe', path: value.path }
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid parents verify response',
+      retryable: false,
+    })
+  }
+
+  /** Re-verify selected files against snapshot expectations. */
+  async repositoryAssistedCommitSelectedFilesVerify(
+    repositoryPath: string,
+    files: ReadonlyArray<{
+      readonly path: string
+      readonly expected: {
+        readonly kind: 'missing' | 'directory' | 'file' | 'symlink'
+        readonly mode: number
+        readonly dev: number
+        readonly ino: number
+        readonly mtimeMs: number
+        readonly ctimeMs: number
+      }
+    }>
+  ): Promise<
+    | { readonly kind: 'ok' }
+    | { readonly kind: 'mismatch'; readonly path: string }
+    | { readonly kind: 'unsafe'; readonly path: string }
+  > {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_selected_files_verify',
+        {
+          files: files.map(file => ({
+            path: file.path,
+            expected: {
+              kind: file.expected.kind,
+              mode: file.expected.mode,
+              dev: file.expected.dev,
+              ino: file.expected.ino,
+              mtime_ms: file.expected.mtimeMs,
+              ctime_ms: file.expected.ctimeMs,
+            },
+          })),
+        }
+      ),
+      'selected files verify'
+    )
+    if (value.kind === 'ok') {
+      return { kind: 'ok' }
+    }
+    if (
+      (value.kind === 'mismatch' || value.kind === 'unsafe') &&
+      typeof value.path === 'string' &&
+      value.path.length <= 65536
+    ) {
+      return { kind: value.kind, path: value.path }
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid selected files verify response',
+      retryable: false,
+    })
+  }
+
+  /** Verify every entry under a path is a real directory. */
+  async repositoryAssistedCommitPushDirectoryScan(
+    repositoryPath: string,
+    path: string
+  ): Promise<{ readonly kind: 'ok' } | { readonly kind: 'mismatch'; readonly path: string }> {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_push_directory_scan',
+        { path }
+      ),
+      'directory scan'
+    )
+    if (value.kind === 'ok') {
+      return { kind: 'ok' }
+    }
+    if (
+      value.kind === 'mismatch' &&
+      typeof value.path === 'string' &&
+      value.path.length <= 65536
+    ) {
+      return { kind: 'mismatch', path: value.path }
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid directory scan response',
+      retryable: false,
+    })
+  }
+
   async repositoryRendererHooks(
     repositoryPath: string,
     filter: ReadonlyArray<string> | undefined,

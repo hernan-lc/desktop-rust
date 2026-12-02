@@ -567,6 +567,22 @@ pub enum Operation {
     AssistedCommitSelectedFileState {
         path: GitPath,
     },
+    /// List directory entry names for routing verification.
+    AssistedCommitReadDir {
+        path: GitPath,
+    },
+    /// Verify absolute parent paths are real directories.
+    AssistedCommitPushParentsVerify {
+        paths: Vec<GitPath>,
+    },
+    /// Re-verify selected files against snapshot expectations.
+    AssistedCommitSelectedFilesVerify {
+        files: Vec<crate::host_fs::SelectedFileExpectation>,
+    },
+    /// Verify every entry under a path is a real directory.
+    AssistedCommitPushDirectoryScan {
+        path: GitPath,
+    },
     AssistedCommitGitPath {
         git_path: String,
     },

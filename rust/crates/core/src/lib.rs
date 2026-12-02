@@ -32,7 +32,7 @@ mod assisted_head;
 mod assisted_objects;
 mod assisted_private;
 mod file_manager;
-mod host_fs;
+pub(crate) mod host_fs;
 mod release_notes;
 pub use file_manager::reveal_registered_repository;
 pub use release_notes::{ReleaseNotesChannel, release_changelog};
@@ -756,6 +756,18 @@ impl Repository {
             }
             Operation::AssistedCommitSelectedFileState { path } => {
                 return self.assisted_commit_selected_file_state(path).await;
+            }
+            Operation::AssistedCommitReadDir { path } => {
+                return self.assisted_commit_read_dir(path).await;
+            }
+            Operation::AssistedCommitPushParentsVerify { paths } => {
+                return self.assisted_commit_push_parents_verify(paths).await;
+            }
+            Operation::AssistedCommitSelectedFilesVerify { files } => {
+                return self.assisted_commit_selected_files_verify(files).await;
+            }
+            Operation::AssistedCommitPushDirectoryScan { path } => {
+                return self.assisted_commit_push_directory_scan(path).await;
             }
             Operation::AssistedCommitGitPath { git_path } => {
                 return self.assisted_commit_git_path(&git_path).await;
@@ -1878,6 +1890,10 @@ impl Repository {
             | AssistedCommitRename { .. }
             | AssistedCommitUnlink { .. }
             | AssistedCommitSelectedFileState { .. }
+            | AssistedCommitReadDir { .. }
+            | AssistedCommitPushParentsVerify { .. }
+            | AssistedCommitSelectedFilesVerify { .. }
+            | AssistedCommitPushDirectoryScan { .. }
             | AssistedCommitGitPath { .. }
             | AssistedCommitFenceCapture { .. }
             | AssistedCommitFenceVerify { .. }

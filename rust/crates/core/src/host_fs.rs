@@ -22,6 +22,28 @@ fn missing() -> Value {
     json!({"kind":"missing"})
 }
 
+/// Snapshot-captured expectation for one selected repository file.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct SelectedFileExpectation {
+    pub path: GitPath,
+    pub expected: SelectedFileExpected,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct SelectedFileExpected {
+    pub kind: String,
+    pub mode: u32,
+    pub dev: f64,
+    pub ino: f64,
+    pub mtime_ms: f64,
+    pub ctime_ms: f64,
+}
+
+struct SelectedFileExpectationPath {
+    path: PathBuf,
+    expected: SelectedFileExpected,
+}
+
 fn path_arg(path: GitPath) -> Result<PathBuf> {
     let path = directory_path(path)?;
     anyhow::ensure!(
@@ -550,6 +572,257 @@ impl Repository {
                 "mtime_ms": mtime_ms,
                 "ctime_ms": ctime_ms,
             }))
+        })
+        .await
+    }
+
+    /// List directory entry names for routing verification. Bounded.
+    pub(crate) async fn assisted_commit_read_dir(&self, path: GitPath) -> Result<Value> {
+        let path = path_arg(path)?;
+        cancellation::blocking(move || {
+            let read = match std::fs::read_dir(&path) {
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Ok(missing());
+                }
+                Err(error) if topology_error(&error) => {
+                    return Ok(invalid("Path has a non-directory or symlink-loop ancestor"));
+                }
+                Err(error) => {
+                    return Err(error).with_context(|| format!("readdir '{}'", path.display()));
+                }
+            };
+            let mut entries = Vec::new();
+            for entry in read {
+                let entry = entry.with_context(|| format!("readdir '{}'", path.display()))?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.len() > 4096 || name.contains('\0') {
+                    return Ok(invalid("Directory entry name is unsafe"));
+                }
+                entries.push(name.into_owned());
+                if entries.len() > 100_000 {
+                    return Ok(invalid("Directory exceeds the entry limit"));
+                }
+            }
+            entries.sort();
+            Ok(json!({"kind":"ok", "entries":entries}))
+        })
+        .await
+    }
+
+    /// Verify that every absolute parent path is a real directory. Missing
+    /// entries are tolerated, matching the renderer's push-entry contract.
+    pub(crate) async fn assisted_commit_push_parents_verify(
+        &self,
+        paths: Vec<GitPath>,
+    ) -> Result<Value> {
+        let paths = paths
+            .into_iter()
+            .map(path_arg)
+            .collect::<Result<Vec<_>>>()?;
+        anyhow::ensure!(paths.len() <= 4096, "too many parent paths");
+        cancellation::blocking(move || {
+            for path in &paths {
+                match std::fs::symlink_metadata(path) {
+                    Ok(meta) => {
+                        if !meta.is_dir() || meta.file_type().is_symlink() {
+                            return Ok(json!({
+                                "kind":"unsafe",
+                                "path":path.to_string_lossy(),
+                            }));
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("lstat '{}'", path.display()));
+                    }
+                }
+            }
+            Ok(json!({"kind":"ok"}))
+        })
+        .await
+    }
+
+    /// Re-verify selected repository files against snapshot-captured
+    /// expectations without reading contents.
+    pub(crate) async fn assisted_commit_selected_files_verify(
+        &self,
+        files: Vec<SelectedFileExpectation>,
+    ) -> Result<Value> {
+        let repository = self.path.clone();
+        anyhow::ensure!(files.len() <= 100_000, "too many selected files");
+        for file in &files {
+            directory_path(file.path.clone())?;
+        }
+        let files = files
+            .into_iter()
+            .map(|file| {
+                Ok(SelectedFileExpectationPath {
+                    path: directory_path(file.path)?,
+                    expected: file.expected,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        cancellation::blocking(move || {
+            for file in &files {
+                let relative = &file.path;
+                let mut parts = relative
+                    .components()
+                    .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                let bytes_path = relative.as_os_str().as_encoded_bytes();
+                if parts.is_empty()
+                    || relative.is_absolute()
+                    || bytes_path.contains(&0)
+                    || (cfg!(windows) && bytes_path.contains(&b'\\'))
+                    || parts.iter().any(|part| {
+                        part.is_empty()
+                            || part == "."
+                            || part == ".."
+                            || part.eq_ignore_ascii_case(".git")
+                    })
+                {
+                    return Ok(json!({
+                        "kind":"unsafe",
+                        "path":relative.to_string_lossy(),
+                    }));
+                }
+                let absolute = repository.join(&relative);
+                let current = match std::fs::symlink_metadata(&absolute) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        if file.expected.kind == "missing" {
+                            continue;
+                        }
+                        return Ok(json!({
+                            "kind":"mismatch",
+                            "path":relative.to_string_lossy(),
+                        }));
+                    }
+                    Err(error) => {
+                        return Err(error)
+                            .with_context(|| format!("lstat '{}'", absolute.display()));
+                    }
+                };
+                #[cfg(unix)]
+                let (dev, ino, exec_mode, mtime_ms, ctime_ms) = {
+                    use std::os::unix::fs::MetadataExt;
+                    (
+                        current.dev() as f64,
+                        current.ino() as f64,
+                        current.mode() & 0o111,
+                        (current.mtime() * 1000 + current.mtime_nsec() / 1_000_000) as f64,
+                        (current.ctime() * 1000 + current.ctime_nsec() / 1_000_000) as f64,
+                    )
+                };
+                #[cfg(not(unix))]
+                let (dev, ino, exec_mode, mtime_ms, ctime_ms) = (0.0, 0.0, 0o111, 0.0, 0.0);
+                let _ = &mut parts;
+                let matches = match file.expected.kind.as_str() {
+                    "missing" => false,
+                    "directory" => {
+                        current.is_dir()
+                            && !current.file_type().is_symlink()
+                            && exec_mode == file.expected.mode
+                    }
+                    "file" | "symlink" => {
+                        let kind_matches = if file.expected.kind == "symlink" {
+                            current.file_type().is_symlink()
+                        } else {
+                            current.is_file() && !current.file_type().is_symlink()
+                        };
+                        kind_matches
+                            && exec_mode == file.expected.mode
+                            && dev == file.expected.dev
+                            && ino == file.expected.ino
+                            && mtime_ms == file.expected.mtime_ms
+                            && ctime_ms == file.expected.ctime_ms
+                    }
+                    _ => {
+                        return Ok(json!({
+                            "kind":"unsafe",
+                            "path":relative.to_string_lossy(),
+                        }));
+                    }
+                };
+                if !matches {
+                    return Ok(json!({
+                        "kind":"mismatch",
+                        "path":relative.to_string_lossy(),
+                    }));
+                }
+            }
+            Ok(json!({"kind":"ok"}))
+        })
+        .await
+    }
+
+    /// Verify that every entry under `path` is a real directory. Used for
+    /// replacement-ref routing, where a file or symlink must be refused.
+    /// Missing roots are tolerated; the walk is entry-budgeted.
+    pub(crate) async fn assisted_commit_push_directory_scan(&self, path: GitPath) -> Result<Value> {
+        let root = path_arg(path)?;
+        cancellation::blocking(move || {
+            let mut pending = vec![root.clone()];
+            let mut inspected = 0usize;
+            while let Some(path) = pending.pop() {
+                cancellation::Cancellation::current().check()?;
+                inspected += 1;
+                if inspected > 100_000 {
+                    return Ok(json!({
+                        "kind":"mismatch",
+                        "path":path.to_string_lossy(),
+                    }));
+                }
+                let meta = match std::fs::symlink_metadata(&path) {
+                    Ok(meta) => meta,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        continue;
+                    }
+                    Err(error) if topology_error(&error) => {
+                        return Ok(json!({
+                            "kind":"mismatch",
+                            "path":path.to_string_lossy(),
+                        }));
+                    }
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("lstat '{}'", path.display()));
+                    }
+                };
+                if !meta.is_dir() || meta.file_type().is_symlink() {
+                    return Ok(json!({
+                        "kind":"mismatch",
+                        "path":path.to_string_lossy(),
+                    }));
+                }
+                let children = match std::fs::read_dir(&path) {
+                    Ok(children) => children,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        continue;
+                    }
+                    Err(error) if topology_error(&error) => {
+                        return Ok(json!({
+                            "kind":"mismatch",
+                            "path":path.to_string_lossy(),
+                        }));
+                    }
+                    Err(error) => {
+                        return Err(error).with_context(|| format!("readdir '{}'", path.display()));
+                    }
+                };
+                for child in children {
+                    inspected += 1;
+                    if inspected > 100_000 {
+                        return Ok(json!({
+                            "kind":"mismatch",
+                            "path":path.to_string_lossy(),
+                        }));
+                    }
+                    pending.push(child?.path());
+                }
+            }
+            Ok(json!({"kind":"ok"}))
         })
         .await
     }
