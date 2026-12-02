@@ -367,6 +367,29 @@ machinery, test fixtures, and release infrastructure remain migration work.
       git-command layer, so they never land when admission rejects the
       driving operation before it spawns Git — a per-test conversion
       effort (interference through rawGit/raw-fs, which faithfully
+      EVIDENCE on the x10 cluster (single-test probe cycle, 'rejects an
+      alias changed after canonical lookup'): ZERO busy throws — the
+      admission-rejection theory is refuted for these tests. The
+      divergence is the error-propagation channel exactly as first
+      hypothesized: in probe mode the post-release/deferred refresh
+      operations run unscoped, so `getRepositoryGitErrorPropagation`
+      reads falsy and `performFailableOperation` EMITS injected fault
+      errors to the store instead of rethrowing them into the run — the
+      refresh appears to succeed, the expected error state never occurs.
+      PRODUCTION IMPLICATION: this is webview semantics today — in the
+      production renderer, post-push refresh errors may never surface in
+      the run outcome at all (they emit to the store instead), which
+      contradicts the designed behavior these tests certify. The
+      flip-phase production fix: thread `propagateErrors` explicitly for
+      run-associated deferred refreshes — the operation scope machinery
+      already inherits `propagateErrors` through child scopes, so the
+      narrow fix is giving the post-release refresh path a scope that
+      carries propagateErrors: true WITHOUT lease ownership (post-release
+      admission is free — no lease exists — the earlier lease-scope
+      capture experiment in `2361362cd2` conflated ownership with the
+      error channel, which is why it had no effect). Verify against:
+      'rejects an alias changed after canonical lookup' first — the
+      error-state assertion should then observe the injected fault.
       models foreign actors that never pass through Desktop admission).
       tests. A `fireObservationHook` helper swallowing only busy
       admissions at the afterHistoryRead/afterFollowUpFetch firing
