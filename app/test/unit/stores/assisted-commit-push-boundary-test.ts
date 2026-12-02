@@ -980,9 +980,72 @@ function nodeBackend(t: TestContext) {
     new Proxy(
       {
         transportKind: 'none',
-        pathExists: (path: string) => rustClient.pathExists(path),
-        directoryExists: (path: string) => rustClient.directoryExists(path),
-        repositoryType: (path: string) => rustClient.repositoryType(path),
+        pathExists: async (path: string) => {
+          try {
+            await FileSystem.lstat(path)
+            return true
+          } catch {
+            return false
+          }
+        },
+        directoryExists: async (path: string) => {
+          try {
+            return (await FileSystem.stat(path)).isDirectory()
+          } catch {
+            return false
+          }
+        },
+        repositoryType: async (path: string) => {
+          const fs = await hostPromises()
+          const invalid = (p: string) => ({ kind: 'unsafe' as const, path: p })
+          let dotGit
+          try {
+            dotGit = await fs.lstat(join(path, '.git'))
+          } catch {
+            dotGit = null
+          }
+          if (dotGit === null) {
+            // No .git entry — bare if the directory itself is a git dir.
+            try {
+              const [head, objects, refs] = await Promise.all([
+                fs.lstat(join(path, 'HEAD')),
+                fs.lstat(join(path, 'objects')),
+                fs.lstat(join(path, 'refs')),
+              ])
+              if (head.isFile() && objects.isDirectory() && refs.isDirectory()) {
+                return { kind: 'bare' as const }
+              }
+            } catch {
+              /* fall through */
+            }
+            return { kind: 'missing' as const }
+          }
+          try {
+            if (dotGit.isDirectory()) {
+              return {
+                kind: 'regular' as const,
+                topLevelWorkingDirectory: await fs.realpath(path),
+                gitDir: await fs.realpath(join(path, '.git')),
+              }
+            }
+            if (dotGit.isFile()) {
+              const link = (await fs.readFile(join(path, '.git'), 'utf8')).trim()
+              if (!link.startsWith('gitdir:')) return invalid(path)
+              const gitDir = resolve(
+                path,
+                link.slice('gitdir:'.length).trim()
+              )
+              return {
+                kind: 'regular' as const,
+                topLevelWorkingDirectory: await fs.realpath(path),
+                gitDir: await fs.realpath(gitDir),
+              }
+            }
+            return invalid(path)
+          } catch {
+            return invalid(path)
+          }
+        },
         fetchRepositoryRemote: async (
           path: string,
           remote: string,
