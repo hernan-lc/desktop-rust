@@ -82,8 +82,14 @@ machinery, test fixtures, and release infrastructure remain migration work.
       the run-with-native-hooks and push-publication paths still lose
       ownership across awaits somewhere (production pipeline or test harness —
       unresolved; if production, it is a latent webview-realm bug rather than
-      a test artifact, since the webview cannot propagate). The conversion
-      worklist is exactly the failing-test inventory; the probe is the
+      a test artifact, since the webview cannot propagate). Confirmed as
+      production-code gaps by stack capture at the busy-throw: the first
+      converted link was `getStatus`'s primary `withRepositoryGitOperation`
+      call, which never received the threaded scope (silent status-refresh
+      failure during runs in the webview realm); fixing it surfaced the next
+      gap at `AppStore.refreshChangesSection` → `GitStore.loadLocalCommits`,
+      which still runs unscoped. The conversion worklist is exactly the
+      failing-test inventory iterated gap by gap; the probe is the
       enumeration tool. End state once the inventory is converted:
       delete the `createHook` init/before/after machinery in
       `repository-operation-context.ts` (keeping synchronous `run`/`exit`

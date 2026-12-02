@@ -256,7 +256,9 @@ export async function getStatus(
         throw error
       }
     },
-    true
+    true,
+    undefined,
+    scope
   )
   if (parsed === undefined) {
     throw new Error('The Rust backend is required for repository status')
