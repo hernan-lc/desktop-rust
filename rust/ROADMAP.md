@@ -303,6 +303,14 @@ machinery, test fixtures, and release infrastructure remain migration work.
       the manual-hook deadlock and the manual-commit consumption
       divergence as the two non-injection outliers needing their own
       diagnosis.
+      UPDATE after `950eab75ee` (the operation-scope primitive — see
+      below): probe mode now passes selection 24/24, run-hooks 10/10,
+      run 39/39, cleanup 11/11 — all matching normal mode. The
+      manual-hook deadlock and the manual-commit consumption
+      divergence are BOTH resolved by the primitive. Remaining
+      propagation-dependent inventory: push-boundary x12 +
+      reader-publication x1 only.
+
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 
       Blast radius outside the assisted-commit family: zero. Probe-mode
@@ -314,6 +322,17 @@ machinery, test fixtures, and release infrastructure remain migration work.
       committed at script/apply-propagation-probe.py (apply, measure,
       then `git checkout` the two patched files — never commit the
       probe state).
+
+      PRIMITIVE (commit `950eab75ee`): `withRepositoryGitOperation` now
+      hands the child scope to every operation callback (the current
+      scope on the admitted fast path); `performFailableOperation`
+      forwards it. Explicit scope is henceforth universally available
+      inside every git operation callback — cold-path threading is
+      mechanical propagation, never invention. The primitive also fixed
+      the real production bug where manual commits with restored
+      partial selections silently returned false in webview semantics
+      (strict verification threw 'requires an owned operation scope'
+      and the failure was swallowed into a false result).
 
       Lead for the push-boundary cluster: the divergence mechanism is
       the ambient error-propagation channel, not admission. Injected
