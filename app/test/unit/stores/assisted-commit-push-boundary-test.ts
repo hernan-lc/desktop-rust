@@ -27,6 +27,7 @@ import type { PathLike } from 'fs'
 import * as OS from 'os'
 import { basename, join, resolve, sep } from 'path'
 import {
+  getNodeHostBridgeLstatHook,
   installNodeHostBridge,
   setNodeHostBridgeLstatHook,
   uninstallNodeHostBridge,
@@ -862,6 +863,9 @@ before(async () => {
       const result = await stat(...args)
       if (afterModeStat !== undefined && args[1] === undefined) {
         await afterModeStat(args[0])
+      }
+      if (typeof args[0] === 'string') {
+        await getNodeHostBridgeLstatHook()?.(args[0])
       }
       return result
     },

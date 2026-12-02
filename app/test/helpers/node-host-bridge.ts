@@ -26,6 +26,11 @@ export function setNodeHostBridgeLstatHook(
   lstatHook = hook
 }
 
+/** Current lstat hook, for fs-layer mocks that bypass the bridge channel. */
+export function getNodeHostBridgeLstatHook() {
+  return lstatHook
+}
+
 let readRegularVerifiedHook: ((path: string) => void) | undefined
 
 export function setNodeHostBridgeReadRegularVerifiedHook(
