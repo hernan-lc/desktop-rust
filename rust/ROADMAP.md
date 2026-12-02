@@ -329,7 +329,30 @@ machinery, test fixtures, and release infrastructure remain migration work.
       refreshes should propagate at all) or rewriting the tests to
       inject through the run's scoped internal refresh, which already
       carries propagateErrors=true via withRepositoryGitErrorPropagation.
-- [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
+
+      Precise mechanism located (push.ts publication finally): when
+      `run.lease === undefined` — the deferred post-release case the
+      failing tests engineer — the refresh runs through
+      `withRepositoryGitOperation(destination.path, 'read', refresh,
+      false, verifyOwner)` with NO scope argument. The refresh closure
+      threads whatever it receives into withAcceptedAliasFence and then
+      `withRepositoryGitErrorPropagation(() => refreshAll(...), scope)`,
+      which throws 'Strict Git reconciliation requires an owned
+      operation scope' when nothing ambient exists — but in practice the
+      inner store reads swallow errors through performFailableOperation
+      keyed on ambient propagateErrors, so the refresh quietly succeeds
+      in production semantics while propagation realms propagate the
+      injected fault to the run's error state. The fix shape: the
+      no-lease branch must carry an explicit scope with
+      propagateErrors=true and readOnly=true (the lease-scope object is
+      plain data {repository, owner, readOnly, parent, propagateErrors,
+      beforeSpawn}; post-release admission is open so owner is only
+      semantic). Open design care before implementing: whether reusing
+      the released lease's scope object is sound (owner references a
+      completed operation) vs synthesizing a minimal propagation scope,
+      and how withAcceptedSpawnFence consumes the scope in this branch.
+      Verify against 'returns acknowledged push with actual deferred
+      refresh settlement error' first — it isolates the deferred path.- [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
       (manual credential-gated check).
 
 ### R4 — GitHub and credentials
