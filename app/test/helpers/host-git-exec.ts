@@ -5,8 +5,6 @@ import {
   spawn as spawnProcess,
   type ChildProcess,
 } from '../../src/web/child_process'
-// @ts-ignore
-import * as parseErrorModule from 'desktop-dugite/parse-error'
 
 export class ExecError extends Error {
   readonly code?: string
@@ -33,7 +31,7 @@ export class ExecError extends Error {
   }
 }
 
-export const parseError = parseErrorModule.parseError
+export { parseError } from './git-error-parser'
 
 export interface IGitResult {
   readonly stdout: string | Buffer

@@ -1,7 +1,6 @@
 import { defineConfig } from 'vitest/config'
 import { readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
-import { fileURLToPath } from 'node:url'
 
 // Do not load the application Vite config: it aliases Node modules for the webview.
 
@@ -18,17 +17,6 @@ if (process.env.DESKTOP_TEST_RUST_BACKEND === undefined && rustBackendDefault) {
 }
 
 export default defineConfig({
-  resolve: {
-    alias: [
-      {
-        find: /^desktop-dugite\/(.+)$/,
-        replacement:
-          fileURLToPath(
-            new URL('./app/node_modules/dugite/build/lib', import.meta.url)
-          ) + '/$1.js',
-      },
-    ],
-  },
   test: {
     include: [
       'app/test/unit/**/*-test.{ts,tsx,js,jsx,mts,mjs}',
