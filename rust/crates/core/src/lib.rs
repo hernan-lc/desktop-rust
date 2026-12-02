@@ -32,6 +32,7 @@ mod assisted_head;
 mod assisted_objects;
 mod assisted_private;
 mod file_manager;
+mod host_fs;
 mod release_notes;
 pub use file_manager::reveal_registered_repository;
 pub use release_notes::{ReleaseNotesChannel, release_changelog};
@@ -725,6 +726,36 @@ impl Repository {
             }
             Operation::AssistedCommitIndexState { path } => {
                 return self.assisted_commit_index_state(path).await;
+            }
+            Operation::AssistedCommitRealpath { path } => {
+                return self.assisted_commit_realpath(path).await;
+            }
+            Operation::AssistedCommitStat { path } => {
+                return self.assisted_commit_stat(path).await;
+            }
+            Operation::AssistedCommitReadFile { path, max_bytes } => {
+                return self.assisted_commit_read_file(path, max_bytes).await;
+            }
+            Operation::AssistedCommitReadLink { path } => {
+                return self.assisted_commit_read_link(path).await;
+            }
+            Operation::AssistedCommitVerifiedRead { path, max_bytes } => {
+                return self.assisted_commit_verified_read(path, max_bytes).await;
+            }
+            Operation::AssistedCommitWorkspaceCreate => {
+                return self.assisted_commit_workspace_create().await;
+            }
+            Operation::AssistedCommitWorkspaceRemove { path, dev, ino } => {
+                return self.assisted_commit_workspace_remove(path, dev, ino).await;
+            }
+            Operation::AssistedCommitRename { from, to } => {
+                return self.assisted_commit_rename(from, to).await;
+            }
+            Operation::AssistedCommitUnlink { path } => {
+                return self.assisted_commit_unlink(path).await;
+            }
+            Operation::AssistedCommitSelectedFileState { path } => {
+                return self.assisted_commit_selected_file_state(path).await;
             }
             Operation::AssistedCommitGitPath { git_path } => {
                 return self.assisted_commit_git_path(&git_path).await;
@@ -1837,6 +1868,16 @@ impl Repository {
             | AssistedCommitRefs
             | AssistedCommitIndexEntries
             | AssistedCommitIndexState { .. }
+            | AssistedCommitRealpath { .. }
+            | AssistedCommitStat { .. }
+            | AssistedCommitReadFile { .. }
+            | AssistedCommitReadLink { .. }
+            | AssistedCommitVerifiedRead { .. }
+            | AssistedCommitWorkspaceCreate
+            | AssistedCommitWorkspaceRemove { .. }
+            | AssistedCommitRename { .. }
+            | AssistedCommitUnlink { .. }
+            | AssistedCommitSelectedFileState { .. }
             | AssistedCommitGitPath { .. }
             | AssistedCommitFenceCapture { .. }
             | AssistedCommitFenceVerify { .. }

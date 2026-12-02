@@ -29,6 +29,29 @@ import { randomUUID } from '../web/random-uuid'
 import { isRecord } from '../lib/is-record'
 import type { ReleaseMetadata } from '../models/release-notes'
 
+/** Host-reported lstat fields for bounded filesystem reads. */
+export interface IHostFileStat {
+  readonly dev: number
+  readonly ino: number
+  readonly mode: number
+  readonly size: number
+  readonly nlink: number
+  readonly mtimeMs: number
+  readonly ctimeMs: number
+  readonly isFile: boolean
+  readonly isDirectory: boolean
+  readonly isSymlink: boolean
+}
+
+/** A host path failed layout checks (non-directory ancestor or symlink loop). */
+export class AssistedCommitPathLayoutError extends Error {
+  public readonly code = 'ENOTDIR'
+  public constructor(message: string) {
+    super(message)
+    this.name = 'AssistedCommitPathLayoutError'
+  }
+}
+
 export interface BackendRequestOptions {
   readonly repositoryId?: string
   /** A repository the server resolves for this request alone (no selection). */
@@ -52,6 +75,9 @@ export type AssistedCommitHeadResult =
       readonly kind: 'ok'
       readonly gitDir: string
       readonly worktreeRoot: string
+      readonly canonicalGitDir: string
+      readonly canonicalWorktreeRoot: string
+      readonly headBytesBase64: string
       readonly refFormat: string
       readonly ref: string | null
       readonly sha: string | null
@@ -3886,6 +3912,378 @@ export class BackendClient {
     }
   }
 
+  private async assistedCommitHostPath(
+    repositoryPath: string,
+    method: string,
+    params: Record<string, unknown>
+  ): Promise<unknown> {
+    return this.repositoryRead(repositoryPath, method, params)
+  }
+
+  private static hostPathResult(
+    value: unknown,
+    what: string
+  ): { kind: string; [key: string]: unknown } {
+    if (!isRecord(value) || typeof value.kind !== 'string') {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: `Invalid ${what} response`,
+        retryable: false,
+      })
+    }
+    return value as { kind: string; [key: string]: unknown }
+  }
+
+  /** Canonicalize an absolute host path; `null` means the entry is missing. */
+  async repositoryAssistedCommitRealpath(
+    repositoryPath: string,
+    path: string
+  ): Promise<string | null> {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_realpath', {
+        path,
+      }),
+      'realpath'
+    )
+    if (value.kind === 'missing') {
+      return null
+    }
+    if (value.kind === 'ok' && typeof value.path === 'string') {
+      return value.path
+    }
+    if (value.kind === 'invalid' && typeof value.message === 'string') {
+      throw new AssistedCommitPathLayoutError(value.message)
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid realpath response',
+      retryable: false,
+    })
+  }
+
+  /** lstat an absolute host path; `null` means the entry is missing. */
+  async repositoryAssistedCommitStat(
+    repositoryPath: string,
+    path: string
+  ): Promise<IHostFileStat | null> {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_stat', {
+        path,
+      }),
+      'stat'
+    )
+    if (value.kind === 'missing') {
+      return null
+    }
+    const stat = value.stat
+    if (
+      value.kind === 'ok' &&
+      isRecord(stat) &&
+      Number.isSafeInteger(stat.dev) &&
+      Number.isSafeInteger(stat.ino) &&
+      Number.isSafeInteger(stat.mode) &&
+      Number.isSafeInteger(stat.size) &&
+      Number.isSafeInteger(stat.nlink) &&
+      typeof stat.mtime_ms === 'number' &&
+      Number.isFinite(stat.mtime_ms) &&
+      typeof stat.ctime_ms === 'number' &&
+      Number.isFinite(stat.ctime_ms) &&
+      typeof stat.is_file === 'boolean' &&
+      typeof stat.is_directory === 'boolean' &&
+      typeof stat.is_symlink === 'boolean'
+    ) {
+      return {
+        dev: stat.dev as number,
+        ino: stat.ino as number,
+        mode: stat.mode as number,
+        size: stat.size as number,
+        nlink: stat.nlink as number,
+        mtimeMs: stat.mtime_ms,
+        ctimeMs: stat.ctime_ms,
+        isFile: stat.is_file,
+        isDirectory: stat.is_directory,
+        isSymlink: stat.is_symlink,
+      }
+    }
+    if (value.kind === 'invalid' && typeof value.message === 'string') {
+      throw new AssistedCommitPathLayoutError(value.message)
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid stat response',
+      retryable: false,
+    })
+  }
+
+  /** Read a bounded regular file; `null` means the entry is missing. */
+  async repositoryAssistedCommitReadFile(
+    repositoryPath: string,
+    path: string,
+    maxBytes: number
+  ): Promise<Buffer | null> {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_read_file',
+        { path, max_bytes: maxBytes }
+      ),
+      'read'
+    )
+    if (value.kind === 'missing') {
+      return null
+    }
+    if (
+      value.kind === 'ok' &&
+      typeof value.bytes_base64 === 'string' &&
+      value.bytes_base64.length <= Math.ceil((maxBytes * 4) / 3) + 8
+    ) {
+      return Buffer.from(value.bytes_base64, 'base64')
+    }
+    if (value.kind === 'invalid' && typeof value.message === 'string') {
+      throw new AssistedCommitPathLayoutError(value.message)
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid read response',
+      retryable: false,
+    })
+  }
+
+  /** Read a symlink's target; `null` means the entry is missing. */
+  async repositoryAssistedCommitReadLink(
+    repositoryPath: string,
+    path: string
+  ): Promise<Buffer | null> {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_read_link',
+        { path }
+      ),
+      'readlink'
+    )
+    if (value.kind === 'missing') {
+      return null
+    }
+    if (
+      value.kind === 'ok' &&
+      typeof value.bytes_base64 === 'string' &&
+      value.bytes_base64.length <= 256 * 1024
+    ) {
+      return Buffer.from(value.bytes_base64, 'base64')
+    }
+    if (value.kind === 'invalid' && typeof value.message === 'string') {
+      throw new AssistedCommitPathLayoutError(value.message)
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid readlink response',
+      retryable: false,
+    })
+  }
+
+  /**
+   * Verified open/read/recheck of a regular file. Returns the resolved
+   * physical path and bytes, or nulls when the entry (or its parent chain)
+   * is absent.
+   */
+  async repositoryAssistedCommitVerifiedRead(
+    repositoryPath: string,
+    path: string,
+    maxBytes: number
+  ): Promise<
+    | { readonly physical: string; readonly bytes: Buffer }
+    | { readonly physical: null; readonly bytes: null }
+  > {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_verified_read',
+        { path, max_bytes: maxBytes }
+      ),
+      'verified read'
+    )
+    if (
+      value.kind === 'ok' &&
+      value.physical === null &&
+      value.bytes_base64 === null
+    ) {
+      return { physical: null, bytes: null }
+    }
+    if (
+      value.kind === 'ok' &&
+      typeof value.physical === 'string' &&
+      typeof value.bytes_base64 === 'string' &&
+      value.bytes_base64.length <= Math.ceil((maxBytes * 4) / 3) + 8
+    ) {
+      return {
+        physical: value.physical,
+        bytes: Buffer.from(value.bytes_base64, 'base64'),
+      }
+    }
+    if (value.kind === 'invalid' && typeof value.message === 'string') {
+      throw new AssistedCommitPathLayoutError(value.message)
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid verified read response',
+      retryable: false,
+    })
+  }
+
+  /** Create an owned temporary workspace directory. */
+  async repositoryAssistedCommitWorkspaceCreate(
+    repositoryPath: string
+  ): Promise<{ readonly path: string; readonly stat: IHostFileStat }> {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_workspace_create',
+        {}
+      ),
+      'workspace create'
+    )
+    const stat = value.stat
+    if (
+      value.kind === 'ok' &&
+      typeof value.path === 'string' &&
+      isRecord(stat) &&
+      Number.isSafeInteger(stat.dev) &&
+      Number.isSafeInteger(stat.ino)
+    ) {
+      return {
+        path: value.path,
+        stat: stat as unknown as IHostFileStat,
+      }
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid workspace create response',
+      retryable: false,
+    })
+  }
+
+  /** Remove an owned workspace directory after identity proof. */
+  async repositoryAssistedCommitWorkspaceRemove(
+    repositoryPath: string,
+    path: string,
+    dev: number,
+    ino: number
+  ): Promise<void> {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_workspace_remove',
+        { path, dev, ino }
+      ),
+      'workspace remove'
+    )
+    if (value.kind === 'ok') {
+      return
+    }
+    if (value.kind === 'invalid' && typeof value.message === 'string') {
+      throw new AssistedCommitPathLayoutError(value.message)
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid workspace remove response',
+      retryable: false,
+    })
+  }
+
+  /** Rename an absolute host path onto another. */
+  async repositoryAssistedCommitRename(
+    repositoryPath: string,
+    from: string,
+    to: string
+  ): Promise<void> {
+    await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_rename', {
+      from,
+      to,
+    })
+  }
+
+  /** Remove a single non-directory host path. */
+  async repositoryAssistedCommitUnlink(
+    repositoryPath: string,
+    path: string
+  ): Promise<void> {
+    await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_unlink', {
+      path,
+    })
+  }
+
+  /**
+   * Capture one selected repository file's identity and contents. The host
+   * verifies ancestors, stats, reads, and re-stats in one operation.
+   */
+  async repositoryAssistedCommitSelectedFileState(
+    repositoryPath: string,
+    path: string
+  ): Promise<
+    | { readonly kind: 'missing' }
+    | { readonly kind: 'unsafe' | 'changed'; readonly message: string }
+    | {
+        readonly kind: 'directory'
+        readonly mode: number
+      }
+    | {
+        readonly kind: 'file' | 'symlink'
+        readonly mode: number
+        readonly bytesBase64: string
+        readonly dev: number
+        readonly ino: number
+        readonly mtimeMs: number
+        readonly ctimeMs: number
+      }
+  > {
+    const value = BackendClient.hostPathResult(
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_selected_file_state',
+        { path }
+      ),
+      'selected file state'
+    )
+    if (value.kind === 'missing') {
+      return { kind: 'missing' }
+    }
+    if (value.kind === 'directory' && typeof value.mode === 'number') {
+      return { kind: 'directory', mode: value.mode }
+    }
+    if (
+      (value.kind === 'file' || value.kind === 'symlink') &&
+      typeof value.mode === 'number' &&
+      typeof value.bytes_base64 === 'string' &&
+      Number.isSafeInteger(value.dev) &&
+      Number.isSafeInteger(value.ino) &&
+      typeof value.mtime_ms === 'number' &&
+      typeof value.ctime_ms === 'number'
+    ) {
+      return {
+        kind: value.kind,
+        mode: value.mode,
+        bytesBase64: value.bytes_base64,
+        dev: value.dev as number,
+        ino: value.ino as number,
+        mtimeMs: value.mtime_ms,
+        ctimeMs: value.ctime_ms,
+      }
+    }
+    if (
+      (value.kind === 'unsafe' || value.kind === 'changed') &&
+      typeof value.message === 'string' &&
+      value.message.length <= 4096
+    ) {
+      return { kind: value.kind, message: value.message }
+    }
+    throw new BackendError({
+      code: 'invalid_response',
+      message: 'Invalid selected file state response',
+      retryable: false,
+    })
+  }
+
   async repositoryRendererHooks(
     repositoryPath: string,
     filter: ReadonlyArray<string> | undefined,
@@ -4889,12 +5287,19 @@ export class BackendClient {
       value.ref_format.length > 0 &&
       value.ref_format.length <= 128 &&
       (value.ref === null || typeof value.ref === 'string') &&
-      (value.sha === null || typeof value.sha === 'string')
+      (value.sha === null || typeof value.sha === 'string') &&
+      typeof value.canonical_git_dir === 'string' &&
+      typeof value.canonical_worktree_root === 'string' &&
+      typeof value.head_bytes_base64 === 'string' &&
+      value.head_bytes_base64.length <= 1024 * 1024
     ) {
       return {
         kind: 'ok',
         gitDir: value.git_dir,
         worktreeRoot: value.worktree_root,
+        canonicalGitDir: value.canonical_git_dir,
+        canonicalWorktreeRoot: value.canonical_worktree_root,
+        headBytesBase64: value.head_bytes_base64,
         refFormat: value.ref_format,
         ref: value.ref,
         sha: value.sha,

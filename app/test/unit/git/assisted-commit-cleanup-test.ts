@@ -53,10 +53,10 @@ import {
   withAssistedCommitSnapshot,
 } from '../../../src/lib/git/assisted-commit'
 import { getSnapshotData } from '../../../src/lib/git/assisted-commit/state'
+import { isErrnoException } from '../../../src/lib/errno-exception'
 import { setHooksEnvEnabled } from '../../../src/lib/hooks/config'
 import {
   count,
-  createPathMatcher,
   indexPath,
   optionalBytes,
   rawGit,
@@ -81,6 +81,12 @@ interface ICleanupFaultState {
 
 let originalInitializePrivate:
   | BackendClient['repositoryAssistedCommitInitializePrivate']
+  | undefined
+let originalWorkspaceCreate:
+  | BackendClient['repositoryAssistedCommitWorkspaceCreate']
+  | undefined
+let originalWorkspaceRemove:
+  | BackendClient['repositoryAssistedCommitWorkspaceRemove']
   | undefined
 
 function containsCause(error: unknown, expected: unknown): boolean {
@@ -126,8 +132,6 @@ async function fixture(t: TestContext) {
   const index = await indexPath(repository)
   const originalIndex = await FileSystem.readFile(index)
   const remove = realFs.rm
-  const makeTemporaryDirectory = realFs.mkdtemp
-  const write = realFs.writeFile
   const state: ICleanupFaultState = {
     directory: '',
     fail: true,
@@ -135,39 +139,57 @@ async function fixture(t: TestContext) {
   }
   const removalError = new Error('Injected owned temporary cleanup EIO')
   const directories = new Set<string>()
-  let matchesDirectory: ((path: unknown) => Promise<boolean>) | undefined
-  let matchesConfiguration: ((path: unknown) => Promise<boolean>) | undefined
   t.onTestFinished(async () => {
     for (const directory of directories) {
       await remove(directory, { recursive: true, force: true })
     }
   })
-  fsSpies.mkdtemp.mockImplementation(
-    async (...args: Parameters<typeof FileSystem.mkdtemp>) => {
-      const directory = await makeTemporaryDirectory(...args)
-      if (basename(directory).startsWith('desktop-assisted-commit-')) {
-        directories.add(directory)
-        state.directory = directory
-        matchesDirectory = await createPathMatcher(directory)
-        matchesConfiguration = await createPathMatcher(
-          join(directory, 'config')
-        )
-        state.onCreated?.()
-      }
-      return directory
+  // The private directory is materialized and removed by the Rust host now,
+  // so directory lifecycle faults are injected at that boundary. The spies
+  // survive across fixtures, so bind the real methods only once.
+  originalWorkspaceCreate ??=
+    backend().repositoryAssistedCommitWorkspaceCreate.bind(backend())
+  vi.spyOn(
+    backend(),
+    'repositoryAssistedCommitWorkspaceCreate'
+  ).mockImplementation(async repositoryPath => {
+    const workspace = await originalWorkspaceCreate!(repositoryPath)
+    if (basename(workspace.path).startsWith('desktop-assisted-commit-')) {
+      directories.add(workspace.path)
+      state.directory = workspace.path
+      state.onCreated?.()
     }
-  )
-  fsSpies.writeFile.mockImplementation(
-    async (...args: Parameters<typeof FileSystem.writeFile>) => {
-      if (
-        state.captureError !== undefined &&
-        (await matchesConfiguration?.(args[0]))
-      ) {
-        throw state.captureError
+    return workspace
+  })
+  originalWorkspaceRemove ??=
+    backend().repositoryAssistedCommitWorkspaceRemove.bind(backend())
+  vi.spyOn(
+    backend(),
+    'repositoryAssistedCommitWorkspaceRemove'
+  ).mockImplementation(async (repositoryPath, path, dev, ino) => {
+    // Mirror the host's ownership check so faults only fire for the owned
+    // directory; an unowned or missing root must not count as an rm attempt.
+    let owned = false
+    try {
+      const current = await realFs.lstat(path)
+      owned =
+        current.isDirectory() &&
+        Number(current.dev) === dev &&
+        Number(current.ino) === ino
+    } catch (error) {
+      if (!isErrnoException(error) || error.code !== 'ENOENT') {
+        throw error
       }
-      return write(...args)
     }
-  )
+    if (owned) {
+      state.attempts++
+      await state.beforeRemove?.()
+      if (state.fail) {
+        throw removalError
+      }
+    }
+    return originalWorkspaceRemove!(repositoryPath, path, dev, ino)
+  })
   // The private directory is materialized by the Rust host now, so the
   // capture fault is injected at that boundary instead of a renderer write.
   // The spy survives across fixtures, so bind the real method only once.
@@ -182,18 +204,6 @@ async function fixture(t: TestContext) {
     }
     return originalInitializePrivate!(repositoryPath, initialization)
   })
-  fsSpies.rm.mockImplementation(
-    async (...args: Parameters<typeof FileSystem.rm>) => {
-      if (await matchesDirectory?.(args[0])) {
-        state.attempts++
-        await state.beforeRemove?.()
-        if (state.fail) {
-          throw removalError
-        }
-      }
-      return remove(...args)
-    }
-  )
   const assertUnchanged = async () => {
     assert.strictEqual(await tip(repository), original)
     assert.strictEqual(await count(repository), 1)
@@ -639,45 +649,20 @@ describe('git/assisted-commit cleanup-only retry', () => {
     await assertUnchanged()
   })
 
-  it('retains a pre-snapshot obligation when initial directory identity cannot be observed', async t => {
+  it('fails capture when the owned workspace cannot be created', async t => {
     const { repository, input, state, assertUnchanged } = await fixture(t)
-    const stat = realFs.lstat
-    const observationError = new Error('Injected initial temporary inode EIO')
-    let matchesDirectory: ((path: unknown) => Promise<boolean>) | undefined
-    let failed = false
-    fsSpies.lstat.mockImplementation(
-      async (...args: Parameters<typeof FileSystem.lstat>) => {
-        if (state.directory.length > 0 && matchesDirectory === undefined) {
-          matchesDirectory = await createPathMatcher(state.directory)
-        }
-        if (!failed && (await matchesDirectory?.(args[0]))) {
-          failed = true
-          throw observationError
-        }
-        return stat(...args)
-      }
-    )
+    const createError = new Error('Injected workspace creation EIO')
+    vi.spyOn(backend(), 'repositoryAssistedCommitWorkspaceCreate')
+      .mockRejectedValueOnce(createError)
     let called = false
-    const error = await cleanupFailure(
+    await assert.rejects(
       withAssistedCommitSnapshot(repository, input, async () => {
         called = true
-      })
+      }),
+      error => containsCause(error, createError)
     )
-    assert.ok(failed, 'The initial owned-directory observation fault must fire')
     assert.strictEqual(called, false)
-    assert.ok(containsCause(error, observationError))
-    const token = cleanupToken(error)
-    const retry = await cleanupFailure(retryAssistedCommitCleanup(token))
-    assert.strictEqual(cleanupToken(retry), token)
-    assert.strictEqual(
-      state.attempts,
-      0,
-      'Unverified ownership must never reach rm'
-    )
+    assert.strictEqual(state.attempts, 0)
     await assertUnchanged()
-    state.fail = false
-    await FileSystem.rm(state.directory, { recursive: true, force: true })
-    await retryAssistedCommitCleanup(token)
-    await retryAssistedCommitCleanup(token)
   })
 })

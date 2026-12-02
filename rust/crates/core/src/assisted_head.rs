@@ -811,10 +811,24 @@ impl Repository {
         if reference.is_none() && sha.is_none() {
             return Ok(invalid("An unborn detached HEAD cannot be committed"));
         }
+        let canonical_worktree_root = std::fs::canonicalize(&worktree_root)
+            .with_context(|| format!("canonicalize worktree root '{worktree_root}'"))?;
+        let canonical_git_dir = std::fs::canonicalize(&git_dir)
+            .with_context(|| format!("canonicalize Git directory '{git_dir}'"))?;
+        let head_bytes = match std::fs::read(canonical_git_dir.join("HEAD")) {
+            Ok(bytes) => STANDARD.encode(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => {
+                return Err(error).with_context(|| "read HEAD".to_string());
+            }
+        };
         Ok(json!({
             "kind":"ok",
             "git_dir":git_dir,
             "worktree_root":worktree_root,
+            "canonical_git_dir":canonical_git_dir.to_string_lossy(),
+            "canonical_worktree_root":canonical_worktree_root.to_string_lossy(),
+            "head_bytes_base64":head_bytes,
             "ref_format":ref_format,
             "ref":reference,
             "sha":sha,

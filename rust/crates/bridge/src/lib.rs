@@ -1538,6 +1538,12 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
                         ApplicationOperation::Repository(
                             Operation::AssistedCommitHead { .. }
                                 | Operation::AssistedCommitIndexState { .. }
+                                | Operation::AssistedCommitRealpath { .. }
+                                | Operation::AssistedCommitStat { .. }
+                                | Operation::AssistedCommitReadFile { .. }
+                                | Operation::AssistedCommitReadLink { .. }
+                                | Operation::AssistedCommitVerifiedRead { .. }
+                                | Operation::AssistedCommitSelectedFileState { .. }
                         )
                     );
                 if verification_read && verification_reads.len() < 8 {

@@ -1,11 +1,4 @@
 import { lstatSync } from '../../../web/fs'
-import {
-  lstat,
-  readFile,
-  readlink,
-  realpath,
-  unlink,
-} from '../../../web/fs-promises'
 import { Repository } from '../../../models/repository'
 import { IAssistedCommitHead } from '../../../models/assisted-commit'
 import { AppFileStatusKind } from '../../../models/status'
@@ -28,7 +21,6 @@ import { backend } from '../../../backend/client'
 import {
   isHostPathAbsolute,
   joinRepositoryFilePath,
-  joinUserHostPath,
 } from '../../path-basename'
 import * as GitPerf from '../../../ui/lib/git-perf'
 
@@ -88,30 +80,44 @@ interface IFileMetadata {
   isSymbolicLink(): boolean
 }
 
+async function optionalHostStat(
+  repositoryPath: string,
+  path: string
+): Promise<IFileMetadata | null> {
+  const stat = await backend().repositoryAssistedCommitStat(
+    repositoryPath,
+    path
+  )
+  if (stat === null) {
+    return null
+  }
+  return {
+    size: stat.size,
+    mode: stat.mode,
+    dev: stat.dev,
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    atimeMs: 0,
+    isFile: () => stat.isFile,
+    isDirectory: () => stat.isDirectory,
+    isSymbolicLink: () => stat.isSymlink,
+  }
+}
+
 export function removeGitLineEnding(output: string): string {
   return output.replace(/\r?\n$/, '')
 }
 
-export async function readOptionalFile(path: string): Promise<Buffer | null> {
-  try {
-    return await readFile(path)
-  } catch (error) {
-    if (isErrnoException(error) && error.code === 'ENOENT') {
-      return null
-    }
-    throw error
-  }
-}
-
-async function optionalStat(path: string): Promise<IFileMetadata | null> {
-  try {
-    return (await lstat(path)) as IFileMetadata
-  } catch (error) {
-    if (isErrnoException(error) && error.code === 'ENOENT') {
-      return null
-    }
-    throw error
-  }
+export async function readOptionalFile(
+  repository: Repository,
+  path: string
+): Promise<Buffer | null> {
+  return backend().repositoryAssistedCommitReadFile(
+    repository.path,
+    path,
+    2 * 1024 * 1024 * 1024
+  )
 }
 
 export async function readHeadContext(repository: Repository): Promise<{
@@ -119,6 +125,9 @@ export async function readHeadContext(repository: Repository): Promise<{
   readonly sha: string | null
   readonly gitDir: string
   readonly worktreeRoot: string
+  readonly canonicalGitDir: string
+  readonly canonicalWorktreeRoot: string
+  readonly headBytes: Buffer
   readonly refFormat: string
 }> {
   const context = await backend().repositoryAssistedCommitHead(
@@ -133,6 +142,9 @@ export async function readHeadContext(repository: Repository): Promise<{
     sha: context.sha,
     gitDir: context.gitDir,
     worktreeRoot: context.worktreeRoot,
+    canonicalGitDir: context.canonicalGitDir,
+    canonicalWorktreeRoot: context.canonicalWorktreeRoot,
+    headBytes: Buffer.from(context.headBytesBase64, 'base64'),
     refFormat: context.refFormat,
   }
 }
@@ -199,26 +211,17 @@ export async function verifyHead(
   expectedTip: string | null
 ): Promise<void> {
   const head = await readHeadContext(data.repository)
-  const root = await realpath(data.repository.path)
   if (
-    root !== data.snapshot.repositoryPath ||
-    (await realpath(head.gitDir)) !== data.gitDirectory ||
+    head.canonicalWorktreeRoot !== data.snapshot.repositoryPath ||
+    head.canonicalGitDir !== data.gitDirectory ||
     head.ref !== data.snapshot.originalHead.ref ||
-    head.sha !== expectedTip
+    head.sha !== expectedTip ||
+    (data.snapshot.originalHead.ref !== null &&
+      !head.headBytes.equals(data.originalHeadBytes))
   ) {
     throw new AssistedCommitError(
       'repository-changed',
       'Repository, HEAD, or its full original ref changed during the run'
-    )
-  }
-  const bytes = await readFile(joinUserHostPath(data.gitDirectory, 'HEAD'))
-  if (
-    data.snapshot.originalHead.ref !== null &&
-    !bytes.equals(data.originalHeadBytes)
-  ) {
-    throw new AssistedCommitError(
-      'repository-changed',
-      'The original symbolic HEAD changed during the run'
     )
   }
 }
@@ -243,79 +246,41 @@ export function validateSelectedPath(path: string): void {
   }
 }
 
-async function verifyPathParents(root: string, path: string): Promise<void> {
-  const parts = path.split('/')
-  let parent = root
-  for (const part of parts.slice(0, -1)) {
-    parent = joinUserHostPath(parent, part)
-    const stat = await optionalStat(parent)
-    if (stat === null) {
-      return
-    }
-    if (!stat.isDirectory()) {
-      throw new AssistedCommitError(
-        'selection-changed',
-        `Selected path has a non-directory or symlink ancestor: ${JSON.stringify(
-          path
-        )}`
-      )
-    }
-  }
-}
-
-function sameFileIdentity(
-  before: IFileMetadata,
-  after: IFileMetadata
-): boolean {
-  return (
-    before.dev === after.dev &&
-    before.ino === after.ino &&
-    before.mode === after.mode &&
-    before.size === after.size &&
-    before.mtimeMs === after.mtimeMs &&
-    before.ctimeMs === after.ctimeMs
-  )
-}
-
 export async function readSelectedFileState(
   root: string,
   path: string
 ): Promise<CapturedFileState> {
-  await verifyPathParents(root, path)
-  const absolutePath = joinRepositoryFilePath(root, path)
-  const before = await optionalStat(absolutePath)
-  if (before === null) {
+  const state = await backend().repositoryAssistedCommitSelectedFileState(
+    root,
+    path
+  )
+  if (state.kind === 'unsafe' || state.kind === 'changed') {
+    throw new AssistedCommitError(
+      state.kind === 'unsafe' ? 'unsafe-selection' : 'selection-changed',
+      state.message
+    )
+  }
+  if (state.kind === 'missing') {
     return { kind: 'missing', mode: 0 }
   }
-  const mode = before.mode & 0o111
-  if (before.isDirectory()) {
-    return { kind: 'directory', mode }
+  if (state.kind === 'directory') {
+    return { kind: 'directory', mode: state.mode }
   }
-  if (!before.isFile() && !before.isSymbolicLink()) {
-    throw new AssistedCommitError(
-      'unsafe-selection',
-      `Selected path is not a regular file or symlink: ${JSON.stringify(path)}`
-    )
+  if (state.kind === 'file' || state.kind === 'symlink') {
+    return {
+      kind: state.kind,
+      mode: state.mode,
+      bytes: Buffer.from(state.bytesBase64, 'base64'),
+      dev: state.dev,
+      ino: state.ino,
+      mtimeMs: state.mtimeMs,
+      ctimeMs: state.ctimeMs,
+    }
   }
-  const bytes = before.isSymbolicLink()
-    ? await readlink(absolutePath, { encoding: 'buffer' })
-    : await readFile(absolutePath)
-  const after = await optionalStat(absolutePath)
-  if (after === null || !sameFileIdentity(before, after)) {
-    throw new AssistedCommitError(
-      'selection-changed',
-      `Selected file changed while being captured: ${JSON.stringify(path)}`
-    )
-  }
-  return {
-    kind: before.isSymbolicLink() ? 'symlink' : 'file',
-    mode,
-    bytes,
-    dev: Number(after.dev),
-    ino: Number(after.ino),
-    mtimeMs: after.mtimeMs,
-    ctimeMs: after.ctimeMs,
-  }
+  throw new AssistedCommitError(
+    'selection-changed',
+    `Selected file state was not captured: ${JSON.stringify(path)}`
+  )
 }
 
 function fileStatesEqual(a: CapturedFileState, b: CapturedFileState): boolean {
@@ -351,7 +316,8 @@ export async function verifySelectedFiles(
   }
   await Promise.all(
     data.files.map(async file => {
-      const current = await optionalStat(
+      const current = await optionalHostStat(
+        data.repository.path,
         joinRepositoryFilePath(data.snapshot.repositoryPath, file.file.path)
       )
       const expected = file.state
@@ -605,7 +571,7 @@ export async function lockIndex(
 }
 
 async function verifyOwnedLock(lock: IOwnedIndexLock): Promise<void> {
-  const stat = await optionalStat(lock.path)
+  const stat = await optionalHostStat(lock.repositoryPath, lock.path)
   if (
     stat === null ||
     stat.dev !== lock.stat.dev ||
@@ -634,7 +600,10 @@ export async function installIndex(
   await verifyIndex(data, expected)
   guard.assertHeld()
   if (next.bytes === null) {
-    await unlink(data.indexPath)
+    await backend().repositoryAssistedCommitUnlink(
+      data.repository.path,
+      data.indexPath
+    )
     guard.assertHeld()
     return
   }

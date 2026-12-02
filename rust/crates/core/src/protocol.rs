@@ -524,6 +524,49 @@ pub enum Operation {
     AssistedCommitIndexState {
         path: GitPath,
     },
+    /// Canonicalize an absolute host path; missing entries are data.
+    AssistedCommitRealpath {
+        path: GitPath,
+    },
+    /// lstat an absolute host path without following the final symlink.
+    AssistedCommitStat {
+        path: GitPath,
+    },
+    /// Read a bounded regular file as base64.
+    AssistedCommitReadFile {
+        path: GitPath,
+        max_bytes: u64,
+    },
+    /// Read a symlink's target bytes.
+    AssistedCommitReadLink {
+        path: GitPath,
+    },
+    /// Verified open/read/recheck of a regular file for config certification.
+    AssistedCommitVerifiedRead {
+        path: GitPath,
+        max_bytes: u64,
+    },
+    /// Create an owned temporary workspace directory.
+    AssistedCommitWorkspaceCreate,
+    /// Remove an owned workspace directory after identity proof.
+    AssistedCommitWorkspaceRemove {
+        path: GitPath,
+        dev: u64,
+        ino: u64,
+    },
+    /// Rename an absolute host path onto another.
+    AssistedCommitRename {
+        from: GitPath,
+        to: GitPath,
+    },
+    /// Remove a single non-directory host path.
+    AssistedCommitUnlink {
+        path: GitPath,
+    },
+    /// Capture one selected repository file's identity and contents.
+    AssistedCommitSelectedFileState {
+        path: GitPath,
+    },
     AssistedCommitGitPath {
         git_path: String,
     },

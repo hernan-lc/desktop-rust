@@ -1,13 +1,4 @@
 import { randomUUID } from '../../../web/random-uuid'
-import { Stats } from '../../../web/fs'
-import {
-  lstat,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-} from '../../../web/fs-promises'
-import { hostTemporaryDirectory } from '../../host-environment'
 import {
   IAssistedCommitChange,
   IAssistedCommitSnapshot,
@@ -33,7 +24,6 @@ import {
   checkAssistedCommitCancellation,
   IAssistedCommitCleanupToken,
 } from './error'
-import { isErrnoException } from '../../errno-exception'
 import {
   ensureNoRepositoryOperation,
   fileTreeUpdates,
@@ -67,7 +57,8 @@ const MaximumSplittableBytes = 4 * 1024 * 1024
 
 interface IAssistedCommitCleanup {
   readonly directory: string
-  identity?: Stats
+  readonly repositoryPath: string
+  identity?: { readonly dev: number; readonly ino: number }
   capturing: boolean
   disposing: boolean
   data?: IAssistedCommitData
@@ -115,27 +106,17 @@ export async function retryAssistedCommitCleanup(
     data.phase = 'disposing'
   }
   try {
-    let current: Stats | undefined
-    try {
-      current = await lstat(cleanup.directory)
-    } catch (error) {
-      if (!isErrnoException(error) || error.code !== 'ENOENT') {
-        throw error
-      }
+    if (cleanup.identity === undefined) {
+      throw new Error(
+        'Private snapshot directory ownership cannot be verified'
+      )
     }
-    if (current !== undefined) {
-      if (
-        cleanup.identity === undefined ||
-        !current.isDirectory() ||
-        current.dev !== cleanup.identity.dev ||
-        current.ino !== cleanup.identity.ino
-      ) {
-        throw new Error(
-          'Private snapshot directory ownership cannot be verified'
-        )
-      }
-      await rm(cleanup.directory, { recursive: true, force: true })
-    }
+    await backend().repositoryAssistedCommitWorkspaceRemove(
+      cleanup.repositoryPath,
+      cleanup.directory,
+      cleanup.identity.dev,
+      cleanup.identity.ino
+    )
     if (data !== undefined) {
       snapshots.delete(data.snapshot)
       disposedSnapshots.add(data.snapshot)
@@ -387,9 +368,12 @@ export async function captureAssistedCommitSnapshot(
   }
   await options.onProgress?.({ kind: 'capturing' })
   checkAssistedCommitCancellation(options.signal)
-  const root = await realpath(repository.path)
   const context = await readHeadContext(repository)
-  if ((await realpath(context.worktreeRoot)) !== root) {
+  const root = await backend().repositoryAssistedCommitRealpath(
+    repository.path,
+    repository.path
+  )
+  if (root === null || context.canonicalWorktreeRoot !== root) {
     throw new AssistedCommitError(
       'unsafe-selection',
       'Assisted commits require the repository root'
@@ -403,28 +387,24 @@ export async function captureAssistedCommitSnapshot(
     )
   }
   const head = Object.freeze({ ref: context.ref, sha: context.sha })
-  const gitDirectory = await realpath(context.gitDir)
-  const headBytes = await readFile(joinUserHostPath(gitDirectory, 'HEAD'))
+  const gitDirectory = context.canonicalGitDir
+  const headBytes = context.headBytes
   const indexPath = await gitPath(repository, 'index')
   const originalIndex = await readIndexState(repository, indexPath)
   const cleanupToken = Object.freeze({ id: randomUUID() })
-  const temporaryDirectory = await mkdtemp(
-    joinUserHostPath(hostTemporaryDirectory(), 'desktop-assisted-commit-')
+  const workspace = await backend().repositoryAssistedCommitWorkspaceCreate(
+    repository.path
   )
+  const temporaryDirectory = workspace.path
   const cleanup: IAssistedCommitCleanup = {
     directory: temporaryDirectory,
+    repositoryPath: repository.path,
     capturing: true,
     disposing: false,
   }
   snapshotCleanups.set(cleanupToken, cleanup)
   try {
-    cleanup.identity = await lstat(temporaryDirectory)
-    if (!cleanup.identity.isDirectory()) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        'Private snapshot directory was replaced during initialization'
-      )
-    }
+    cleanup.identity = { dev: workspace.stat.dev, ino: workspace.stat.ino }
     const privateIndex = joinUserHostPath(temporaryDirectory, 'index')
     const environment = await initializePrivateRepository(
       repository,

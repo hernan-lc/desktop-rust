@@ -26,6 +26,9 @@ const fsSpies = vi.hoisted(() => ({
 }))
 const hookProxy = vi.hoisted(() => ({ wrap: vi.fn() }))
 let realFs: typeof import('fs/promises')
+let originalWorkspaceRemove:
+  | ReturnType<typeof backend>['repositoryAssistedCommitWorkspaceRemove']
+  | undefined
 vi.mock('fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('fs/promises')>()
   fsSpies.rename.mockImplementation(actual.rename)
@@ -3857,28 +3860,29 @@ describe('git/assisted-commit', () => {
     await writeFile(join(repository.path, 'file'), 'SELECTED\n')
     const input = await request(repository, ['file'])
     const originalIndex = await readFile(await indexPath(repository))
-    const originalRemove = realFs.rm
     const directories = new Set<string>()
     let failCleanup = true
     t.onTestFinished(async () => {
       for (const directory of directories) {
-        await originalRemove(directory, { recursive: true, force: true })
+        await realFs.rm(directory, { recursive: true, force: true })
       }
     })
-    fsSpies.rm.mockImplementation(
-      async (...args: Parameters<typeof FileSystem.rm>) => {
-        if (
-          typeof args[0] === 'string' &&
-          basename(args[0]).startsWith('desktop-assisted-commit-')
-        ) {
-          directories.add(args[0])
-          if (failCleanup) {
-            throw new Error('Injected persistent snapshot disposal EIO')
-          }
+    // Snapshot disposal is a host operation now; inject the persistent
+    // cleanup fault at that boundary instead of renderer fs.
+    originalWorkspaceRemove ??=
+      backend().repositoryAssistedCommitWorkspaceRemove.bind(backend())
+    vi.spyOn(
+      backend(),
+      'repositoryAssistedCommitWorkspaceRemove'
+    ).mockImplementation(async (repositoryPath, path, dev, ino) => {
+      if (basename(path).startsWith('desktop-assisted-commit-')) {
+        directories.add(path)
+        if (failCleanup) {
+          throw new Error('Injected persistent snapshot disposal EIO')
         }
-        return originalRemove(...args)
       }
-    )
+      return originalWorkspaceRemove!(repositoryPath, path, dev, ino)
+    })
     const controller = new AbortController()
     let failure: AssistedCommitError | undefined
     await assert.rejects(
