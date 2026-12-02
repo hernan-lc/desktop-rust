@@ -3505,26 +3505,36 @@ describe('git/assisted-commit', () => {
         'GIT_ATTR_GLOBAL'
       )
     assert.strictEqual(attributesResult.exitCode, 0)
-    const attributes = attributesResult.stdout.replace(/\r?\n$/, '')
-    assert.ok(attributes.length > 0)
-    const matchesAttributes = await createPathMatcher(attributes)
-    await writeFile(join(repository.path, 'a.txt'), 'SELECTED\r\n')
-    const input = await request(repository, ['a.txt'])
-    const originalRead = realFs.readFile
-    let reads = 0
-    fsSpies.readFile.mockImplementation(
-      async (...args: Parameters<typeof FileSystem.readFile>) => {
-        if (await matchesAttributes(args[0])) {
-          reads++
-          return Buffer.from(
-            reads === 1 ? '*.txt -text\n' : '*.txt text eol=lf\n'
-          )
-        }
-        return originalRead(...args)
+    const attributesPath = attributesResult.stdout.replace(/\r?\n$/, '')
+    assert.ok(attributesPath.length > 0)
+    const originalAttributes = await optionalBytes(attributesPath)
+    t.onTestFinished(async () => {
+      if (originalAttributes === null) {
+        await FileSystem.rm(attributesPath, { force: true })
+      } else {
+        await FileSystem.writeFile(attributesPath, originalAttributes)
       }
-    )
+    })
+    await FileSystem.mkdir(dirname(attributesPath), { recursive: true })
+    await FileSystem.writeFile(attributesPath, '*.txt -text\n')
+    await FileSystem.writeFile(join(repository.path, 'a.txt'), 'SELECTED\r\n')
+    const input = await request(repository, ['a.txt'])
+    const originalInitialize =
+      backend().repositoryAssistedCommitInitializePrivate.bind(backend())
+    vi.spyOn(
+      backend(),
+      'repositoryAssistedCommitInitializePrivate'
+    ).mockImplementation(async (repositoryPath, initialization) => {
+      const initialized = await originalInitialize(
+        repositoryPath,
+        initialization
+      )
+      // The host captured the attribute source during initialization; mutate
+      // the live file so only the private copy can produce this result.
+      await FileSystem.writeFile(attributesPath, '*.txt text eol=lf\n')
+      return initialized
+    })
     const result = await single(repository, input)
-    assert.strictEqual(reads, 1)
     assert.deepStrictEqual(
       await commitBytes(repository, result.commits[0], 'a.txt'),
       Buffer.from('SELECTED\r\n')

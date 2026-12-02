@@ -30,6 +30,7 @@ pub use terminals::{
 };
 mod assisted_head;
 mod assisted_objects;
+mod assisted_private;
 mod file_manager;
 mod release_notes;
 pub use file_manager::reveal_registered_repository;
@@ -970,6 +971,23 @@ impl Repository {
                     .assisted_commit_install_file(lock_id, &target_path, expected_pre_state)
                     .await;
             }
+            Operation::AssistedCommitInitializePrivate {
+                directory,
+                work_tree,
+                head_base64,
+                index_path,
+                passthrough,
+            } => {
+                return self
+                    .assisted_commit_initialize_private(
+                        &directory,
+                        &work_tree,
+                        &head_base64,
+                        &index_path,
+                        &passthrough,
+                    )
+                    .await;
+            }
             Operation::RendererCommitDiff {
                 revision,
                 path,
@@ -1824,6 +1842,7 @@ impl Repository {
             | AssistedCommitLockConsume { .. }
             | AssistedCommitLockWrite { .. }
             | AssistedCommitInstallFile { .. }
+            | AssistedCommitInitializePrivate { .. }
             | AssistedCommitAttributeSource { .. }
             | AssistedCommitTreeEntry { .. }
             | AssistedCommitBlob { .. }

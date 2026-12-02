@@ -697,6 +697,15 @@ pub enum Operation {
         target_path: String,
         expected_pre_state: AssistedCommitInstallPreState,
     },
+    /// Materialize the private assisted-commit Git directory host-side.
+    AssistedCommitInitializePrivate {
+        directory: String,
+        work_tree: String,
+        head_base64: String,
+        index_path: String,
+        #[serde(default)]
+        passthrough: std::collections::BTreeMap<String, Option<String>>,
+    },
     MergeBase {
         first: String,
         second: String,

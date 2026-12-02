@@ -5102,6 +5102,82 @@ export class BackendClient {
     })
   }
 
+  /**
+   * Materialize the private assisted-commit Git directory in the Rust host.
+   * `directory` must be a fresh empty directory and `indexPath` must live
+   * directly inside it; the host rejects anything else.
+   */
+  async repositoryAssistedCommitInitializePrivate(
+    repositoryPath: string,
+    input: {
+      readonly directory: string
+      readonly workTree: string
+      readonly headBase64: string
+      readonly indexPath: string
+      readonly passthrough?: Record<string, string | undefined>
+    }
+  ): Promise<
+    | {
+        readonly kind: 'ok'
+        readonly environment: Record<string, string | undefined>
+      }
+    | { readonly kind: 'invalid'; readonly message: string }
+  > {
+    const value = await this.assistedCommitFile(repositoryPath, {
+      method: 'assisted_commit_initialize_private',
+      directory: input.directory,
+      work_tree: input.workTree,
+      head_base64: input.headBase64,
+      index_path: input.indexPath,
+      passthrough: serializeGitEnvironment(input.passthrough),
+    })
+    if (!isRecord(value) || typeof value.kind !== 'string') {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit private directory response',
+        retryable: false,
+      })
+    }
+    if (
+      value.kind === 'invalid' &&
+      typeof value.message === 'string' &&
+      value.message.length <= 4096
+    ) {
+      return { kind: 'invalid', message: value.message }
+    }
+    if (value.kind !== 'ok' || !isRecord(value.environment)) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit private directory response',
+        retryable: false,
+      })
+    }
+    const entries = Object.entries(value.environment)
+    if (entries.length > 64) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit private directory response',
+        retryable: false,
+      })
+    }
+    const environment: Record<string, string | undefined> = {}
+    for (const [key, entry] of entries) {
+      if (
+        key.length === 0 ||
+        key.length > 256 ||
+        (entry !== null && (typeof entry !== 'string' || entry.length > 65536))
+      ) {
+        throw new BackendError({
+          code: 'invalid_response',
+          message: 'Invalid assisted-commit private directory response',
+          retryable: false,
+        })
+      }
+      environment[key] = entry === null ? undefined : entry
+    }
+    return { kind: 'ok', environment }
+  }
+
   /** Read a symbolic ref in the requested repository. */
   async repositorySymbolicRef(
     repositoryPath: string,

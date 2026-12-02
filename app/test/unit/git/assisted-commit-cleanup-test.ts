@@ -37,6 +37,7 @@ vi.mock('fs/promises', async importOriginal => {
   }
 })
 import { basename, join } from 'path'
+import { backend, type BackendClient } from '../../../src/backend/client'
 import {
   AssistedCommitError,
   captureAssistedCommitSnapshot,
@@ -77,6 +78,10 @@ interface ICleanupFaultState {
   onCreated?: () => void
   beforeRemove?: () => Promise<void>
 }
+
+let originalInitializePrivate:
+  | BackendClient['repositoryAssistedCommitInitializePrivate']
+  | undefined
 
 function containsCause(error: unknown, expected: unknown): boolean {
   return (
@@ -163,6 +168,20 @@ async function fixture(t: TestContext) {
       return write(...args)
     }
   )
+  // The private directory is materialized by the Rust host now, so the
+  // capture fault is injected at that boundary instead of a renderer write.
+  // The spy survives across fixtures, so bind the real method only once.
+  originalInitializePrivate ??=
+    backend().repositoryAssistedCommitInitializePrivate.bind(backend())
+  vi.spyOn(
+    backend(),
+    'repositoryAssistedCommitInitializePrivate'
+  ).mockImplementation(async (repositoryPath, initialization) => {
+    if (state.captureError !== undefined) {
+      throw state.captureError
+    }
+    return originalInitializePrivate(repositoryPath, initialization)
+  })
   fsSpies.rm.mockImplementation(
     async (...args: Parameters<typeof FileSystem.rm>) => {
       if (await matchesDirectory?.(args[0])) {

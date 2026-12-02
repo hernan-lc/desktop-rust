@@ -1,12 +1,10 @@
 import { lstatSync } from '../../../web/fs'
 import {
   lstat,
-  mkdir,
   readFile,
   readlink,
   realpath,
   unlink,
-  writeFile,
 } from '../../../web/fs-promises'
 import { Repository } from '../../../models/repository'
 import { IAssistedCommitHead } from '../../../models/assisted-commit'
@@ -28,8 +26,6 @@ import {
 } from './state'
 import { backend } from '../../../backend/client'
 import {
-  gitPathToHostPath,
-  hostPathParentDirectory,
   isHostPathAbsolute,
   joinRepositoryFilePath,
   joinUserHostPath,
@@ -444,146 +440,28 @@ export async function initializePrivateRepository(
   headBytes: Buffer,
   indexPath: string
 ): Promise<Record<string, string | undefined>> {
-  const entries = await backend().repositoryAssistedCommitConfig(
-    repository.path
-  )
-  let text = ''
-  for (const { section, subsection, name, value } of entries) {
-    text += `[${section}${
-      subsection === null ? '' : ` "${quoteConfig(subsection)}"`
-    }]\n`
-    text += `\t${name}${value === null ? '' : ` = "${quoteConfig(value)}"`}\n`
-  }
-  text +=
-    '[core]\n\tbare = false\n\tsplitIndex = false\n\tfsmonitor = false\n\tuntrackedCache = false\n'
-  text += '[extensions]\n\tworktreeConfig = false\n'
-  // The private ref view must never prune the original repository's objects.
-  text +=
-    '[gc]\n\tauto = 0\n\tautoDetach = false\n[maintenance]\n\tauto = false\n'
-
-  const refs = await backend().repositoryAssistedCommitRefs(repository.path)
-  const objects = await gitPath(repository, 'objects')
-  const attributesPath = await gitPath(repository, 'info/attributes')
-  const hooksPath = await gitPath(repository, 'hooks')
-  text += `[core]\n\thooksPath = "${quoteConfig(hooksPath)}"\n`
-  const attributes = await readOptionalFile(attributesPath)
-  const shallow = await readOptionalFile(
-    process.env.GIT_SHALLOW_FILE ?? (await gitPath(repository, 'shallow'))
-  )
-  await mkdir(joinUserHostPath(directory, 'refs'), { recursive: true })
-  await mkdir(joinUserHostPath(directory, 'info'), { recursive: true })
-  await writeFile(joinUserHostPath(directory, 'config'), text, { mode: 0o600 })
-  await writeFile(joinUserHostPath(directory, 'HEAD'), headBytes, {
-    mode: 0o600,
-  })
-  let packedRefs = ''
-  for (const { objectId: sha, name: ref, target } of refs) {
-    const perWorktree = [
-      'refs/bisect/',
-      'refs/worktree/',
-      'refs/rewritten/',
-    ].some(prefix => ref.startsWith(prefix))
-    if (target === null && !perWorktree) {
-      packedRefs += `${sha} ${ref}\n`
-    } else {
-      const refPath = joinUserHostPath(directory, ...ref.split('/'))
-      await mkdir(hostPathParentDirectory(refPath), { recursive: true })
-      await writeFile(
-        refPath,
-        target === null ? `${sha}\n` : `ref: ${target}\n`,
-        { mode: 0o600 }
-      )
+  const result = await backend().repositoryAssistedCommitInitializePrivate(
+    repository.path,
+    {
+      directory,
+      workTree: root,
+      headBase64: headBytes.toString('base64'),
+      indexPath,
+      passthrough: {
+        GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+        GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
+        GIT_AUTHOR_DATE: process.env.GIT_AUTHOR_DATE,
+        GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+        GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
+        GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE,
+        GIT_SHALLOW_FILE: process.env.GIT_SHALLOW_FILE,
+      },
     }
-  }
-  await writeFile(joinUserHostPath(directory, 'packed-refs'), packedRefs, {
-    mode: 0o600,
-  })
-  await writeFile(joinUserHostPath(directory, 'empty-config'), '', {
-    mode: 0o600,
-  })
-  if (attributes !== null) {
-    await writeFile(
-      joinUserHostPath(directory, 'info', 'attributes'),
-      attributes,
-      {
-        mode: 0o600,
-      }
-    )
-  }
-  if (shallow !== null) {
-    await writeFile(joinUserHostPath(directory, 'shallow'), shallow, {
-      mode: 0o600,
-    })
-  }
-  const environment: Record<string, string | undefined> = {
-    GIT_DIR: directory,
-    GIT_COMMON_DIR: directory,
-    GIT_WORK_TREE: root,
-    GIT_INDEX_FILE: indexPath,
-    GIT_OBJECT_DIRECTORY: objects,
-    GIT_CONFIG_GLOBAL: joinUserHostPath(directory, 'empty-config'),
-    GIT_CONFIG_SYSTEM: joinUserHostPath(directory, 'empty-config'),
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG: undefined,
-    GIT_CONFIG_COUNT: '0',
-    GIT_CONFIG_PARAMETERS: '',
-    GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
-    GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
-    GIT_AUTHOR_DATE: process.env.GIT_AUTHOR_DATE,
-    GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
-    GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
-    GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE,
-    GIT_LITERAL_PATHSPECS: '1',
-    GIT_SHALLOW_FILE: joinUserHostPath(directory, 'shallow'),
-    GIT_NO_REPLACE_OBJECTS: '1',
-    GIT_GRAFT_FILE: joinUserHostPath(directory, 'info', 'grafts'),
-  }
-  const externalAttributes: Buffer[] = []
-  const sourceEnvironment = objectReadEnvironment(environment)
-  delete sourceEnvironment.GIT_LITERAL_PATHSPECS
-  for (const source of ['GIT_ATTR_SYSTEM', 'GIT_ATTR_GLOBAL'] as const) {
-    const result = await backend().repositoryAssistedCommitAttributeSource(
-      repository.path,
-      source,
-      sourceEnvironment
-    )
-    // Git reports a disabled or absent attribute source with empty exit 1.
-    if (result.exitCode === 1) {
-      if (result.stdout.length !== 0 || result.stderr.length !== 0) {
-        throw new AssistedCommitError(
-          'unsafe-selection',
-          `Could not capture Git attribute source ${source}`,
-          { cause: new Error(result.stderr || result.stdout) }
-        )
-      }
-      continue
-    }
-    const sourcePath = removeGitLineEnding(result.stdout)
-    if (sourcePath.length > 0) {
-      const bytes = await readOptionalFile(
-        isHostPathAbsolute(sourcePath)
-          ? sourcePath
-          : joinUserHostPath(root, gitPathToHostPath(sourcePath))
-      )
-      if (bytes !== null) {
-        externalAttributes.push(bytes, Buffer.from('\n'))
-      }
-    }
-  }
-  // Global rules follow system rules, preserving their per-attribute precedence.
-  const externalAttributesPath = joinUserHostPath(
-    directory,
-    'external-attributes'
   )
-  await writeFile(externalAttributesPath, Buffer.concat(externalAttributes), {
-    mode: 0o600,
-  })
-  text += `[core]\n\tattributesFile = "${quoteConfig(
-    externalAttributesPath
-  )}"\n`
-  await writeFile(joinUserHostPath(directory, 'config'), text, { mode: 0o600 })
-  environment.GIT_ATTR_NOSYSTEM = '1'
-  return environment
+  if (result.kind === 'invalid') {
+    throw new AssistedCommitError('unsafe-selection', result.message)
+  }
+  return result.environment
 }
 
 export function objectReadEnvironment(
