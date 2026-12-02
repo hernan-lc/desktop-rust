@@ -18,7 +18,7 @@ import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { it } from 'node:test'
+import { it } from 'vitest'
 const fromApp = createRequire(join(process.cwd(), 'app/package.json'))
 it('loads the actual Copilot SDK and test DOM', () => {
   assert.equal(typeof fromApp('@github/copilot-sdk').CopilotClient, 'function')
