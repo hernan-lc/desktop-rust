@@ -17,8 +17,10 @@ import {
 } from './state'
 import { backend } from '../../../backend/client'
 import {
+  gitPathToHostPath,
   isHostPathAbsolute,
   joinRepositoryFilePath,
+  joinUserHostPath,
 } from '../../path-basename'
 import * as GitPerf from '../../../ui/lib/git-perf'
 
@@ -404,6 +406,64 @@ export async function initializePrivateRepository(
   headBytes: Buffer,
   indexPath: string
 ): Promise<Record<string, string | undefined>> {
+  // Resolve external attribute sources under the private view before the
+  // private attributes file is wired in, matching the host order. The bytes
+  // are handed to the host so each `git var` lookup stays certifiable here.
+  const objects = await gitPath(repository, 'objects')
+  const sourceEnvironment: Record<string, string | undefined> = {
+    GIT_DIR: directory,
+    GIT_COMMON_DIR: directory,
+    GIT_WORK_TREE: root,
+    GIT_INDEX_FILE: indexPath,
+    GIT_OBJECT_DIRECTORY: objects,
+    GIT_CONFIG_GLOBAL: joinUserHostPath(directory, 'empty-config'),
+    GIT_CONFIG_SYSTEM: joinUserHostPath(directory, 'empty-config'),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG: undefined,
+    GIT_CONFIG_COUNT: '0',
+    GIT_CONFIG_PARAMETERS: '',
+    GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+    GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
+    GIT_AUTHOR_DATE: process.env.GIT_AUTHOR_DATE,
+    GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+    GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
+    GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE,
+    GIT_SHALLOW_FILE: joinUserHostPath(directory, 'shallow'),
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: joinUserHostPath(directory, 'info', 'grafts'),
+  }
+  const externalAttributes: Buffer[] = []
+  for (const source of ['GIT_ATTR_SYSTEM', 'GIT_ATTR_GLOBAL'] as const) {
+    const result = await backend().repositoryAssistedCommitAttributeSource(
+      repository.path,
+      source,
+      sourceEnvironment
+    )
+    // Git reports a disabled or absent attribute source with empty exit 1.
+    if (result.exitCode === 1) {
+      if (result.stdout.length !== 0 || result.stderr.length !== 0) {
+        throw new AssistedCommitError(
+          'unsafe-selection',
+          `Could not capture Git attribute source ${source}`,
+          { cause: new Error(result.stderr || result.stdout) }
+        )
+      }
+      continue
+    }
+    const sourcePath = removeGitLineEnding(result.stdout)
+    if (sourcePath.length > 0) {
+      const bytes = await readOptionalFile(
+        repository,
+        isHostPathAbsolute(sourcePath)
+          ? sourcePath
+          : joinUserHostPath(root, gitPathToHostPath(sourcePath))
+      )
+      if (bytes !== null) {
+        externalAttributes.push(bytes, Buffer.from('\n'))
+      }
+    }
+  }
+  // Global rules follow system rules, preserving their per-attribute precedence.
   const result = await backend().repositoryAssistedCommitInitializePrivate(
     repository.path,
     {
@@ -420,6 +480,9 @@ export async function initializePrivateRepository(
         GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE,
         GIT_SHALLOW_FILE: process.env.GIT_SHALLOW_FILE,
       },
+      externalAttributesBase64: Buffer.concat(externalAttributes).toString(
+        'base64'
+      ),
     }
   )
   if (result.kind === 'invalid') {

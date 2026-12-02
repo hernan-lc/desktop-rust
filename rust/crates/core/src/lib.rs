@@ -742,6 +742,11 @@ impl Repository {
             Operation::AssistedCommitVerifiedRead { path, max_bytes } => {
                 return self.assisted_commit_verified_read(path, max_bytes).await;
             }
+            Operation::AssistedCommitVerifiedReadMany { paths, max_bytes } => {
+                return self
+                    .assisted_commit_verified_read_many(paths, max_bytes)
+                    .await;
+            }
             Operation::AssistedCommitWorkspaceCreate => {
                 return self.assisted_commit_workspace_create().await;
             }
@@ -1026,6 +1031,7 @@ impl Repository {
                 head_base64,
                 index_path,
                 passthrough,
+                external_attributes_base64,
             } => {
                 return self
                     .assisted_commit_initialize_private(
@@ -1034,6 +1040,7 @@ impl Repository {
                         &head_base64,
                         &index_path,
                         &passthrough,
+                        external_attributes_base64.as_deref(),
                     )
                     .await;
             }
@@ -1888,6 +1895,7 @@ impl Repository {
             | AssistedCommitReadFile { .. }
             | AssistedCommitReadLink { .. }
             | AssistedCommitVerifiedRead { .. }
+            | AssistedCommitVerifiedReadMany { .. }
             | AssistedCommitWorkspaceCreate
             | AssistedCommitWorkspaceRemove { .. }
             | AssistedCommitRename { .. }

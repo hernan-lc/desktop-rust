@@ -59,8 +59,8 @@ import { assistedCommitErrorCauses } from '../../../src/lib/assisted-commit-run'
 import { Repository } from '../../../src/models/repository'
 import { createTempDirectory } from '../../helpers/temp'
 import { AccountsStore } from '../../../src/lib/stores/accounts-store'
-import { promises as FileSystem } from 'fs'
 import { getAssistedCommitCleanupToken } from '../../../src/lib/assisted-commit-run'
+import { backend } from '../../../src/backend/client'
 import { AccountRequiresSignInError } from '../../../src/lib/credential-sessions'
 import { AsyncInMemoryStore, InMemoryStore } from '../../helpers/stores'
 import { PushProgressParser } from '../../../src/lib/progress'
@@ -167,39 +167,50 @@ describe('AppStore assisted push with real local remotes', () => {
       })
       const originalHead = await tip(source)
       const originalIndex = await optionalBytes(await indexPath(source))
-      const makeDirectory = realFs.mkdtemp
       const remove = realFs.rm
-      const write = realFs.writeFile
+      const client = backend()
+      const realCreate =
+        client.repositoryAssistedCommitWorkspaceCreate.bind(client)
+      const realInitialize =
+        client.repositoryAssistedCommitInitializePrivate.bind(client)
+      const realRemove =
+        client.repositoryAssistedCommitWorkspaceRemove.bind(client)
       let directory = ''
       let cleanupFails = true
       const captureError = new Error('Synthetic opted-in capture EIO')
       const cleanupError = new Error('Synthetic opted-in cleanup EIO')
-      fsSpies.mkdtemp.mockImplementation(
-        async (...args: Parameters<typeof FileSystem.mkdtemp>) => {
-          const result = await makeDirectory(...args)
-          if (basename(result).startsWith('desktop-assisted-commit-')) {
-            directory = result
+      // Workspace materialization, private-repo initialization and removal
+      // all run in the Rust host now, so lifecycle faults are injected at the
+      // backend boundary instead of fs/promises spies.
+      const createSpy = vi
+        .spyOn(client, 'repositoryAssistedCommitWorkspaceCreate')
+        .mockImplementation(async repositoryPath => {
+          const workspace = await realCreate(repositoryPath)
+          if (basename(workspace.path).startsWith('desktop-assisted-commit-')) {
+            directory = workspace.path
           }
-          return result
-        }
-      )
-      fsSpies.writeFile.mockImplementation(
-        async (...args: Parameters<typeof FileSystem.writeFile>) => {
-          if (directory !== '' && args[0] === join(directory, 'config')) {
+          return workspace
+        })
+      const initializeSpy = vi
+        .spyOn(client, 'repositoryAssistedCommitInitializePrivate')
+        .mockImplementation(async (repositoryPath, initialization) => {
+          if (directory !== '' && initialization.directory === directory) {
             throw captureError
           }
-          return write(...args)
-        }
-      )
-      fsSpies.rm.mockImplementation(
-        async (...args: Parameters<typeof FileSystem.rm>) => {
-          if (args[0] === directory && cleanupFails) {
+          return realInitialize(repositoryPath, initialization)
+        })
+      const removeSpy = vi
+        .spyOn(client, 'repositoryAssistedCommitWorkspaceRemove')
+        .mockImplementation(async (repositoryPath, path, dev, ino) => {
+          if (path === directory && cleanupFails) {
             throw cleanupError
           }
-          return remove(...args)
-        }
-      )
+          return realRemove(repositoryPath, path, dev, ino)
+        })
       t.onTestFinished(async () => {
+        createSpy.mockRestore()
+        initializeSpy.mockRestore()
+        removeSpy.mockRestore()
         const run = h.assisted.state['runs'].get(repository.id)
         run?.lease?.release()
         run?.resourceProtection?.release()

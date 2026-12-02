@@ -568,7 +568,9 @@ impl Repository {
             for fence in certificates {
                 if let Err(error) = fence.verify() {
                     return match error.downcast_ref::<FenceMismatch>() {
-                        Some(mismatch) => Ok(json!({"mismatched_path": mismatch.0.to_string_lossy()})),
+                        Some(mismatch) => {
+                            Ok(json!({"mismatched_path": mismatch.0.to_string_lossy()}))
+                        }
                         None => Err(error),
                     };
                 }

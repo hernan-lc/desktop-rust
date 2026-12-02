@@ -698,7 +698,6 @@ export function createAssistedCommitRecovery(
           owner.runs.get(repository.id) === run
         ) {
           owner.runs.delete(repository.id)
-          await releaseAssistedCommitPushProofs(run.pushDestination)
         }
       } else {
         owner.cache.update(repository, () => ({
@@ -781,6 +780,12 @@ export function createAssistedCommitRecovery(
       if (presentationError !== undefined) {
         outcome = { kind: 'error', error: presentationError }
       }
+    }
+    // Publication proofs stay alive while the run remains registered: a
+    // push-error run can still be retried, and resumeHistory/present verify
+    // against them. Only a run that left `runs` is truly finished.
+    if (owner.runs.get(repository.id) !== run) {
+      await releaseAssistedCommitPushProofs(run.pushDestination)
     }
 
     return outcome

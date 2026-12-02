@@ -335,6 +335,26 @@ impl Repository {
         .await
     }
 
+    /// Verified-read several absolute host paths in one call.
+    ///
+    /// Each entry uses the same open/fstat/realpath/recheck discipline as
+    /// `assisted_commit_verified_read`; the first hard error aborts the batch.
+    pub(crate) async fn assisted_commit_verified_read_many(
+        &self,
+        paths: Vec<GitPath>,
+        max_bytes: u64,
+    ) -> Result<Value> {
+        anyhow::ensure!(
+            max_bytes > 0 && max_bytes <= MAX_READ_BYTES,
+            "invalid read limit"
+        );
+        let mut results = Vec::with_capacity(paths.len());
+        for path in paths {
+            results.push(self.assisted_commit_verified_read(path, max_bytes).await?);
+        }
+        Ok(json!({ "results": results }))
+    }
+
     /// Create an owned temporary workspace directory and return its identity.
     pub(crate) async fn assisted_commit_workspace_create(&self) -> Result<Value> {
         cancellation::blocking(|| {

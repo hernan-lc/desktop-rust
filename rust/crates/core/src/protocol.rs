@@ -546,6 +546,11 @@ pub enum Operation {
         path: GitPath,
         max_bytes: u64,
     },
+    /// Verified-read several absolute host paths in one call.
+    AssistedCommitVerifiedReadMany {
+        paths: Vec<GitPath>,
+        max_bytes: u64,
+    },
     /// Create an owned temporary workspace directory.
     AssistedCommitWorkspaceCreate,
     /// Remove an owned workspace directory after identity proof.
@@ -772,6 +777,10 @@ pub enum Operation {
         index_path: String,
         #[serde(default)]
         passthrough: std::collections::BTreeMap<String, Option<String>>,
+        /// Renderer-resolved external attribute bytes; when present the host
+        /// skips its own `git var` attribute-source lookup.
+        #[serde(default)]
+        external_attributes_base64: Option<String>,
     },
     MergeBase {
         first: String,

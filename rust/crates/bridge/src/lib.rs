@@ -1543,6 +1543,7 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
                                 | Operation::AssistedCommitReadFile { .. }
                                 | Operation::AssistedCommitReadLink { .. }
                                 | Operation::AssistedCommitVerifiedRead { .. }
+                                | Operation::AssistedCommitVerifiedReadMany { .. }
                                 | Operation::AssistedCommitSelectedFileState { .. }
                                 | Operation::AssistedCommitReadDir { .. }
                                 | Operation::AssistedCommitPushParentsVerify { .. }

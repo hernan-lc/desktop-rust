@@ -10,29 +10,8 @@ import {
 
 let transactions: typeof import('../../../src/lib/git/assisted-commit')
 let fixtures: typeof import('../../helpers/assisted-commit')
-let beforeRead:
-  | ((path: Parameters<typeof FileSystem.readFile>[0]) => Promise<void>)
-  | undefined
-let afterStat:
-  | ((path: Parameters<typeof FileSystem.lstat>[0]) => Promise<void>)
-  | undefined
 
 beforeAll(async () => {
-  const read = FileSystem.readFile
-  const stat = FileSystem.lstat
-  vi.doMock('fs/promises', async () => ({
-    ...(await vi.importActual('fs/promises')),
-    ...FileSystem,
-    readFile: async (...args: Parameters<typeof FileSystem.readFile>) => {
-      await beforeRead?.(args[0])
-      return read(...args)
-    },
-    lstat: async (...args: Parameters<typeof FileSystem.lstat>) => {
-      const result = await stat(...args)
-      await afterStat?.(args[0])
-      return result
-    },
-  }))
   ;[transactions, fixtures] = await Promise.all([
     import('../../../src/lib/git/assisted-commit'),
     import('../../helpers/assisted-commit'),
@@ -136,21 +115,26 @@ describe('assisted selected-file completion fence', () => {
     )
     let recovered = false
     t.onTestFinished(async () => {
-      beforeRead = undefined
       if (!recovered) {
         await transactions.rollbackAssistedCommitTransaction(result)
       }
     })
     let changed = false
-    beforeRead = async path => {
-      if (path === join(result.snapshot.repositoryPath, 'b') && !changed) {
-        changed = true
-        await FileSystem.writeFile(
-          join(repository.path, 'a'),
-          'new current a\n'
-        )
-      }
-    }
+    const selectedFileState =
+      backend().repositoryAssistedCommitSelectedFileState
+    const selectedFileStateSpy = vi
+      .spyOn(backend(), 'repositoryAssistedCommitSelectedFileState')
+      .mockImplementation(async (repositoryPath, path) => {
+        if (path === 'b' && !changed) {
+          changed = true
+          await FileSystem.writeFile(
+            join(repository.path, 'a'),
+            'new current a\n'
+          )
+        }
+        return selectedFileState.call(backend(), repositoryPath, path)
+      })
+    t.onTestFinished(() => selectedFileStateSpy.mockRestore())
     let accepted = false
     await assert.rejects(
       transactions.acceptVerifiedAssistedCommitTransaction(result, () => {
@@ -192,31 +176,26 @@ describe('assisted selected-file completion fence', () => {
     )
     let recovered = false
     t.onTestFinished(async () => {
-      beforeRead = undefined
-      afterStat = undefined
       if (!recovered) {
         await transactions.rollbackAssistedCommitTransaction(result)
       }
     })
     const a = join(result.snapshot.repositoryPath, 'a')
-    const b = join(result.snapshot.repositoryPath, 'b')
-    let aSamples = 0
-    let bSamples = 0
     let changed = false
-    let completedA: () => void = () => {}
-    const sampledA = new Promise<void>(resolve => {
-      completedA = resolve
-    })
-    afterStat = async path => {
-      if (path === a && ++aSamples === 3) {
-        completedA()
-      }
-      if (path === b && ++bSamples === 3) {
-        await sampledA
-        changed = true
-        await FileSystem.writeFile(a, 'late current a\n')
-      }
-    }
+    // Drift lands after every earlier metadata sample, inside the final
+    // acceptance fence itself: only the fence can still observe it.
+    const selectedFilesVerify =
+      backend().repositoryAssistedCommitSelectedFilesVerify
+    const selectedFilesVerifySpy = vi
+      .spyOn(backend(), 'repositoryAssistedCommitSelectedFilesVerify')
+      .mockImplementation(async (repositoryPath, files) => {
+        if (!changed) {
+          changed = true
+          await FileSystem.writeFile(a, 'late current a\n')
+        }
+        return selectedFilesVerify.call(backend(), repositoryPath, files)
+      })
+    t.onTestFinished(() => selectedFilesVerifySpy.mockRestore())
     let accepted = false
     await assert.rejects(
       transactions.acceptVerifiedAssistedCommitTransaction(result, () => {
@@ -228,7 +207,6 @@ describe('assisted selected-file completion fence', () => {
     )
     assert.strictEqual(changed, true)
     assert.strictEqual(accepted, false)
-    afterStat = undefined
     await transactions.rollbackAssistedCommitTransaction(result)
     recovered = true
     assert.strictEqual(await fixtures.count(repository), 1)

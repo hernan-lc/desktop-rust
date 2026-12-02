@@ -4132,6 +4132,71 @@ export class BackendClient {
     })
   }
 
+  /** Verified-read several absolute host paths in one call, order preserved. */
+  async repositoryAssistedCommitVerifiedReadMany(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>,
+    maxBytes: number
+  ): Promise<
+    ReadonlyArray<
+      | { readonly physical: string; readonly bytes: Buffer }
+      | { readonly physical: null; readonly bytes: null }
+    >
+  > {
+    const value = await this.assistedCommitHostPath(
+      repositoryPath,
+      'assisted_commit_verified_read_many',
+      { paths, max_bytes: maxBytes }
+    )
+    if (
+      !isRecord(value) ||
+      !Array.isArray(value.results) ||
+      value.results.length !== paths.length
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid verified read-many response',
+        retryable: false,
+      })
+    }
+    return value.results.map(entry => {
+      if (!isRecord(entry)) {
+        throw new BackendError({
+          code: 'invalid_response',
+          message: 'Invalid verified read-many entry',
+          retryable: false,
+        })
+      }
+      if (
+        entry.kind === 'missing_parent' ||
+        (entry.kind === 'ok' &&
+          entry.physical === null &&
+          entry.bytes_base64 === null)
+      ) {
+        return { physical: null, bytes: null }
+      }
+      if (
+        entry.kind === 'ok' &&
+        typeof entry.physical === 'string' &&
+        typeof entry.bytes_base64 === 'string' &&
+        entry.bytes_base64.length <= Math.ceil((maxBytes * 4) / 3) + 8
+      ) {
+        return {
+          physical: entry.physical,
+          bytes: Buffer.from(entry.bytes_base64, 'base64'),
+        }
+      }
+      if (entry.kind === 'invalid' && typeof entry.message === 'string') {
+        throw new AssistedCommitPathLayoutError(entry.message)
+      }
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid verified read-many entry',
+        retryable: false,
+      })
+    })
+  }
+
   /** Create an owned temporary workspace directory. */
   async repositoryAssistedCommitWorkspaceCreate(
     repositoryPath: string
@@ -5772,6 +5837,7 @@ export class BackendClient {
       readonly headBase64: string
       readonly indexPath: string
       readonly passthrough?: Record<string, string | undefined>
+      readonly externalAttributesBase64?: string
     }
   ): Promise<
     | {
@@ -5787,6 +5853,11 @@ export class BackendClient {
       head_base64: input.headBase64,
       index_path: input.indexPath,
       passthrough: serializeGitEnvironment(input.passthrough),
+      ...(input.externalAttributesBase64 === undefined
+        ? {}
+        : {
+            external_attributes_base64: input.externalAttributesBase64,
+          }),
     })
     if (!isRecord(value) || typeof value.kind !== 'string') {
       throw new BackendError({

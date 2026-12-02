@@ -306,7 +306,7 @@ function rebaseNativePath(base: string, path: string): string {
 function hostMissing(path: string, operation: string): Error {
   return Object.assign(
     new Error(`ENOENT: no such file or directory, ${operation} '${path}'`),
-    { code: 'ENOENT' }
+    { code: 'ENOENT', syscall: operation }
   )
 }
 
@@ -1143,24 +1143,65 @@ async function readAssistedCommitPushDestinationCore(
       if (mismatched !== null) {
         throw new AssistedCommitFileVersionMismatchError(mismatched)
       }
-      await Promise.all([
-        verifyReplacementHistory(),
-        verifyBranchCondition(),
-        ...inputs.map(async input => {
-          const { physical, bytes } = await readRegularConfigurationInput(
-            repository,
-            input.path
-          )
-          if (
-            physical !== input.physical ||
-            (input.bytes === null
-              ? bytes !== null
-              : bytes === null || !bytes.equals(input.bytes))
-          ) {
-            throw new AssistedCommitFileVersionMismatchError(input.path)
+      const scan = await backend().repositoryAssistedCommitPushDirectoryScan(
+        repository.path,
+        pushPaths.replace
+      )
+      if (scan.kind === 'mismatch') {
+        throw new AssistedCommitFileVersionMismatchError(scan.path)
+      }
+      const readPaths = [
+        pushPaths.packedRefs,
+        pushPaths.branch,
+        ...inputs.map(input => input.path),
+      ]
+      const reads = await backend()
+        .repositoryAssistedCommitVerifiedReadMany(
+          repository.path,
+          readPaths,
+          CONFIGURATION_READ_LIMIT
+        )
+        .catch(error => {
+          if (error instanceof AssistedCommitPathLayoutError) {
+            throw new AssistedCommitFileVersionMismatchError(repository.path, {
+              cause: error,
+            })
           }
-        }),
-      ])
+          throw error
+        })
+      const [packed, branch, ...inputReads] = reads
+      if (
+        packed.bytes
+          ?.toString('utf8')
+          .split(/\r?\n/)
+          .some(line =>
+            line.slice(line.indexOf(' ') + 1).startsWith('refs/replace/')
+          )
+      ) {
+        throw new AssistedCommitFileVersionMismatchError(pushPaths.packedRefs)
+      }
+      if (
+        branch.bytes !== null &&
+        branch.bytes.toString('utf8').startsWith('ref:')
+      ) {
+        throw new AssistedCommitFileVersionMismatchError(repository.path, {
+          cause: new AssistedCommitPushError(
+            'The committed branch became a symbolic alias before follow-up work.'
+          ),
+        })
+      }
+      for (let index = 0; index < inputs.length; index++) {
+        const input = inputs[index]
+        const read = inputReads[index]
+        if (
+          read.physical !== input.physical ||
+          (input.bytes === null
+            ? read.bytes !== null
+            : read.bytes === null || !read.bytes.equals(input.bytes))
+        ) {
+          throw new AssistedCommitFileVersionMismatchError(input.path)
+        }
+      }
     },
     acceptConfiguration: bytes => {
       for (const input of inputs) {

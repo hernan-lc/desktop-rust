@@ -18,6 +18,7 @@ use crate::Repository;
 
 const MAX_HEAD_BYTES: usize = 1024 * 1024;
 const MAX_OPTIONAL_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EXTERNAL_ATTRIBUTES_BYTES: usize = 64 * 1024 * 1024;
 const MAX_PASSTHROUGH_VALUE: usize = 65536;
 
 const PASSTHROUGH_KEYS: [&str; 7] = [
@@ -147,6 +148,7 @@ impl Repository {
         head_base64: &str,
         index_path: &str,
         passthrough: &BTreeMap<String, Option<String>>,
+        external_attributes_base64: Option<&str>,
     ) -> Result<Value> {
         let directory = validate_absolute_path(directory, "private directory")?;
         ensure!(
@@ -315,46 +317,63 @@ impl Repository {
 
         // Attribute sources resolve under the private view but before the
         // private attributes file is wired in, matching the renderer order.
-        let mut source_environment = environment.clone();
-        source_environment.remove("GIT_LITERAL_PATHSPECS");
-        let mut external_attributes: Vec<u8> = Vec::new();
-        for variable in ["GIT_ATTR_SYSTEM", "GIT_ATTR_GLOBAL"] {
-            let result = self
-                .assisted_commit_attribute_source(variable, &source_environment)
-                .await?;
-            let exit_code = result["exit_code"].as_i64().unwrap_or(-1);
-            let stdout = result["stdout"].as_str().unwrap_or_default();
-            let stderr = result["stderr"].as_str().unwrap_or_default();
-            if exit_code == 1 {
-                if !stdout.is_empty() || !stderr.is_empty() {
-                    return Ok(invalid(format!(
-                        "Could not capture Git attribute source {variable}"
-                    )));
+        // The renderer may resolve them itself (to certify each lookup) and
+        // hand the concatenated bytes over instead.
+        let external_attributes = match external_attributes_base64 {
+            Some(encoded) => {
+                let bytes = STANDARD
+                    .decode(encoded)
+                    .context("invalid external attributes encoding")?;
+                ensure!(
+                    bytes.len() <= MAX_EXTERNAL_ATTRIBUTES_BYTES,
+                    "external attributes exceed the size limit"
+                );
+                bytes
+            }
+            None => {
+                let mut source_environment = environment.clone();
+                source_environment.remove("GIT_LITERAL_PATHSPECS");
+                let mut external_attributes: Vec<u8> = Vec::new();
+                for variable in ["GIT_ATTR_SYSTEM", "GIT_ATTR_GLOBAL"] {
+                    let result = self
+                        .assisted_commit_attribute_source(variable, &source_environment)
+                        .await?;
+                    let exit_code = result["exit_code"].as_i64().unwrap_or(-1);
+                    let stdout = result["stdout"].as_str().unwrap_or_default();
+                    let stderr = result["stderr"].as_str().unwrap_or_default();
+                    if exit_code == 1 {
+                        if !stdout.is_empty() || !stderr.is_empty() {
+                            return Ok(invalid(format!(
+                                "Could not capture Git attribute source {variable}"
+                            )));
+                        }
+                        continue;
+                    }
+                    ensure!(
+                        exit_code == 0,
+                        "Cannot read Git attribute source {variable}"
+                    );
+                    let source_path = stdout.strip_suffix("\r\n").unwrap_or(stdout);
+                    let source_path = source_path.strip_suffix('\n').unwrap_or(source_path);
+                    if source_path.is_empty() {
+                        continue;
+                    }
+                    let source = {
+                        let path = PathBuf::from(source_path);
+                        if path.is_absolute() {
+                            path
+                        } else {
+                            work_tree.join(source_path)
+                        }
+                    };
+                    if let Some(bytes) = read_optional_file(&source)? {
+                        external_attributes.extend_from_slice(&bytes);
+                        external_attributes.push(b'\n');
+                    }
                 }
-                continue;
+                external_attributes
             }
-            ensure!(
-                exit_code == 0,
-                "Cannot read Git attribute source {variable}"
-            );
-            let source_path = stdout.strip_suffix("\r\n").unwrap_or(stdout);
-            let source_path = source_path.strip_suffix('\n').unwrap_or(source_path);
-            if source_path.is_empty() {
-                continue;
-            }
-            let source = {
-                let path = PathBuf::from(source_path);
-                if path.is_absolute() {
-                    path
-                } else {
-                    work_tree.join(source_path)
-                }
-            };
-            if let Some(bytes) = read_optional_file(&source)? {
-                external_attributes.extend_from_slice(&bytes);
-                external_attributes.push(b'\n');
-            }
-        }
+        };
         let external_attributes_path = directory.join("external-attributes");
         write_private_file(&external_attributes_path, &external_attributes)?;
         text.push_str(&format!(
