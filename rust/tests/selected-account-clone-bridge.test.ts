@@ -144,7 +144,13 @@ describe.skipIf(
     const result = await bounded(
       client.request(
         'clone_repository',
-        { url, path: destination, account: account(), report_progress: true },
+        {
+          url,
+          path: destination,
+          account: account(),
+          report_progress: true,
+          report_retained_staging: true,
+        },
         {
           onProgress: chunk =>
             progress.push(Buffer.from(chunk.data, 'base64').toString('utf8')),
@@ -155,7 +161,7 @@ describe.skipIf(
     clean(result)
     clean(progress)
     assert.equal(object(result).kind, 'clone_completed_unselected')
-    assert.equal(Object.hasOwn(object(result), 'retained_staging'), false)
+    assert.equal(Object.hasOwn(object(result), 'retained_staging'), true)
     assert.equal(readFileSync(path.join(destination, 'file'), 'utf8'), 'base\n')
     suite.assertActor()
     const registry = object(JSON.parse(readFileSync(suite.registry, 'utf8')))
@@ -279,6 +285,7 @@ describe.skipIf(
           path: destination,
           account: account(),
           branch: 'feature',
+          report_retained_staging: true,
         }),
         60_000
       )
@@ -302,6 +309,7 @@ describe.skipIf(
             url,
             path: rejected,
             account: account(),
+            report_retained_staging: true,
             ...options,
           }),
           60_000
@@ -319,6 +327,7 @@ describe.skipIf(
       url,
       path: destination,
       account: account(),
+      report_retained_staging: true,
     })
     try {
       await waitForTransfer()
@@ -349,6 +358,7 @@ describe.skipIf(
       url,
       path: destination,
       account: account(),
+      report_retained_staging: true,
     })
     try {
       await waitForTransfer()
@@ -428,6 +438,7 @@ describe.skipIf(
       url,
       path: destination,
       account: account(),
+      report_retained_staging: true,
     })
     try {
       await waitForTransfer()
@@ -466,6 +477,7 @@ describe.skipIf(
       url,
       path: { bytes: Array.from(destination) },
       account: account(),
+      report_retained_staging: true,
     })
     try {
       await waitForTransfer()
