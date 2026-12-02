@@ -33,7 +33,11 @@ machinery, test fixtures, and release infrastructure remain migration work.
 
 - [x] Run TypeScript tests through Vitest and the real Rust test backend.
 - [x] Add a reusable Rust-backed repository fixture.
-- [ ] Decide per-file versus shared backend lifetime after measurement.
+- [x] Decide per-file versus shared backend lifetime after measurement.
+      Decision: keep per-file. A warm `desktop-rs serve` spawn costs ~57 ms
+      (~400 files, parallelized across Vitest workers), while a shared server
+      would still restart on the `GIT_*` environment mutations tests perform
+      and would need cross-file session routing for negligible gain.
 
 ### R2 — Remaining runtime ownership
 
