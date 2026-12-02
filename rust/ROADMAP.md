@@ -389,6 +389,26 @@ machinery, test fixtures, and release infrastructure remain migration work.
       capture experiment in `2361362cd2` conflated ownership with the
       error channel, which is why it had no effect). Verify against:
       'rejects an alias changed after canonical lookup' first — the
+      FURTHER EVIDENCE against the simple error-channel theory: the
+      injected status fault NEVER FIRES in probe mode (instrumented
+      injection site, zero firings) — the post-push status command does
+      not run at all, so there is no fault error to propagate or emit.
+      The divergence is upstream: the deferred refresh that would run
+      status is never scheduled or never executes. The deferral
+      machinery (`readers.ts` — `isRepositoryGitPaused` gates
+      `deferRefresh`, `takeRefresh` delivers post-release) is state-based
+      not realm-based, so the open question sharpens to: which reader
+      invocation defers the refresh in normal mode, and why does that
+      invocation not happen (or not defer) in probe mode? Candidates:
+      (a) the invoking path is itself unscoped continuation code whose
+      busy failure is swallowed before reaching the deferral point;
+      (b) the reader waits-and-succeeds in normal mode (ambient
+      admission) but fails busy in probe mode AFTER the pause check
+      passes — i.e. the pause window timing differs because unscoped
+      operations settle faster when they do not wait. Next diagnosis:
+      instrument `deferRefresh`/`takeRefresh` in readers.ts with
+      PROBE-prefixed logging and run the alias test — is deferral ever
+      scheduled, and is it ever taken?
       error-state assertion should then observe the injected fault.
       models foreign actors that never pass through Desktop admission).
       tests. A `fireObservationHook` helper swallowing only busy
