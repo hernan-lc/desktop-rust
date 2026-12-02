@@ -182,6 +182,28 @@ machinery, test fixtures, and release infrastructure remain migration work.
       `supportsRepositoryGitAsyncOwnership` (no production callers) die with
       it, and the unscoped-waiter branch in `withRepositoryGitOperation`
       simplifies to always-throw-busy.
+
+      IMPORTANT unresolved correction to that end state (re-derived from
+      the admission logic itself): readers without admission are
+      DESIGNED to wait for lease release — `withRepositoryGitOperation`
+      documents 'New readers wait until release, while new mutations
+      fail rather than silently running later'. The fail-fast path for
+      unscoped readers exists only because a realm without async
+      propagation cannot distinguish a genuinely external reader (which
+      per design intent should wait) from a lease continuation that lost
+      its scope across an await (which must fail fast or it deadlocks
+      against its own lease). The earlier experiment that exploded
+      probe-mode failures 13-to-79 when forcing wait semantics therefore
+      does NOT prove fail-fast is correct for production — it proves
+      that enough lease continuations still lose scope through unscoped
+      cold-path calls (the unconverted call sites outside the hot paths,
+      or harness ambient usage) that waiting deadlocks them. Before
+      re-baselining the 23 tests or simplifying the waiter branch to
+      always-throw-busy, audit whether the explosion came from lease
+      continuations (threading gaps — fixable, and waiting would then be
+      safe and correct for external readers) or from genuinely external
+      readers (which the design says should wait — in which case the
+      production shim, not the tests, is what needs changing).
 - [x] Keep missing-alternate behavior strict at push and non-fatal for status
       and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
