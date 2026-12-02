@@ -1,9 +1,7 @@
-// @ts-ignore -- aliased to dugite's build output in Vite and Vitest.
-import { parseBadConfigValueErrorInfo } from 'desktop-dugite/parse-bad-config-value-error-info'
-
 import { assertNever } from '../fatal-error'
 import { coerceToString } from './coerce-to-string'
 import { GitErrorKind as DugiteError } from './error-kind'
+import { parseBadConfigValueErrorInfo } from './parse-bad-config-value-error-info'
 
 export type TerminalOutput = string | Buffer | Buffer[]
 

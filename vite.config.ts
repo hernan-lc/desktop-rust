@@ -557,12 +557,6 @@ export default defineConfig({
       },
       { find: /^desktop-stream-impl$/, replacement: legacyStreamPackage },
       {
-        find: /^desktop-dugite\/(.+)$/,
-        replacement:
-          path.resolve(__dirname, 'app/node_modules/dugite/build/lib') +
-          '/$1.js',
-      },
-      {
         find: /^child_process$/,
         replacement: path.resolve(__dirname, 'app/src/web/child_process.ts'),
       },
