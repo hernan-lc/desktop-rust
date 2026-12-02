@@ -240,6 +240,23 @@ machinery, test fixtures, and release infrastructure remain migration work.
       own post-operation refresh, thread scope from there; if it is a
       user/Desktop-initiated read, the busy failure is correct and the
       test harness must expect it.
+
+      DECIDED for this class: the readers in that test are triggered
+      inside the `propose` mock callback — i.e. from within the lease's
+      own continuation, where userland code has no scope to thread.
+      Waiting is impossible there BY CONSTRUCTION (the lease cannot
+      release until propose returns, so a waiting reader inside it
+      deadlocks), and threading is impossible (the call site has no
+      scope). Fail-fast is therefore the ONLY viable production
+      semantic for continuation-originated unscoped reads, and this
+      test firmly belongs to the re-baseline cluster: in production
+      semantics the raw `_loadStatus` rejects busy (the failable store
+      path swallows it and post-run refresh converges state — correct
+      UX). The re-baseline should assert the busy rejection (or use the
+      failable path) instead of expecting coalesced completion. The
+      remaining open design question now applies ONLY to truly
+      external readers outside any continuation — continuation-originated
+      unscoped reads are settled: they must fail fast.
       and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 - [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
