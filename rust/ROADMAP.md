@@ -204,7 +204,24 @@ machinery, test fixtures, and release infrastructure remain migration work.
       safe and correct for external readers) or from genuinely external
       readers (which the design says should wait — in which case the
       production shim, not the tests, is what needs changing).
-- [x] Keep missing-alternate behavior strict at push and non-fatal for status
+
+      Further deduction narrowing the answer: probe mode already runs
+      with readers-waiting semantics — `supportsAsyncPropagation` stays
+      true in the Node test realm even with the probe's emptied
+      callbacks, so unscoped reads already take the wait branch there,
+      and 101/114 push-boundary plus 300+ other probe-mode tests pass
+      with zero deadlock explosion. The probe-measured busy throws were
+      therefore all mutation-kind admissions (including store reads
+      wrapped as 'mutation' by performFailableOperation), and the
+      original 13-to-79 explosion must have come from forcing
+      mutations to wait — which is wrong by design regardless of realm
+      ('mutations fail rather than silently running later'). The safe
+      end state is therefore confirmed reachable: readers wait,
+      mutations fail fast, and the remaining work is (a) completing
+      cold-path scope threading so lease continuations never arrive
+      unscoped, and (b) re-baselining only the tests whose expectations
+      depend on ambient propagation inside harness conveniences — not
+      redesigning production semantics.- [x] Keep missing-alternate behavior strict at push and non-fatal for status
       and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 - [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
