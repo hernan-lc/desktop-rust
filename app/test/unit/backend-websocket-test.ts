@@ -791,6 +791,11 @@ describe('WebSocket backend transport', () => {
         kind: 'ok',
         git_dir: '/repo/.git',
         worktree_root: '/repo',
+        canonical_git_dir: '/repo/.git',
+        canonical_worktree_root: '/repo',
+        head_bytes_base64: Buffer.from('ref: refs/heads/main').toString(
+          'base64'
+        ),
         ref_format: 'files',
         ref: 'refs/heads/main',
         sha: 'a'.repeat(40),
@@ -800,6 +805,9 @@ describe('WebSocket backend transport', () => {
       kind: 'ok',
       gitDir: '/repo/.git',
       worktreeRoot: '/repo',
+      canonicalGitDir: '/repo/.git',
+      canonicalWorktreeRoot: '/repo',
+      headBytesBase64: Buffer.from('ref: refs/heads/main').toString('base64'),
       refFormat: 'files',
       ref: 'refs/heads/main',
       sha: 'a'.repeat(40),

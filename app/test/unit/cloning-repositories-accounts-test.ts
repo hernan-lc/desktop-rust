@@ -62,6 +62,7 @@ describe('CloningRepositoriesStore account selection', () => {
         branch: 'feature',
         defaultBranch: undefined,
         fallbackAccount: { endpoint: 'https://api.github.com', login: 'alice' },
+        account: { endpoint: 'https://api.github.com', login: 'alice', id: 1 },
       },
     ])
     assert.strictEqual(
