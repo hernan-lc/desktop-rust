@@ -67,6 +67,32 @@ machinery, test fixtures, and release infrastructure remain migration work.
       a shimmed coordinator run). Still open: a fully Rust-owned transaction
       that absorbs the renderer file fences/snapshots and deletes the
       async-hooks shim.
+      Measured decomposition (propagation-disabled probe: `createHook({})`
+      plus forced `supportsAsyncPropagation = false` in the Node test realm,
+      which exactly reproduces the production webview shim semantics — the
+      vite build aliases `async_hooks`/`node:async_hooks` to
+      `app/src/web/async_hooks.ts`, a synchronous-visibility-only shim, so
+      production already runs with zero cross-await ambient propagation and
+      its correctness cannot depend on it):
+      propagation-free suites — `git/assisted-commit-test` 123/123,
+      `git/assisted-commit-hooks-test` 16/16, `git/assisted-commit-completion-test`
+      6/6, `assisted-commit-coordinator-test` 2/2, `assisted-commit-selection-test`
+      1/1. Propagation-dependent suites — `stores/assisted-commit-run-hooks-test`
+      6/10 fail, `stores/assisted-commit-push-boundary-test` 111/114 fail:
+      the run-with-native-hooks and push-publication paths still lose
+      ownership across awaits somewhere (production pipeline or test harness —
+      unresolved; if production, it is a latent webview-realm bug rather than
+      a test artifact, since the webview cannot propagate). The conversion
+      worklist is exactly the failing-test inventory; the probe is the
+      enumeration tool. End state once the inventory is converted:
+      delete the `createHook` init/before/after machinery in
+      `repository-operation-context.ts` (keeping synchronous `run`/`exit`
+      visibility, identical across realms), delete the `node:async_hooks`
+      import, the vite aliases, and the `web/async_hooks.ts` shim; the legacy
+      gates `requireRepositoryGitAsyncOwnership`/
+      `supportsRepositoryGitAsyncOwnership` (no production callers) die with
+      it, and the unscoped-waiter branch in `withRepositoryGitOperation`
+      simplifies to always-throw-busy.
 - [x] Keep missing-alternate behavior strict at push and non-fatal for status
       and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
