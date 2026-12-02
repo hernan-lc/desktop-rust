@@ -11,6 +11,7 @@ import {
 import { vi } from 'vitest'
 import {
   AssistedCommitPathLayoutError,
+  BackendError,
   backend,
   overrideBackendForTests,
 } from '../../../src/backend/client'
@@ -18,6 +19,7 @@ import {
   createForEachRefParser,
   createLogParser,
 } from '../../../src/lib/git/git-delimiter-parser'
+import { AssistedCommitFileVersionMismatchError } from '../../../src/lib/git/file-version-fence'
 import * as Dugite from 'dugite'
 import * as FileSystem from 'fs/promises'
 import * as FileSystemSync from 'fs'
@@ -27,7 +29,6 @@ import { basename, join, resolve, sep } from 'path'
 import {
   installNodeHostBridge,
   setNodeHostBridgeLstatHook,
-  setNodeHostBridgeReadRegularVerifiedHook,
   uninstallNodeHostBridge,
 } from '../../helpers/node-host-bridge'
 
@@ -76,6 +77,9 @@ let afterMarkerUnlink: ((path: string) => Promise<void>) | undefined
 let afterPublicationLockClose: ((path: string) => Promise<void>) | undefined
 let afterModeStat: ((path: PathLike) => Promise<void>) | undefined
 let afterFinalPublicationLockStat: ((path: string) => void) | undefined
+let verifiedReadDescriptorHook:
+  | ((path: string) => void | Promise<void>)
+  | undefined
 const publicationLockVerifiedReads: string[] = []
 let afterPublicationTrackingProbe: ((path: string) => Promise<void>) | undefined
 let afterAlternateRoutingRead: ((path: string) => Promise<void>) | undefined
@@ -175,6 +179,10 @@ const hostVerifiedRead = async (path: string, maxBytes: number) => {
     if (!held.isFile() || held.size > maxBytes) {
       throw unsafeRead()
     }
+    if (typeof path === 'string' && basename(path) === 'config.lock') {
+      publicationLockVerifiedReads.push(path)
+    }
+    await verifiedReadDescriptorHook?.(path)
     let physical: string
     try {
       physical = await fs.realpath(path)
@@ -226,7 +234,7 @@ const fenceStat = async (path: string): Promise<FenceStat | null> => {
       return null
     }
     if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
-      throw fenceMismatch(path)
+      throw fenceTopologyMismatch(path, error)
     }
     throw error
   }
@@ -249,7 +257,7 @@ const fenceStat = async (path: string): Promise<FenceStat | null> => {
       return null
     }
     if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
-      throw fenceMismatch(path)
+      throw fenceTopologyMismatch(path, error)
     }
     throw error
   }
@@ -274,6 +282,11 @@ const fenceMismatch = (path: string) =>
   Object.assign(new Error(`ASSISTED_COMMIT_FENCE_MISMATCH: ${path}`), {
     fenceMismatchPath: path,
   })
+
+// Topology failures keep their errno code for cause-chain assertions, but
+// deliberately omit `syscall` so they are not mistaken for raw errno exceptions.
+const fenceTopologyMismatch = (path: string, error: unknown) =>
+  Object.assign(fenceMismatch(path), { code: hostCode(error) })
 
 const fenceTopologyError = (error: unknown) =>
   hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP'
@@ -432,37 +445,50 @@ const fenceCapture = async (
   const versionPaths =
     mode === 'versions' ? unique : unique.map(p => fenceParent(p))
   const versions: Array<readonly [string, FenceCertificate]> = []
-  for (const path of versionPaths) {
-    versions.push([path, await fenceCertificate(path)] as const)
-  }
-  const mutableFiles: Array<readonly [string, string]> = []
-  if (mode === 'mutable_file') {
-    const fs = await hostPromises()
-    for (const path of unique) {
-      const index = path.lastIndexOf('/')
-      const name = index === -1 ? path : path.slice(index + 1)
-      if (name === '') {
-        throw new Error('Fence file has no name')
-      }
-      const parentPhysical = await fs.realpath(fenceParent(path))
-      mutableFiles.push([
-        path,
-        join(parentPhysical, name),
-      ] as const)
+  try {
+    for (const path of versionPaths) {
+      versions.push([path, await fenceCertificate(path)] as const)
     }
+    const mutableFiles: Array<readonly [string, string]> = []
+    if (mode === 'mutable_file') {
+      const fs = await hostPromises()
+      for (const path of unique) {
+        const index = path.lastIndexOf('/')
+        const name = index === -1 ? path : path.slice(index + 1)
+        if (name === '') {
+          throw new Error('Fence file has no name')
+        }
+        const parentPhysical = await fs.realpath(fenceParent(path))
+        mutableFiles.push([
+          path,
+          join(parentPhysical, name),
+        ] as const)
+      }
+    }
+    const fence: AssistedCommitFence = {
+      repository,
+      paths: unique,
+      mode,
+      budget,
+      versions,
+      mutableFiles,
+    }
+    await fenceVerify(fence)
+    const id = crypto.randomUUID()
+    assistedCommitFences.set(id, fence)
+    return id
+  } catch (error) {
+    const mismatch = (error as { fenceMismatchPath?: string }).fenceMismatchPath
+    if (mismatch !== undefined) {
+      throw new BackendError({
+        code: 'assisted_commit_file_version_mismatch',
+        message: `Repository metadata changed before push entry: ${mismatch}`,
+        retryable: false,
+        details: { path: mismatch },
+      })
+    }
+    throw error
   }
-  const fence: AssistedCommitFence = {
-    repository,
-    paths: unique,
-    mode,
-    budget,
-    versions,
-    mutableFiles,
-  }
-  await fenceVerify(fence)
-  const id = crypto.randomUUID()
-  assistedCommitFences.set(id, fence)
-  return id
 }
 
 // --- Assisted-commit owned file locks (port of owned_lock.rs) ---
@@ -878,6 +904,7 @@ function reset() {
   afterPublicationLockClose = undefined
   afterModeStat = undefined
   afterFinalPublicationLockStat = undefined
+  verifiedReadDescriptorHook = undefined
   publicationLockVerifiedReads.length = 0
   afterPublicationTrackingProbe = undefined
   afterAlternateRoutingRead = undefined
@@ -2809,22 +2836,23 @@ function nodeBackend(t: TestContext) {
             assistedCommitLocks.delete(lockId)
             return
           }
-          try {
-            const fs = await hostPromises()
-            const identity = await lockStatIdentity(entry.path)
-            if (identity === null) {
-              entry.consumed = true
-              throw new Error(`ENOENT: no such file or directory, lstat '${entry.path}'`)
-            }
-            if (identity.dev !== entry.dev || identity.ino !== entry.ino) {
-              entry.consumed = true
-              throw new Error(`Owned file lock was replaced: ${entry.path}`)
-            }
-            await fs.unlink(entry.path)
+          const identity = await lockStatIdentity(entry.path)
+          if (identity === null) {
             entry.consumed = true
-          } finally {
             assistedCommitLocks.delete(lockId)
+            throw new Error(`ENOENT: no such file or directory, lstat '${entry.path}'`)
           }
+          if (identity.dev !== entry.dev || identity.ino !== entry.ino) {
+            entry.consumed = true
+            assistedCommitLocks.delete(lockId)
+            throw new Error(`Owned file lock was replaced: ${entry.path}`)
+          }
+          const fs = await hostPromises()
+          // A failed unlink retains the registry entry so a later retry can
+          // finish the release, matching the pre-host lock behavior.
+          await fs.unlink(entry.path)
+          entry.consumed = true
+          assistedCommitLocks.delete(lockId)
         },
         repositoryAssistedCommitLockConsume: async (
           _repo: string,
@@ -3715,6 +3743,7 @@ describe('assisted native push boundary', () => {
           target,
         ])
       }
+      nodeBackend(t)
       const h = await harness.createAssistedCommitRunHarness(t)
       const repository = await h.register(source)
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
@@ -3816,6 +3845,7 @@ describe('assisted native push boundary', () => {
   it('reads final publication bytes through a pinned host descriptor tied to the owned lock', async t => {
     reset()
     t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -3852,18 +3882,20 @@ describe('assisted native push boundary', () => {
     const original = await FileSystem.readFile(config)
     let lockPath: string | undefined
     let replacement: Buffer | undefined
-    setNodeHostBridgeReadRegularVerifiedHook(path => {
+    verifiedReadDescriptorHook = path => {
       if (basename(path) !== 'config.lock') {
         return
       }
-      setNodeHostBridgeReadRegularVerifiedHook(undefined)
+      verifiedReadDescriptorHook = undefined
       lockPath = path
       replacement = FileSystemSync.readFileSync(path)
       const mode = FileSystemSync.statSync(path).mode & 0o777
       FileSystemSync.renameSync(path, `${path}-original`)
       FileSystemSync.writeFileSync(path, replacement, { mode })
+    }
+    t.onTestFinished(() => {
+      verifiedReadDescriptorHook = undefined
     })
-    t.onTestFinished(() => setNodeHostBridgeReadRegularVerifiedHook(undefined))
     capturePushes = true
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
@@ -4166,6 +4198,7 @@ describe('assisted native push boundary', () => {
     it(`refuses same-root alternate-edge drift while freezing raw routes, empty ${empty}`, async t => {
       reset()
       t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const original = await fixtures.seed(t, {
@@ -4979,6 +5012,7 @@ describe('assisted native push boundary', () => {
         if (!empty) {
           await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
         }
+        nodeBackend(t)
         const h = await harness.createAssistedCommitRunHarness(t)
         const repository = await h.register(source)
         await h.dispatcher.setCommitMessage(repository, {
@@ -5018,13 +5052,7 @@ describe('assisted native push boundary', () => {
           errors
             .assistedCommitErrorCauses(outcome.error)
             .some(
-              cause =>
-                cause instanceof Error &&
-                'code' in cause &&
-                (cause.code === failureCode ||
-                  (__WIN32__ &&
-                    failureCode === 'ENOTDIR' &&
-                    cause.code === 'ENOENT'))
+              cause => cause instanceof AssistedCommitFileVersionMismatchError
             )
         )
         assert.strictEqual(await fixtures.count(source), 2)
@@ -5437,6 +5465,7 @@ describe('assisted native push boundary', () => {
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
+      nodeBackend(t)
       const h = await harness.createAssistedCommitRunHarness(t)
       const repository = await h.register(source)
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
@@ -8650,6 +8679,7 @@ describe('assisted native push boundary', () => {
   it('never enters native push while pre-push fence cleanup retains ownership; retry is rollback only', async t => {
     reset()
     t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
