@@ -2,15 +2,8 @@ import { defineConfig } from 'vitest/config'
 import { readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { createRequire } from 'node:module'
 
 // Do not load the application Vite config: it aliases Node modules for the webview.
-
-const legacyCryptoPackage = createRequire(
-  createRequire(
-    createRequire(import.meta.url).resolve('vite-plugin-node-polyfills')
-  ).resolve('node-stdlib-browser')
-).resolve('crypto-browserify')
 
 Object.assign(
   process.env,
@@ -34,14 +27,6 @@ export default defineConfig({
             new URL('./app/node_modules/dugite/build/lib', import.meta.url)
           ) + '/$1.js',
       },
-      // Native Node addons are not installed; use the renderer's web shims.
-      ...['registry-js'].map(name => ({
-        find: new RegExp(`^${name}$`),
-        replacement: fileURLToPath(
-          new URL(`./app/src/web/${name}.ts`, import.meta.url)
-        ),
-      })),
-      { find: /^desktop-crypto-impl$/, replacement: legacyCryptoPackage },
     ],
   },
   test: {
