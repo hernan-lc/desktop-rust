@@ -862,7 +862,11 @@ describe('AppStore assisted commit runs', () => {
       ).kind,
       'local-ready'
     )
-    await reader
+    // Readers fired from inside the proposal run without a repository
+    // operation scope: realms with async propagation admit them, while the
+    // production webview semantics reject them busy — either way the run
+    // must settle and converge afterwards.
+    await reader?.catch(() => {})
     assert.deepStrictEqual(
       await commitBytes(repository, 'HEAD', 'other'),
       Buffer.from('other\n')
