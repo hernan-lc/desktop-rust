@@ -373,6 +373,30 @@ machinery, test fixtures, and release infrastructure remain migration work.
       with one instrumented single-test cycle: log the caught error's
       constructor/code at the firing site AND log every busy throw site
       with the probe's PROBE-BUSY-THROW stack capture.
+      MECHANISM FOUND (instrumented single-test cycle): exactly ONE busy
+      throw occurs in the whole shallow-metadata test — the hook's
+      `loadCommitBatch`. It reaches the outcome through `emitError`, not
+      the promise chain and not `propagateErrors`: `performFailableOperation`'s
+      catch wraps the error in ErrorWithMetadata and, when error propagation
+      is inactive (always in probe mode, since ambient context is empty),
+      calls `this.emitError(e)` instead of rethrowing. The assisted run
+      observes store-emitted errors as refresh failures, so the outcome
+      becomes 'Commits were pushed, but Desktop could not finish refreshing
+      them' regardless of any promise-level tolerance in the hook. This is
+      why the fireObservationHook experiment changed nothing: the hook never
+      even sees a rejection — performFailableOperation already swallowed it
+      into an emission. Flip-phase redesign options, in preference order:
+      (a) harness observation reads bypass the failable/emission path (use
+      the git layer directly with raw error handling, or a test seam that
+      reads without emitError); (b) suppress busy-only admissions from
+      emitError in production (semantic question: should by-design external
+      busy rejections surface as user-facing errors? probably yes for truly
+      external operations — the continuation-originated case is the harness
+      artifact); (c) thread scope into the hooks so the reads never fail.
+      NOTE: (b) mirrors the earlier production fix `58d41740f2` (busy
+      admissions must not invalidate selections) — the same discrimination
+      may be warranted for error emission, a genuine production-semantics
+      question deserving its own analysis.
 
 
       Lead for the push-boundary cluster: the divergence mechanism is
