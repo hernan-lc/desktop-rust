@@ -242,9 +242,16 @@ describe('assisted commit reader settlement and publication', () => {
       if (
         h.state(repository).changesState.assistedCommit.kind === 'finishing'
       ) {
-        await gitStore.performFailableOperation(async () => {
-          throw failed
-        })
+        // Forward the caller's repository operation scope: the finishing
+        // machinery reads inside its own lease, and without propagation the
+        // injected operation must carry that scope explicitly to be admitted.
+        await gitStore.performFailableOperation(
+          async () => {
+            throw failed
+          },
+          undefined,
+          args[2]
+        )
         return null
       }
       return original(...args)
