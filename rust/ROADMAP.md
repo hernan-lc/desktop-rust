@@ -88,9 +88,25 @@ machinery, test fixtures, and release infrastructure remain migration work.
       call, which never received the threaded scope (silent status-refresh
       failure during runs in the webview realm); fixing it surfaced the next
       gap at `AppStore.refreshChangesSection` → `GitStore.loadLocalCommits`,
-      which still runs unscoped. The conversion worklist is exactly the
-      failing-test inventory iterated gap by gap; the probe is the
-      enumeration tool. End state once the inventory is converted:
+      which still runs unscoped. Second iteration converted that chain end
+      to end (`refreshChangesSection` → `loadLocalCommits` → `getCommits`,
+      plus `lookupCommit` → `getCommit` inside `loadStatusCore`): the probe
+      then reported zero busy-throws across the whole run-hooks suite and
+      its failure count dropped 6→4. The residual run-hooks failures are no
+      longer admission gaps — `getCommit` reads genuinely cannot see commit
+      objects created inside the run's private object routing
+      (`GIT_OBJECT_DIRECTORY`/grafts in the transaction engine's
+      `objectReadEnvironment`, which store-level reads never carry); in the
+      propagation realm the same reads succeed, so the routing semantics
+      still ride on ambient context somewhere in the recovery/finalize path
+      — the next investigation layer, together with the push pipeline
+      (push-boundary fails 111/114 with zero busy-throws: outcomes diverge
+      before any admission check, entry point `push.ts`/`push-ownership.ts`/
+      `recovery.ts`). Note the instrumentation only covers the reader
+      busy-throw; the mutation gate and `assertRepositoryGitAvailable` are
+      separate throw sites worth instrumenting next. The conversion worklist
+      is exactly the failing-test inventory iterated gap by gap; the probe
+      is the enumeration tool. End state once the inventory is converted:
       delete the `createHook` init/before/after machinery in
       `repository-operation-context.ts` (keeping synchronous `run`/`exit`
       visibility, identical across realms), delete the `node:async_hooks`

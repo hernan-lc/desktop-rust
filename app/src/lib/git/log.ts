@@ -14,7 +14,10 @@ import { parseRawUnfoldedTrailers } from './interpret-trailers'
 import { createLogParser } from './git-delimiter-parser'
 import { forceUnwrap } from '../fatal-error'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 // File mode 160000 is used by git specifically for submodules:
 // https://github.com/git/git/blob/v2.37.3/cache.h#L62-L69
@@ -137,7 +140,8 @@ export async function getCommits(
   revisionRange?: string,
   limit?: number,
   skip?: number,
-  additionalArgs: ReadonlyArray<string> = []
+  additionalArgs: ReadonlyArray<string> = [],
+  scope?: IRepositoryGitScope
 ): Promise<ReadonlyArray<Commit>> {
   const firstParent =
     additionalArgs.length === 1 && additionalArgs[0] === '--first-parent'
@@ -161,7 +165,9 @@ export async function getCommits(
     repository.path,
     'read',
     read,
-    true
+    true,
+    undefined,
+    scope
   )
   return encoded === null ? [] : parseCommitLog(Buffer.from(encoded, 'base64'))
 }
@@ -317,14 +323,17 @@ export function parseRawLogWithNumstat(
 /** Get the commit for the given ref. */
 export async function getCommit(
   repository: Repository,
-  ref: string
+  ref: string,
+  scope?: IRepositoryGitScope
 ): Promise<Commit | null> {
   const read = () => backend().repositoryRendererCommit(repository.path, ref)
   const encoded = await withRepositoryGitOperation(
     repository.path,
     'read',
     read,
-    true
+    true,
+    undefined,
+    scope
   )
   if (encoded === null) return null
   return parseCommitLog(Buffer.from(encoded, 'base64'))[0] ?? null

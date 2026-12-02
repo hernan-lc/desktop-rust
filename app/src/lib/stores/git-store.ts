@@ -675,16 +675,23 @@ export class GitStore extends BaseStore {
    */
   public async loadLocalCommits(
     branch: Branch | null,
-    skip?: number
+    skip?: number,
+    scope?: IRepositoryGitScope
   ): Promise<string[] | null> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadLocalCommitsReadCore(branch, skip)
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadLocalCommitsReadCore(branch, skip, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async loadLocalCommitsReadCore(
     branch: Branch | null,
-    skip?: number
+    skip?: number,
+    scope?: IRepositoryGitScope
   ): Promise<string[] | null> {
     if (branch === null) {
       this._localCommitSHAs = []
@@ -695,14 +702,18 @@ export class GitStore extends BaseStore {
     if (branch.upstream) {
       const range = revRange(branch.upstream, branch.name)
       localCommits = await this.performFailableOperation(() =>
-        getCommits(this.repository, range, CommitBatchSize, skip)
+        getCommits(this.repository, range, CommitBatchSize, skip, [], scope)
       )
     } else {
       localCommits = await this.performFailableOperation(() =>
-        getCommits(this.repository, 'HEAD', CommitBatchSize, skip, [
-          '--not',
-          '--remotes',
-        ])
+        getCommits(
+          this.repository,
+          'HEAD',
+          CommitBatchSize,
+          skip,
+          ['--not', '--remotes'],
+          scope
+        )
       )
     }
 
@@ -1289,7 +1300,10 @@ export class GitStore extends BaseStore {
 
     if (currentBranch || currentTip) {
       if (currentTip && currentBranch) {
-        const branchTipCommit = await this.lookupCommit(currentTip)
+        const branchTipCommit = await this.lookupCommit(
+          currentTip,
+          options?.scope
+        )
 
         const branch = new Branch(
           currentBranch,
@@ -1319,14 +1333,17 @@ export class GitStore extends BaseStore {
    *
    * This will error if the commit ID cannot be resolved.
    */
-  private async lookupCommit(sha: string): Promise<Commit> {
+  private async lookupCommit(
+    sha: string,
+    scope?: IRepositoryGitScope
+  ): Promise<Commit> {
     const cachedCommit = this.commitLookup.get(sha)
     if (cachedCommit != null) {
       return Promise.resolve(cachedCommit)
     }
 
     const foundCommit = await this.performFailableOperation(() =>
-      getCommit(this.repository, sha)
+      getCommit(this.repository, sha, scope)
     )
 
     if (foundCommit != null) {

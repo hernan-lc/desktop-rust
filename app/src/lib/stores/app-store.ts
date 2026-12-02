@@ -3994,6 +3994,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     await this.refreshChangesSection(repository, {
       includingStatus: false,
       clearPartialState: false,
+      scope,
     })
     await this._refreshRepository(repository, scope)
     if (clearPartialState) {
@@ -4835,10 +4836,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
     options: {
       includingStatus: boolean
       clearPartialState: boolean
+      scope?: IRepositoryGitScope
     }
   ): Promise<void> {
     if (options.includingStatus) {
-      await this._loadStatus(repository, options.clearPartialState)
+      await this._loadStatus(
+        repository,
+        options.clearPartialState,
+        undefined,
+        options.scope
+      )
     }
 
     const gitStore = this.gitStoreCache.get(repository)
@@ -4846,9 +4853,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     if (state.branchesState.tip.kind === TipState.Valid) {
       const currentBranch = state.branchesState.tip.branch
-      await gitStore.loadLocalCommits(currentBranch)
+      await gitStore.loadLocalCommits(currentBranch, undefined, options.scope)
     } else if (state.branchesState.tip.kind === TipState.Unborn) {
-      await gitStore.loadLocalCommits(null)
+      await gitStore.loadLocalCommits(null, undefined, options.scope)
     }
   }
 
