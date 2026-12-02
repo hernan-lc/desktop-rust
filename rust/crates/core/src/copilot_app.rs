@@ -222,7 +222,7 @@ mod tests {
 
     #[tokio::test]
     async fn nonzero_output_preserves_literal_repository_arguments() {
-        let (_directory, executable, repository) = fixture();
+        let (_directory, executable, _repository) = fixture();
         std::fs::write(
             &executable,
             r#"#!/bin/sh

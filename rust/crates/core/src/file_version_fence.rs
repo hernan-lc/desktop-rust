@@ -248,14 +248,13 @@ impl Fence {
             }
         }
         for (path, physical) in &self.mutable_files {
-            if let Some(meta) = optional_stat(path)? {
-                if !meta.is_file()
+            if let Some(meta) = optional_stat(path)?
+                && (!meta.is_file()
                     || meta.file_type().is_symlink()
                     || version(path, &meta)?.1 != 1
-                    || physical_path(path)? != *physical
-                {
-                    return Err(FenceMismatch(path.clone()).into());
-                }
+                    || physical_path(path)? != *physical)
+            {
+                return Err(FenceMismatch(path.clone()).into());
             }
         }
         if matches!(
@@ -307,6 +306,130 @@ impl Fence {
             }
         }
         Ok(())
+    }
+}
+
+fn fences() -> &'static Mutex<HashMap<String, Arc<Fence>>> {
+    static FENCES: OnceLock<Mutex<HashMap<String, Arc<Fence>>>> = OnceLock::new();
+    FENCES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+impl Repository {
+    /// A mutation precondition, deliberately synchronous so no await separates
+    /// the final metadata check from command spawn. Hold Arc references while
+    /// verifying so a concurrent release cannot turn a check into a no-op.
+    pub(crate) fn verify_assisted_commit_fences(&self, ids: &[String]) -> Result<()> {
+        ensure!(ids.len() <= 65536, "Too many fence preconditions");
+        let certificates = {
+            let entries = fences().lock().unwrap_or_else(|e| e.into_inner());
+            ids.iter()
+                .map(|id| {
+                    let fence = entries.get(id).context("Unknown or released fence")?;
+                    ensure!(
+                        fence.repository == self.path,
+                        "Fence belongs to another repository"
+                    );
+                    Ok(Arc::clone(fence))
+                })
+                .collect::<Result<Vec<_>>>()?
+        };
+        for fence in certificates {
+            fence.verify()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn assisted_commit_fence_capture(
+        &self,
+        paths: Vec<String>,
+        mode: AssistedCommitFenceMode,
+        budget: u32,
+    ) -> Result<Value> {
+        let repository = self.path.clone();
+        cancellation::blocking(move || {
+            let fence = Fence::capture(repository, paths, mode, budget)?;
+            let id = uuid::Uuid::new_v4().to_string();
+            fences()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.clone(), Arc::new(fence));
+            Ok(json!({"fence_id": id}))
+        })
+        .await
+    }
+
+    /// Verify several fences in one call, returning the first mismatched path.
+    /// Used by renderer verification windows where each round trip is costly.
+    pub(crate) async fn assisted_commit_fence_verify_many(
+        &self,
+        fence_ids: Vec<String>,
+    ) -> Result<Value> {
+        let repository = self.path.clone();
+        cancellation::blocking(move || {
+            ensure!(fence_ids.len() <= 65536, "Too many fence preconditions");
+            let certificates = {
+                let entries = fences().lock().unwrap_or_else(|e| e.into_inner());
+                fence_ids
+                    .iter()
+                    .map(|id| {
+                        let fence = entries.get(id).context("Unknown or released fence")?;
+                        ensure!(
+                            fence.repository == repository,
+                            "Fence belongs to another repository"
+                        );
+                        Ok(Arc::clone(fence))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
+            for fence in certificates {
+                if let Err(error) = fence.verify() {
+                    return match error.downcast_ref::<FenceMismatch>() {
+                        Some(mismatch) => {
+                            Ok(json!({"mismatched_path": mismatch.0.to_string_lossy()}))
+                        }
+                        None => Err(error),
+                    };
+                }
+            }
+            Ok(json!({"mismatched_path": null}))
+        })
+        .await
+    }
+
+    pub(crate) async fn assisted_commit_fence_verify(&self, fence_id: String) -> Result<Value> {
+        let repository = self.path.clone();
+        cancellation::blocking(move || {
+            let fence = fences()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&fence_id)
+                .cloned()
+                .context("Unknown or released fence")?;
+            ensure!(
+                fence.repository == repository,
+                "Fence belongs to another repository"
+            );
+            match fence.verify() {
+                Ok(()) => Ok(json!({"mismatched_path": null})),
+                Err(error) => match error.downcast_ref::<FenceMismatch>() {
+                    Some(mismatch) => Ok(json!({"mismatched_path": mismatch.0.to_string_lossy()})),
+                    None => Err(error),
+                },
+            }
+        })
+        .await
+    }
+
+    pub(crate) fn assisted_commit_fence_release(&self, fence_id: &str) -> Result<Value> {
+        let mut entries = fences().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(fence) = entries.get(fence_id) {
+            ensure!(
+                fence.repository == self.path,
+                "Fence belongs to another repository"
+            );
+            entries.remove(fence_id);
+        }
+        Ok(json!({}))
     }
 }
 
@@ -490,129 +613,5 @@ mod tests {
         repo.assisted_commit_fence_release(&id).unwrap();
         repo.assisted_commit_fence_release(&id).unwrap();
         assert!(repo.assisted_commit_fence_verify(id).await.is_err());
-    }
-}
-
-fn fences() -> &'static Mutex<HashMap<String, Arc<Fence>>> {
-    static FENCES: OnceLock<Mutex<HashMap<String, Arc<Fence>>>> = OnceLock::new();
-    FENCES.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-impl Repository {
-    /// A mutation precondition, deliberately synchronous so no await separates
-    /// the final metadata check from command spawn. Hold Arc references while
-    /// verifying so a concurrent release cannot turn a check into a no-op.
-    pub(crate) fn verify_assisted_commit_fences(&self, ids: &[String]) -> Result<()> {
-        ensure!(ids.len() <= 65536, "Too many fence preconditions");
-        let certificates = {
-            let entries = fences().lock().unwrap_or_else(|e| e.into_inner());
-            ids.iter()
-                .map(|id| {
-                    let fence = entries.get(id).context("Unknown or released fence")?;
-                    ensure!(
-                        fence.repository == self.path,
-                        "Fence belongs to another repository"
-                    );
-                    Ok(Arc::clone(fence))
-                })
-                .collect::<Result<Vec<_>>>()?
-        };
-        for fence in certificates {
-            fence.verify()?;
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn assisted_commit_fence_capture(
-        &self,
-        paths: Vec<String>,
-        mode: AssistedCommitFenceMode,
-        budget: u32,
-    ) -> Result<Value> {
-        let repository = self.path.clone();
-        cancellation::blocking(move || {
-            let fence = Fence::capture(repository, paths, mode, budget)?;
-            let id = uuid::Uuid::new_v4().to_string();
-            fences()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(id.clone(), Arc::new(fence));
-            Ok(json!({"fence_id": id}))
-        })
-        .await
-    }
-
-    /// Verify several fences in one call, returning the first mismatched path.
-    /// Used by renderer verification windows where each round trip is costly.
-    pub(crate) async fn assisted_commit_fence_verify_many(
-        &self,
-        fence_ids: Vec<String>,
-    ) -> Result<Value> {
-        let repository = self.path.clone();
-        cancellation::blocking(move || {
-            ensure!(fence_ids.len() <= 65536, "Too many fence preconditions");
-            let certificates = {
-                let entries = fences().lock().unwrap_or_else(|e| e.into_inner());
-                fence_ids
-                    .iter()
-                    .map(|id| {
-                        let fence = entries.get(id).context("Unknown or released fence")?;
-                        ensure!(
-                            fence.repository == repository,
-                            "Fence belongs to another repository"
-                        );
-                        Ok(Arc::clone(fence))
-                    })
-                    .collect::<Result<Vec<_>>>()?
-            };
-            for fence in certificates {
-                if let Err(error) = fence.verify() {
-                    return match error.downcast_ref::<FenceMismatch>() {
-                        Some(mismatch) => {
-                            Ok(json!({"mismatched_path": mismatch.0.to_string_lossy()}))
-                        }
-                        None => Err(error),
-                    };
-                }
-            }
-            Ok(json!({"mismatched_path": null}))
-        })
-        .await
-    }
-
-    pub(crate) async fn assisted_commit_fence_verify(&self, fence_id: String) -> Result<Value> {
-        let repository = self.path.clone();
-        cancellation::blocking(move || {
-            let fence = fences()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&fence_id)
-                .cloned()
-                .context("Unknown or released fence")?;
-            ensure!(
-                fence.repository == repository,
-                "Fence belongs to another repository"
-            );
-            match fence.verify() {
-                Ok(()) => Ok(json!({"mismatched_path": null})),
-                Err(error) => match error.downcast_ref::<FenceMismatch>() {
-                    Some(mismatch) => Ok(json!({"mismatched_path": mismatch.0.to_string_lossy()})),
-                    None => Err(error),
-                },
-            }
-        })
-        .await
-    }
-
-    pub(crate) fn assisted_commit_fence_release(&self, fence_id: &str) -> Result<Value> {
-        let mut entries = fences().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(fence) = entries.get(fence_id) {
-            ensure!(
-                fence.repository == self.path,
-                "Fence belongs to another repository"
-            );
-            entries.remove(fence_id);
-        }
-        Ok(json!({}))
     }
 }

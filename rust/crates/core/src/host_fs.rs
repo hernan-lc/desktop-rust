@@ -708,7 +708,7 @@ impl Repository {
                         "path":relative.to_string_lossy(),
                     }));
                 }
-                let absolute = repository.join(&relative);
+                let absolute = repository.join(relative);
                 let current = match std::fs::symlink_metadata(&absolute) {
                     Ok(meta) => meta,
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

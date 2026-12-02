@@ -295,6 +295,10 @@ struct Rpc {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
+// Repository requests are deserialized once per bridge call; boxing the large
+// Operation variant would add indirection at every match site for no hot-path
+// benefit.
+#[allow(clippy::large_enum_variant)]
 enum ApplicationOperation {
     Control(ControlOperation),
     Management(ManagementOperation),
