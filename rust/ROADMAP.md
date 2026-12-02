@@ -358,6 +358,21 @@ machinery, test fixtures, and release infrastructure remain migration work.
       thread scope so the reads never fail, or decouple harness
       observation operations from the run's error-propagation scope.
       The experiment was reverted; do not retry promise-level tolerance.
+      REFINEMENT after static tracing: the propagation-channel hypothesis
+      is itself uncertain — `getRepositoryGitErrorPropagation` falls back
+      to `contexts.getStore()`, which is EMPTY in probe mode, so store
+      operations should NOT propagate errors to the run at all under the
+      probe. Yet the busy admission still surfaces in the refresh error
+      chain. The open question for the next diagnosis cycle: where exactly
+      does the busy error enter the run's outcome? Candidates: (a) the
+      store wraps admission failures in ErrorWithMetadata before the hook
+      sees them, defeating the `.code` discrimination (verify the exact
+      object identity at the catch site); (b) a second operation beyond
+      the hook read fails busy (the deferred-refresh machinery itself);
+      (c) a propagation path independent of `propagateErrors`. Diagnose
+      with one instrumented single-test cycle: log the caught error's
+      constructor/code at the firing site AND log every busy throw site
+      with the probe's PROBE-BUSY-THROW stack capture.
 
 
       Lead for the push-boundary cluster: the divergence mechanism is
