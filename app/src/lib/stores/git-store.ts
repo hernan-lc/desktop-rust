@@ -1232,7 +1232,8 @@ export class GitStore extends BaseStore {
           remote,
           progressCallback,
           backgroundTask,
-          recurseSubmodules
+          recurseSubmodules,
+          scope
         )
         return true
       },

@@ -6687,7 +6687,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
         scope
       )
 
-      await fastForwardBranches(repository, eligibleBranches, !assistedCommit)
+      await fastForwardBranches(
+        repository,
+        eligibleBranches,
+        !assistedCommit,
+        scope
+      )
     } catch (e) {
       log.error('Branch fast-forwarding failed', e)
       if (assistedCommit) {

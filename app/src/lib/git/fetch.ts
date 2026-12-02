@@ -4,7 +4,10 @@ import { IRemote } from '../../models/remote'
 import { ITrackingBranch } from '../../models/branch'
 import { backendRemoteProxy, envForProxy } from './environment'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 import { FetchStreamProgressParser } from '../progress/fetch-stream'
 import { fetchFailureToGitError } from './fetch-error'
 
@@ -20,7 +23,8 @@ export async function fetch(
   remote: IRemote,
   progressCallback?: (progress: IFetchProgress) => void,
   isBackgroundTask = false,
-  recurseSubmodules = true
+  recurseSubmodules = true,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
   const title = `Fetching ${remote.name}`
   const parser =
@@ -62,7 +66,9 @@ export async function fetch(
           undefined,
           proxy
         ),
-      true
+      true,
+      undefined,
+      scope
     )
     if (failure !== undefined) {
       throw fetchFailureToGitError(failure, repository.path, remote.name)
@@ -105,7 +111,8 @@ export async function fetchRefspec(
 export async function fastForwardBranches(
   repository: Repository,
   branches: ReadonlyArray<ITrackingBranch>,
-  recurseSubmodules = true
+  recurseSubmodules = true,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
   if (branches.length === 0) {
     return
@@ -120,6 +127,8 @@ export async function fastForwardBranches(
         branches,
         recurseSubmodules
       ),
-    true
+    true,
+    undefined,
+    scope
   )
 }

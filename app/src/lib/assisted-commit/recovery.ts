@@ -240,7 +240,11 @@ export function createAssistedCommitRecovery(
         }
         return withRepositoryGitErrorPropagation(async strictScope => {
           if (run.finalized) {
-            await getPush().completePublication(run)
+            await getPush().completePublication(
+              run,
+              run.repository,
+              strictScope
+            )
             if (run.pushDestination?.kind === 'configured') {
               verifyRecoveryAlias = await prepareAssistedCommitPushOwner(
                 repository,
