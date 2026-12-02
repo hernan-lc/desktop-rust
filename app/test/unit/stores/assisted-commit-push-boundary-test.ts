@@ -738,7 +738,18 @@ before(async () => {
   })
   vi.doMock('fs/promises', async () => ({
     ...FileSystem,
+    stat: async (...args: Parameters<typeof FileSystem.stat>) => {
+      if (denySyncStat?.(args[0])) {
+        denySyncStat = undefined
+        throw syncFailure ?? new Error('Synthetic metadata read failure')
+      }
+      return FileSystem.stat(...args)
+    },
     realpath: async (...args: Parameters<typeof FileSystem.realpath>) => {
+      if (denySyncStat?.(args[0])) {
+        denySyncStat = undefined
+        throw syncFailure ?? new Error('Synthetic metadata read failure')
+      }
       const result = await resolvePath(...args)
       if (args[0] === aliasResolutionPath) {
         await beforeAliasFenceCapture?.()
@@ -829,6 +840,10 @@ before(async () => {
       return remove(...args)
     },
     lstat: async (...args: Parameters<typeof FileSystem.lstat>) => {
+      if (denySyncStat?.(args[0])) {
+        denySyncStat = undefined
+        throw syncFailure ?? new Error('Synthetic metadata read failure')
+      }
       if (args[0] === configurationReadFailure?.path) {
         throw configurationReadFailure.error
       }
