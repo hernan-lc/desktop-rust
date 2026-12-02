@@ -363,13 +363,9 @@ export async function verifySelectedFileVersions(
         dev: state.kind === 'file' || state.kind === 'symlink' ? state.dev : 0,
         ino: state.kind === 'file' || state.kind === 'symlink' ? state.ino : 0,
         mtimeMs:
-          state.kind === 'file' || state.kind === 'symlink'
-            ? state.mtimeMs
-            : 0,
+          state.kind === 'file' || state.kind === 'symlink' ? state.mtimeMs : 0,
         ctimeMs:
-          state.kind === 'file' || state.kind === 'symlink'
-            ? state.ctimeMs
-            : 0,
+          state.kind === 'file' || state.kind === 'symlink' ? state.ctimeMs : 0,
       },
     }))
   )
@@ -480,9 +476,8 @@ export async function initializePrivateRepository(
         GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE,
         GIT_SHALLOW_FILE: process.env.GIT_SHALLOW_FILE,
       },
-      externalAttributesBase64: Buffer.concat(externalAttributes).toString(
-        'base64'
-      ),
+      externalAttributesBase64:
+        Buffer.concat(externalAttributes).toString('base64'),
     }
   )
   if (result.kind === 'invalid') {

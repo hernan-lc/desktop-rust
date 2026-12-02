@@ -104,9 +104,7 @@ const hostCode = (error: unknown) =>
   (error as NodeJS.ErrnoException | undefined)?.code
 
 const unsafeRead = () =>
-  new AssistedCommitPathLayoutError(
-    'Verified read target changed or is unsafe'
-  )
+  new AssistedCommitPathLayoutError('Verified read target changed or is unsafe')
 
 /** Node port of the host `assisted_commit_verified_read` operation. */
 const hostVerifiedRead = async (path: string, maxBytes: number) => {
@@ -146,7 +144,10 @@ const hostVerifiedRead = async (path: string, maxBytes: number) => {
         }
         throw unsafeRead()
       } catch (ancestorError) {
-        if (hostCode(ancestorError) === 'ENOTDIR' || hostCode(ancestorError) === 'ELOOP') {
+        if (
+          hostCode(ancestorError) === 'ENOTDIR' ||
+          hostCode(ancestorError) === 'ELOOP'
+        ) {
           throw unsafeRead()
         }
         if (hostCode(ancestorError) !== 'ENOENT') {
@@ -188,7 +189,11 @@ const hostVerifiedRead = async (path: string, maxBytes: number) => {
     try {
       physical = await fs.realpath(path)
     } catch (error) {
-      if (hostCode(error) === 'ENOENT' || hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+      if (
+        hostCode(error) === 'ENOENT' ||
+        hostCode(error) === 'ENOTDIR' ||
+        hostCode(error) === 'ELOOP'
+      ) {
         throw unsafeRead()
       }
       throw error
@@ -319,7 +324,10 @@ const fenceCertificatesEqual = (
   a: FenceCertificate,
   b: FenceCertificate
 ): boolean => {
-  const versionEqual = (x: FenceCertificate['version'], y: FenceCertificate['version']) =>
+  const versionEqual = (
+    x: FenceCertificate['version'],
+    y: FenceCertificate['version']
+  ) =>
     x === null || y === null
       ? x === y
       : x.dev === y.dev &&
@@ -460,10 +468,7 @@ const fenceCapture = async (
           throw new Error('Fence file has no name')
         }
         const parentPhysical = await fs.realpath(fenceParent(path))
-        mutableFiles.push([
-          path,
-          join(parentPhysical, name),
-        ] as const)
+        mutableFiles.push([path, join(parentPhysical, name)] as const)
       }
     }
     const fence: AssistedCommitFence = {
@@ -1031,7 +1036,11 @@ function nodeBackend(t: TestContext) {
                 fs.lstat(join(path, 'objects')),
                 fs.lstat(join(path, 'refs')),
               ])
-              if (head.isFile() && objects.isDirectory() && refs.isDirectory()) {
+              if (
+                head.isFile() &&
+                objects.isDirectory() &&
+                refs.isDirectory()
+              ) {
                 return { kind: 'bare' as const }
               }
             } catch {
@@ -1048,12 +1057,11 @@ function nodeBackend(t: TestContext) {
               }
             }
             if (dotGit.isFile()) {
-              const link = (await fs.readFile(join(path, '.git'), 'utf8')).trim()
+              const link = (
+                await fs.readFile(join(path, '.git'), 'utf8')
+              ).trim()
               if (!link.startsWith('gitdir:')) return invalid(path)
-              const gitDir = resolve(
-                path,
-                link.slice('gitdir:'.length).trim()
-              )
+              const gitDir = resolve(path, link.slice('gitdir:'.length).trim())
               return {
                 kind: 'regular' as const,
                 topLevelWorkingDirectory: await fs.realpath(path),
@@ -2558,7 +2566,11 @@ function nodeBackend(t: TestContext) {
             }
             throw error
           }
-          if (!meta.isDirectory() || Number(meta.dev) !== dev || Number(meta.ino) !== ino) {
+          if (
+            !meta.isDirectory() ||
+            Number(meta.dev) !== dev ||
+            Number(meta.ino) !== ino
+          ) {
             throw new Error(
               'Private snapshot directory ownership cannot be verified'
             )
@@ -2864,7 +2876,10 @@ function nodeBackend(t: TestContext) {
             await fenceVerify(fence)
             return null
           } catch (error) {
-            if ((error as { fenceMismatchPath?: string }).fenceMismatchPath !== undefined) {
+            if (
+              (error as { fenceMismatchPath?: string }).fenceMismatchPath !==
+              undefined
+            ) {
               return (error as { fenceMismatchPath: string }).fenceMismatchPath
             }
             throw error
@@ -2963,7 +2978,9 @@ function nodeBackend(t: TestContext) {
           if (identity === null) {
             entry.consumed = true
             assistedCommitLocks.delete(lockId)
-            throw new Error(`ENOENT: no such file or directory, lstat '${entry.path}'`)
+            throw new Error(
+              `ENOENT: no such file or directory, lstat '${entry.path}'`
+            )
           }
           if (identity.dev !== entry.dev || identity.ino !== entry.ino) {
             entry.consumed = true
@@ -3016,7 +3033,9 @@ function nodeBackend(t: TestContext) {
               !Number.isFinite(write.atimeMs) ||
               !Number.isFinite(write.mtimeMs)
             ) {
-              throw new Error('lock timestamps require both atime_ms and mtime_ms')
+              throw new Error(
+                'lock timestamps require both atime_ms and mtime_ms'
+              )
             }
             await handle.utimes(write.atimeMs / 1000, write.mtimeMs / 1000)
           }
@@ -3035,7 +3054,9 @@ function nodeBackend(t: TestContext) {
           const identity = await lockStatIdentity(entry.path)
           if (identity === null) {
             entry.consumed = true
-            throw new Error(`ENOENT: no such file or directory, lstat '${entry.path}'`)
+            throw new Error(
+              `ENOENT: no such file or directory, lstat '${entry.path}'`
+            )
           }
           if (identity.dev !== entry.dev || identity.ino !== entry.ino) {
             entry.consumed = true
@@ -3088,7 +3109,10 @@ function nodeBackend(t: TestContext) {
           }
           const fs = await hostPromises()
           const pathMod = await import('path')
-          const invalid = (message: string) => ({ kind: 'invalid' as const, message })
+          const invalid = (message: string) => ({
+            kind: 'invalid' as const,
+            message,
+          })
           const directory = input.directory
           if (
             directory.length === 0 ||
@@ -3134,7 +3158,9 @@ function nodeBackend(t: TestContext) {
             !pathMod.isAbsolute(indexPath) ||
             pathMod.dirname(indexPath) !== directory
           ) {
-            return invalid('private index path must live inside the private directory')
+            return invalid(
+              'private index path must live inside the private directory'
+            )
           }
           const head = Buffer.from(input.headBase64, 'base64')
           if (head.length > 1024 * 1024) {
@@ -3189,10 +3215,15 @@ function nodeBackend(t: TestContext) {
             }
             return text
           }
-          const writePrivateFile = async (path: string, bytes: Buffer | string) => {
+          const writePrivateFile = async (
+            path: string,
+            bytes: Buffer | string
+          ) => {
             const handle = await fs.open(path, 'w', 0o600)
             try {
-              await handle.write(Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes))
+              await handle.write(
+                Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
+              )
             } finally {
               await handle.close()
             }
@@ -3213,15 +3244,21 @@ function nodeBackend(t: TestContext) {
             return fs.readFile(path)
           }
           const active = backend()
-          const [entries, refEntries, objects, attributesPath, hooksPath, defaultShallow] =
-            await Promise.all([
-              active.repositoryAssistedCommitConfig(repo),
-              active.repositoryAssistedCommitRefs(repo),
-              active.repositoryAssistedCommitGitPath(repo, 'objects'),
-              active.repositoryAssistedCommitGitPath(repo, 'info/attributes'),
-              active.repositoryAssistedCommitGitPath(repo, 'hooks'),
-              active.repositoryAssistedCommitGitPath(repo, 'shallow'),
-            ])
+          const [
+            entries,
+            refEntries,
+            objects,
+            attributesPath,
+            hooksPath,
+            defaultShallow,
+          ] = await Promise.all([
+            active.repositoryAssistedCommitConfig(repo),
+            active.repositoryAssistedCommitRefs(repo),
+            active.repositoryAssistedCommitGitPath(repo, 'objects'),
+            active.repositoryAssistedCommitGitPath(repo, 'info/attributes'),
+            active.repositoryAssistedCommitGitPath(repo, 'hooks'),
+            active.repositoryAssistedCommitGitPath(repo, 'shallow'),
+          ])
           const shallowSourceValue = passthrough['GIT_SHALLOW_FILE']
           const shallowSource =
             shallowSourceValue !== undefined && shallowSourceValue !== ''
@@ -3269,7 +3306,10 @@ function nodeBackend(t: TestContext) {
           await writePrivateFile(join(directory, 'packed-refs'), packedRefs)
           await writePrivateFile(join(directory, 'empty-config'), '')
           if (attributes !== null) {
-            await writePrivateFile(join(directory, 'info', 'attributes'), attributes)
+            await writePrivateFile(
+              join(directory, 'info', 'attributes'),
+              attributes
+            )
           }
           if (shallow !== null) {
             await writePrivateFile(join(directory, 'shallow'), shallow)

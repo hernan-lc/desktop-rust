@@ -652,8 +652,10 @@ describe('git/assisted-commit cleanup-only retry', () => {
   it('fails capture when the owned workspace cannot be created', async t => {
     const { repository, input, state, assertUnchanged } = await fixture(t)
     const createError = new Error('Injected workspace creation EIO')
-    vi.spyOn(backend(), 'repositoryAssistedCommitWorkspaceCreate')
-      .mockRejectedValueOnce(createError)
+    vi.spyOn(
+      backend(),
+      'repositoryAssistedCommitWorkspaceCreate'
+    ).mockRejectedValueOnce(createError)
     let called = false
     await assert.rejects(
       withAssistedCommitSnapshot(repository, input, async () => {

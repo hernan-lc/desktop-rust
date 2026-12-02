@@ -3940,9 +3940,13 @@ export class BackendClient {
     path: string
   ): Promise<string | null> {
     const value = BackendClient.hostPathResult(
-      await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_realpath', {
-        path,
-      }),
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_realpath',
+        {
+          path,
+        }
+      ),
       'realpath'
     )
     if (value.kind === 'missing') {
@@ -3967,9 +3971,13 @@ export class BackendClient {
     path: string
   ): Promise<IHostFileStat | null> {
     const value = BackendClient.hostPathResult(
-      await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_stat', {
-        path,
-      }),
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_stat',
+        {
+          path,
+        }
+      ),
       'stat'
     )
     if (value.kind === 'missing') {
@@ -4263,10 +4271,14 @@ export class BackendClient {
     from: string,
     to: string
   ): Promise<void> {
-    await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_rename', {
-      from,
-      to,
-    })
+    await this.assistedCommitHostPath(
+      repositoryPath,
+      'assisted_commit_rename',
+      {
+        from,
+        to,
+      }
+    )
   }
 
   /** Remove a single non-directory host path. */
@@ -4274,9 +4286,13 @@ export class BackendClient {
     repositoryPath: string,
     path: string
   ): Promise<void> {
-    await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_unlink', {
-      path,
-    })
+    await this.assistedCommitHostPath(
+      repositoryPath,
+      'assisted_commit_unlink',
+      {
+        path,
+      }
+    )
   }
 
   /**
@@ -4356,9 +4372,13 @@ export class BackendClient {
     path: string
   ): Promise<ReadonlyArray<string> | null> {
     const value = BackendClient.hostPathResult(
-      await this.assistedCommitHostPath(repositoryPath, 'assisted_commit_read_dir', {
-        path,
-      }),
+      await this.assistedCommitHostPath(
+        repositoryPath,
+        'assisted_commit_read_dir',
+        {
+          path,
+        }
+      ),
       'readdir'
     )
     if (value.kind === 'missing') {
@@ -4388,7 +4408,9 @@ export class BackendClient {
   async repositoryAssistedCommitPushParentsVerify(
     repositoryPath: string,
     paths: ReadonlyArray<string>
-  ): Promise<{ readonly kind: 'ok' } | { readonly kind: 'unsafe'; readonly path: string }> {
+  ): Promise<
+    { readonly kind: 'ok' } | { readonly kind: 'unsafe'; readonly path: string }
+  > {
     const value = BackendClient.hostPathResult(
       await this.assistedCommitHostPath(
         repositoryPath,
@@ -4474,7 +4496,10 @@ export class BackendClient {
   async repositoryAssistedCommitPushDirectoryScan(
     repositoryPath: string,
     path: string
-  ): Promise<{ readonly kind: 'ok' } | { readonly kind: 'mismatch'; readonly path: string }> {
+  ): Promise<
+    | { readonly kind: 'ok' }
+    | { readonly kind: 'mismatch'; readonly path: string }
+  > {
     const value = BackendClient.hostPathResult(
       await this.assistedCommitHostPath(
         repositoryPath,

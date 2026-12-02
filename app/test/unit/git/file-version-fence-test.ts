@@ -70,7 +70,7 @@ describe('push backing file version fence', () => {
 
   it('shares the 4096-entry object budget across distinct deduplicated roots', async t => {
     const root = await createTempDirectory(t)
-      const repo = await setupEmptyRepository(t)
+    const repo = await setupEmptyRepository(t)
     const objects = [join(root, 'primary'), join(root, 'alternate')]
     for (const path of objects) {
       await mkdir(path)
@@ -102,7 +102,7 @@ describe('push backing file version fence', () => {
 
   it('refuses object routing beyond 4096 entries instead of synchronously scanning an unbounded store', async t => {
     const root = await createTempDirectory(t)
-      const repo = await setupEmptyRepository(t)
+    const repo = await setupEmptyRepository(t)
     const objects = join(root, 'objects')
     await mkdir(objects)
     for (let offset = 0; offset < 4096; offset += 256) {
@@ -119,13 +119,15 @@ describe('push backing file version fence', () => {
   })
   it('allows immutable object hard links and native object creation and replacement', async t => {
     const root = await createTempDirectory(t)
-      const repo = await setupEmptyRepository(t)
+    const repo = await setupEmptyRepository(t)
     const objects = join(root, 'objects')
     await mkdir(join(objects, 'ab'), { recursive: true })
     const foreign = join(await createTempDirectory(t), 'shared-object')
     await writeFile(foreign, 'Immutable object bytes\n')
     await link(foreign, join(objects, 'ab', 'shared'))
-    const verify = await captureObjectDirectoryRoutingFence(repo.path, [objects])
+    const verify = await captureObjectDirectoryRoutingFence(repo.path, [
+      objects,
+    ])
     await verify()
     await mkdir(join(objects, 'pack'))
     const packed = join(objects, 'pack', 'pack-example.pack')
@@ -150,7 +152,9 @@ describe('push backing file version fence', () => {
       await mkdir(objects)
       const sentinel = join(foreign, 'foreign')
       await writeFile(sentinel, 'Foreign object bytes\n')
-      const verify = await captureObjectDirectoryRoutingFence(repo.path, [objects])
+      const verify = await captureObjectDirectoryRoutingFence(repo.path, [
+        objects,
+      ])
       await symlink(foreign, join(objects, directory), 'junction')
       await assert.rejects(verify, /metadata changed/)
       assert.strictEqual(
@@ -162,7 +166,7 @@ describe('push backing file version fence', () => {
 
   it('allows native ref and reflog creation, updates, replacement and directory recreation', async t => {
     const root = await createTempDirectory(t)
-      const repo = await setupEmptyRepository(t)
+    const repo = await setupEmptyRepository(t)
     const paths = [join(root, 'refs'), join(root, 'logs')]
     const verify = await captureMutableTreeRoutingFence(repo.path, paths)
     await verify()
@@ -205,7 +209,7 @@ describe('push backing file version fence', () => {
     for (const kind of ['symlink', 'hardlink'] as const) {
       it(`refuses ${tree} leaf ${kind} routing into another owned file`, async t => {
         const root = await createTempDirectory(t)
-      const repo = await setupEmptyRepository(t)
+        const repo = await setupEmptyRepository(t)
         const path = join(root, tree)
         const foreign = join(await createTempDirectory(t), 'foreign')
         await mkdir(join(path, 'heads'), { recursive: true })
@@ -228,7 +232,7 @@ describe('push backing file version fence', () => {
 
   it('allows native mutable metadata creation, content changes and owned inode replacement', async t => {
     const root = await createTempDirectory(t)
-      const repo = await setupEmptyRepository(t)
+    const repo = await setupEmptyRepository(t)
     const path = join(root, 'FETCH_HEAD')
     const verify = await captureMutableFileRoutingFence(repo.path, [path])
     await writeFile(path, 'First fetch\n')

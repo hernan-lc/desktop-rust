@@ -234,7 +234,9 @@ export async function prepareAssistedCommitPushOwner(
       }
       try {
         await verifyAlias()
-        if ((await hostRealpath(repository, repository.path)) !== destination.path) {
+        if (
+          (await hostRealpath(repository, repository.path)) !== destination.path
+        ) {
           throw new AssistedCommitPushError(
             'The requested repository alias changed and no longer identifies the original checkout.',
             { publicationStale: true }
@@ -243,7 +245,9 @@ export async function prepareAssistedCommitPushOwner(
       } catch (error) {
         if (
           !(error instanceof AssistedCommitFileVersionMismatchError) &&
-          !(error instanceof AssistedCommitPushError && error.publicationStale) &&
+          !(
+            error instanceof AssistedCommitPushError && error.publicationStale
+          ) &&
           !(isErrnoException(error) && error.code === 'ENOENT') &&
           !isAssistedCommitPathLayoutError(error)
         ) {
@@ -507,7 +511,9 @@ async function readPushResources(repository: Repository) {
   }
   const resources = [
     ...new Set(
-      await Promise.all(routingPaths.map(path => hostRealpath(repository, path)))
+      await Promise.all(
+        routingPaths.map(path => hostRealpath(repository, path))
+      )
     ),
   ].sort()
   const resourceIdentity = JSON.stringify(
@@ -933,7 +939,9 @@ async function readAssistedCommitPushDestinationCore(
   const objectDirectories = discoveredObjectDirectories
   const verifyObjectRouting = await captureObjectDirectoryRoutingFence(
     repository.path,
-    await Promise.all(objectDirectories.map(path => hostRealpath(repository, path)))
+    await Promise.all(
+      objectDirectories.map(path => hostRealpath(repository, path))
+    )
   )
   const verifyHeadCondition = await captureFileVersionFence(repository.path, [
     joinUserHostPath(canonicalGitDirectory, 'HEAD'),

@@ -107,9 +107,7 @@ export async function retryAssistedCommitCleanup(
   }
   try {
     if (cleanup.identity === undefined) {
-      throw new Error(
-        'Private snapshot directory ownership cannot be verified'
-      )
+      throw new Error('Private snapshot directory ownership cannot be verified')
     }
     await backend().repositoryAssistedCommitWorkspaceRemove(
       cleanup.repositoryPath,

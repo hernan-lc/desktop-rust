@@ -24,7 +24,9 @@ export interface IVerifyFence {
   readonly fenceId: string
 }
 
-function fenceMismatch(error: unknown): AssistedCommitFileVersionMismatchError | null {
+function fenceMismatch(
+  error: unknown
+): AssistedCommitFileVersionMismatchError | null {
   if (
     error instanceof BackendError &&
     error.code === 'assisted_commit_file_version_mismatch'

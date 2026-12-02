@@ -53,7 +53,11 @@ describe('assisted local completion fence', () => {
     const result = await single(repository, await request(repository))
     const enter = await prepareAssistedCommitTransactionForPush(
       result,
-      async () => ({ verify: async () => {}, fenceIds: [], releaseFenceIds: [] })
+      async () => ({
+        verify: async () => {},
+        fenceIds: [],
+        releaseFenceIds: [],
+      })
     )
     const saved = join(await createTempDirectory(t), 'saved')
     const parent = join(repository.path, 'directory')
@@ -118,7 +122,11 @@ describe('assisted local completion fence', () => {
     const result = await single(repository, await request(repository))
     const enter = await prepareAssistedCommitTransactionForPush(
       result,
-      async () => ({ verify: async () => {}, fenceIds: [], releaseFenceIds: [] })
+      async () => ({
+        verify: async () => {},
+        fenceIds: [],
+        releaseFenceIds: [],
+      })
     )
     await enter.verify()
     await assert.rejects(
@@ -138,7 +146,11 @@ describe('assisted local completion fence', () => {
     const result = await single(repository, await request(repository))
     const enter = await prepareAssistedCommitTransactionForPush(
       result,
-      async () => ({ verify: async () => {}, fenceIds: [], releaseFenceIds: [] })
+      async () => ({
+        verify: async () => {},
+        fenceIds: [],
+        releaseFenceIds: [],
+      })
     )
     await writeFile(join(repository.path, 'selected'), 'changed before spawn\n')
     await assert.rejects(
