@@ -173,6 +173,17 @@ export async function verifyAssistedCommitPushOwner(
  * Mirrors the old closure lifetime: proofs die with their destination. Entry
  * fences are released separately by the operation that captured them.
  */
+/** Whether retained publication-proof fences still exist for a destination. */
+export function hasAssistedCommitPushOwnerProof(
+  destination: AssistedCommitPushDestination | undefined
+): boolean {
+  return (
+    destination !== undefined &&
+    destination.kind === 'configured' &&
+    originalOwnerProofs.has(destination)
+  )
+}
+
 export async function releaseAssistedCommitPushProofs(
   destination: AssistedCommitPushDestination | undefined
 ): Promise<void> {

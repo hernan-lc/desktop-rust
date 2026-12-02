@@ -1,6 +1,9 @@
 import { GitError } from '../git/core'
 import { GitErrorKind } from '../git/error-kind'
-import { AssistedCommitPushError } from '../git/assisted-commit-push'
+import {
+  AssistedCommitPushError,
+  hasAssistedCommitPushOwnerProof,
+} from '../git/assisted-commit-push'
 import {
   verifyAcceptedOwner,
   withAcceptedSpawnFence,
@@ -305,10 +308,11 @@ export class AssistedCommitReaders {
         : assisted?.finalized && assisted.pushDestination?.kind === 'configured'
           ? assisted
           : undefined
-    const runIsLive = (run: IAssistedCommitRun) =>
-      [...this.state.runs.values()].some(entry => entry.id === run.id)
     const fencedAccepted =
-      accepted !== undefined && runIsLive(accepted) ? accepted : undefined
+      accepted !== undefined &&
+      hasAssistedCommitPushOwnerProof(accepted.pushDestination)
+        ? accepted
+        : undefined
     if (
       deferred === undefined ||
       this.historyReaders.has(repository.id) ||
