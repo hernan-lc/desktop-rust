@@ -12,6 +12,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
 const enabled = process.env.DESKTOP_TEST_BRIDGE === '1'
@@ -83,7 +84,14 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           stub,
           `#!/bin/sh\nexec ${shellQuote(
             process.execPath
-          )} --import ${shellQuote(require.resolve('@oxc-node/core/register'))} ${shellQuote(
+          )} --import ${shellQuote(
+            pathToFileURL(
+              path.join(
+                path.dirname(require.resolve('@oxc-node/core')),
+                'register.mjs'
+              )
+            ).href
+          )} ${shellQuote(
             path.resolve('rust/tests/fixtures/gh.ts')
           )} "$@"\n`
         )
