@@ -701,19 +701,25 @@ export class GitStore extends BaseStore {
     let localCommits: ReadonlyArray<Commit> | undefined
     if (branch.upstream) {
       const range = revRange(branch.upstream, branch.name)
-      localCommits = await this.performFailableOperation(() =>
-        getCommits(this.repository, range, CommitBatchSize, skip, [], scope)
+      localCommits = await this.performFailableOperation(
+        () =>
+          getCommits(this.repository, range, CommitBatchSize, skip, [], scope),
+        undefined,
+        scope
       )
     } else {
-      localCommits = await this.performFailableOperation(() =>
-        getCommits(
-          this.repository,
-          'HEAD',
-          CommitBatchSize,
-          skip,
-          ['--not', '--remotes'],
-          scope
-        )
+      localCommits = await this.performFailableOperation(
+        () =>
+          getCommits(
+            this.repository,
+            'HEAD',
+            CommitBatchSize,
+            skip,
+            ['--not', '--remotes'],
+            scope
+          ),
+        undefined,
+        scope
       )
     }
 
@@ -1040,13 +1046,17 @@ export class GitStore extends BaseStore {
    */
   public async performFailableOperation<T>(
     fn: () => Promise<T>,
-    errorMetadata?: IErrorMetadata
+    errorMetadata?: IErrorMetadata,
+    scope?: IRepositoryGitScope
   ): Promise<T | undefined> {
     try {
       const result = await withRepositoryGitOperation(
         this.repository.path,
         'mutation',
-        fn
+        fn,
+        false,
+        undefined,
+        scope
       )
       return result
     } catch (e) {
@@ -1055,7 +1065,7 @@ export class GitStore extends BaseStore {
         ...errorMetadata,
       })
 
-      if (getRepositoryGitErrorPropagation()) {
+      if (getRepositoryGitErrorPropagation(scope)) {
         throw e
       }
       this.emitError(e)
@@ -1342,8 +1352,10 @@ export class GitStore extends BaseStore {
       return Promise.resolve(cachedCommit)
     }
 
-    const foundCommit = await this.performFailableOperation(() =>
-      getCommit(this.repository, sha, scope)
+    const foundCommit = await this.performFailableOperation(
+      () => getCommit(this.repository, sha, scope),
+      undefined,
+      scope
     )
 
     if (foundCommit != null) {

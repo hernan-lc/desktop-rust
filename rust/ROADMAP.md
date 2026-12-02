@@ -106,7 +106,19 @@ machinery, test fixtures, and release infrastructure remain migration work.
       busy-throw; the mutation gate and `assertRepositoryGitAvailable` are
       separate throw sites worth instrumenting next. The conversion worklist
       is exactly the failing-test inventory iterated gap by gap; the probe
-      is the enumeration tool. End state once the inventory is converted:
+      is the enumeration tool. Third iteration found the shared chokepoint:
+      `GitStore.performFailableOperation` wraps store reads as
+      mutation-kind operations (deliberate fail-fast deadlock avoidance for
+      foreign operations during a lease) but never threaded the scope, so
+      every store read inside a run continuation hit the mutation admission
+      gate — and the swallowed busy error surfaced downstream as
+      object-visibility-like failures ("Could not load commit"). Threading
+      the scope through it collapsed run-hooks to 9/10 (the residual is a
+      waiter-semantics timeout in one manual-commit/post-commit-hook
+      concurrency test) and push-boundary from 111 to 99 failures with no
+      push-pipeline changes at all. The mutation admission gate throw (the
+      'protects these working files' site) is NOT covered by the reader
+      busy-throw instrumentation — instrument it too when iterating. End state once the inventory is converted:
       delete the `createHook` init/before/after machinery in
       `repository-operation-context.ts` (keeping synchronous `run`/`exit`
       visibility, identical across realms), delete the `node:async_hooks`
