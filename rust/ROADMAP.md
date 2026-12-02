@@ -266,7 +266,26 @@ machinery, test fixtures, and release infrastructure remain migration work.
       test realm to shim semantics (or delete the createHook machinery)
       and fix all 23 in the same pass. Until then they pass in normal
       mode and serve as the regression control for the threading work.
-      and protection.
+
+      UPDATE on that coupling: piecemeal re-baseline turned out possible
+      after all for tests made MODE-INDEPENDENT (tolerant of either
+      admission outcome). Done so far, green in both modes: run-test
+      39/39, cleanup 11/11, selection 23/24 probe + 24/24 normal,
+      reader-publication 20/23 probe + 23/23 normal. Two production
+      bugs were found and fixed through this work: selections were
+      invalidated on busy admission rejections (leaking resource
+      protection through the recovery path), and injected failure
+      mocks bypassed the scope threading they replaced. Remaining
+      residuals and their classification: (a) selection manual-commit
+      consumption — false return with zero busy throws, divergence is
+      NOT admission-related, needs its own diagnosis; (b)
+      reader-publication x3 — exclusion/failure-association machinery
+      whose harness injection fundamentally requires propagation-realm
+      admission, likely coupled to the final flip after all; (c)
+      run-hooks x1 — genuine wait deadlock in the manual post-commit
+      hook path, zero busy throws, deepest residual; (d) push-boundary
+      x13 — certification/ adversarial-ordering security tests,
+      classification pending.      and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 - [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
       (manual credential-gated check).
