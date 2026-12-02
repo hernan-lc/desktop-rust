@@ -75,13 +75,29 @@ export async function updateWorkingDirectorySelectionDiff(
 
   let diff: IDiff
   try {
-    diff = await getWorkingDirectoryDiff(
-      repository,
-      selectedFileBeforeLoad,
-      hideWhitespace,
-      undefined,
-      scope
-    )
+    try {
+      diff = await getWorkingDirectoryDiff(
+        repository,
+        selectedFileBeforeLoad,
+        hideWhitespace,
+        undefined,
+        scope
+      )
+    } catch (error) {
+      if (!(error instanceof BackendError)) {
+        throw error
+      }
+      // Diff reads can race worktree writes (editors, analyzers); retry once
+      // before surfacing a failure.
+      await new Promise(resolve => setTimeout(resolve, 300))
+      diff = await getWorkingDirectoryDiff(
+        repository,
+        selectedFileBeforeLoad,
+        hideWhitespace,
+        undefined,
+        scope
+      )
+    }
   } catch (error) {
     if (
       !(error instanceof BackendError) ||
@@ -101,7 +117,11 @@ export async function updateWorkingDirectorySelectionDiff(
     cache.updateChangesState(repository, () => ({
       selection: {
         ...selectionBeforeLoad,
-        diff: { kind: DiffType.Unrenderable, reason: 'load-failed' },
+        diff: {
+          kind: DiffType.Unrenderable,
+          reason: 'load-failed',
+          message: error.message,
+        },
       },
     }))
     return { kind: 'updated' }
