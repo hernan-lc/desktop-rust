@@ -1505,7 +1505,10 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         history
           .find(record => record.id === receipt)
           ?.endpoints.map(endpoint => endpoint.destination)
-      ).toEqual([first, second])
+      ).toEqual([
+        'Push destination 1 (URL hidden)',
+        'Push destination 2 (URL hidden)',
+      ])
       await client.restoreRemoteBranchTip(
         repository,
         receipt,
