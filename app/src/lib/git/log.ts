@@ -218,7 +218,8 @@ export interface IChangesetData {
 /** Get the files that were changed in the given commit. */
 export async function getChangedFiles(
   repository: Repository,
-  sha: string
+  sha: string,
+  scope?: IRepositoryGitScope
 ): Promise<IChangesetData> {
   const read = () =>
     backend().repositoryRendererCommitChanges(repository.path, sha)
@@ -226,7 +227,9 @@ export async function getChangedFiles(
     repository.path,
     'read',
     read,
-    true
+    true,
+    undefined,
+    scope
   )
   return parseRawLogWithNumstat(stdout, sha, `${sha}^`)
 }

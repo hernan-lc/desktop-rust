@@ -2239,13 +2239,18 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
 
     const gitStore = this.gitStoreCache.get(repository)
-    const changesetData = await gitStore.performFailableOperation(() =>
-      currentSHAs.length > 1
-        ? getCommitRangeChangedFiles(
-            repository,
-            this.orderShasByHistory(repository, currentSHAs)
-          )
-        : getChangedFiles(repository, currentSHAs[0])
+    const changesetData = await gitStore.performFailableOperation(
+      () =>
+        currentSHAs.length > 1
+          ? getCommitRangeChangedFiles(
+              repository,
+              this.orderShasByHistory(repository, currentSHAs),
+              false,
+              scope
+            )
+          : getChangedFiles(repository, currentSHAs[0], scope),
+      undefined,
+      scope
     )
     if (!changesetData) {
       return

@@ -142,7 +142,23 @@ machinery, test fixtures, and release infrastructure remain migration work.
       semantics, and the residual tests encode propagation-only
       behavior; their resolution belongs to the final async_hooks
       removal, where expectations must be re-based onto the webview
-      semantics rather than the other way around. End state once the inventory is converted:
+      semantics rather than the other way around.
+
+      Full stores-family probe inventory after the fifth iteration
+      (failures/total in propagation-disabled mode): push-hooks 0/5,
+      cancellation 0/11, completion 0/12, recovery 0/14, push 0/59,
+      push-lifecycle 0/16, preview 0/16, upstream-integration 0/21,
+      run 1/39, run-hooks 1/10 (one waiter-semantics timeout),
+      reader-publication 5/23, push-boundary 13/114. The scope-threading
+      conversion is effectively complete across the family — every
+      residual failure clusters in the waiter/deferral-semantics family
+      (reader-lifecycle deferral, foreign-lease ordering, certification
+      boundaries) that encodes propagation-only expectations and belongs
+      to the final re-baseline, not to further threading. Note:
+      reader-publication's 'shows an unavailable working directory diff
+      when the preview read fails' also fails in NORMAL mode on a clean
+      tree — a pre-existing failure unrelated to the conversion, worth
+      its own investigation. End state once the inventory is converted:
       delete the `createHook` init/before/after machinery in
       `repository-operation-context.ts` (keeping synchronous `run`/`exit`
       visibility, identical across realms), delete the `node:async_hooks`

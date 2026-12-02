@@ -325,7 +325,8 @@ export async function getBranchMergeBaseChangedFiles(
 export async function getCommitRangeChangedFiles(
   repository: Repository,
   shas: ReadonlyArray<string>,
-  useNullTreeSHA: boolean = false
+  useNullTreeSHA: boolean = false,
+  scope?: IRepositoryGitScope
 ): Promise<IChangesetData> {
   if (shas.length === 0) {
     throw new Error('No commits to diff...')
@@ -343,11 +344,13 @@ export async function getCommitRangeChangedFiles(
         latestCommitRef,
         false
       ),
-    true
+    true,
+    undefined,
+    scope
   )
   if (bytes === null) {
     if (!useNullTreeSHA)
-      return getCommitRangeChangedFiles(repository, shas, true)
+      return getCommitRangeChangedFiles(repository, shas, true, scope)
     throw new Error('Invalid commit range comparison')
   }
   return parseRawLogWithNumstat(
