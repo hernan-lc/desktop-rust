@@ -4,7 +4,7 @@ import { createServer, IncomingMessage, ServerResponse } from 'http'
 import { AddressInfo } from 'net'
 import { chmod, copyFile } from 'fs/promises'
 import { delimiter, join } from 'path'
-import { exec, spawn } from 'dugite'
+import { exec, spawn } from '../../helpers/host-git-exec'
 import { git } from '../../helpers/legacy-git'
 import { Account } from '../../../src/models/account'
 import { Repository } from '../../../src/models/repository'
@@ -68,11 +68,12 @@ async function runReceivePack(
     ],
     root
   )
-  req.pipe(child.stdin)
+  // stdio is piped by default, so both ends exist.
+  req.pipe(child.stdin!)
   const chunks = new Array<Buffer>()
   const errors = new Array<Buffer>()
-  child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
-  child.stderr.on('data', (chunk: Buffer) => errors.push(chunk))
+  child.stdout!.on('data', (chunk: Buffer) => chunks.push(chunk))
+  child.stderr!.on('data', (chunk: Buffer) => errors.push(chunk))
   const exitCode = await new Promise<number | null>((resolve, reject) => {
     child.once('error', error => {
       res.destroy()

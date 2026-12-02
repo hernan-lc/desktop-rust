@@ -203,12 +203,18 @@ class InputStream extends EventEmitter {
       })
       return false
     }
-    const bytes =
+    // `instanceof Uint8Array` fails across vm realms (vitest runs modules in
+    // a separate context): a Buffer written by test code would fall to the
+    // lossy string branch and corrupt every byte above 0x7f. ArrayBuffer.isView
+    // is realm-safe, matching the fs write path.
+    const bytes: Uint8Array =
       typeof chunk === 'string'
         ? Buffer.from(chunk, encoding as BufferEncoding)
         : chunk instanceof Uint8Array
           ? chunk
-          : Buffer.from(String(chunk))
+          : ArrayBuffer.isView(chunk)
+            ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+            : Buffer.from(String(chunk))
 
     if (bytes.length === 0) {
       queueMicrotask(() => done?.(null))
