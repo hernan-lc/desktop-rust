@@ -113,8 +113,15 @@ machinery, test fixtures, and release infrastructure remain migration work.
       HTTPS clone recovery, ordinary `file://` clone, assisted-commit hook
       prompts, branch/stash/rebase-abort workflows, packaged relocation.
 - [ ] Validate cancellation, reconnects, and state consistency under load.
-- [ ] Review bridge authentication, path confinement, credential handling,
-      request budgets, and sync-IPC exposure.
+- [~] Review bridge authentication, path confinement, credential handling,
+      request budgets, and sync-IPC exposure. Authentication and transport
+      security pinned end to end in `rust/tests/bridge-authentication.test.ts`:
+      wrong/malformed/missing tokens close with 1008 and no banner, silent
+      sessions are dropped, foreign or missing Origin and non-authority Host
+      headers are forbidden pre-upgrade, responses are no-store with a
+      frame-denying content policy, and rejections do not exhaust the session
+      budget. Credential handling is covered by `git-credential-policy` and the
+      destination guard; path confinement, budgets, and sync-IPC remain.
 - [ ] Package, relocate, launch, exercise, and cleanly shut down the result.
 
 ## Platform and release gates
