@@ -317,7 +317,7 @@ async function recover(
     }
   }
   try {
-    const current = await readIndexState(data.indexPath)
+    const current = await readIndexState(data.repository, data.indexPath)
     if (!indexStatesEqual(current, data.originalIndex)) {
       if (history === 'interfered') {
         index = 'interfered'
@@ -381,7 +381,7 @@ async function recover(
   } catch (error) {
     errors.push(error)
     try {
-      const current = await readIndexState(data.indexPath)
+      const current = await readIndexState(data.repository, data.indexPath)
       index = indexStatesEqual(current, data.originalIndex)
         ? attemptedIndexRestoration
           ? 'restored'

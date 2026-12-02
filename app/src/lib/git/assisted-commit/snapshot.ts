@@ -406,7 +406,7 @@ export async function captureAssistedCommitSnapshot(
   const gitDirectory = await realpath(context.gitDir)
   const headBytes = await readFile(joinUserHostPath(gitDirectory, 'HEAD'))
   const indexPath = await gitPath(repository, 'index')
-  const originalIndex = await readIndexState(indexPath)
+  const originalIndex = await readIndexState(repository, indexPath)
   const cleanupToken = Object.freeze({ id: randomUUID() })
   const temporaryDirectory = await mkdtemp(
     joinUserHostPath(hostTemporaryDirectory(), 'desktop-assisted-commit-')

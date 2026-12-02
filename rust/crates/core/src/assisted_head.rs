@@ -1,8 +1,9 @@
 //! Read the HEAD identity needed by assisted-commit snapshot guards.
-use crate::{Repository, args};
-use anyhow::Result;
+use crate::{GitPath, Repository, args, directory_path};
+use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 fn output_line(output: &[u8], what: &str, path: bool) -> Result<String> {
     anyhow::ensure!(output.len() <= 65536, "{what} exceeds limit");
@@ -466,6 +467,69 @@ impl Repository {
         anyhow::ensure!(output.code == 0, "Cannot capture index entries");
         validate_index_entries(&output.stdout)?;
         Ok(json!({"entries_base64":STANDARD.encode(&output.stdout)}))
+    }
+
+    /// Read the real index's bytes, mode, and timestamps for assisted-commit
+    /// verification. `path` must resolve to this repository's index so the
+    /// read stays confined to repository metadata.
+    pub(crate) async fn assisted_commit_index_state(&self, path: GitPath) -> Result<Value> {
+        const MAX_INDEX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+        let expected = directory_path(path)?;
+        anyhow::ensure!(expected.is_absolute(), "index path must be absolute");
+        let resolved = self.assisted_commit_git_path("index").await?;
+        let resolved = PathBuf::from(
+            resolved["path"]
+                .as_str()
+                .context("missing resolved index path")?,
+        );
+        anyhow::ensure!(
+            expected == resolved,
+            "index path does not match the repository index"
+        );
+        let metadata = match std::fs::symlink_metadata(&expected) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(json!({"kind":"ok", "state":Value::Null}));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if !metadata.is_file() {
+            return Ok(invalid("The real Git index is not a regular file"));
+        }
+        anyhow::ensure!(
+            metadata.len() <= MAX_INDEX_BYTES,
+            "Git index exceeds the assisted-commit read limit"
+        );
+        let bytes = std::fs::read(&expected)?;
+        let mode = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                metadata.mode() & 0o777
+            }
+            #[cfg(not(unix))]
+            {
+                if metadata.permissions().readonly() {
+                    0o444
+                } else {
+                    0o666
+                }
+            }
+        };
+        let time_ms = |time: std::time::SystemTime| -> f64 {
+            time.duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_secs_f64() * 1000.0)
+                .unwrap_or(0.0)
+        };
+        Ok(json!({
+            "kind": "ok",
+            "state": {
+                "bytes_base64": STANDARD.encode(&bytes),
+                "mode": mode,
+                "atime_ms": time_ms(metadata.accessed()?),
+                "mtime_ms": time_ms(metadata.modified()?),
+            },
+        }))
     }
 
     pub(crate) async fn assisted_commit_git_path(&self, git_path: &str) -> Result<Value> {

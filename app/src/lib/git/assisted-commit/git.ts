@@ -144,21 +144,27 @@ export async function readHead(
   return Object.freeze({ ref, sha })
 }
 
-export async function readIndexState(path: string): Promise<IIndexState> {
-  const stat = await optionalStat(path)
-  if (stat === null) {
+export async function readIndexState(
+  repository: Repository,
+  path: string
+): Promise<IIndexState> {
+  const result = await backend().repositoryAssistedCommitIndexState(
+    repository.path,
+    path
+  )
+  if (result.kind === 'invalid') {
+    throw new AssistedCommitError('index-changed', result.message)
+  }
+  if (result.state === null) {
     return { bytes: null, mode: 0o666 }
   }
-  if (!stat.isFile()) {
-    throw new AssistedCommitError(
-      'index-changed',
-      'The real Git index is not a regular file'
-    )
-  }
   return {
-    bytes: await readFile(path),
-    mode: stat.mode & 0o777,
-    timestamps: { atimeMs: stat.atimeMs, mtimeMs: stat.mtimeMs },
+    bytes: Buffer.from(result.state.bytesBase64, 'base64'),
+    mode: result.state.mode,
+    timestamps: {
+      atimeMs: result.state.atimeMs,
+      mtimeMs: result.state.mtimeMs,
+    },
   }
 }
 
@@ -175,7 +181,12 @@ export async function verifyIndex(
   data: IAssistedCommitData,
   expected: IIndexState = data.originalIndex
 ): Promise<void> {
-  if (!indexStatesEqual(expected, await readIndexState(data.indexPath))) {
+  if (
+    !indexStatesEqual(
+      expected,
+      await readIndexState(data.repository, data.indexPath)
+    )
+  ) {
     throw new AssistedCommitError(
       'index-changed',
       'The real Git index changed during the assisted commit run'

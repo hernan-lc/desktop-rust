@@ -1535,7 +1535,10 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
                 let verification_read = active.as_ref().is_some_and(|job| job.verification_reads)
                     && matches!(
                         rpc.operation,
-                        ApplicationOperation::Repository(Operation::AssistedCommitHead { .. })
+                        ApplicationOperation::Repository(
+                            Operation::AssistedCommitHead { .. }
+                                | Operation::AssistedCommitIndexState { .. }
+                        )
                     );
                 if verification_read && verification_reads.len() < 8 {
                     let state = state.clone();

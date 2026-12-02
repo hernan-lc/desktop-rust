@@ -520,6 +520,10 @@ pub enum Operation {
     },
     AssistedCommitRefs,
     AssistedCommitIndexEntries,
+    /// Read the real index state, confined to the repository's resolved index.
+    AssistedCommitIndexState {
+        path: GitPath,
+    },
     AssistedCommitGitPath {
         git_path: String,
     },

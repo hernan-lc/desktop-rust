@@ -723,6 +723,9 @@ impl Repository {
             Operation::AssistedCommitIndexEntries => {
                 return self.assisted_commit_index_entries().await;
             }
+            Operation::AssistedCommitIndexState { path } => {
+                return self.assisted_commit_index_state(path).await;
+            }
             Operation::AssistedCommitGitPath { git_path } => {
                 return self.assisted_commit_git_path(&git_path).await;
             }
@@ -1833,6 +1836,7 @@ impl Repository {
             | AssistedCommitRefFormat { .. }
             | AssistedCommitRefs
             | AssistedCommitIndexEntries
+            | AssistedCommitIndexState { .. }
             | AssistedCommitGitPath { .. }
             | AssistedCommitFenceCapture { .. }
             | AssistedCommitFenceVerify { .. }

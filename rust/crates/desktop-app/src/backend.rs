@@ -498,6 +498,7 @@ enum ReadMethod {
     AssistedCommitConfig,
     AssistedCommitRefs,
     AssistedCommitIndexEntries,
+    AssistedCommitIndexState,
     AssistedCommitGitPath,
     AssistedCommitAttributeSource,
     AssistedCommitTreeEntry,
@@ -1994,6 +1995,39 @@ impl Backend {
                         && request.expected_value.is_none() =>
                 {
                     Operation::AssistedCommitIndexEntries
+                }
+                ReadMethod::AssistedCommitIndexState
+                    if request.include_untracked.is_none()
+                        && request.prefixes.is_none()
+                        && request.branch.is_none()
+                        && request.commitish.is_none()
+                        && request.revisions.is_none()
+                        && request.after_date.is_none()
+                        && request.limit.is_none()
+                        && request.skip.is_none()
+                        && request.first_parent.is_none()
+                        && request.exclude_remotes.is_none()
+                        && request.range.is_none()
+                        && request.kind.is_none()
+                        && request.key.is_none()
+                        && request.only_local.is_none()
+                        && request.canonical_bool.is_none()
+                        && request.filter.is_none()
+                        && request.tree.is_none()
+                        && request.sha.is_none()
+                        && request.git_path.is_none()
+                        && request.paths.is_none()
+                        && request.submodule_path.is_none()
+                        && request.remote_name.is_none()
+                        && request.reference.is_none()
+                        && request.expected_value.is_none()
+                        && request.environment.is_none() =>
+                {
+                    Operation::AssistedCommitIndexState {
+                        path: request
+                            .path
+                            .ok_or_else(|| AppError::BadArgs("path is required".into()))?,
+                    }
                 }
                 ReadMethod::AssistedCommitHead
                     if request.include_untracked.is_none()

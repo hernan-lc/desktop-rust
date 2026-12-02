@@ -180,7 +180,7 @@ async function fixture(t: TestContext) {
     if (state.captureError !== undefined) {
       throw state.captureError
     }
-    return originalInitializePrivate(repositoryPath, initialization)
+    return originalInitializePrivate!(repositoryPath, initialization)
   })
   fsSpies.rm.mockImplementation(
     async (...args: Parameters<typeof FileSystem.rm>) => {

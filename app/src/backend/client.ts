@@ -3808,6 +3808,84 @@ export class BackendClient {
     })
   }
 
+  /**
+   * Read the real index state through the Rust host. `path` must be the
+   * repository's resolved index path; the host rejects anything else.
+   */
+  async repositoryAssistedCommitIndexState(
+    repositoryPath: string,
+    path: string
+  ): Promise<
+    | {
+        readonly kind: 'ok'
+        readonly state: {
+          readonly bytesBase64: string
+          readonly mode: number
+          readonly atimeMs: number
+          readonly mtimeMs: number
+        } | null
+      }
+    | { readonly kind: 'invalid'; readonly message: string }
+  > {
+    const value = await this.repositoryRead(
+      repositoryPath,
+      'assisted_commit_index_state',
+      { path }
+    )
+    if (!isRecord(value) || typeof value.kind !== 'string') {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit index state response',
+        retryable: false,
+      })
+    }
+    if (
+      value.kind === 'invalid' &&
+      typeof value.message === 'string' &&
+      value.message.length <= 4096
+    ) {
+      return { kind: 'invalid', message: value.message }
+    }
+    if (value.kind !== 'ok') {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit index state response',
+        retryable: false,
+      })
+    }
+    if (value.state === null) {
+      return { kind: 'ok', state: null }
+    }
+    const state = value.state
+    if (
+      !isRecord(state) ||
+      typeof state.bytes_base64 !== 'string' ||
+      state.bytes_base64.length > 512 * 1024 * 1024 ||
+      !Number.isSafeInteger(state.mode) ||
+      (state.mode as number) < 0 ||
+      (state.mode as number) > 0o777 ||
+      typeof state.atime_ms !== 'number' ||
+      !Number.isFinite(state.atime_ms) ||
+      typeof state.mtime_ms !== 'number' ||
+      !Number.isFinite(state.mtime_ms)
+    ) {
+      throw new BackendError({
+        code: 'invalid_response',
+        message: 'Invalid assisted-commit index state response',
+        retryable: false,
+      })
+    }
+    return {
+      kind: 'ok',
+      state: {
+        bytesBase64: state.bytes_base64,
+        mode: state.mode as number,
+        atimeMs: state.atime_ms,
+        mtimeMs: state.mtime_ms,
+      },
+    }
+  }
+
   async repositoryRendererHooks(
     repositoryPath: string,
     filter: ReadonlyArray<string> | undefined,
