@@ -48,8 +48,14 @@ machinery, test fixtures, and release infrastructure remain migration work.
       Done: native explicit-account scopes cover selected clone, ordinary
       HTTPS clone, push for unassigned repositories, and the tutorial push.
       Remaining: SSH askpass and the generic renderer credential helper.
-- [ ] Resolve exact remote-configuration versus typed transport admission and
-      finish the cross-Git destination guard.
+- [x] Resolve exact remote-configuration versus typed transport admission and
+      finish the cross-Git destination guard. Resolution: remote discovery and
+      `ManageRemote` preserve configured URLs exactly (pinned by
+      `credential_bearing_remote_url_is_preserved_exactly`), while typed
+      fetch/pull/push previews independently reject unsafe or credential-bearing
+      destinations before any mutation, pinned end-to-end by
+      `rust/tests/transport-destination-guard.test.ts` (eight hostile classes
+      across all three transports, no-mutation assertions, positive control).
 - [x] Stream live progress for rebase and cherry-pick.
 - [ ] Remove compatibility shims only after their consumers are gone.
 
