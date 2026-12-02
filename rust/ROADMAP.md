@@ -112,7 +112,13 @@ machinery, test fixtures, and release infrastructure remain migration work.
       Validated under Xvfb: push (incl. hook decisions/cancel), pull, selected
       HTTPS clone recovery, ordinary `file://` clone, assisted-commit hook
       prompts, branch/stash/rebase-abort workflows, packaged relocation.
-- [ ] Validate cancellation, reconnects, and state consistency under load.
+- [~] Validate cancellation, reconnects, and state consistency under load.
+      Transport death pinned in `rust/tests/bridge-disconnect.test.ts`: an
+      in-flight clone rejects promptly with the unconfirmed-side-effect
+      contract (`disconnected`, non-retryable, "may have completed") when the
+      server process dies, rather than hanging. Cancellation paths are covered
+      in the websocket integration suite; reconnect-after-restart and load
+      behavior remain.
 - [~] Review bridge authentication, path confinement, credential handling,
       request budgets, and sync-IPC exposure. Authentication and transport
       security pinned end to end in `rust/tests/bridge-authentication.test.ts`:
