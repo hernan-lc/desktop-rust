@@ -91,9 +91,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
                 'register.mjs'
               )
             ).href
-          )} ${shellQuote(
-            path.resolve('rust/tests/fixtures/gh.ts')
-          )} "$@"\n`
+          )} ${shellQuote(path.resolve('rust/tests/fixtures/gh.ts'))} "$@"\n`
         )
         await chmod(stub, 0o700)
         const env = {
