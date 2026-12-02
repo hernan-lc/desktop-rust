@@ -57,7 +57,7 @@ machinery, test fixtures, and release infrastructure remain migration work.
       a shimmed coordinator run). Still open: a fully Rust-owned transaction
       that absorbs the renderer file fences/snapshots and deletes the
       async-hooks shim.
-- [ ] Keep missing-alternate behavior strict at push and non-fatal for status
+- [x] Keep missing-alternate behavior strict at push and non-fatal for status
       and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 - [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
@@ -78,10 +78,10 @@ machinery, test fixtures, and release infrastructure remain migration work.
 - [x] Reach zero measured renderer imports for `dugite`, `os`, `crypto`, and
       `keytar`.
 - [ ] Reach zero measured renderer imports for `fs`, `child_process`,
-      `async_hooks`, `net`, `path`, and `registry-js`. Current: `fs` 5
-      (assisted-commit transaction machinery; needs the Rust-owned
-      transaction), `async_hooks` 1 (ambient Node fallback), `net` 1
-      (trampoline server), others 0.
+      `async_hooks`, `net`, `path`, and `registry-js`. Current: `fs`,
+      `child_process`, `path`, and `registry-js` are zero; `async_hooks` 1
+      (ambient Node fallback for repository operation ownership) and `net` 1
+      (trampoline server) remain.
 - [ ] Delete each `app/src/web/*` shim after production consumers and dependent
       tests no longer use it.
 

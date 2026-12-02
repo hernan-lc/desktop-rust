@@ -26,9 +26,12 @@ The enforced numeric baseline lives in `rust/migration-baseline.json`; use
 
 - Renderer `transportKind` fallback checks and renderer-driven Git command
   sites are zero.
-- Renderer imports of `dugite`, `os`, `crypto`, and `keytar` are zero.
-- Renderer imports of `fs`, `child_process`, `async_hooks`, and `net` remain
-  nonzero; `path` and `registry-js` imports are zero.
+- Renderer imports of `dugite`, `os`, `crypto`, `keytar`, `fs`,
+  `child_process`, `path`, `stream`, `stream/promises`, `registry-js`,
+  `desktop-trampoline`, `desktop-notifications`, `buffer`, and `events` are
+  zero.
+- Renderer imports of `async_hooks` (assisted-commit operation context) and
+  `net` (trampoline server) remain nonzero.
 - Vitest runs every TypeScript test. Measured `node:test` compatibility
   imports and node-style mock compatibility are zero; the transitional
   `node-compatible-mock` helper has been removed.
