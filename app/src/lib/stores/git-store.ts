@@ -1045,7 +1045,7 @@ export class GitStore extends BaseStore {
    *                        that are thrown.
    */
   public async performFailableOperation<T>(
-    fn: () => Promise<T>,
+    fn: (scope: IRepositoryGitScope) => Promise<T>,
     errorMetadata?: IErrorMetadata,
     scope?: IRepositoryGitScope
   ): Promise<T | undefined> {

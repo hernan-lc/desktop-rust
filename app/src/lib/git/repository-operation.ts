@@ -501,7 +501,7 @@ export function withRepositoryGitErrorPropagation<T>(
 export async function withRepositoryGitOperation<T>(
   path: string,
   kind: 'read' | 'mutation',
-  operation: () => Promise<T>,
+  operation: (scope: IRepositoryGitScope) => Promise<T>,
   trackNested: boolean = false,
   beforeAdmission?: () => void | Promise<void>,
   scope?: IRepositoryGitScope
@@ -525,7 +525,7 @@ export async function withRepositoryGitOperation<T>(
     )
   }
   if (admitted && !trackNested) {
-    return operation()
+    return operation(current as IRepositoryGitScope)
   }
   while (!admitted && repository.lease !== undefined) {
     if (
@@ -549,17 +549,15 @@ export async function withRepositoryGitOperation<T>(
   const pending = pendingOperation(kind)
   repository.operations.add(pending)
   try {
-    return await contexts.run(
-      {
-        repository,
-        owner: pending,
-        readOnly: current?.readOnly,
-        parent: current,
-        propagateErrors: current?.propagateErrors,
-        beforeSpawn: current?.beforeSpawn,
-      },
-      operation
-    )
+    const child: IRepositoryGitScope = {
+      repository,
+      owner: pending,
+      readOnly: current?.readOnly,
+      parent: current,
+      propagateErrors: current?.propagateErrors,
+      beforeSpawn: current?.beforeSpawn,
+    }
+    return await contexts.run(child, () => operation(child))
   } finally {
     repository.operations.delete(pending)
     pending.complete()

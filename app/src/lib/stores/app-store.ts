@@ -4062,11 +4062,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
       state.allowEmptyCommit
     ) {
       const reviewed = await gitStore.performFailableOperation(
-        async () => {
+        async operationScope => {
           const certifiedPartialDiffs =
             await this.assistedCommits.selections.verifyManual(
               repository,
-              selectedFiles
+              selectedFiles,
+              operationScope
             )
           const restored = selectedFiles
             .map(file =>
@@ -4131,11 +4132,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     return this.withIsCommitting(repository, selectedFiles, async () => {
       const result = await gitStore.performFailableOperation(
-        async () => {
+        async operationScope => {
           const certifiedPartialDiffs =
             await this.assistedCommits.selections.verifyManual(
               repository,
-              selectedFiles
+              selectedFiles,
+              operationScope
             )
           const message = await formatCommitMessage(repository, context)
           let aborted = false
