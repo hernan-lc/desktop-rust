@@ -81,6 +81,7 @@ impl Repository {
         no_textconv: bool,
     ) -> Result<Value> {
         let path = validate_path(path)?;
+        let failure_path = path.clone();
         let mut command = args(&["diff"]);
         if no_textconv {
             command.extend(args(&["--no-textconv"]));
@@ -126,7 +127,15 @@ impl Repository {
         };
         if output.code != 0 && !(matches!(base, crate::RendererDiffBase::Empty) && output.code == 1)
         {
-            ensure_success(&output)?;
+            // Surface the operation context: the bare Git stderr alone ("unable
+            // to read files to diff") does not say which file or base failed.
+            bail!(
+                "working diff of {:?} (base {:?}) failed with code {}: {}",
+                failure_path,
+                base,
+                output.code,
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         Ok(
             json!({"stdout":STANDARD.encode(output.stdout), "stderr":STANDARD.encode(output.stderr)}),
