@@ -40,6 +40,14 @@ progress, security, and byte-exact behavior.
   discovery now uses typed host-owned operations.
 - The `fs-admin` compatibility surface; no production consumer, test, package
   entry, or migration artifact still references it.
+- The `dugite` package entirely. Test-side Git execution routes through the
+  host bridge adapter (42 files converted, then the four assisted-commit hook
+  harnesses and `refreshable-credentials`), the stderr error-kind table is a
+  test-scope port keyed by the frozen `GitErrorKind` vocabulary, and no
+  production or test source imports the package. Verified per file through
+  `script/test.mts`; the binary-stdin corruption the conversion exposed in
+  the streaming shim (cross-realm `instanceof` failure) is fixed and pinned
+  by `host-git-exec-binary-stdin-test.ts`.
 
 ## Temporary compatibility pieces
 
@@ -48,7 +56,6 @@ progress, security, and byte-exact behavior.
 | `keytar` | Web shim/Rust-backed account flows remain. | No production consumer or test depends on the shim. |
 | `desktop-trampoline` | Real dependency and renderer credential/trampoline logic remain. | Git/SSH/askpass credential environments are served completely by Rust. |
 | `printenvz` | Vendored helper remains for hook shell-environment capture. | Hook environment capture is Rust-owned or removed. |
-| `dugite` | Real dependency remains for error tables, tests, and compatibility surfaces. | No runtime or test path needs the package directly. |
 | `app/src/web/*` shims | Browser compatibility layer for renderer/dependencies. | Remove file by file after consumers and shim-specific tests are gone. |
 | `node-compatible-mock` | Removed; assisted-commit harnesses and assertions use Vitest mock APIs. | Keep new tests on direct `vi.fn`/`vi.spyOn` APIs. |
 
