@@ -514,7 +514,11 @@ describe('AppStore assisted commit selection authority', () => {
       repository,
       h.request(repository)
     )
-    await reader
+    // The status reader fires inside the proposal continuation without a
+    // repository operation scope: propagation realms admit it, production
+    // webview semantics reject it busy. The certification outcome this test
+    // pins does not depend on which.
+    await reader?.catch(() => {})
     assert.strictEqual(outcome.kind, 'error')
     assert.ok(
       h
