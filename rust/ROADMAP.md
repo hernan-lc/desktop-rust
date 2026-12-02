@@ -123,7 +123,7 @@ machinery, test fixtures, and release infrastructure remain migration work.
       burst). Restart behavior pinned in `rust/tests/bridge-reconnect.test.ts`:
       a restarted server mints a fresh token, the stale client goes terminally
       unauthorized instead of queueing operations forever.
-- [~] Review bridge authentication, path confinement, credential handling,
+- [x] Review bridge authentication, path confinement, credential handling,
       request budgets, and sync-IPC exposure. Authentication and transport
       security pinned end to end in `rust/tests/bridge-authentication.test.ts`:
       wrong/malformed/missing tokens close with 1008 and no banner, silent
@@ -134,7 +134,17 @@ machinery, test fixtures, and release infrastructure remain migration work.
       destination guard; request budgets pinned in
       `rust/tests/bridge-budgets.test.ts` (16-session cap with 429 at
       saturation and recovery on release, 64 KiB websocket message cap drops
-      the connection). Path confinement and sync-IPC exposure remain.
+      the connection). Path confinement review: repository-scoped reads use
+      canonicalize plus same-file-identity verification against TOCTOU swaps
+      with hard size caps (EFBIG), custom-protocol asset paths reject `..`,
+      `\\`, and `:` pre-serve, and arbitrary absolute paths are intentional
+      for a desktop backend in the renderer's trust domain - the boundary
+      defense is the session layer above. Sync-IPC review: the
+      `allowed_synchronously` gate admits only short filesystem work and
+      non-recursive removal (long work gets EINVAL toward the async API),
+      arguments ride a ~64 KB URL mitigated by 16 KB client write chunking,
+      and synchronous execution runs on its own lane so it cannot starve
+      asynchronous operations.
 - [ ] Package, relocate, launch, exercise, and cleanly shut down the result.
 
 ## Platform and release gates
