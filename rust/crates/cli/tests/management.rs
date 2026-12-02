@@ -460,7 +460,7 @@ async fn settings_worktrees_submodules_byte_paths_and_bridge_events() {
         true,
     );
     f.cli(
-        &["config", "set", "init.defaultBranch", "--", "--help"],
+        &["config", "set", "init.defaultBranch", "--", "bad name"],
         true,
     );
     for _ in 0..2 {
