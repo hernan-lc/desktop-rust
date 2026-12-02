@@ -346,6 +346,28 @@ machinery, test fixtures, and release infrastructure remain migration work.
       primitive, so harnesses can capture and forward it into their
       injected operations instead of relying on ambient context.
       NEGATIVE RESULT: busy-tolerant observation hooks do NOT fix these
+      CORRECTION: the 'negative result' below was an INCONCLUSIVE
+      experiment, not a negative one — the helper patched the firing site
+      at line 635 (`await afterFollowUpFetch()`) but the firing path that
+      actually runs in these tests is line 1098 (`await
+      afterFollowUpFetch?.()`, optional-chaining syntax) inside the
+      fetchRepositoryRemote proxy, which was never patched. Re-done
+      correctly (fireHarnessHook applied to all 13 firing sites), the
+      shallow-metadata tests pass in probe mode: 12 -> 10 probe failures,
+      114/114 normal unchanged. The chain of custody is now fully
+      explained: `loadCommitBatch` calls `withRepositoryGitOperation`
+      directly (no failable wrapper at that level), so busy THROWS into
+      the hook; the hook's rejection escapes into the host fetch
+      operation; the fetch operation fails; performFailableOperation
+      rethrows because the scoped continuation carries propagateErrors:
+      true; the push flow records the follow-up refresh failure as
+      refreshError. Promise-level tolerance at the firing site IS the
+      correct containment for observation hooks. The remaining x10 are
+      the interference-injection cluster: injected faults fire at the
+      git-command layer, so they never land when admission rejects the
+      driving operation before it spawns Git — a per-test conversion
+      effort (interference through rawGit/raw-fs, which faithfully
+      models foreign actors that never pass through Desktop admission).
       tests. A `fireObservationHook` helper swallowing only busy
       admissions at the afterHistoryRead/afterFollowUpFetch firing
       sites left the failure count exactly unchanged (12), and the
