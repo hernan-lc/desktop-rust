@@ -226,6 +226,20 @@ machinery, test fixtures, and release infrastructure remain migration work.
       AssistedCommitReaders.read (readers.ts:188) — the explicit scope
       reaching that call is undefined, so some caller in the cascade
       still drops it.
+      Follow-up on that gap: the readers.read/updateDiff chain itself is
+      fully threaded (updateDiff accepts scope and passes it through
+      read -> withRepositoryGitOperation -> updateDiffCore). The scope
+      arrives undefined because the cascade ORIGIN is unscoped. The
+      decisive question for the next iteration: is that origin a
+      genuinely external Desktop reader (where fail-fast is correct
+      production behavior and the test expectation needs re-baseline)
+      or a lease-continuation refresh cascade (where the originating
+      continuation must thread its scope)? Determine by tracing who
+      calls updateDiff/loadStatus during the 'coalesces Desktop status,
+      indicator and diff readers' test — if the trigger is the run's
+      own post-operation refresh, thread scope from there; if it is a
+      user/Desktop-initiated read, the busy failure is correct and the
+      test harness must expect it.
       and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 - [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
