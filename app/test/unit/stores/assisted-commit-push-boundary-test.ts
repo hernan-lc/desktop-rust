@@ -1137,6 +1137,47 @@ function nodeBackend(t: TestContext) {
             rebaseInternalState: null,
           }
         },
+        initializeDesktopRepository: async (path: string, branch: string) => {
+          const check = await actualExec(
+            ['check-ref-format', `refs/heads/${branch}`],
+            process.cwd()
+          )
+          if (check.exitCode !== 0) {
+            throw new Error('invalid default branch')
+          }
+          await FileSystem.mkdir(path, { recursive: true })
+          const directory = await FileSystem.realpath(path)
+          const bare = await actualExec(
+            ['rev-parse', '--is-bare-repository'],
+            directory,
+            { successExitCodes: new Set([0, 128]) } as never
+          )
+          if (bare.exitCode !== 0 && bare.exitCode !== 128) {
+            throw new Error('Unable to inspect repository destination')
+          }
+          if (
+            bare.exitCode === 0 &&
+            bare.stdout.trim().toLowerCase() === 'true'
+          ) {
+            throw new Error('Destination is already a bare repository')
+          }
+          try {
+            await FileSystem.mkdir(join(directory, '.git'))
+          } catch {
+            throw new Error(
+              'Destination already has a Git directory or cannot be initialized'
+            )
+          }
+          const init = await actualExec(
+            ['-c', `init.defaultBranch=${branch}`, 'init'],
+            directory
+          )
+          if (init.exitCode !== 0) {
+            throw new Error(
+              'Repository initialization failed; inspect the destination before retrying'
+            )
+          }
+        },
         repositoryAssistedCommitGitPath: async (
           path: string,
           gitPath: string
