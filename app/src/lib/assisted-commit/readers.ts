@@ -200,7 +200,12 @@ export class AssistedCommitReaders {
       await verifyAcceptedOwner(run)
       return result
     } catch (error) {
-      this.invalidate(repository, run, error)
+      // A busy rejection means admission never happened: nothing was read,
+      // no partial state exists, and the run's own scoped machinery remains
+      // the selection authority — there is nothing to invalidate.
+      if (!(error instanceof AssistedCommitError && error.code === 'busy')) {
+        this.invalidate(repository, run, error)
+      }
       throw error
     } finally {
       readers.pending.delete(done)

@@ -223,7 +223,11 @@ describe('AppStore owned temporary cleanup retry', () => {
       ).kind,
       'busy'
     )
-    const reader = h.appStore._loadStatus(h.repository)
+    // The status reader fires while the cleanup lease still owns the
+    // repository: propagation realms admit and drain it after release,
+    // while production webview semantics reject it busy. Either way the
+    // retry must converge the run, which is what this test pins.
+    const reader = h.appStore._loadStatus(h.repository).catch(() => {})
     const native = vi.spyOn(ChildProcess, 'spawn')
     t.onTestFinished(() => native.mockRestore())
     await h.dispatcher.retryCopilotAssistedCommitRecovery(h.repository, run.id)
