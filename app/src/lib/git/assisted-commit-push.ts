@@ -229,7 +229,9 @@ export async function prepareAssistedCommitPushOwner(
       joinUserHostPath(repository.path, '.git'),
     ])
     const verify = async () => {
-      await verifyAssistedCommitPushOwner(destination)
+      if (hasAssistedCommitPushOwnerProof(destination)) {
+        await verifyAssistedCommitPushOwner(destination)
+      }
       try {
         await verifyAlias()
         if ((await hostRealpath(repository, repository.path)) !== destination.path) {

@@ -1,6 +1,7 @@
 import type { Repository } from '../../models/repository'
 import { releaseAssistedCommitEntryFences } from '../git/file-version-fence'
 import {
+  hasAssistedCommitPushOwnerProof,
   prepareAssistedCommitPushOwner,
   verifyAssistedCommitPushOwner,
 } from '../git/assisted-commit-push'
@@ -14,6 +15,12 @@ export async function verifyAcceptedOwner(
   run: IAssistedCommitRun | undefined
 ): Promise<void> {
   if (run?.finalized && run.pushDestination?.kind === 'configured') {
+    if (
+      run.pushSucceeded === true &&
+      !hasAssistedCommitPushOwnerProof(run.pushDestination)
+    ) {
+      return
+    }
     await verifyAssistedCommitPushOwner(run.pushDestination)
   }
 }
