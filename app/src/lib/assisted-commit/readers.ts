@@ -305,6 +305,10 @@ export class AssistedCommitReaders {
         : assisted?.finalized && assisted.pushDestination?.kind === 'configured'
           ? assisted
           : undefined
+    const runIsLive = (run: IAssistedCommitRun) =>
+      [...this.state.runs.values()].some(entry => entry.id === run.id)
+    const fencedAccepted =
+      accepted !== undefined && runIsLive(accepted) ? accepted : undefined
     if (
       deferred === undefined ||
       this.historyReaders.has(repository.id) ||
@@ -331,7 +335,7 @@ export class AssistedCommitReaders {
     }
     this.historyReaders.add(repository.id)
     try {
-      await verifyAcceptedOwner(accepted)
+      await verifyAcceptedOwner(fencedAccepted)
       const execution = accepted?.repository ?? deferred
       const read = (readScope: IRepositoryGitScope | undefined) =>
         withRepositoryGitErrorPropagation(
@@ -348,11 +352,11 @@ export class AssistedCommitReaders {
           : execution.path,
         'read',
         () =>
-          accepted === undefined
+          fencedAccepted === undefined
             ? read(scope)
-            : withAcceptedAliasFence(accepted, [deferred], read, scope),
+            : withAcceptedAliasFence(fencedAccepted, [deferred], read, scope),
         false,
-        () => verifyAcceptedOwner(accepted),
+        () => verifyAcceptedOwner(fencedAccepted),
         scope
       )
       if (this.deferredHistory.get(repository.id) === deferred) {
