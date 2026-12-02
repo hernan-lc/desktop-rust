@@ -117,8 +117,12 @@ machinery, test fixtures, and release infrastructure remain migration work.
       in-flight clone rejects promptly with the unconfirmed-side-effect
       contract (`disconnected`, non-retryable, "may have completed") when the
       server process dies, rather than hanging. Cancellation paths are covered
-      in the websocket integration suite; reconnect-after-restart and load
-      behavior remain.
+      in the websocket integration suite. Load validation pinned in
+      `rust/tests/bridge-load.test.ts` (8 concurrent clones over one socket
+      complete without cross-contamination, bridge responsive after the
+      burst). Restart behavior pinned in `rust/tests/bridge-reconnect.test.ts`:
+      a restarted server mints a fresh token, the stale client goes terminally
+      unauthorized instead of queueing operations forever.
 - [~] Review bridge authentication, path confinement, credential handling,
       request budgets, and sync-IPC exposure. Authentication and transport
       security pinned end to end in `rust/tests/bridge-authentication.test.ts`:
