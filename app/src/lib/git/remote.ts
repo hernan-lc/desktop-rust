@@ -94,7 +94,8 @@ async function manageRemote(
 export async function updateRemoteHEAD(
   repository: Repository,
   remote: IRemote,
-  isBackgroundTask: boolean
+  isBackgroundTask: boolean,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
   try {
     const result = await withRepositoryGitOperation(
@@ -107,7 +108,9 @@ export async function updateRemoteHEAD(
           remote.url,
           isBackgroundTask
         ),
-      true
+      true,
+      undefined,
+      scope
     )
     if (result === 'unsupported') {
       throw new Error('Remote HEAD cannot be reviewed by the native backend')

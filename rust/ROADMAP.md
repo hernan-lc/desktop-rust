@@ -128,7 +128,21 @@ machinery, test fixtures, and release infrastructure remain migration work.
       `getBranchesDifferingFromUpstream`) is threaded. Push-boundary
       collapsed 111 → 22 probe failures across iterations three and four
       while staying 114/114 in normal mode; residual worklist is the
-      remaining 22, same method. End state once the inventory is converted:
+      remaining 22, same method. Fifth iteration threaded the native
+      fetch leaf, fast-forward mutation, and recovery publication
+      completion (22 → 13). The residual 13 are NOT admission gaps:
+      they are certification-boundary tests (alias substitution,
+      checkout identity, foreign-lease ordering) plus two
+      harness-internal fixture operations, and a controlled experiment
+      settled the waiter-semantics question — forcing unscoped readers
+      to wait for foreign leases instead of failing fast exploded
+      failures 13 → 79 because lease continuations with any remaining
+      unscoped nested call deadlock against their own lease. The
+      throw-busy fast-fail is therefore the correct production
+      semantics, and the residual tests encode propagation-only
+      behavior; their resolution belongs to the final async_hooks
+      removal, where expectations must be re-based onto the webview
+      semantics rather than the other way around. End state once the inventory is converted:
       delete the `createHook` init/before/after machinery in
       `repository-operation-context.ts` (keeping synchronous `run`/`exit`
       visibility, identical across realms), delete the `node:async_hooks`
