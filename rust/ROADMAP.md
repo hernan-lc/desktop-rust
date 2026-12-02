@@ -333,6 +333,19 @@ machinery, test fixtures, and release infrastructure remain migration work.
       partial selections silently returned false in webview semantics
       (strict verification threw 'requires an owned operation scope'
       and the failure was swallowed into a false result).
+      Final classification of push-boundary x12 after single-test
+      diagnosis (`--test-name-pattern` filter, seconds per cycle): the
+      divergent operations are the harness's own injected hooks (e.g.
+      `afterFollowUpFetch` at the test file's line 5072) — unscoped
+      continuation-originated operations that ambient propagation
+      admits in normal mode and production semantics correctly reject
+      busy. Not production gaps: the production code paths they wrap
+      are threaded (102/114 pass). The flip-phase re-baseline path is
+      harness redesign — the proxies wrap interface methods whose
+      implementations now receive the operation scope via the
+      primitive, so harnesses can capture and forward it into their
+      injected operations instead of relying on ambient context.
+
 
       Lead for the push-boundary cluster: the divergence mechanism is
       the ambient error-propagation channel, not admission. Injected
