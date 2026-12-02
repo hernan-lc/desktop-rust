@@ -205,23 +205,27 @@ machinery, test fixtures, and release infrastructure remain migration work.
       readers (which the design says should wait — in which case the
       production shim, not the tests, is what needs changing).
 
-      Further deduction narrowing the answer: probe mode already runs
-      with readers-waiting semantics — `supportsAsyncPropagation` stays
-      true in the Node test realm even with the probe's emptied
-      callbacks, so unscoped reads already take the wait branch there,
-      and 101/114 push-boundary plus 300+ other probe-mode tests pass
-      with zero deadlock explosion. The probe-measured busy throws were
-      therefore all mutation-kind admissions (including store reads
-      wrapped as 'mutation' by performFailableOperation), and the
-      original 13-to-79 explosion must have come from forcing
-      mutations to wait — which is wrong by design regardless of realm
-      ('mutations fail rather than silently running later'). The safe
-      end state is therefore confirmed reachable: readers wait,
-      mutations fail fast, and the remaining work is (a) completing
-      cold-path scope threading so lease continuations never arrive
-      unscoped, and (b) re-baselining only the tests whose expectations
-      depend on ambient propagation inside harness conveniences — not
-      redesigning production semantics.- [x] Keep missing-alternate behavior strict at push and non-fatal for status
+      Correction to a correction: the deduction above was WRONG and is
+      retracted. The propagation probe flips `supportsAsyncPropagation`
+      to false as well as emptying the callbacks, so probe mode does NOT
+      run readers-waiting semantics — unscoped reads fail fast exactly
+      as in the production webview, which is what makes the probe a
+      faithful production reproduction. Consequently the 300+ probe-mode
+      passes demonstrate production correctness under explicit scope
+      threading, but they say nothing about whether waiting readers
+      would be safe. The open design question from the first correction
+      stands unanswered: whether production unscoped readers should wait
+      (design intent) or fail fast (current shim behavior) depends on an
+      audit of whether lease continuations can still arrive unscoped in
+      production — with the threading now covering hot paths, genuinely
+      external readers dominate, but cold paths are unmeasured. One
+      located threading gap remains in the coalesced Desktop
+      status/indicator/diff reader cascade: probe-mode run-test
+      'continues through unselected edits and coalesces Desktop status,
+      indicator and diff readers' throws busy with the outer frame at
+      AssistedCommitReaders.read (readers.ts:188) — the explicit scope
+      reaching that call is undefined, so some caller in the cascade
+      still drops it.
       and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 - [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
