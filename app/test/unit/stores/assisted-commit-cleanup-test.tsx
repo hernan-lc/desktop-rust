@@ -1,39 +1,11 @@
 import assert from 'node:assert/strict'
-import {
-  beforeAll as before,
-  beforeEach,
-  TestContext,
-  describe,
-  it,
-} from 'vitest'
+import { TestContext, describe, it } from 'vitest'
 import { vi } from 'vitest'
 import { promises as FileSystem } from 'fs'
 import ChildProcess from 'child_process'
-
-// Route the fault-injected fs/promises methods through spies: `t.mock.method`
-// cannot patch the ESM namespace under Vitest.
-const fsSpies = vi.hoisted(() => ({
-  mkdtemp: vi.fn(),
-  writeFile: vi.fn(),
-  rm: vi.fn(),
-}))
-let realFs: typeof import('fs/promises')
-vi.mock('fs/promises', async importOriginal => {
-  const actual = await importOriginal<typeof import('fs/promises')>()
-  fsSpies.mkdtemp.mockImplementation(actual.mkdtemp)
-  fsSpies.writeFile.mockImplementation(actual.writeFile)
-  fsSpies.rm.mockImplementation(actual.rm)
-  return {
-    ...actual,
-    mkdtemp: (...args: Parameters<typeof actual.mkdtemp>) =>
-      fsSpies.mkdtemp(...args),
-    writeFile: (...args: Parameters<typeof actual.writeFile>) =>
-      fsSpies.writeFile(...args),
-    rm: (...args: Parameters<typeof actual.rm>) => fsSpies.rm(...args),
-  }
-})
 import * as React from 'react'
-import { basename, join } from 'path'
+import { join } from 'path'
+import { backend, overrideBackendForTests } from '../../../src/backend/client'
 import {
   AssistedCommitError,
   IAssistedCommitCleanupToken,
@@ -55,7 +27,6 @@ import { getWorkingDirectoryDiff } from '../../../src/lib/git/diff'
 import { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-run'
 import {
   count,
-  createPathMatcher,
   indexPath,
   optionalBytes,
   rawGit,
@@ -73,9 +44,6 @@ async function fixture(t: TestContext) {
   const originalHead = await tip(repository)
   const index = await indexPath(repository)
   const originalIndex = await optionalBytes(index)
-  const remove = realFs.rm
-  const makeDirectory = realFs.mkdtemp
-  const write = realFs.writeFile
   const captureError = new Error('Injected snapshot configuration EIO')
   const removalError = new Error('Injected owned snapshot removal EIO')
   const state: {
@@ -94,51 +62,78 @@ async function fixture(t: TestContext) {
     attempts: 0,
   }
   const directories = new Set<string>()
-  let matchesDirectory: ((value: unknown) => Promise<boolean>) | undefined
-  let matchesConfiguration: ((value: unknown) => Promise<boolean>) | undefined
   t.onTestFinished(async () => {
     const run = h.assisted.state['runs'].get(repository.id)
     run?.lease?.release()
     run?.resourceProtection?.release()
     for (const directory of directories) {
-      await remove(directory, { recursive: true, force: true })
+      await FileSystem.rm(directory, { recursive: true, force: true })
     }
   })
-  fsSpies.mkdtemp.mockImplementation(
-    async (...args: Parameters<typeof FileSystem.mkdtemp>) => {
-      const directory = await makeDirectory(...args)
-      if (basename(directory).startsWith('desktop-assisted-commit-')) {
-        directories.add(directory)
-        state.directory = directory
-        matchesDirectory = await createPathMatcher(directory)
-        matchesConfiguration = await createPathMatcher(
-          join(directory, 'config')
-        )
-        state.onCreated?.()
-      }
-      return directory
-    }
-  )
-  fsSpies.writeFile.mockImplementation(
-    async (...args: Parameters<typeof FileSystem.writeFile>) => {
-      if (state.failCapture && (await matchesConfiguration?.(args[0]))) {
-        throw state.captureError
-      }
-      return write(...args)
-    }
-  )
-  fsSpies.rm.mockImplementation(
-    async (...args: Parameters<typeof FileSystem.rm>) => {
-      if (await matchesDirectory?.(args[0])) {
-        state.attempts++
-        await state.beforeRemove?.()
-        if (state.failCleanup) {
-          throw removalError
+  // Host filesystem work runs inside the Rust backend process, so fs/promises
+  // spies cannot reach it. Inject the snapshot faults at the backend-operation
+  // boundary instead: the owned workspace create/remove and the private-repo
+  // initialization that writes the snapshot configuration.
+  const realBackend = backend()
+  overrideBackendForTests(
+    new Proxy(realBackend, {
+      get(target, prop, receiver) {
+        if (prop === 'repositoryAssistedCommitWorkspaceCreate') {
+          return async (repositoryPath: string) => {
+            const workspace =
+              await target.repositoryAssistedCommitWorkspaceCreate(
+                repositoryPath
+              )
+            directories.add(workspace.path)
+            state.directory = workspace.path
+            state.onCreated?.()
+            return workspace
+          }
         }
-      }
-      return remove(...args)
-    }
+        if (prop === 'repositoryAssistedCommitWorkspaceRemove') {
+          return async (
+            repositoryPath: string,
+            path: string,
+            dev: number,
+            ino: number
+          ) => {
+            if (directories.has(path)) {
+              state.attempts++
+              await state.beforeRemove?.()
+              if (state.failCleanup) {
+                throw removalError
+              }
+            }
+            return target.repositoryAssistedCommitWorkspaceRemove(
+              repositoryPath,
+              path,
+              dev,
+              ino
+            )
+          }
+        }
+        if (prop === 'repositoryAssistedCommitInitializePrivate') {
+          return async (
+            repositoryPath: string,
+            input: Parameters<
+              typeof target.repositoryAssistedCommitInitializePrivate
+            >[1]
+          ) => {
+            if (state.failCapture) {
+              throw state.captureError
+            }
+            return target.repositoryAssistedCommitInitializePrivate(
+              repositoryPath,
+              input
+            )
+          }
+        }
+        const value = Reflect.get(target, prop, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
   )
+  t.onTestFinished(() => overrideBackendForTests(realBackend))
   const currentRun = () => {
     const run = h.assisted.state['runs'].get(repository.id)
     assert.ok(run)
@@ -186,16 +181,6 @@ async function fixture(t: TestContext) {
 }
 
 describe('AppStore owned temporary cleanup retry', () => {
-  before(async () => {
-    realFs = await vi.importActual('fs/promises')
-  })
-
-  beforeEach(() => {
-    fsSpies.mkdtemp.mockReset().mockImplementation(realFs.mkdtemp)
-    fsSpies.writeFile.mockReset().mockImplementation(realFs.writeFile)
-    fsSpies.rm.mockReset().mockImplementation(realFs.rm)
-  })
-
   it('retains a pre-callback cleanup capability, retries the same owned directory and drains waiting readers', async t => {
     const h = await fixture(t)
     h.faults.failCapture = true
