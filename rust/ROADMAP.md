@@ -257,6 +257,15 @@ machinery, test fixtures, and release infrastructure remain migration work.
       remaining open design question now applies ONLY to truly
       external readers outside any continuation — continuation-originated
       unscoped reads are settled: they must fail fast.
+
+      Sequencing constraint for the re-baseline: it CANNOT be done
+      piecemeal. A re-baselined test (e.g. expecting the busy rejection
+      instead of coalesced completion) would fail in normal mode, where
+      propagation still admits those readers. The 23 re-baseline tests
+      are therefore coupled to the propagation deletion itself: flip the
+      test realm to shim semantics (or delete the createHook machinery)
+      and fix all 23 in the same pass. Until then they pass in normal
+      mode and serve as the regression control for the threading work.
       and protection.
 - [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 - [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
