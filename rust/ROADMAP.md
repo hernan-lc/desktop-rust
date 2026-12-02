@@ -403,6 +403,32 @@ machinery, test fixtures, and release infrastructure remain migration work.
       errors elsewhere. The next diagnosis must trace how refreshError
       acquires the hook's busy error as its cause before choosing among
       (a)/(b)/(c).
+      NARROWED further by static tracing: the recovery-path refresh is
+      NOT the source — `recovery.restore` runs inside `run.lease.run`
+      with the lease scope threaded (recovery.ts:546-550), so it admits
+      in both realms. The remaining candidate path: the hook fires inside
+      the follow-up fetch (GitStore.fetchRemotes -> fetchRemote ->
+      performFailableOperation at git-store.ts:1230). If the hook's busy
+      propagates up through the fetch operation itself (it is thrown inside
+      the git-command double, inside the fetch's operation callback), the
+      OUTER performFailableOperation catches it, emits, and returns
+      undefined — the push flow then interprets the failed/empty follow-up
+      refresh as a refresh failure. If so, the busy error reaches
+      refreshError through the push flow's handling of the fetch result,
+      not through any error-channel subscription — and the correct
+      flip-phase fix is harness-side: the hook must not throw into the
+      fetch operation (tolerance at the hook level WOULD then work, but
+      only if applied to the emission-path-free read — e.g. the hook should
+      read through a non-failable seam or catch before returning; verify
+      why the earlier fireObservationHook experiment failed under this
+      theory: possibly because performFailableOperation swallows the throw
+      BEFORE the hook's own catch sees it, meaning loadCommitBatch returns
+      undefined rather than throwing, and the hook completes cleanly — in
+      which case the busy never escapes the hook at all and the refreshError
+      must originate inside the push flow's OWN post-push refresh, i.e.
+      candidate (b) from the earlier list: a second operation fails, but
+      one that does not throw busy — verify by capturing ALL errors, not
+      only busy ones, in the single-test cycle).
       NOTE: (b) mirrors the earlier production fix `58d41740f2` (busy
       admissions must not invalidate selections) — the same discrimination
       may be warranted for error emission, a genuine production-semantics
