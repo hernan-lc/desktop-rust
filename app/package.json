@@ -31,7 +31,6 @@
     "desktop-trampoline": "file:../vendor/desktop-trampoline",
     "dexie": "^4.4.6",
     "dompurify": "^3.4.17",
-    "dugite": "^3.3.2",
     "event-kit": "^2.0.0",
     "focus-trap-react": "^8.1.0",
     "fuzzaldrin-plus": "^0.6.0",

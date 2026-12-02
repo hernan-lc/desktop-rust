@@ -320,7 +320,7 @@ export function useRustBackend(): { client: BackendClient; directory: string } {
 export async function currentBasis(repository: {
   readonly path: string
 }): Promise<{ readonly head: string; readonly branch: string | null }> {
-  const { exec } = await import('dugite')
+  const { exec } = await import('./host-git-exec')
   const head = (
     await exec(['rev-parse', 'HEAD'], repository.path)
   ).stdout.trim()
@@ -342,7 +342,7 @@ export async function mergeBasis(
   readonly currentRef: string
   readonly currentHead: string
 }> {
-  const { exec } = await import('dugite')
+  const { exec } = await import('./host-git-exec')
   const read = async (args: string[]) =>
     (await exec(args, repository.path)).stdout.trim()
   // Resolve by full ref name so a branch or remote named like an option
