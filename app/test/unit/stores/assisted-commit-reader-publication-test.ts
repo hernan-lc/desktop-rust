@@ -159,10 +159,12 @@ describe('assisted certified diff publication', () => {
       const failedChanges = h.state(repository).changesState
       const failedSelection = failedChanges.selection
       assert.ok(failedSelection.kind === ChangesSelectionKind.WorkingDirectory)
-      assert.deepStrictEqual(failedSelection.diff, {
-        kind: diffModels.DiffType.Unrenderable,
-        reason: 'load-failed',
-      })
+      const failedDiff = failedSelection.diff
+      assert.ok(failedDiff?.kind === diffModels.DiffType.Unrenderable)
+      assert.strictEqual(failedDiff.reason, 'load-failed')
+      assert.ok(
+        typeof failedDiff.message === 'string' && failedDiff.message.length > 0
+      )
       assert.strictEqual(
         failedChanges.workingDirectory.findFileWithID(selectedFileId)
           ?.selection,

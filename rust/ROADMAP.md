@@ -156,9 +156,11 @@ machinery, test fixtures, and release infrastructure remain migration work.
       boundaries) that encodes propagation-only expectations and belongs
       to the final re-baseline, not to further threading. Note:
       reader-publication's 'shows an unavailable working directory diff
-      when the preview read fails' also fails in NORMAL mode on a clean
-      tree — a pre-existing failure unrelated to the conversion, worth
-      its own investigation.
+      when the preview read fails' also failed in NORMAL mode on a clean
+      tree — resolved: the test expectation was stale since the error
+      detail started being surfaced (`3ed7b266e4`); updated to assert
+      the `message` detail, reader-publication now passes 23/23 in
+      normal mode.
 
       Final inventory additions (probe mode): copilot-assisted-commit
       0/47 fully green; assisted-commit-cleanup 1/11 ('drains waiting
