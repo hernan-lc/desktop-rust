@@ -286,7 +286,23 @@ machinery, test fixtures, and release infrastructure remain migration work.
       hook path, zero busy throws, deepest residual; (d) push-boundary
       x13 — certification/ adversarial-ordering security tests,
       classification pending.      and protection.
-- [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
+
+      Re-baseline progress (second pass): eight of the original 23 are
+      now mode-independent and green in both realms. The definitive
+      classification of the remaining fifteen: reader-publication x1
+      ('preserves an associated reader failure after release') is
+      realm-specific BY CONSTRUCTION — it pins the post-release-pre-finish
+      admission window that only exists for external readers in
+      propagation realms; at the flip it must be rewritten to inject
+      into the run's own scoped refresh path, not merely re-baselined.
+      Experiment confirmed: tolerating the busy rejection leaves
+      outcome 'cancelled' because the internal refresh hits the
+      injection only after the outcome is decided. The push-boundary
+      x12 share the harness-injection coupling shape (injected faults
+      gated on lease state that unscoped operations never reach), with
+      the manual-hook deadlock and the manual-commit consumption
+      divergence as the two non-injection outliers needing their own
+      diagnosis.- [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 - [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
       (manual credential-gated check).
 
