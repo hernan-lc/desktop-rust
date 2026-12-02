@@ -121,7 +121,10 @@ machinery, test fixtures, and release infrastructure remain migration work.
       headers are forbidden pre-upgrade, responses are no-store with a
       frame-denying content policy, and rejections do not exhaust the session
       budget. Credential handling is covered by `git-credential-policy` and the
-      destination guard; path confinement, budgets, and sync-IPC remain.
+      destination guard; request budgets pinned in
+      `rust/tests/bridge-budgets.test.ts` (16-session cap with 429 at
+      saturation and recovery on release, 64 KiB websocket message cap drops
+      the connection). Path confinement and sync-IPC exposure remain.
 - [ ] Package, relocate, launch, exercise, and cleanly shut down the result.
 
 ## Platform and release gates
