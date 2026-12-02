@@ -345,6 +345,19 @@ machinery, test fixtures, and release infrastructure remain migration work.
       implementations now receive the operation scope via the
       primitive, so harnesses can capture and forward it into their
       injected operations instead of relying on ambient context.
+      NEGATIVE RESULT: busy-tolerant observation hooks do NOT fix these
+      tests. A `fireObservationHook` helper swallowing only busy
+      admissions at the afterHistoryRead/afterFollowUpFetch firing
+      sites left the failure count exactly unchanged (12), and the
+      surfaced refresh error kept the busy admission in its cause
+      chain. Leading explanation: the harness read's failure reaches
+      the run through the ambient error-propagation channel
+      (`propagateErrors` captured by the store operation machinery),
+      not through the hook's promise chain, so catching the rejection
+      cannot contain it. Flip-phase redesign must therefore either
+      thread scope so the reads never fail, or decouple harness
+      observation operations from the run's error-propagation scope.
+      The experiment was reverted; do not retry promise-level tolerance.
 
 
       Lead for the push-boundary cluster: the divergence mechanism is
