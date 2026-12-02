@@ -597,10 +597,6 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'app/src/web/stream.ts'),
       },
       {
-        find: 'node:stream/promises',
-        replacement: path.resolve(__dirname, 'app/src/web/stream-promises.ts'),
-      },
-      {
         find: 'node:child_process',
         replacement: path.resolve(__dirname, 'app/src/web/child_process.ts'),
       },
@@ -612,10 +608,6 @@ export default defineConfig({
       {
         find: /^fs\/promises$/,
         replacement: path.resolve(__dirname, 'app/src/web/fs-promises.ts'),
-      },
-      {
-        find: /^stream\/promises$/,
-        replacement: path.resolve(__dirname, 'app/src/web/stream-promises.ts'),
       },
       {
         find: /^stream$/u,
