@@ -302,7 +302,8 @@ machinery, test fixtures, and release infrastructure remain migration work.
       gated on lease state that unscoped operations never reach), with
       the manual-hook deadlock and the manual-commit consumption
       divergence as the two non-injection outliers needing their own
-      diagnosis.- [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
+      diagnosis.
+- [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
 
       Blast radius outside the assisted-commit family: zero. Probe-mode
       passes include git-store 9/9, ahead-behind-store 4/4,
@@ -312,7 +313,23 @@ machinery, test fixtures, and release infrastructure remain migration work.
       fifteen classified residuals. The propagation probe itself is now
       committed at script/apply-propagation-probe.py (apply, measure,
       then `git checkout` the two patched files — never commit the
-      probe state).- [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
+      probe state).
+
+      Lead for the push-boundary cluster: the divergence mechanism is
+      the ambient error-propagation channel, not admission. Injected
+      faults fire at the git-command layer regardless of scope, but the
+      post-push deferred refresh only propagates its error to the run
+      when `propagateErrors` is visible — which unscoped post-release
+      refreshes read ambiently (`getRepositoryGitErrorPropagation`
+      falls back to `contexts.getStore()`). Propagation realms supply
+      it; production webview semantics do not. The flip-phase work for
+      these tests is therefore threading the error-propagation channel
+      explicitly through the deferred-refresh machinery (a production
+      change needing design care: whether post-release unscoped
+      refreshes should propagate at all) or rewriting the tests to
+      inject through the run's scoped internal refresh, which already
+      carries propagateErrors=true via withRepositoryGitErrorPropagation.
+- [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
       (manual credential-gated check).
 
 ### R4 — GitHub and credentials
