@@ -158,7 +158,20 @@ machinery, test fixtures, and release infrastructure remain migration work.
       reader-publication's 'shows an unavailable working directory diff
       when the preview read fails' also fails in NORMAL mode on a clean
       tree — a pre-existing failure unrelated to the conversion, worth
-      its own investigation. End state once the inventory is converted:
+      its own investigation.
+
+      Final inventory additions (probe mode): copilot-assisted-commit
+      0/47 fully green; assisted-commit-cleanup 1/11 ('drains waiting
+      readers' — waiter-semantics family); assisted-commit-selection
+      2/24 ('restored canonical partial authority' tests — authority
+      lifecycle, need classification but same deferred-semantics
+      cluster). Total propagation-dependent surface across the whole
+      assisted-commit family: 23 tests in 5 suites, all in the
+      re-baseline cluster. Everything else — 300+ tests — passes with
+      zero propagation, which is the exact production webview semantic.
+      The R3 threading phase is complete; remaining R3 work is (a) the
+      re-baseline of those 23 tests toward webview semantics and
+      (b) deletion of the propagation machinery itself. End state once the inventory is converted:
       delete the `createHook` init/before/after machinery in
       `repository-operation-context.ts` (keeping synchronous `run`/`exit`
       visibility, identical across realms), delete the `node:async_hooks`
