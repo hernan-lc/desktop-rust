@@ -303,7 +303,16 @@ machinery, test fixtures, and release infrastructure remain migration work.
       the manual-hook deadlock and the manual-commit consumption
       divergence as the two non-injection outliers needing their own
       diagnosis.- [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
-- [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
+
+      Blast radius outside the assisted-commit family: zero. Probe-mode
+      passes include git-store 9/9, ahead-behind-store 4/4,
+      repositories-store 19/19, app-store-test-harness 6/6 — non-assisted
+      consumers of the repository operation machinery never depended on
+      propagation. The deletion's test-suite blast radius is exactly the
+      fifteen classified residuals. The propagation probe itself is now
+      committed at script/apply-propagation-probe.py (apply, measure,
+      then `git checkout` the two patched files — never commit the
+      probe state).- [ ] Validate one live Rust-client Copilot turn and the packaged runtime layout
       (manual credential-gated check).
 
 ### R4 — GitHub and credentials
