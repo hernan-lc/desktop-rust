@@ -380,6 +380,28 @@ machinery, test fixtures, and release infrastructure remain migration work.
       the flip-phase rewrite must engineer the same windows against the
       scoped machinery explicitly rather than relying on settlement
       ordering.
+
+      The manual-commit consumption outlier is now diagnosed precisely
+      (swallow instrumentation + single-test filtering): the commit
+      verification chain hits 'Strict Git reconciliation requires an
+      owned operation scope' inside verifyManual, swallowed by
+      performFailableOperation, so the commit quietly returns false.
+      verifyManual already accepts and threads an explicit scope — the
+      missing piece is structural: withRepositoryGitOperation creates
+      child operation scopes internally but never hands them to the
+      operation callback, and its admitted fast path (`return
+      operation()`) constructs no scope at all. Non-lease operations
+      like manual commits therefore have NO explicit scope object to
+      thread, and in propagation realms they only ever worked because
+      the ambient context visibility covered them. The endgame design
+      question this poses: should withRepositoryGitOperation pass its
+      child scope to the operation callback (additive, backward
+      compatible) and construct one even on the fast path — making
+      explicit scope universally available — or should strict
+      verification degrade gracefully outside leases (no ownership to
+      certify, so error propagation without ownership)? This is the
+      last structural decision blocking the R3 flip; everything else is
+      mechanical threading plus the fifteen classified test rewrites.
 ### R4 — GitHub and credentials
 
 - [ ] Complete PR, issue, check, workflow-run, enterprise, pagination, and
