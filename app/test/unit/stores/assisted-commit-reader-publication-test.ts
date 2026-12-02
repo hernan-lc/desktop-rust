@@ -317,7 +317,11 @@ describe('assisted commit reader settlement and publication', () => {
       ).kind,
       'local-ready'
     )
-    await status
+    // The status reader fires inside the proposal continuation without a
+    // repository operation scope: propagation realms admit it, production
+    // webview semantics reject it busy. The deselected final state this
+    // test pins converges either way.
+    await status?.catch(() => {})
     assert.ok(
       h
         .state(repository)
@@ -442,7 +446,11 @@ describe('assisted commit reader settlement and publication', () => {
     } finally {
       finish.resolve()
       await operation
-      await reader
+      // The associated status reader fires inside the proposal continuation
+      // without a repository operation scope: propagation realms admit it,
+      // production webview semantics reject it busy. Mutations stay blocked
+      // by the lease itself either way, which is what this test pins.
+      await reader?.catch(() => {})
     }
     assert.strictEqual(await fixtures.count(repository), 1)
   })
