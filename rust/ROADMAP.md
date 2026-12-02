@@ -367,6 +367,19 @@ machinery, test fixtures, and release infrastructure remain migration work.
       swallow sites between realms — that names the exact chain link
       where the error channel diverges.      (manual credential-gated check).
 
+      That diagnostic ran (single-test filtering works after all: the
+      wrapper accepts `--test-name-pattern=`, making push-boundary
+      iteration seconds rather than minutes per cycle). Result: zero
+      swallows, zero busy throws, yet the injected fault never fires —
+      the deferred status read never executes in probe mode. The
+      divergence is therefore neither the error channel nor admission
+      but TIMING: the injection arms when the run state transitions to
+      idle, and whether the deferred refresh is picked up depends on
+      operation settlement ordering that propagation itself perturbs.
+      These twelve tests exercise propagation-shaped timing windows;
+      the flip-phase rewrite must engineer the same windows against the
+      scoped machinery explicitly rather than relying on settlement
+      ordering.
 ### R4 — GitHub and credentials
 
 - [ ] Complete PR, issue, check, workflow-run, enterprise, pagination, and
