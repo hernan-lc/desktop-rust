@@ -2,7 +2,7 @@ import assert from 'node:assert'
 import { afterEach, beforeAll, beforeEach, describe, it, vi } from 'vitest'
 import * as FileSystem from 'fs/promises'
 import type { CopyOptions } from 'fs'
-import * as Dugite from 'dugite'
+import * as Dugite from '../../helpers/host-git-exec'
 import { basename, join } from 'path'
 import { getProxyCommandPath } from 'process-proxy'
 import { backend } from '../../../src/backend/client'
@@ -30,7 +30,6 @@ beforeAll(async () => {
   // Unit tests do not have the packaged binary assets. Resolve only those
   // assets and the login-shell environment; all Git, hooks and proxy IPC are real.
   const copy = FileSystem.cp
-  const resolveBinary = Dugite.resolveGitBinary
   const resolveExecPath = Dugite.resolveGitExecPath
   const originalExec = Dugite.exec
   nativeExec = originalExec
@@ -46,17 +45,6 @@ beforeAll(async () => {
         options
       ),
   }))
-  vi.doMock('dugite', async () => ({
-    ...(await vi.importActual('dugite')),
-    ...Dugite,
-    exec: (
-      args: string[],
-      cwd: string,
-      options?: Dugite.IGitExecutionOptions
-    ) =>
-      nativeExecFault?.(args, cwd, options) ?? originalExec(args, cwd, options),
-    resolveGitBinary: () => resolveBinary(),
-  }))
   vi.doMock('../../helpers/host-git-exec.ts', async () => {
     const actual = await vi.importActual<
       typeof import('../../helpers/host-git-exec')
@@ -66,9 +54,9 @@ beforeAll(async () => {
       exec: (
         args: string[],
         cwd: string,
-        options?: Parameters<typeof actual.exec>[2]
+        options?: Dugite.IGitExecutionOptions
       ) =>
-        nativeExecFault?.(args, cwd, options as Dugite.IGitExecutionOptions) ??
+        nativeExecFault?.(args, cwd, options) ??
         actual.exec(args, cwd, options),
     }
   })

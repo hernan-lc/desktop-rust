@@ -121,7 +121,7 @@ export async function commitBytes(
     encoding: 'buffer',
   })
   assert.strictEqual(result.exitCode, 0, result.stderr.toString())
-  return result.stdout
+  return result.stdout as unknown as Buffer
 }
 
 export async function seed(

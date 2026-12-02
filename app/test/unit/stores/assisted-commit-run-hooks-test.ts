@@ -10,7 +10,7 @@ import {
 } from 'vitest'
 import * as FileSystem from 'fs/promises'
 import type { CopyOptions } from 'fs'
-import * as Dugite from 'dugite'
+import * as Dugite from '../../helpers/host-git-exec'
 import { basename, join } from 'path'
 import { getProxyCommandPath } from 'process-proxy'
 import type { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-run'
@@ -32,7 +32,6 @@ let popupTypes: typeof import('../../../src/models/popup')
 
 before(async () => {
   const copy = FileSystem.cp
-  const resolveBinary = Dugite.resolveGitBinary
   const resolveExecPath = Dugite.resolveGitExecPath
   vi.doMock('fs/promises', async () => ({
     ...(await vi.importActual('fs/promises')),
@@ -45,10 +44,6 @@ before(async () => {
         destination,
         options
       ),
-  }))
-  vi.doMock('dugite', async () => ({
-    ...Dugite,
-    resolveGitBinary: () => resolveBinary(),
   }))
   vi.doMock('../../helpers/legacy-hooks/get-shell-env.ts', async () => ({
     ...(await vi.importActual('../../helpers/legacy-hooks/get-shell-env.ts')),

@@ -247,21 +247,14 @@ function execInteractive(
  * `dugite.exec`. Commands that need the live child use the streaming host
  * process; the rest use the bounded one-shot host operation.
  */
-export async function exec(
-  args: string[],
-  path: string,
-  options: IGitBufferExecutionOptions & { readonly encoding: 'buffer' }
-): Promise<IGitBufferResult>
-export async function exec(
-  args: string[],
-  path: string,
-  options?: IGitStringExecutionOptions
-): Promise<IGitStringResult>
+// Single dugite-compatible signature. Callers needing binary output pass
+// `encoding: 'buffer'`; the runtime honors it but the static type follows
+// dugite's string contract — the binary helper narrows explicitly.
 export async function exec(
   args: string[],
   path: string,
   options?: IGitExecutionOptions
-): Promise<any> {
+): Promise<IGitStringResult> {
   const signal = options?.signal
   if (signal?.aborted) {
     throw abortError(signal)
@@ -311,8 +304,10 @@ export async function exec(
         const decode = (value: string) =>
           binary ? Buffer.from(bridge().decodeBase64(value)) : value
         return {
-          stdout: decode(result.stdout),
-          stderr: decode(result.stderr),
+          // Buffer when `encoding: 'buffer'` was requested; the dugite-typed
+          // contract is string, so the binary consumer narrows explicitly.
+          stdout: decode(result.stdout) as string,
+          stderr: decode(result.stderr) as string,
           exitCode: result.exitCode as number,
         }
       },
@@ -372,14 +367,42 @@ export function spawn(
   })
 }
 
-// The Rust shell chooses the git binary (DESKTOP_GIT_PATH or `git` on PATH).
-export const resolveGitBinary = () => 'git'
-export const resolveGitDir = () => ''
+// Dugite-compatible resolution over the test Git layout: script/test.mts
+// points LOCAL_GIT_DIRECTORY at a directory with bin/git and
+// libexec/git-core links to the capable system Git.
+const testGitDir = () => {
+  const directory = process.env.LOCAL_GIT_DIRECTORY
+  return directory === undefined || directory === '' ? undefined : directory
+}
+export const resolveGitBinary = () => {
+  const directory = testGitDir()
+  if (directory === undefined) {
+    return 'git'
+  }
+  return process.platform === 'win32'
+    ? `${directory}\\cmd\\git.exe`
+    : `${directory}/bin/git`
+}
+export const resolveGitDir = () => testGitDir() ?? ''
 export const resolveEmbeddedGitDir = () => ''
-export const resolveGitExecPath = () => ''
+export const resolveGitExecPath = () => {
+  if (
+    process.env.GIT_EXEC_PATH !== undefined &&
+    process.env.GIT_EXEC_PATH !== ''
+  ) {
+    return process.env.GIT_EXEC_PATH
+  }
+  const directory = testGitDir()
+  if (directory === undefined) {
+    return ''
+  }
+  return process.platform === 'win32'
+    ? `${directory}\\ucrt64\\libexec\\git-core`
+    : `${directory}/libexec/git-core`
+}
 export function setupEnvironment(
   environmentVariables: Record<string, string | undefined>
 ) {
-  return { env: { ...environmentVariables }, gitLocation: 'git' }
+  return { env: { ...environmentVariables }, gitLocation: resolveGitBinary() }
 }
 export const ignoreClosedInputStream = () => {}

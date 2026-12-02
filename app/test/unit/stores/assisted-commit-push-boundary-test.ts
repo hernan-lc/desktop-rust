@@ -20,7 +20,7 @@ import {
   createLogParser,
 } from '../../../src/lib/git/git-delimiter-parser'
 import { AssistedCommitFileVersionMismatchError } from '../../../src/lib/git/file-version-fence'
-import * as Dugite from 'dugite'
+import * as Dugite from '../../helpers/host-git-exec'
 import * as FileSystem from 'fs/promises'
 import * as FileSystemSync from 'fs'
 import type { PathLike } from 'fs'
@@ -729,10 +729,6 @@ before(async () => {
       },
     }
   })
-  vi.doMock('dugite', async () => ({
-    ...Dugite,
-    exec: interceptingGitExec(actualExec),
-  }))
   vi.doMock('../../helpers/host-git-exec.ts', async () => {
     const actual = await vi.importActual<
       typeof import('../../helpers/host-git-exec')
