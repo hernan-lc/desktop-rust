@@ -9,7 +9,11 @@ import {
   type TestContext,
 } from 'vitest'
 import { vi } from 'vitest'
-import { backend, overrideBackendForTests } from '../../../src/backend/client'
+import {
+  AssistedCommitPathLayoutError,
+  backend,
+  overrideBackendForTests,
+} from '../../../src/backend/client'
 import {
   createForEachRefParser,
   createLogParser,
@@ -87,6 +91,419 @@ type InterceptedGitExec = (
   path: string,
   options?: Dugite.IGitExecutionOptions
 ) => Promise<unknown>
+
+/** The `fs/promises` module as registered by `vi.doMock` (fault hooks live there). */
+const hostPromises = () => import('fs/promises')
+
+const hostCode = (error: unknown) =>
+  (error as NodeJS.ErrnoException | undefined)?.code
+
+const unsafeRead = () =>
+  new AssistedCommitPathLayoutError(
+    'Verified read target changed or is unsafe'
+  )
+
+/** Node port of the host `assisted_commit_verified_read` operation. */
+const hostVerifiedRead = async (path: string, maxBytes: number) => {
+  const fs = await hostPromises()
+  const missing = { physical: null, bytes: null }
+  // Plain lstat first so fs-mock hooks observe the read target; ENOENT falls
+  // through to the stat-based missing-parent walk below.
+  try {
+    await fs.lstat(path)
+  } catch (error) {
+    if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+      throw unsafeRead()
+    }
+    if (hostCode(error) !== 'ENOENT') {
+      throw error
+    }
+  }
+  let meta: Awaited<ReturnType<typeof fs.stat>>
+  try {
+    meta = await fs.stat(path)
+  } catch (error) {
+    if (hostCode(error) !== 'ENOENT') {
+      if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+        throw unsafeRead()
+      }
+      throw error
+    }
+    let parent = path.slice(0, path.lastIndexOf('/'))
+    for (;;) {
+      if (parent === '' || parent === path) {
+        return missing
+      }
+      try {
+        const ancestor = await fs.stat(parent)
+        if (ancestor.isDirectory()) {
+          return missing
+        }
+        throw unsafeRead()
+      } catch (ancestorError) {
+        if (hostCode(ancestorError) === 'ENOTDIR' || hostCode(ancestorError) === 'ELOOP') {
+          throw unsafeRead()
+        }
+        if (hostCode(ancestorError) !== 'ENOENT') {
+          throw ancestorError
+        }
+        const next = parent.slice(0, parent.lastIndexOf('/'))
+        if (next === parent) {
+          return missing
+        }
+        parent = next
+      }
+    }
+  }
+  if (!meta.isFile()) {
+    throw unsafeRead()
+  }
+  let handle: Awaited<ReturnType<typeof fs.open>>
+  try {
+    handle = await fs.open(path, 'r')
+  } catch (error) {
+    if (hostCode(error) === 'ENOENT') {
+      return missing
+    }
+    if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+      throw unsafeRead()
+    }
+    throw error
+  }
+  try {
+    const held = await handle.stat()
+    if (!held.isFile() || held.size > maxBytes) {
+      throw unsafeRead()
+    }
+    let physical: string
+    try {
+      physical = await fs.realpath(path)
+    } catch (error) {
+      if (hostCode(error) === 'ENOENT' || hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+        throw unsafeRead()
+      }
+      throw error
+    }
+    const buffer = Buffer.alloc(held.size)
+    await handle.read(buffer, 0, held.size, 0)
+    const current = await fs.lstat(physical)
+    if (
+      !current.isFile() ||
+      current.dev !== held.dev ||
+      current.ino !== held.ino
+    ) {
+      throw unsafeRead()
+    }
+    return { physical, bytes: buffer }
+  } finally {
+    await handle.close()
+  }
+}
+
+// --- Assisted-commit file-version fence registry (port of file_version_fence.rs) ---
+
+type FenceStat = {
+  readonly dev: bigint
+  readonly ino: bigint
+  readonly mode: bigint
+  readonly size: bigint
+  readonly nlink: bigint
+  readonly mtimeNs: bigint
+  readonly ctimeNs: bigint
+  readonly isFile: boolean
+  readonly isDirectory: boolean
+  readonly isSymlink: boolean
+}
+
+const fenceStat = async (path: string): Promise<FenceStat | null> => {
+  const fs = await hostPromises()
+  // Plain lstat first so fs-mock hooks observe the stat; bigint lstat supplies
+  // the nanosecond identity the Rust fence compares.
+  try {
+    await fs.lstat(path)
+  } catch (error) {
+    if (hostCode(error) === 'ENOENT') {
+      return null
+    }
+    if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+      throw fenceMismatch(path)
+    }
+    throw error
+  }
+  try {
+    const meta = await fs.lstat(path, { bigint: true })
+    return {
+      dev: meta.dev,
+      ino: meta.ino,
+      mode: meta.mode,
+      size: meta.size,
+      nlink: meta.nlink,
+      mtimeNs: meta.mtimeNs,
+      ctimeNs: meta.ctimeNs,
+      isFile: meta.isFile(),
+      isDirectory: meta.isDirectory(),
+      isSymlink: meta.isSymbolicLink(),
+    }
+  } catch (error) {
+    if (hostCode(error) === 'ENOENT') {
+      return null
+    }
+    if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+      throw fenceMismatch(path)
+    }
+    throw error
+  }
+}
+
+const fenceVersion = (meta: FenceStat) => ({
+  dev: meta.dev,
+  ino: meta.ino,
+  mode: meta.mode,
+  contents: meta.isDirectory
+    ? null
+    : ([meta.size, meta.mtimeNs, meta.ctimeNs] as const),
+})
+
+type FenceCertificate = {
+  readonly version: ReturnType<typeof fenceVersion> | null
+  readonly physical: string | null
+  readonly target: ReturnType<typeof fenceVersion> | null
+}
+
+const fenceMismatch = (path: string) =>
+  Object.assign(new Error(`ASSISTED_COMMIT_FENCE_MISMATCH: ${path}`), {
+    fenceMismatchPath: path,
+  })
+
+const fenceTopologyError = (error: unknown) =>
+  hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP'
+
+const fenceCertificate = async (path: string): Promise<FenceCertificate> => {
+  const meta = await fenceStat(path)
+  if (meta === null) {
+    return { version: null, physical: null, target: null }
+  }
+  const fs = await hostPromises()
+  let physical: string
+  try {
+    physical = await fs.realpath(path)
+  } catch (error) {
+    if (hostCode(error) === 'ENOENT' || fenceTopologyError(error)) {
+      throw fenceMismatch(path)
+    }
+    throw error
+  }
+  const targetMeta = await fenceStat(physical)
+  return {
+    version: fenceVersion(meta),
+    physical,
+    target: targetMeta === null ? null : fenceVersion(targetMeta),
+  }
+}
+
+const fenceCertificatesEqual = (
+  a: FenceCertificate,
+  b: FenceCertificate
+): boolean => {
+  const versionEqual = (x: FenceCertificate['version'], y: FenceCertificate['version']) =>
+    x === null || y === null
+      ? x === y
+      : x.dev === y.dev &&
+        x.ino === y.ino &&
+        x.mode === y.mode &&
+        (x.contents === null || y.contents === null
+          ? x.contents === y.contents
+          : x.contents[0] === y.contents[0] &&
+            x.contents[1] === y.contents[1] &&
+            x.contents[2] === y.contents[2])
+  return (
+    versionEqual(a.version, b.version) &&
+    a.physical === b.physical &&
+    versionEqual(a.target, b.target)
+  )
+}
+
+type AssistedCommitFence = {
+  readonly repository: string
+  readonly paths: ReadonlyArray<string>
+  readonly mode: string
+  readonly budget: number
+  readonly versions: ReadonlyArray<readonly [string, FenceCertificate]>
+  readonly mutableFiles: ReadonlyArray<readonly [string, string]>
+}
+
+const assistedCommitFences = new Map<string, AssistedCommitFence>()
+
+const fenceVerify = async (fence: AssistedCommitFence): Promise<void> => {
+  for (const [path, expected] of fence.versions) {
+    const current = await fenceCertificate(path)
+    if (!fenceCertificatesEqual(current, expected)) {
+      throw fenceMismatch(path)
+    }
+  }
+  const fs = await hostPromises()
+  for (const [path, physical] of fence.mutableFiles) {
+    const meta = await fenceStat(path)
+    if (meta !== null) {
+      if (
+        !meta.isFile ||
+        meta.isSymlink ||
+        meta.nlink !== 1n ||
+        (await fs.realpath(path)) !== physical
+      ) {
+        throw fenceMismatch(path)
+      }
+    }
+  }
+  if (fence.mode === 'mutable_tree' || fence.mode === 'object_tree') {
+    const allowHardLinks = fence.mode === 'object_tree'
+    const budget = allowHardLinks ? Math.min(fence.budget, 4096) : fence.budget
+    const pending = [...fence.paths]
+    let inspected = pending.length
+    while (pending.length > 0) {
+      const path = pending.pop()!
+      if (inspected > budget) {
+        throw fenceMismatch(path)
+      }
+      const meta = await fenceStat(path)
+      if (meta === null) {
+        continue
+      }
+      if (
+        meta.isSymlink ||
+        (!meta.isDirectory &&
+          (!meta.isFile || (!allowHardLinks && meta.nlink !== 1n)))
+      ) {
+        throw fenceMismatch(path)
+      }
+      if (meta.isDirectory) {
+        let children: string[]
+        try {
+          children = await fs.readdir(path)
+        } catch (error) {
+          if (hostCode(error) === 'ENOENT') {
+            continue
+          }
+          if (fenceTopologyError(error)) {
+            throw fenceMismatch(path)
+          }
+          throw error
+        }
+        for (const child of children) {
+          inspected += 1
+          if (inspected > budget) {
+            throw fenceMismatch(path)
+          }
+          pending.push(join(path, child))
+        }
+      }
+    }
+  }
+}
+
+const fenceParent = (path: string) => {
+  const index = path.lastIndexOf('/')
+  return index <= 0 ? path : path.slice(0, index)
+}
+
+const fenceCapture = async (
+  repository: string,
+  paths: ReadonlyArray<string>,
+  mode: string,
+  budget: number
+): Promise<string> => {
+  if (paths.length > 65536) {
+    throw new Error('Too many fence paths')
+  }
+  if (budget <= 0 || budget > 1_000_000) {
+    throw new Error('Invalid fence budget')
+  }
+  const seen = new Set<string>()
+  const unique = paths.filter(path => {
+    if (path.includes('\0') || path.length > 65536 || !path.startsWith('/')) {
+      throw new Error('Invalid fence path')
+    }
+    if (seen.has(path)) {
+      return false
+    }
+    seen.add(path)
+    return true
+  })
+  const versionPaths =
+    mode === 'versions' ? unique : unique.map(p => fenceParent(p))
+  const versions: Array<readonly [string, FenceCertificate]> = []
+  for (const path of versionPaths) {
+    versions.push([path, await fenceCertificate(path)] as const)
+  }
+  const mutableFiles: Array<readonly [string, string]> = []
+  if (mode === 'mutable_file') {
+    const fs = await hostPromises()
+    for (const path of unique) {
+      const index = path.lastIndexOf('/')
+      const name = index === -1 ? path : path.slice(index + 1)
+      if (name === '') {
+        throw new Error('Fence file has no name')
+      }
+      const parentPhysical = await fs.realpath(fenceParent(path))
+      mutableFiles.push([
+        path,
+        join(parentPhysical, name),
+      ] as const)
+    }
+  }
+  const fence: AssistedCommitFence = {
+    repository,
+    paths: unique,
+    mode,
+    budget,
+    versions,
+    mutableFiles,
+  }
+  await fenceVerify(fence)
+  const id = crypto.randomUUID()
+  assistedCommitFences.set(id, fence)
+  return id
+}
+
+// --- Assisted-commit owned file locks (port of owned_lock.rs) ---
+
+type OwnedLock = {
+  readonly path: string
+  readonly dev: number
+  readonly ino: number
+  handle: Awaited<ReturnType<typeof import('fs/promises').open>> | null
+  consumed: boolean
+}
+
+const assistedCommitLocks = new Map<number, OwnedLock>()
+let nextLockId = 1
+
+const lockEntry = (lockId: number): OwnedLock => {
+  const entry = assistedCommitLocks.get(lockId)
+  if (entry === undefined) {
+    throw new Error(`EBADF: unknown lock id ${lockId}`)
+  }
+  return entry
+}
+
+const lockStatIdentity = async (path: string) => {
+  const fs = await hostPromises()
+  try {
+    // Plain lstat keeps fs-mock hooks (e.g. configurationReadFailure) live.
+    await fs.lstat(path)
+  } catch (error) {
+    if (hostCode(error) !== 'ENOENT') {
+      throw error
+    }
+    return null
+  }
+  const meta = await fs.lstat(path, { bigint: true })
+  return {
+    dev: Number(meta.dev),
+    ino: Number(meta.ino),
+    isFile: meta.isFile() && !meta.isSymbolicLink(),
+  }
+}
 
 /** Apply command-boundary faults to whichever host-backed Git executor is active. */
 const interceptingGitExec = (
@@ -1854,6 +2271,948 @@ function nodeBackend(t: TestContext) {
           }
           return [...remotes].map(([name, url]) => ({ name, url }))
         },
+        repositoryAssistedCommitRealpath: async (
+          _repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          try {
+            return await fs.realpath(path)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitStat: async (_repo: string, path: string) => {
+          const fs = await hostPromises()
+          try {
+            const meta = await fs.lstat(path, { bigint: true })
+            return {
+              dev: Number(meta.dev),
+              ino: Number(meta.ino),
+              mode: Number(meta.mode),
+              size: Number(meta.size),
+              nlink: Number(meta.nlink),
+              mtimeMs: Number(meta.mtimeNs / 1_000_000n),
+              ctimeMs: Number(meta.ctimeNs / 1_000_000n),
+              isFile: meta.isFile(),
+              isDirectory: meta.isDirectory(),
+              isSymlink: meta.isSymbolicLink(),
+            }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitReadFile: async (
+          _repo: string,
+          path: string,
+          maxBytes: number
+        ) => {
+          const fs = await hostPromises()
+          let handle: Awaited<ReturnType<typeof fs.open>>
+          try {
+            handle = await fs.open(path, 'r')
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+          try {
+            const meta = await handle.stat()
+            if (!meta.isFile()) {
+              throw new Error('not a regular file')
+            }
+            if (meta.size > maxBytes) {
+              throw new Error('file exceeds read limit')
+            }
+            const buffer = Buffer.alloc(meta.size)
+            await handle.read(buffer, 0, meta.size, 0)
+            return buffer
+          } finally {
+            await handle.close()
+          }
+        },
+        repositoryAssistedCommitReadLink: async (
+          _repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          try {
+            return Buffer.from(await fs.readlink(path), 'utf8')
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitVerifiedRead: async (
+          _repo: string,
+          path: string,
+          maxBytes: number
+        ) => hostVerifiedRead(path, maxBytes),
+        repositoryAssistedCommitVerifiedReadMany: async (
+          _repo: string,
+          paths: ReadonlyArray<string>,
+          maxBytes: number
+        ) => {
+          const results = []
+          for (const path of paths) {
+            results.push(await hostVerifiedRead(path, maxBytes))
+          }
+          return results
+        },
+        repositoryAssistedCommitWorkspaceCreate: async () => {
+          const fs = await hostPromises()
+          const os = await import('os')
+          const pathMod = await import('path')
+          const dir = await fs.mkdtemp(
+            pathMod.join(os.tmpdir(), 'desktop-assisted-commit-')
+          )
+          const meta = await fs.lstat(dir, { bigint: true })
+          return {
+            path: dir,
+            stat: {
+              dev: Number(meta.dev),
+              ino: Number(meta.ino),
+              mode: Number(meta.mode),
+              size: Number(meta.size),
+              nlink: Number(meta.nlink),
+              mtimeMs: Number(meta.mtimeNs / 1_000_000n),
+              ctimeMs: Number(meta.ctimeNs / 1_000_000n),
+              isFile: meta.isFile(),
+              isDirectory: meta.isDirectory(),
+              isSymlink: meta.isSymbolicLink(),
+            },
+          }
+        },
+        repositoryAssistedCommitWorkspaceRemove: async (
+          _repo: string,
+          path: string,
+          dev: number,
+          ino: number
+        ) => {
+          const fs = await hostPromises()
+          let meta
+          try {
+            meta = await fs.lstat(path, { bigint: true })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return
+            }
+            throw error
+          }
+          if (!meta.isDirectory() || Number(meta.dev) !== dev || Number(meta.ino) !== ino) {
+            throw new Error(
+              'Private snapshot directory ownership cannot be verified'
+            )
+          }
+          await fs.rm(path, { recursive: true, force: true })
+        },
+        repositoryAssistedCommitRename: async (
+          _repo: string,
+          from: string,
+          to: string
+        ) => {
+          const fs = await hostPromises()
+          await fs.rename(from, to)
+        },
+        repositoryAssistedCommitUnlink: async (_repo: string, path: string) => {
+          const fs = await hostPromises()
+          try {
+            await fs.unlink(path)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitReadDir: async (
+          _repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          try {
+            const entries = await fs.readdir(path)
+            return [...entries].sort()
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitPushParentsVerify: async (
+          _repo: string,
+          paths: ReadonlyArray<string>
+        ) => {
+          const fs = await hostPromises()
+          for (const path of paths) {
+            let meta
+            try {
+              meta = await fs.lstat(path)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                continue
+              }
+              throw error
+            }
+            if (!meta.isDirectory() || meta.isSymbolicLink()) {
+              return { kind: 'unsafe', path }
+            }
+          }
+          return { kind: 'ok' }
+        },
+        repositoryAssistedCommitPushDirectoryScan: async (
+          _repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          const pending = [path]
+          let inspected = 0
+          while (pending.length > 0) {
+            const current = pending.pop()!
+            inspected += 1
+            if (inspected > 100_000) {
+              return { kind: 'mismatch', path: current }
+            }
+            let meta
+            try {
+              meta = await fs.lstat(current)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                continue
+              }
+              return { kind: 'mismatch', path: current }
+            }
+            if (!meta.isDirectory() || meta.isSymbolicLink()) {
+              return { kind: 'mismatch', path: current }
+            }
+            let children
+            try {
+              children = await fs.readdir(current)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                continue
+              }
+              return { kind: 'mismatch', path: current }
+            }
+            for (const child of children) {
+              inspected += 1
+              if (inspected > 100_000) {
+                return { kind: 'mismatch', path: current }
+              }
+              pending.push(join(current, child))
+            }
+          }
+          return { kind: 'ok' }
+        },
+        repositoryAssistedCommitSelectedFileState: async (
+          repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          const relative = path
+          const parts = relative.split('/')
+          if (
+            parts.length === 0 ||
+            relative.startsWith('/') ||
+            relative.includes('\0') ||
+            parts.some(
+              part =>
+                part === '' ||
+                part === '.' ||
+                part === '..' ||
+                part.toLowerCase() === '.git'
+            )
+          ) {
+            return {
+              kind: 'unsafe',
+              message: 'Unsafe repository-relative selected path',
+            }
+          }
+          let parent = repo
+          for (const part of parts.slice(0, -1)) {
+            parent = join(parent, part)
+            let meta
+            try {
+              meta = await fs.lstat(parent)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                return { kind: 'missing' }
+              }
+              throw error
+            }
+            if (!meta.isDirectory() || meta.isSymbolicLink()) {
+              return {
+                kind: 'unsafe',
+                message:
+                  'Selected path has a non-directory or symlink ancestor',
+              }
+            }
+          }
+          const absolute = join(repo, relative)
+          let before
+          try {
+            before = await fs.lstat(absolute, { bigint: true })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return { kind: 'missing' }
+            }
+            throw error
+          }
+          const execMode = Number(before.mode & 0o111n)
+          if (before.isDirectory()) {
+            return { kind: 'directory', mode: execMode }
+          }
+          const isSymlink = before.isSymbolicLink()
+          if (!before.isFile() && !isSymlink) {
+            return {
+              kind: 'unsafe',
+              message: 'Selected path is not a regular file or symlink',
+            }
+          }
+          let bytes: Buffer
+          if (isSymlink) {
+            bytes = Buffer.from(await fs.readlink(absolute), 'utf8')
+          } else {
+            try {
+              bytes = await fs.readFile(absolute)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                return { kind: 'missing' }
+              }
+              throw error
+            }
+          }
+          let after
+          try {
+            after = await fs.lstat(absolute, { bigint: true })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return { kind: 'missing' }
+            }
+            throw error
+          }
+          const identitySame =
+            after.dev === before.dev &&
+            after.ino === before.ino &&
+            after.mode === before.mode &&
+            after.size === before.size &&
+            after.mtimeNs === before.mtimeNs &&
+            after.ctimeNs === before.ctimeNs
+          if (!identitySame) {
+            return {
+              kind: 'changed',
+              message: 'Selected file changed while being captured',
+            }
+          }
+          return {
+            kind: isSymlink ? 'symlink' : 'file',
+            mode: execMode,
+            bytesBase64: bytes.toString('base64'),
+            dev: Number(before.dev),
+            ino: Number(before.ino),
+            mtimeMs: Number(before.mtimeNs / 1_000_000n),
+            ctimeMs: Number(before.ctimeNs / 1_000_000n),
+          }
+        },
+        repositoryAssistedCommitSelectedFilesVerify: async (
+          repo: string,
+          files: ReadonlyArray<{
+            readonly path: string
+            readonly expected: {
+              readonly kind: string
+              readonly mode: number
+              readonly dev: number
+              readonly ino: number
+              readonly mtimeMs: number
+              readonly ctimeMs: number
+            }
+          }>
+        ) => {
+          const fs = await hostPromises()
+          for (const file of files) {
+            const relative = file.path
+            const parts = relative.split('/')
+            if (
+              parts.length === 0 ||
+              relative.startsWith('/') ||
+              relative.includes('\0') ||
+              parts.some(
+                part =>
+                  part === '' ||
+                  part === '.' ||
+                  part === '..' ||
+                  part.toLowerCase() === '.git'
+              )
+            ) {
+              return { kind: 'unsafe', path: relative }
+            }
+            const absolute = join(repo, relative)
+            let current
+            try {
+              current = await fs.lstat(absolute, { bigint: true })
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                if (file.expected.kind === 'missing') {
+                  continue
+                }
+                return { kind: 'mismatch', path: relative }
+              }
+              throw error
+            }
+            const execMode = Number(current.mode & 0o111n)
+            const matches =
+              file.expected.kind === 'missing'
+                ? false
+                : file.expected.kind === 'directory'
+                  ? current.isDirectory() &&
+                    !current.isSymbolicLink() &&
+                    execMode === file.expected.mode
+                  : file.expected.kind === 'file' ||
+                      file.expected.kind === 'symlink'
+                    ? (file.expected.kind === 'symlink'
+                        ? current.isSymbolicLink()
+                        : current.isFile() && !current.isSymbolicLink()) &&
+                      execMode === file.expected.mode &&
+                      Number(current.dev) === file.expected.dev &&
+                      Number(current.ino) === file.expected.ino &&
+                      Number(current.mtimeNs / 1_000_000n) ===
+                        file.expected.mtimeMs &&
+                      Number(current.ctimeNs / 1_000_000n) ===
+                        file.expected.ctimeMs
+                    : false
+            if (!matches) {
+              return { kind: 'mismatch', path: relative }
+            }
+          }
+          return { kind: 'ok' }
+        },
+        repositoryAssistedCommitFenceCapture: async (
+          repo: string,
+          paths: ReadonlyArray<string>,
+          mode: 'versions' | 'mutable_file' | 'mutable_tree' | 'object_tree',
+          budget = 4096
+        ) => fenceCapture(repo, paths, mode, budget),
+        repositoryAssistedCommitFenceVerify: async (
+          repo: string,
+          fenceId: string
+        ) => {
+          const fence = assistedCommitFences.get(fenceId)
+          if (fence === undefined || fence.repository !== repo) {
+            throw new Error('Unknown or released fence')
+          }
+          try {
+            await fenceVerify(fence)
+            return null
+          } catch (error) {
+            if ((error as { fenceMismatchPath?: string }).fenceMismatchPath !== undefined) {
+              return (error as { fenceMismatchPath: string }).fenceMismatchPath
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitFenceVerifyMany: async (
+          repo: string,
+          fenceIds: ReadonlyArray<string>
+        ) => {
+          if (fenceIds.length > 65536) {
+            throw new Error('Too many fence preconditions')
+          }
+          const fences = fenceIds.map(id => {
+            const fence = assistedCommitFences.get(id)
+            if (fence === undefined || fence.repository !== repo) {
+              throw new Error('Unknown or released fence')
+            }
+            return fence
+          })
+          for (const fence of fences) {
+            try {
+              await fenceVerify(fence)
+            } catch (error) {
+              const mismatch = (error as { fenceMismatchPath?: string })
+                .fenceMismatchPath
+              if (mismatch !== undefined) {
+                return mismatch
+              }
+              throw error
+            }
+          }
+          return null
+        },
+        repositoryAssistedCommitFenceRelease: async (
+          repo: string,
+          fenceId: string
+        ) => {
+          const fence = assistedCommitFences.get(fenceId)
+          if (fence !== undefined) {
+            if (fence.repository !== repo) {
+              throw new Error('Fence belongs to another repository')
+            }
+            assistedCommitFences.delete(fenceId)
+          }
+        },
+        repositoryAssistedCommitLockAcquire: async (
+          _repo: string,
+          path: string,
+          mode?: number,
+          createParent = false
+        ) => {
+          const fs = await hostPromises()
+          if (createParent) {
+            const parent = path.slice(0, path.lastIndexOf('/'))
+            if (parent !== '') {
+              await fs.mkdir(parent, { recursive: true })
+            }
+          }
+          const handle = await fs.open(path, 'wx', mode ?? 0o666)
+          try {
+            const meta = await handle.stat()
+            const dev = meta.dev
+            const ino = meta.ino
+            const lockId = nextLockId++
+            assistedCommitLocks.set(lockId, {
+              path,
+              dev,
+              ino,
+              handle,
+              consumed: false,
+            })
+            return { lockId, dev, ino, mode: meta.mode & 0o777 }
+          } catch (error) {
+            await handle.close()
+            await fs.unlink(path).catch(() => {})
+            throw error
+          }
+        },
+        repositoryAssistedCommitLockRelease: async (
+          _repo: string,
+          lockId: number,
+          closeOnly = false
+        ) => {
+          const entry = lockEntry(lockId)
+          const handle = entry.handle
+          entry.handle = null
+          await handle?.close()
+          if (closeOnly) {
+            return
+          }
+          if (entry.consumed) {
+            assistedCommitLocks.delete(lockId)
+            return
+          }
+          try {
+            const fs = await hostPromises()
+            const identity = await lockStatIdentity(entry.path)
+            if (identity === null) {
+              entry.consumed = true
+              throw new Error(`ENOENT: no such file or directory, lstat '${entry.path}'`)
+            }
+            if (identity.dev !== entry.dev || identity.ino !== entry.ino) {
+              entry.consumed = true
+              throw new Error(`Owned file lock was replaced: ${entry.path}`)
+            }
+            await fs.unlink(entry.path)
+            entry.consumed = true
+          } finally {
+            assistedCommitLocks.delete(lockId)
+          }
+        },
+        repositoryAssistedCommitLockConsume: async (
+          _repo: string,
+          lockId: number
+        ) => {
+          const entry = lockEntry(lockId)
+          entry.consumed = true
+          if (entry.handle === null) {
+            assistedCommitLocks.delete(lockId)
+          }
+        },
+        repositoryAssistedCommitLockWrite: async (
+          _repo: string,
+          lockId: number,
+          write: {
+            readonly data?: Uint8Array
+            readonly chmod?: number
+            readonly atimeMs?: number
+            readonly mtimeMs?: number
+            readonly sync?: boolean
+          }
+        ) => {
+          const entry = lockEntry(lockId)
+          const handle = entry.handle
+          if (handle === null || handle === undefined) {
+            throw new Error('EBADF: lock descriptor is closed')
+          }
+          if (write.data !== undefined) {
+            await handle.write(write.data)
+          }
+          if (write.chmod !== undefined) {
+            await handle.chmod(write.chmod)
+          }
+          if (write.atimeMs !== undefined || write.mtimeMs !== undefined) {
+            if (
+              write.atimeMs === undefined ||
+              write.mtimeMs === undefined ||
+              !Number.isFinite(write.atimeMs) ||
+              !Number.isFinite(write.mtimeMs)
+            ) {
+              throw new Error('lock timestamps require both atime_ms and mtime_ms')
+            }
+            await handle.utimes(write.atimeMs / 1000, write.mtimeMs / 1000)
+          }
+          if (write.sync === true) {
+            await handle.sync()
+          }
+        },
+        repositoryAssistedCommitInstallFile: async (
+          _repo: string,
+          lockId: number,
+          targetPath: string,
+          expectedPreState: 'unchanged' | 'may_exist' | 'missing'
+        ) => {
+          const entry = lockEntry(lockId)
+          const fs = await hostPromises()
+          const identity = await lockStatIdentity(entry.path)
+          if (identity === null) {
+            entry.consumed = true
+            throw new Error(`ENOENT: no such file or directory, lstat '${entry.path}'`)
+          }
+          if (identity.dev !== entry.dev || identity.ino !== entry.ino) {
+            entry.consumed = true
+            throw new Error(`Owned file lock was replaced: ${entry.path}`)
+          }
+          if (expectedPreState === 'unchanged') {
+            await fs.lstat(targetPath)
+          } else if (expectedPreState === 'missing') {
+            let exists = true
+            try {
+              await fs.lstat(targetPath)
+            } catch (error) {
+              if (hostCode(error) === 'ENOENT') {
+                exists = false
+              } else {
+                throw error
+              }
+            }
+            if (exists) {
+              throw new Error(
+                `EEXIST: install target already exists: ${targetPath}`
+              )
+            }
+          }
+          const handle = entry.handle
+          entry.handle = null
+          await handle?.close()
+          await fs.rename(entry.path, targetPath)
+          entry.consumed = true
+          assistedCommitLocks.delete(lockId)
+        },
+        repositoryAssistedCommitInitializePrivate: async (
+          repo: string,
+          input: {
+            readonly directory: string
+            readonly workTree: string
+            readonly headBase64: string
+            readonly indexPath: string
+            readonly passthrough?: Record<string, string | undefined>
+            readonly externalAttributesBase64?: string
+          }
+        ) => {
+          // Without renderer-resolved attribute bytes the host resolves them
+          // through `git var`; keep that path on the real backend.
+          if (input.externalAttributesBase64 === undefined) {
+            return rustClient.repositoryAssistedCommitInitializePrivate(
+              repo,
+              input
+            )
+          }
+          const fs = await hostPromises()
+          const pathMod = await import('path')
+          const invalid = (message: string) => ({ kind: 'invalid' as const, message })
+          const directory = input.directory
+          if (
+            directory.length === 0 ||
+            directory.length > 65536 ||
+            directory.includes('\0') ||
+            !pathMod.isAbsolute(directory)
+          ) {
+            return invalid('invalid private directory')
+          }
+          let dirStat
+          try {
+            dirStat = await fs.stat(directory)
+          } catch {
+            return invalid('private directory must exist')
+          }
+          if (!dirStat.isDirectory()) {
+            return invalid('private directory must exist')
+          }
+          if ((await fs.readdir(directory)).length !== 0) {
+            return invalid('private directory must be empty')
+          }
+          const workTree = input.workTree
+          if (
+            workTree.length === 0 ||
+            workTree.length > 65536 ||
+            workTree.includes('\0') ||
+            !pathMod.isAbsolute(workTree)
+          ) {
+            return invalid('invalid work tree')
+          }
+          const [canonicalWorkTree, canonicalRepo] = await Promise.all([
+            fs.realpath(workTree),
+            fs.realpath(repo),
+          ])
+          if (canonicalWorkTree !== canonicalRepo) {
+            return invalid('work tree does not match the repository')
+          }
+          const indexPath = input.indexPath
+          if (
+            indexPath.length === 0 ||
+            indexPath.length > 65536 ||
+            indexPath.includes('\0') ||
+            !pathMod.isAbsolute(indexPath) ||
+            pathMod.dirname(indexPath) !== directory
+          ) {
+            return invalid('private index path must live inside the private directory')
+          }
+          const head = Buffer.from(input.headBase64, 'base64')
+          if (head.length > 1024 * 1024) {
+            return invalid('private HEAD exceeds the size limit')
+          }
+          const PASSTHROUGH_KEYS = new Set([
+            'GIT_AUTHOR_NAME',
+            'GIT_AUTHOR_EMAIL',
+            'GIT_AUTHOR_DATE',
+            'GIT_COMMITTER_NAME',
+            'GIT_COMMITTER_EMAIL',
+            'GIT_COMMITTER_DATE',
+            'GIT_SHALLOW_FILE',
+          ])
+          const passthrough = input.passthrough ?? {}
+          for (const [key, value] of Object.entries(passthrough)) {
+            if (!PASSTHROUGH_KEYS.has(key)) {
+              return invalid('unsupported private environment key')
+            }
+            if (
+              value !== undefined &&
+              (value.length > 65536 || value.includes('\0'))
+            ) {
+              return invalid('invalid private environment value')
+            }
+          }
+          const quoteConfig = (value: string) =>
+            value
+              .replace(/\\/g, '\\\\')
+              .replace(/"/g, '\\"')
+              .replace(/\n/g, '\\n')
+              .replace(/\t/g, '\\t')
+          const entryText = (
+            entries: ReadonlyArray<{
+              section: string
+              subsection: string | null
+              name: string
+              value: string | null
+            }>
+          ) => {
+            let text = ''
+            for (const entry of entries) {
+              text += `[${entry.section}`
+              if (entry.subsection !== null) {
+                text += ` "${quoteConfig(entry.subsection)}"`
+              }
+              text += `]\n\t${entry.name}`
+              if (entry.value !== null) {
+                text += ` = "${quoteConfig(entry.value)}"`
+              }
+              text += '\n'
+            }
+            return text
+          }
+          const writePrivateFile = async (path: string, bytes: Buffer | string) => {
+            const handle = await fs.open(path, 'w', 0o600)
+            try {
+              await handle.write(Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes))
+            } finally {
+              await handle.close()
+            }
+          }
+          const readOptionalFile = async (path: string) => {
+            let meta
+            try {
+              meta = await fs.stat(path)
+            } catch (error) {
+              if (hostCode(error) === 'ENOENT') {
+                return null
+              }
+              throw error
+            }
+            if (!meta.isFile() || meta.size > 16 * 1024 * 1024) {
+              return null
+            }
+            return fs.readFile(path)
+          }
+          const [entries, refEntries, objects, attributesPath, hooksPath, defaultShallow] =
+            await Promise.all([
+              rustClient.repositoryAssistedCommitConfig(repo),
+              rustClient.repositoryAssistedCommitRefs(repo),
+              rustClient.repositoryAssistedCommitGitPath(repo, 'objects'),
+              rustClient.repositoryAssistedCommitGitPath(repo, 'info/attributes'),
+              rustClient.repositoryAssistedCommitGitPath(repo, 'hooks'),
+              rustClient.repositoryAssistedCommitGitPath(repo, 'shallow'),
+            ])
+          const shallowSourceValue = passthrough['GIT_SHALLOW_FILE']
+          const shallowSource =
+            shallowSourceValue !== undefined && shallowSourceValue !== ''
+              ? pathMod.isAbsolute(shallowSourceValue)
+                ? shallowSourceValue
+                : join(repo, shallowSourceValue)
+              : defaultShallow
+          const [attributes, shallow] = await Promise.all([
+            readOptionalFile(attributesPath),
+            readOptionalFile(shallowSource),
+          ])
+          let text =
+            entryText(entries) +
+            '[core]\n\tbare = false\n\tsplitIndex = false\n\tfsmonitor = false\n\tuntrackedCache = false\n' +
+            '[extensions]\n\tworktreeConfig = false\n' +
+            '[gc]\n\tauto = 0\n\tautoDetach = false\n[maintenance]\n\tauto = false\n' +
+            `[core]\n\thooksPath = "${quoteConfig(hooksPath)}"\n`
+          await fs.mkdir(join(directory, 'refs'), { recursive: true })
+          await fs.mkdir(join(directory, 'info'), { recursive: true })
+          await writePrivateFile(join(directory, 'config'), text)
+          await writePrivateFile(join(directory, 'HEAD'), head)
+          let packedRefs = ''
+          for (const entry of refEntries) {
+            const sha = entry.objectId
+            const name = entry.name
+            const target = entry.target
+            const perWorktree = [
+              'refs/bisect/',
+              'refs/worktree/',
+              'refs/rewritten/',
+            ].some(prefix => name.startsWith(prefix))
+            if (target === null && !perWorktree) {
+              packedRefs += `${sha} ${name}\n`
+            } else {
+              const refPath = name
+                .split('/')
+                .reduce((p, part) => join(p, part), directory)
+              await fs.mkdir(pathMod.dirname(refPath), { recursive: true })
+              await writePrivateFile(
+                refPath,
+                target === null ? `${sha}\n` : `ref: ${target}\n`
+              )
+            }
+          }
+          await writePrivateFile(join(directory, 'packed-refs'), packedRefs)
+          await writePrivateFile(join(directory, 'empty-config'), '')
+          if (attributes !== null) {
+            await writePrivateFile(join(directory, 'info', 'attributes'), attributes)
+          }
+          if (shallow !== null) {
+            await writePrivateFile(join(directory, 'shallow'), shallow)
+          }
+          const emptyConfig = join(directory, 'empty-config')
+          const environment: Record<string, string | undefined> = {
+            GIT_DIR: directory,
+            GIT_COMMON_DIR: directory,
+            GIT_WORK_TREE: workTree,
+            GIT_INDEX_FILE: indexPath,
+            GIT_OBJECT_DIRECTORY: objects,
+            GIT_CONFIG_GLOBAL: emptyConfig,
+            GIT_CONFIG_SYSTEM: emptyConfig,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG: undefined,
+            GIT_CONFIG_COUNT: '0',
+            GIT_CONFIG_PARAMETERS: '',
+            GIT_AUTHOR_NAME: passthrough['GIT_AUTHOR_NAME'],
+            GIT_AUTHOR_EMAIL: passthrough['GIT_AUTHOR_EMAIL'],
+            GIT_AUTHOR_DATE: passthrough['GIT_AUTHOR_DATE'],
+            GIT_COMMITTER_NAME: passthrough['GIT_COMMITTER_NAME'],
+            GIT_COMMITTER_EMAIL: passthrough['GIT_COMMITTER_EMAIL'],
+            GIT_COMMITTER_DATE: passthrough['GIT_COMMITTER_DATE'],
+            GIT_LITERAL_PATHSPECS: '1',
+            GIT_SHALLOW_FILE: join(directory, 'shallow'),
+            GIT_NO_REPLACE_OBJECTS: '1',
+            GIT_GRAFT_FILE: join(directory, 'info', 'grafts'),
+          }
+          const externalAttributes = Buffer.from(
+            input.externalAttributesBase64,
+            'base64'
+          )
+          if (externalAttributes.length > 64 * 1024 * 1024) {
+            return invalid('external attributes exceed the size limit')
+          }
+          const externalAttributesPath = join(directory, 'external-attributes')
+          await writePrivateFile(externalAttributesPath, externalAttributes)
+          text += `[core]\n\tattributesFile = "${quoteConfig(externalAttributesPath)}"\n`
+          await writePrivateFile(join(directory, 'config'), text)
+          environment['GIT_ATTR_NOSYSTEM'] = '1'
+          return { kind: 'ok' as const, environment }
+        },
+        repositoryAssistedCommitIndexState: async (
+          repo: string,
+          path: string
+        ) => {
+          const gitPathResult = (await actualExec(
+            ['rev-parse', '--path-format=absolute', '--git-path', 'index'],
+            repo
+          )) as Dugite.IGitStringResult
+          if (gitPathResult.exitCode !== 0) {
+            return {
+              kind: 'invalid',
+              message: 'Cannot resolve the repository index',
+            }
+          }
+          const resolved = gitPathResult.stdout.trim()
+          if (resolve(path) !== resolve(resolved)) {
+            return {
+              kind: 'invalid',
+              message: 'index path does not match the repository index',
+            }
+          }
+          const fs = await hostPromises()
+          let meta
+          try {
+            // Plain lstat keeps fs-mock hooks live on the index path.
+            await fs.lstat(path)
+            meta = await fs.lstat(path, { bigint: true })
+          } catch (error) {
+            if (hostCode(error) === 'ENOENT') {
+              return { kind: 'ok', state: null }
+            }
+            throw error
+          }
+          if (!meta.isFile()) {
+            return {
+              kind: 'invalid',
+              message: 'The real Git index is not a regular file',
+            }
+          }
+          if (Number(meta.size) > 2 * 1024 * 1024 * 1024) {
+            throw new Error('Git index exceeds the assisted-commit read limit')
+          }
+          const bytes = await fs.readFile(path)
+          return {
+            kind: 'ok',
+            state: {
+              bytesBase64: bytes.toString('base64'),
+              mode: Number(meta.mode & 0o777n),
+              atimeMs: Number(meta.atimeNs / 1_000_000n),
+              mtimeMs: Number(meta.mtimeNs / 1_000_000n),
+            },
+          }
+        },
         repositoryAssistedCommitHead: async (path: string) => {
           const run = async (args: string[]) => actualExec(args, path)
           const line = (value: string) => value.trimEnd()
@@ -1890,10 +3249,22 @@ function nodeBackend(t: TestContext) {
               message: 'An unborn detached HEAD cannot be committed',
             }
           }
+          const gitDir = line(directory.stdout)
+          const worktreeRoot = line(top.stdout)
+          const fs = await hostPromises()
+          const [canonicalGitDir, canonicalWorktreeRoot, headBytes] =
+            await Promise.all([
+              fs.realpath(gitDir),
+              fs.realpath(worktreeRoot),
+              fs.readFile(join(gitDir, 'HEAD')),
+            ])
           return {
             kind: 'ok',
-            gitDir: line(directory.stdout),
-            worktreeRoot: line(top.stdout),
+            gitDir,
+            worktreeRoot,
+            canonicalGitDir,
+            canonicalWorktreeRoot,
+            headBytesBase64: headBytes.toString('base64'),
             refFormat: line(format.stdout),
             ref,
             sha,
