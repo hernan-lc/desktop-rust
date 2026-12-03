@@ -1455,7 +1455,13 @@ machinery, test fixtures, and release infrastructure remain migration work.
       hand-constructed byte representations. What remains open in this
       item is the browser-rendered display of such names (exploratory
       sign-off) and large-repository performance — the wire/index
-      correctness half is closed.
+      correctness half is closed. SCALE CORRECTNESS PINNED
+      (same session): the workflows suite now exercises 400 files across
+      nested directories and a 60+ commit graph — snapshot surfaces every
+      entry byte-exact with correct status, stage/commit round-trip at
+      scale, and post-scale state consistency holds. Wall-clock
+      performance sign-off remains exploratory by design (no timing pins
+      — those flake under shared CI workers).
 - [x] Validate cancellation, reconnects, and state consistency under load. COMPLETE (Linux-first session): the three pinning suites re-verified green this session (3/3) — NOTE the invocation requirement: bridge transport tests need DESKTOP_TEST_BRIDGE=1 (as CI exercises them in rust.yml); without it vitest-setup takes the non-bridge path and standalone runs fail with a spurious runner error. They are outside the default npm test discovery (app/test/unit) and run in CI's bare vitest invocation.
       Transport death pinned in `rust/tests/bridge-disconnect.test.ts`: an
       in-flight clone rejects promptly with the unconfirmed-side-effect

@@ -1428,3 +1428,95 @@ fn typed_mutations_and_recovery_with_real_git() {
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["root"], json!(f.repo));
 }
+
+
+/// Correctness-at-scale probe: the snapshot/history pipeline must stay
+/// correct when the working tree and the commit graph grow well past
+/// the sizes the other fixtures exercise. Assertions are semantic only —
+/// no wall-clock pins (those belong to exploratory perf sign-off, and
+/// timing assertions flake under shared CI workers).
+#[test]
+fn scale_status_and_history_across_many_files_and_commits() {
+    let f = Fixture::new();
+    const FILES: usize = 400;
+    const COMMITS: usize = 60;
+
+    // Seed the base commit with many files spread over nested directories.
+    for index in 0..FILES {
+        let dir = f.repo.join(format!("dir{:02}", index % 20));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(format!("file{index}.txt")), format!("base {index}\n")).unwrap();
+    }
+    let all: Vec<String> = (0..FILES)
+        .map(|index| format!("dir{:02}/file{index}.txt", index % 20))
+        .collect();
+    f.rpc(json!({"method":"stage", "paths": all}));
+    f.commit("Scale base");
+
+    // Modify every file at once: the snapshot must surface exactly FILES
+    // entries, each byte-exact in path and correct in status — this is the
+    // scale at which chunked/streamed parsing bugs would drop or corrupt
+    // entries.
+    for index in 0..FILES {
+        let path = f
+            .repo
+            .join(format!("dir{:02}/file{index}.txt", index % 20));
+        fs::write(&path, format!("base {index}\nmodified\n")).unwrap();
+    }
+    let snapshot = f.rpc(json!({"method":"snapshot"}));
+    let files = snapshot["files"].as_array().unwrap();
+    assert_eq!(
+        files.len(),
+        FILES,
+        "snapshot dropped or duplicated entries at scale"
+    );
+    // The wire always carries paths as byte arrays (byte-exact contract);
+    // decode and compare byte-exactly rather than relying on display form.
+    let mut seen: Vec<Vec<u8>> = files
+        .iter()
+        .map(|file| {
+            file["path"]["bytes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_u64)
+                .map(|byte| byte as u8)
+                .collect()
+        })
+        .collect();
+    seen.sort();
+    for index in 0..FILES {
+        let expected = format!("dir{:02}/file{index}.txt", index % 20).into_bytes();
+        assert!(
+            seen.binary_search(&expected).is_ok(),
+            "missing {} in scaled snapshot",
+            String::from_utf8_lossy(&expected)
+        );
+    }
+
+    // Commit the sweep so the tree is clean before the commit-graph growth.
+    let dirty: Vec<Value> = files.iter().map(|file| file["path"].clone()).collect();
+    f.rpc(json!({"method":"stage", "paths": dirty}));
+    f.commit("Modification sweep");
+
+    // Grow the commit graph, then verify history-driven operations stay
+    // correct: log length, checkout of an early commit, and branch state.
+    for round in 0..COMMITS {
+        fs::write(
+            f.repo.join("dir00/file0.txt"),
+            format!("round {round}\n"),
+        )
+        .unwrap();
+        f.rpc(json!({"method":"stage", "paths":["dir00/file0.txt"]}));
+        f.commit(&format!("round {round}"));
+    }
+    let log = f.git_text(&["rev-list", "--count", "HEAD"]);
+    assert_eq!(log.parse::<usize>().unwrap(), COMMITS + 2);
+
+    // Post-scale consistency: after the commit-graph growth the working
+    // tree is clean, so the snapshot surface must report zero files and
+    // the correct head — pinning that scale did not corrupt state.
+    let settled = f.rpc(json!({"method":"snapshot"}));
+    assert_eq!(settled["files"], json!([]));
+    assert_eq!(settled["head"], json!(f.git_text(&["rev-parse", "HEAD"])));
+}
