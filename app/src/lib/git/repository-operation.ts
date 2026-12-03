@@ -167,9 +167,12 @@ function hasAccess(
 }
 
 /** Whether readers should coalesce and UI mutations should be disabled. */
-export function isRepositoryGitPaused(path: string): boolean {
+export function isRepositoryGitPaused(
+  path: string,
+  scope?: IRepositoryGitScope
+): boolean {
   const repository = lookup(path)
-  return repository?.lease !== undefined && !hasAccess(repository)
+  return repository?.lease !== undefined && !hasAccess(repository, scope)
 }
 
 /** Internal callers already admitted before the lease must be allowed to finish draining. */

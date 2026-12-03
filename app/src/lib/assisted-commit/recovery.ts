@@ -611,12 +611,12 @@ export function createAssistedCommitRecovery(
                 run,
                 [deferredRepository ?? repository],
                 fencedScope =>
-                  withRepositoryGitErrorPropagation(async () => {
+                  withRepositoryGitErrorPropagation(async strictScope => {
                     await host.refreshAll(
                       run.finalized
                         ? run.repository
                         : (deferredRepository ?? repository),
-                      fencedScope
+                      strictScope
                     )
                     await selections.verifyFence(run)
                   }, fencedScope),

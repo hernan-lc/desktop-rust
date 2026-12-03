@@ -196,7 +196,7 @@ export class BranchPruner {
 
     // get the locally cached branches of remotes (ie `remotes/origin/main`)
     const remoteBranches = (
-      await getBranches(this.repository, `refs/remotes/`)
+      await getBranches(this.repository, undefined, `refs/remotes/`)
     ).map(b => formatAsLocalRef(b.name))
 
     // get branches checked out in linked worktrees so we don't delete them

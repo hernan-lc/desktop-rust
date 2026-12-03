@@ -9,6 +9,7 @@ import {
 /** Get all the branches. */
 export async function getBranches(
   repository: Repository,
+  scope?: IRepositoryGitScope,
   ...prefixes: string[]
 ): Promise<ReadonlyArray<Branch>> {
   if (!prefixes || !prefixes.length) {
@@ -41,7 +42,9 @@ export async function getBranches(
     repository.path,
     'read',
     async () => mapBranches(await read()),
-    true
+    true,
+    undefined,
+    scope
   )
 }
 

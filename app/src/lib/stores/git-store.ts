@@ -438,20 +438,28 @@ export class GitStore extends BaseStore {
   }
 
   /** Load all the branches. */
-  public async loadBranches() {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadBranchesReadCore()
+  public async loadBranches(scope?: IRepositoryGitScope) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadBranchesReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async loadBranchesReadCore() {
+  private async loadBranchesReadCore(scope?: IRepositoryGitScope) {
     const [localAndRemoteBranches, recentBranchNames] = await Promise.all([
-      this.performFailableOperation(() => getBranches(this.repository)) || [],
-      this.performFailableOperation(() =>
-        // Chances are that the recent branches list will contain the default
-        // branch which we filter out in refreshRecentBranches. So grab one
-        // more than we need to account for that.
-        getRecentBranches(this.repository, RecentBranchesLimit + 1)
+      this.performFailableOperation(s => getBranches(this.repository, s), undefined, scope) || [],
+      this.performFailableOperation(
+        s =>
+          // Chances are that the recent branches list will contain the default
+          // branch which we filter out in refreshRecentBranches. So grab one
+          // more than we need to account for that.
+          getRecentBranches(this.repository, RecentBranchesLimit + 1, s),
+        undefined,
+        scope
       ),
     ])
 

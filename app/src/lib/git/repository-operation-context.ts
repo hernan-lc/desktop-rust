@@ -12,24 +12,29 @@ export function createRepositoryOperationContext<T>() {
   const stack: Array<T | undefined> = []
   let current: T | undefined
 
-  const hook = createHook({
-    init: asyncId => {
-      if (current !== undefined) {
-        resources.set(asyncId, current)
-      }
-    },
-    before: asyncId => {
-      stack.push(current)
-      current = resources.get(asyncId)
-    },
-    after: () => {
-      current = stack.pop()
-    },
-    destroy: asyncId => {
-      resources.delete(asyncId)
-    },
-  })
+  const hook = createHook(
+    process.env.PROBE_NO_PROPAGATION === '1'
+      ? {}
+      : {
+          init: asyncId => {
+            if (current !== undefined) {
+              resources.set(asyncId, current)
+            }
+          },
+          before: asyncId => {
+            stack.push(current)
+            current = resources.get(asyncId)
+          },
+          after: () => {
+            current = stack.pop()
+          },
+          destroy: asyncId => {
+            resources.delete(asyncId)
+          },
+        }
+  )
   const supportsAsyncPropagation =
+    process.env.PROBE_NO_PROPAGATION !== '1' &&
     (hook as typeof hook & { readonly __desktopNoAsyncPropagation?: boolean })
       .__desktopNoAsyncPropagation !== true
   hook.enable()

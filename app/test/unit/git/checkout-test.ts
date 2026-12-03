@@ -132,7 +132,7 @@ describe('git/checkout', () => {
 
     const branches = await getBranches(
       repository,
-      'refs/heads/commit-with-long-description'
+      undefined, 'refs/heads/commit-with-long-description'
     )
 
     if (branches.length === 0) {

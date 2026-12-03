@@ -183,17 +183,17 @@ describe('git/branch', () => {
 
       const name = 'test-branch'
       await createBranch(repository, name, null)
-      const [branch] = await getBranches(repository, `refs/heads/${name}`)
+      const [branch] = await getBranches(repository, undefined, `refs/heads/${name}`)
       assertNonNullable(branch, `Could not create branch ${name}`)
 
       const ref = `refs/heads/${name}`
 
       assert(branch !== null)
-      assert.equal((await getBranches(repository, ref)).length, 1)
+      assert.equal((await getBranches(repository, undefined, ref)).length, 1)
 
       await deleteLocalBranch(repository, branch.name)
 
-      assert.equal((await getBranches(repository, ref)).length, 0)
+      assert.equal((await getBranches(repository, undefined, ref)).length, 0)
     })
   })
 })

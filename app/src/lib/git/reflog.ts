@@ -1,13 +1,17 @@
 import { Repository } from '../../models/repository'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /**
  * Get the `limit` most recently checked out branches.
  */
 export async function getRecentBranches(
   repository: Repository,
-  limit: number
+  limit: number,
+  scope?: IRepositoryGitScope
 ): Promise<ReadonlyArray<string>> {
   // "git reflog show" is just an alias for "git log -g --abbrev-commit --pretty=oneline"
   // but by using log we can give it a max number which should prevent us from balling out

@@ -34,7 +34,7 @@ describe('git/submodule', () => {
 
       const branches = await getBranches(
         submoduleRepository,
-        'refs/remotes/origin/feature-branch'
+        undefined, 'refs/remotes/origin/feature-branch'
       )
 
       if (branches.length === 0) {

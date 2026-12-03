@@ -92,7 +92,7 @@ export class AssistedCommitReaders {
       run?.finalized && run.pushDestination?.kind === 'configured'
         ? run.pushDestination.path
         : repository.path
-    if (isRepositoryGitPaused(executionPath)) {
+    if (isRepositoryGitPaused(executionPath, scope)) {
       this.deferRefresh(repository)
       return
     }

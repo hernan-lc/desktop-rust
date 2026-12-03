@@ -4591,8 +4591,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
 
     // loadBranches needs the default remote to determine the default branch
-    await gitStore.loadRemotes()
-    await gitStore.loadBranches()
+    await gitStore.loadRemotes(scope)
+    await gitStore.loadBranches(scope)
 
     const section = state.selectedSection
     let refreshSectionPromise: Promise<void>

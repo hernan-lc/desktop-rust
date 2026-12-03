@@ -18,7 +18,7 @@ async function createAndCheckout(
   name: string
 ): Promise<void> {
   await createBranch(repository, name, null)
-  const [branch] = await getBranches(repository, `refs/heads/${name}`)
+  const [branch] = await getBranches(repository, undefined, `refs/heads/${name}`)
   if (branch === undefined) {
     throw new Error(`Unable to create branch: ${name}`)
   }

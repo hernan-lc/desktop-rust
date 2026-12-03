@@ -51,7 +51,7 @@ export async function getBranchOrError(
   name: string
 ): Promise<Branch> {
   const ref = `refs/heads/${name}`
-  const branches = await getBranches(repository, ref)
+  const branches = await getBranches(repository, undefined, ref)
 
   if (branches.length === 0) {
     throw new Error(

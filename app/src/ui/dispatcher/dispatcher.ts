@@ -552,6 +552,7 @@ export class Dispatcher {
     // if the branch is tracking a remote branch
     const upstreamBranchesMatching = await getBranches(
       repository,
+      undefined,
       `refs/remotes/${targetBranch.upstream}`
     )
 
