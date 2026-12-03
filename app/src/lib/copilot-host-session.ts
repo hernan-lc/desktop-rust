@@ -91,6 +91,7 @@ function hostAssistantMessageEvent(content: string): AssistantMessageEvent {
  */
 export function getHostCopilotMessageSession(
   sessionId: string,
+  repositoryPath: string,
   signal?: AbortSignal
 ): ICopilotMessageSession {
   return {
@@ -99,6 +100,7 @@ export function getHostCopilotMessageSession(
       const result = await backend()
         .copilotSendMessage(sessionId, options.prompt, {
           signal,
+          repositoryPath,
           timeout_ms: timeoutMs > 0 ? Math.ceil(timeoutMs) : undefined,
         })
         .catch(error => {
@@ -111,7 +113,7 @@ export function getHostCopilotMessageSession(
     },
     disconnect: async () => {
       await backend()
-        .copilotCloseSession(sessionId)
+        .copilotCloseSession(sessionId, { repositoryPath })
         .catch(error => {
           log.error('Copilot: host session close failed', error)
         })
@@ -130,9 +132,14 @@ export function getHostCopilotMessageSession(
  */
 export function getHostCopilotPlanningSession(
   sessionId: string,
+  repositoryPath: string,
   signal?: AbortSignal
 ): ICopilotPlanningSession {
-  const messageSession = getHostCopilotMessageSession(sessionId, signal)
+  const messageSession = getHostCopilotMessageSession(
+    sessionId,
+    repositoryPath,
+    signal
+  )
   const assistantHandlers = new Set<(event: AssistantMessageEvent) => void>()
   const idleHandlers = new Set<() => void>()
   return {
@@ -150,7 +157,7 @@ export function getHostCopilotPlanningSession(
         const result = await backend().copilotSendMessage(
           sessionId,
           options.prompt,
-          { signal }
+          { signal, repositoryPath }
         )
         if (typeof result.content === 'string' && result.content.length > 0) {
           const event = hostAssistantMessageEvent(result.content)
@@ -173,6 +180,7 @@ export function getHostCopilotPlanningSession(
  */
 export function getHostCopilotPlanningClient(
   account: { readonly host: string; readonly login: string; readonly id: number },
+  repositoryPath: string,
   signal?: AbortSignal
 ): ICopilotPlanningClient {
   const openSessions = new Set<string>()
@@ -182,7 +190,7 @@ export function getHostCopilotPlanningClient(
     const errors: Array<Error> = []
     for (const id of sessions) {
       try {
-        await backend().copilotCloseSession(id)
+        await backend().copilotCloseSession(id, { repositoryPath })
       } catch (error) {
         errors.push(error instanceof Error ? error : new Error(String(error)))
       }
@@ -225,10 +233,14 @@ export function getHostCopilotPlanningClient(
                   : { azure: { apiVersion: provider.azure.apiVersion } }),
               },
         },
-        { signal }
+        { signal, repositoryPath }
       )
       openSessions.add(handle.id)
-      const session = getHostCopilotPlanningSession(handle.id, signal)
+      const session = getHostCopilotPlanningSession(
+        handle.id,
+        repositoryPath,
+        signal
+      )
       const disconnect = session.disconnect
       return {
         ...session,

@@ -835,11 +835,14 @@ export class CopilotStore extends BaseStore {
     account: Account,
     repositoryPath: string
   ): Promise<ICopilotPlanningClient> {
-    return getHostCopilotPlanningClient({
-      host: getCopilotGHHost(account) ?? 'github.com',
-      login: account.login,
-      id: account.id,
-    })
+    return getHostCopilotPlanningClient(
+      {
+        host: getCopilotGHHost(account) ?? 'github.com',
+        login: account.login,
+        id: account.id,
+      },
+      repositoryPath
+    )
   }
 
   /**
@@ -1097,14 +1100,14 @@ export class CopilotStore extends BaseStore {
                           }),
                     },
             },
-            { signal }
+            { signal, repositoryPath }
           ),
         {
           signal,
           cancellationError: () => new CommitMessageGenerationCancelledError(),
           disposeLateValue: lateHandle => {
             void backend()
-              .copilotCloseSession(lateHandle.id)
+              .copilotCloseSession(lateHandle.id, { repositoryPath })
               .catch(() => {})
           },
         }
@@ -1124,7 +1127,7 @@ export class CopilotStore extends BaseStore {
       )
 
       const response = await sendCopilotMessageRequest(
-        getHostCopilotMessageSession(sessionId, signal),
+        getHostCopilotMessageSession(sessionId, repositoryPath, signal),
         { prompt: userPrompt },
         timeoutMs,
         {
@@ -1156,7 +1159,7 @@ export class CopilotStore extends BaseStore {
       // whose runtime exits, so late close failures are not fatal.
       if (sessionId !== null) {
         await backend()
-          .copilotCloseSession(sessionId)
+          .copilotCloseSession(sessionId, { repositoryPath })
           .catch(error =>
             log.error('CopilotStore: Error closing host session', error)
           )
@@ -1300,6 +1303,7 @@ export class CopilotStore extends BaseStore {
         const prompt = formatConflictContextForPrompt(filteredContext)
         const chunkResult = await this.resolveChunk(
           account,
+          repositoryPath,
           prompt,
           resolvableFiles,
           modelConfig,
@@ -1347,6 +1351,7 @@ export class CopilotStore extends BaseStore {
             const prompt = formatConflictContextForPrompt(chunkContext)
             return this.resolveChunk(
               account,
+              repositoryPath,
               prompt,
               chunkFiles,
               modelConfig,
@@ -1420,6 +1425,7 @@ export class CopilotStore extends BaseStore {
    */
   private async resolveChunk(
     account: Account,
+    repositoryPath: string,
     prompt: string,
     expectedFiles: ReadonlyArray<IFileConflictContext>,
     modelConfig: IResolvedConflictModelConfig,
@@ -1480,14 +1486,14 @@ export class CopilotStore extends BaseStore {
                             }),
                       },
               },
-              { signal }
+              { signal, repositoryPath }
             ),
           {
             signal,
             cancellationError: () => new CopilotConflictResolutionAbortError(),
             disposeLateValue: lateHandle => {
               void backend()
-                .copilotCloseSession(lateHandle.id)
+                .copilotCloseSession(lateHandle.id, { repositoryPath })
                 .catch(() => {})
             },
           }
@@ -1496,7 +1502,7 @@ export class CopilotStore extends BaseStore {
 
         if (signal?.aborted) {
           void backend()
-            .copilotCloseSession(handle.id)
+            .copilotCloseSession(handle.id, { repositoryPath })
             .catch(() => {})
           throw new CopilotConflictResolutionAbortError()
         }
@@ -1510,6 +1516,7 @@ export class CopilotStore extends BaseStore {
         try {
           const turn = await backend().copilotSendMessage(handle.id, prompt, {
             signal,
+            repositoryPath,
             timeout_ms: modelConfig.timeoutMs ?? 600_000,
           })
           responseContent = turn.content
@@ -1517,7 +1524,7 @@ export class CopilotStore extends BaseStore {
           throw mapHostCopilotError(error)
         } finally {
           await backend()
-            .copilotCloseSession(handle.id)
+            .copilotCloseSession(handle.id, { repositoryPath })
             .catch(() => {})
         }
 
