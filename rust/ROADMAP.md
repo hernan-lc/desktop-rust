@@ -742,6 +742,28 @@ machinery, test fixtures, and release infrastructure remain migration work.
       mechanical threading plus the fifteen classified test rewrites.
 ### R4 — GitHub and credentials
 
+      Measured reconnaissance (this session): the renderer API surface is
+      app/src/lib/api.ts (~2551 lines, mostly endpoint helpers plus the
+      API request machinery) consumed by 77 renderer files — the blast
+      radius is app-wide. The Rust broker (rust/crates/core/src/
+      github_api.rs, ~1429 lines) currently shells out to `gh api` as
+      transport with redaction, credential pinning, repository access and
+      creation covered. reqwest with rustls is already a core dependency
+      (used by release_notes), so a direct-HTTP broker does not need new
+      infrastructure. STRATEGIC DECISION NEEDED before implementation:
+      (a) direct HTTP via reqwest — matches upstream semantics, no gh
+      binary dependency at runtime, but requires reimplementing
+      pagination/rate-limit/proxy/TLS behavior carefully; (b) reviewed
+      `gh` path — reuses gh's battle-tested behaviors but adds a runtime
+      binary dependency and interleaves gh's auth model with Desktop's.
+      Upstream uses direct HTTP; the broker already has the reqwest
+      foundation — (a) is the architecturally consistent choice but the
+      larger implementation. Either way the migration is per-endpoint
+      incremental: PRs, issues, checks, workflow-runs, enterprise
+      discovery, mentionables — each verifiable independently against
+      api.ts behavior. The 77 consumer files make this the largest
+      remaining migration block; budget multiple dedicated sessions.
+
 - [ ] Complete PR, issue, check, workflow-run, enterprise, pagination, and
       network-failure behavior through the Rust broker or a reviewed `gh` path.
 - [x] Replace remaining `keytar` shim credential flows with Rust credential
