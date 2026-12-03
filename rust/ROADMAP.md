@@ -1098,6 +1098,13 @@ zero. Three dead-machinery test files were deleted
 `refresh-token-consumers-test` — the latter two's credential-refresh coverage
 should be re-established against the native broker as follow-up).
 
+Decision record: `supportsAsyncPropagation` stays as a permanent `false`
+constant on the repository operation context. It is a truthful runtime probe
+of realm semantics consumed by the ownership integration tests, not dead
+compatibility machinery — the admission conditional in repository-operation.ts
+reads it as documentation of the fail-fast rule (unscoped contenders never
+lease-wait). No further cleanup needed there.
+
 ### Host-side trampoline contract deleted (this session)
 
 Following the renderer deletion, the host-side trampoline machinery is now
