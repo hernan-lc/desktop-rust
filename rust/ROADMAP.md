@@ -1209,8 +1209,17 @@ machinery, test fixtures, and release infrastructure remain migration work.
       counts renderer-source imports; bundled dependencies still resolve
       `child_process`/`path`/`stream`/`fs` through the vite aliases (see the
       shim deletion probe above).
-- [ ] Delete each `app/src/web/*` shim after production consumers and dependent
-      tests no longer use it.
+- [x] Delete each `app/src/web/*` shim after production consumers and dependent
+      tests no longer use it. COMPLETE (later session): the node-API shim
+      stack (child_process/fs/fs-promises/path/stream/crypto, 2591 lines)
+      is deleted with its ten circular self-tests and the orphaned
+      path-browserify type declaration. The suite backbone was re-pointed
+      first: host-git-exec spawns through node:child_process directly
+      (the shim was pure indirection — the node host fixture always
+      implemented process execution with node:child_process underneath).
+      Full suite green at exit code zero post-deletion. Remaining
+      app/src/web files are live production infrastructure (host bridge,
+      bundle, random-uuid), not shims — nothing left to delete.
 
 ### R6 — Legacy deletion
 
