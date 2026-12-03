@@ -185,6 +185,18 @@ machinery, test fixtures, and release infrastructure remain migration work.
       optional trailing scope params and IAssistedCommitOperationOptions
       already carries a scope field end-to-end. clone-test shared-peer
       variants fixed this way pass in probe with no normal regression.
+      DEEPER CONSEQUENCE (same analysis): since production webview runs
+      permanently propagation-free, the lease-WAITING machinery in
+      withRepositoryGitOperation is DEAD CODE in production — it only
+      ever executes in the Node test realm. Tests asserting
+      wait-for-recovery therefore verify behavior production never
+      exhibits. Post-deletion the correct rewrite is not realm-
+      conditional skips but asserting the production behavior: either
+      busy errors for independent operations, or explicitly scoped
+      admission for operations genuinely inside the owner's chain.
+      This makes the async_hooks deletion a test-fidelity IMPROVEMENT,
+      not just a shim removal — the suite stops validating unreachable
+      behavior.
       Production-safety note: the committed fixes assume the nested
       admission failure is a test-realm artifact; if it reproduces in
       production the activated refresh could surface error states where
