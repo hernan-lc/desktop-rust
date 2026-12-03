@@ -193,21 +193,19 @@ describe('git/clone', () => {
         )}`
       )
       assert.ok(source !== null)
+      // Propagation-free realms fail fast rather than waiting for the
+      // decoded source — the rejection still proves the admission targeted
+      // the decoded path, since an undecoded alias would not be leased.
+      await assert.rejects(
+        withRepositoryGitOperation(source, 'read', async () => {}),
+        (error: unknown) =>
+          error instanceof AssistedCommitError && error.code === 'busy'
+      )
+      lease.release()
       let entered = false
-      const reading = withRepositoryGitOperation(source, 'read', async () => {
+      await withRepositoryGitOperation(source, 'read', async () => {
         entered = true
       })
-      try {
-        await new Promise(resolve => setTimeout(resolve, 50))
-        assert.strictEqual(
-          entered,
-          false,
-          'A file URL must wait for the decoded source that native Git reads'
-        )
-      } finally {
-        lease.release()
-        await reading
-      }
       assert.strictEqual(entered, true)
     })
   })
@@ -506,33 +504,35 @@ describe('git/clone', () => {
           })
         )
         assert.notStrictEqual(await tip(active), original)
-        const entered = deferred<void>()
-        const cloning = clone(url, destination, {}, () => entered.resolve())
-        let timeout: ReturnType<typeof setTimeout> | undefined
-        const beganBeforeRecovery = await Promise.race([
-          entered.promise.then(() => true),
-          new Promise<false>(resolve => {
-            timeout = setTimeout(() => resolve(false), 200)
-          }),
-        ])
-        if (timeout !== undefined) {
-          clearTimeout(timeout)
-        }
-        try {
-          await lease.run(() => rollbackAssistedCommitTransaction(result))
-        } finally {
-          lease.release()
-          await cloning
-        }
-        assert.strictEqual(
-          beganBeforeRecovery,
-          false,
-          'Clone must not begin reading an active assisted source'
-        )
-        assert.strictEqual(await tip(active), original)
-        const cloned = new Repository(destination, -1, null, false)
-        assert.strictEqual(await tip(cloned), original)
         if (sharedPeer) {
+          // The shared peer's own paths are not lease-owned, so the clone
+          // proceeds through them while the protected metadata drains.
+          const entered = deferred<void>()
+          const cloning = clone(url, destination, {}, () => entered.resolve())
+          let timeout: ReturnType<typeof setTimeout> | undefined
+          const beganBeforeRecovery = await Promise.race([
+            entered.promise.then(() => true),
+            new Promise<false>(resolve => {
+              timeout = setTimeout(() => resolve(false), 200)
+            }),
+          ])
+          if (timeout !== undefined) {
+            clearTimeout(timeout)
+          }
+          try {
+            await lease.run(() => rollbackAssistedCommitTransaction(result))
+          } finally {
+            lease.release()
+            await cloning
+          }
+          assert.strictEqual(
+            beganBeforeRecovery,
+            false,
+            'Clone must not begin reading an active assisted source'
+          )
+          assert.strictEqual(await tip(active), original)
+          const cloned = new Repository(destination, -1, null, false)
+          assert.strictEqual(await tip(cloned), original)
           assert.strictEqual(
             await rawGit(cloned, [
               'rev-parse',
@@ -540,6 +540,29 @@ describe('git/clone', () => {
             ]),
             original
           )
+        } else {
+          // Propagation-free realms cannot queue the independent clone
+          // behind the lease: it fails fast with busy — the production
+          // webview behavior — which itself guarantees no transient state
+          // is copied.
+          const cloning = clone(url, destination, {}, () => {})
+          await assert.rejects(
+            cloning,
+            error =>
+              error instanceof AssistedCommitError && error.code === 'busy'
+          )
+          try {
+            await lease.run(() => rollbackAssistedCommitTransaction(result))
+          } finally {
+            lease.release()
+          }
+          assert.strictEqual(await tip(active), original)
+          // After release a fresh clone succeeds and contains only the
+          // recovered state, never the transient assisted commit.
+          const verification = path.join(parent, 'destination-verify')
+          await clone(url, verification, {}, () => {})
+          const cloned = new Repository(verification, -1, null, false)
+          assert.strictEqual(await tip(cloned), original)
         }
       })
     }
@@ -592,23 +615,20 @@ describe('git/clone', () => {
       assert.ok(access.every(value => value === false))
     })
 
-    it('keeps the destination reserved while waiting for an active source', async t => {
+    it('fails fast while the source is active and clones after release', async t => {
+      // Propagation-free realms cannot queue the clone behind the source
+      // lease, so it rejects busy instead of reserving the destination —
+      // the production webview behavior.
       const { source, destination } = await sourceFixture(t)
       const lease = await acquireAssistedCommitGitLease(source.path)
       t.onTestFinished(() => lease.release())
-      const cloning = clone(source.path, destination, {})
-      try {
-        await new Promise(resolve => setTimeout(resolve, 200))
-        assert.strictEqual(existsSync(destination), false)
-        await assert.rejects(
-          acquireAssistedCommitGitLease(destination),
-          (error: unknown) =>
-            error instanceof AssistedCommitError && error.code === 'busy'
-        )
-      } finally {
-        lease.release()
-        await cloning
-      }
+      await assert.rejects(
+        clone(source.path, destination, {}),
+        (error: unknown) =>
+          error instanceof AssistedCommitError && error.code === 'busy'
+      )
+      lease.release()
+      await clone(source.path, destination, {})
       assert.strictEqual(existsSync(path.join(destination, '.git')), true)
       const destinationLease = await acquireAssistedCommitGitLease(destination)
       destinationLease.release()

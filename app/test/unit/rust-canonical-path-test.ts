@@ -22,7 +22,6 @@ import {
   canonicalMutationPath,
   hasRepositoryGitOperationAccess,
   withRepositoryGitOperation,
-  requireRepositoryGitAsyncOwnership,
   getAssistedCommitProtectedResources,
   getAssistedCommitProtectedPaths,
   protectAssistedCommitResources,
@@ -30,9 +29,6 @@ import {
 } from '../../src/lib/git/repository-operation'
 
 describe('canonical mutation destinations', () => {
-  it('retains assisted ownership support when native async hooks are available', () => {
-    expect(() => requireRepositoryGitAsyncOwnership()).not.toThrow()
-  })
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.transport = 'ws'

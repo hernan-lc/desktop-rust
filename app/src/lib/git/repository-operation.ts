@@ -70,21 +70,6 @@ const protectionIdentities = new WeakMap<
 >()
 const mutationReservations = new Set<ReadonlySet<string>>()
 
-/** The legacy assisted transaction requires ownership to survive awaits. */
-export function requireRepositoryGitAsyncOwnership(): void {
-  if (!contexts.supportsAsyncPropagation) {
-    throw new AssistedCommitError(
-      'unsupported-runtime',
-      'Assisted commit transactions are unavailable in this runtime because repository ownership cannot be maintained across asynchronous operations.'
-    )
-  }
-}
-
-/** The legacy assisted transaction cannot run when async ownership is absent. */
-export function supportsRepositoryGitAsyncOwnership(): boolean {
-  return contexts.supportsAsyncPropagation
-}
-
 function pendingOperation(
   kind: 'read' | 'mutation' = 'read'
 ): IRepositoryOperation {
