@@ -4,7 +4,7 @@ import { bundleUrl } from '../../src/web/bundle'
 import {
   spawn as spawnProcess,
   type ChildProcess,
-} from '../../src/web/child_process'
+} from 'node:child_process'
 
 export class ExecError extends Error {
   readonly code?: string
@@ -163,7 +163,7 @@ function execInteractive(
       }
       if (!truncated && Math.max(stdoutLength, stderrLength) > maxBuffer) {
         truncated = true
-        child.kill(String(options.killSignal ?? 'SIGTERM'))
+        child.kill((options.killSignal ?? 'SIGTERM') as NodeJS.Signals)
       }
     }
 

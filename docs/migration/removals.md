@@ -74,14 +74,29 @@ progress, security, and byte-exact behavior.
   `interceptHooks` execution option. The behavior hook suites are kept
   and exercise real Rust-host hook execution; seam-mocking suites were
   rewired to the live `require_hook_callbacks` contracts.
+- The node-API web shim stack (`web/child_process`, `web/fs`,
+  `web/fs-promises`, `web/path`, `web/stream`, `web/crypto` — 2591 lines)
+  and their ten circular self-test files. Nothing in production source
+  ever imported them after the Copilot SDK runtime elimination, and the
+  test bench spawned through them only because the Electron-era harness
+  did: the node host fixture always implemented process execution with
+  `node:child_process` underneath, making the shim pure indirection in
+  the test realm. The suite's git backbone (`host-git-exec`) now spawns
+  through `node:child_process` directly; fault-injection coverage in the
+  push-boundary suite flows through the bench's own `fs/promises`
+  implementation of host file operations. Remaining `app/src/web/*`
+  files are live production infrastructure (host bridge, bundle,
+  random-uuid), not node-API shims. The orphaned `path-browserify` type
+  declaration went with them.
+- The `keytar` package and shim; credential storage is fully host-owned
+  (`desktop.io.keychain-*` operations) and no production or test source
+  references the package — only a migration-metrics counting regex.
 
 ## Temporary compatibility pieces
 
 | Piece | Current state | Final removal condition |
 | --- | --- | --- |
-| `keytar` | Web shim/Rust-backed account flows remain. | No production consumer or test depends on the shim. |
 | `printenvz` | Vendored helper remains for hook shell-environment capture. | Hook environment capture is Rust-owned or removed. |
-| `app/src/web/*` shims | Browser compatibility layer for renderer/dependencies. | Remove file by file after consumers and shim-specific tests are gone. |
 | `node-compatible-mock` | Removed; assisted-commit harnesses and assertions use Vitest mock APIs. | Keep new tests on direct `vi.fn`/`vi.spyOn` APIs. |
 
 ## Structural removal candidates

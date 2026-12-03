@@ -720,42 +720,6 @@ before(async () => {
     default: syncExports,
     ...syncExports,
   }))
-  vi.doMock('../../../src/web/fs.ts', async () => {
-    const actual = await vi.importActual<typeof import('../../../src/web/fs')>(
-      '../../../src/web/fs.ts'
-    )
-    return {
-      ...actual,
-      lstatSync: (...args: Parameters<typeof actual.lstatSync>) => {
-        if (denySyncStat?.(args[0] as PathLike)) {
-          denySyncStat = undefined
-          throw syncFailure ?? new Error('Synthetic metadata read failure')
-        }
-        const result = actual.lstatSync(...args)
-        if (
-          typeof args[0] === 'string' &&
-          basename(args[0]) === 'config.lock' &&
-          afterFinalPublicationLockStat !== undefined
-        ) {
-          const mutate = afterFinalPublicationLockStat
-          afterFinalPublicationLockStat = undefined
-          mutate(args[0])
-        }
-        return result
-      },
-      readRegularFileVerifiedSync: (
-        ...args: Parameters<typeof actual.readRegularFileVerifiedSync>
-      ) => {
-        if (
-          typeof args[0] === 'string' &&
-          basename(args[0]) === 'config.lock'
-        ) {
-          publicationLockVerifiedReads.push(args[0])
-        }
-        return actual.readRegularFileVerifiedSync(...args)
-      },
-    }
-  })
   vi.doMock('../../helpers/host-git-exec.ts', async () => {
     const actual = await vi.importActual<
       typeof import('../../helpers/host-git-exec')

@@ -222,29 +222,6 @@ describe.skipIf(process.env.DESKTOP_TEST_BROWSER_OWNERSHIP !== '1')(
         }
         const code = scoped === true && unscoped === false ? 'ok' : 'failed'
         const startCode = code
-        const crypto = (await load('/src/web/crypto.ts')) as {
-          createHash: (name: string) => {
-            update: (text: string) => { digest: (encoding: string) => string }
-          }
-          randomBytes: (length: number) => { length: number }
-        }
-        const streams = (await load('/src/web/stream.ts')) as {
-          Transform: typeof import('node:stream').Transform
-        }
-        const transform = new streams.Transform({
-          transform(chunk, _encoding, callback) {
-            callback(null, chunk)
-          },
-        })
-        let streamed = ''
-        await new Promise<void>((resolve, reject) => {
-          transform.on('data', (chunk: Buffer) => {
-            streamed += chunk.toString('utf8')
-          })
-          transform.on('error', reject)
-          transform.on('end', resolve)
-          transform.end('stream works')
-        })
         return {
           supported: scope.supportsAsyncPropagation,
           before,
@@ -252,9 +229,6 @@ describe.skipIf(process.env.DESKTOP_TEST_BROWSER_OWNERSHIP !== '1')(
           code,
           startCode,
           lostScopeCode,
-          hash: crypto.createHash('sha256').update('abc').digest('hex'),
-          randomLength: crypto.randomBytes(4).length,
-          streamed,
         }
       })
       expect(result).toEqual({
@@ -264,9 +238,6 @@ describe.skipIf(process.env.DESKTOP_TEST_BROWSER_OWNERSHIP !== '1')(
         code: 'ok',
         startCode: 'ok',
         lostScopeCode: 'busy',
-        hash: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
-        randomLength: 4,
-        streamed: 'stream works',
       })
     }, 60_000)
   }

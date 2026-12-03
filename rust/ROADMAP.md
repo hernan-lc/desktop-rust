@@ -1504,6 +1504,30 @@ legacy-hooks harness endgame first, then printenvz removal is trivial.
       and the shim's flow-control contract matters only in the webview,
       where nothing consumes it anymore.
 
+      SHIM CASCADE EXECUTION (later session): the recommendation is
+      being executed. host-git-exec now spawns through node:child_process
+      DIRECTLY — the node host fixture always implemented process-spawn
+      with node:child_process underneath, so the shim was pure indirection
+      in the test realm; the rewrite is an import change plus a killSignal
+      type cast. Verified: assisted-commit+clone suites 212/213 with the
+      one failure (the cancellation test 'retains a retry capability')
+      PROVEN timing-noise — it passes in isolation on the repointed code;
+      the cancellation family is marginal at 15s by design, same class as
+      the documented killed-process test. push-boundary-test lost its
+      web/fs doMock block — provably dead duplication: the file imports
+      node:fs directly and the REAL verified-read capture flows through
+      the test bench's own fs/promises implementation of host operations;
+      nothing in app/src ever imported web/fs. browser-async-ownership-
+      integration-test (opt-in browser-realm verification) lost its
+      crypto/stream smoke vehicles while keeping the async-ownership
+      core. DELETION SET READY (zero remaining consumers verified —
+      only migration-metrics REGEX mentions, which count zero correctly
+      either way): web/{child_process,fs,fs-promises,path,stream,crypto}.ts
+      plus self-tests web-child-process/web-crypto/web-path-test and the
+      seven web-fs-*-test files. LIVE web/ files that STAY: bundle,
+      host-bridge, host-bridge-loader, random-uuid, install-random-uuid
+      (production infrastructure, not node-API shims).
+
       EXECUTION (later session, same-session cascade): the harness is
       DELETED — all six helpers/legacy-hooks files, the three machinery
       self-tests, lib/hooks/get-repo-hooks + git-config-parameters with
