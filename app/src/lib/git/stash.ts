@@ -13,7 +13,10 @@ import { stageFiles } from './update-index'
 import { createLogParser } from './git-delimiter-parser'
 import { Branch } from '../../models/branch'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 export const DesktopStashEntryMarker = '!!GitHub_Desktop'
 
@@ -41,14 +44,19 @@ type StashResult = {
  * using the default ordering of refs (which is LIFO ordering),
  * as well as the total amount of stash entries.
  */
-export async function getStashes(repository: Repository): Promise<StashResult> {
+export async function getStashes(
+  repository: Repository,
+  scope?: IRepositoryGitScope
+): Promise<StashResult> {
   const read = () =>
     backend().repositoryRendererReflog(repository.path, 'stash')
   const result = await withRepositoryGitOperation(
     repository.path,
     'read',
     read,
-    true
+    true,
+    undefined,
+    scope
   )
   if (result === null) return { desktopEntries: [], stashEntryCount: 0 }
   const stdout = result

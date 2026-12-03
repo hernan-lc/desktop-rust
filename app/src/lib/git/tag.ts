@@ -1,6 +1,9 @@
 import type { Repository } from '../../models/repository'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /**
  * Create a new tag on the given target commit.
@@ -55,14 +58,17 @@ export async function deleteTag(
  * @param repository    The repository in which to get all the tags from.
  */
 export async function getAllTags(
-  repository: Repository
+  repository: Repository,
+  scope?: IRepositoryGitScope
 ): Promise<Map<string, string>> {
   const read = () => backend().repositoryRendererTagRefs(repository.path)
   const stdout: string = await withRepositoryGitOperation(
     repository.path,
     'read',
     read,
-    true
+    true,
+    undefined,
+    scope
   )
 
   const tagsArray: Array<[string, string]> = stdout

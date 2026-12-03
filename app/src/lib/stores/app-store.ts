@@ -4598,25 +4598,26 @@ export class AppStore extends TypedBaseStore<IAppState> {
     let refreshSectionPromise: Promise<void>
 
     if (section === RepositorySectionTab.History) {
-      refreshSectionPromise = this.refreshHistorySection(repository)
+      refreshSectionPromise = this.refreshHistorySection(repository, scope)
     } else if (section === RepositorySectionTab.Changes) {
       refreshSectionPromise = this.refreshChangesSection(repository, {
         includingStatus: false,
         clearPartialState: false,
+        scope,
       })
     } else {
       return assertNever(section, `Unknown section: ${section}`)
     }
 
     await Promise.all([
-      gitStore.updateLastFetched(),
-      gitStore.loadStashEntries(),
-      this._refreshAuthor(repository),
+      gitStore.updateLastFetched(scope),
+      gitStore.loadStashEntries(scope),
+      this._refreshAuthor(repository, scope),
       this._refreshWorktrees(repository),
       refreshSectionPromise,
     ])
 
-    await gitStore.refreshTags()
+    await gitStore.refreshTags(scope)
 
     // this promise is fire-and-forget, so no need to await it
     this.updateStashEntryCountMetric(
@@ -4875,13 +4876,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
    *
    * This will be called automatically when appropriate.
    */
-  private async refreshHistorySection(repository: Repository): Promise<void> {
+  private async refreshHistorySection(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const gitStore = this.gitStoreCache.get(repository)
     const state = this.repositoryStateCache.get(repository)
     const tip = state.branchesState.tip
 
     if (tip.kind === TipState.Valid) {
-      await gitStore.loadLocalCommits(tip.branch)
+      await gitStore.loadLocalCommits(tip.branch, undefined, scope)
     }
 
     return this.updateOrSelectFirstCommit(
@@ -4890,11 +4894,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
     )
   }
 
-  public async _refreshAuthor(repository: Repository): Promise<void> {
+  public async _refreshAuthor(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const gitStore = this.gitStoreCache.get(repository)
     const commitAuthor =
-      (await gitStore.performFailableOperation(() =>
-        getAuthorIdentity(repository)
+      (await gitStore.performFailableOperation(
+        () => getAuthorIdentity(repository),
+        undefined,
+        scope
       )) || null
 
     this.repositoryStateCache.update(repository, () => ({

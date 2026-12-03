@@ -288,16 +288,23 @@ export class GitStore extends BaseStore {
     return commits.map(c => c.sha)
   }
 
-  public async refreshTags() {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.refreshTagsReadCore()
+  public async refreshTags(scope?: IRepositoryGitScope) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.refreshTagsReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async refreshTagsReadCore() {
+  private async refreshTagsReadCore(scope?: IRepositoryGitScope) {
     const previousTags = this._localTags
-    const newTags = await this.performFailableOperation(() =>
-      getAllTags(this.repository)
+    const newTags = await this.performFailableOperation(
+      s => getAllTags(this.repository, s),
+      undefined,
+      scope
     )
 
     if (newTags === undefined) {
@@ -1388,15 +1395,22 @@ export class GitStore extends BaseStore {
   /**
    * Refreshes the list of GitHub Desktop created stash entries for the repository
    */
-  public async loadStashEntries(): Promise<void> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadStashEntriesReadCore()
+  public async loadStashEntries(scope?: IRepositoryGitScope): Promise<void> {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadStashEntriesReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async loadStashEntriesReadCore(): Promise<void> {
+  private async loadStashEntriesReadCore(
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const map = new Map<string, IStashEntry>()
-    const stash = await getStashes(this.repository)
+    const stash = await getStashes(this.repository, scope)
 
     for (const entry of stash.desktopEntries) {
       // we only want the first entry we find for each branch,
@@ -1687,9 +1701,14 @@ export class GitStore extends BaseStore {
   }
 
   /** Update the last fetched date. */
-  public async updateLastFetched() {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.updateLastFetchedReadCore()
+  public async updateLastFetched(scope?: IRepositoryGitScope) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.updateLastFetchedReadCore(),
+      false,
+      undefined,
+      scope
     )
   }
 
