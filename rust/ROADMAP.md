@@ -185,6 +185,29 @@ machinery, test fixtures, and release infrastructure remain migration work.
       re-fails with a stale object). No scope gap detected; the mechanism
       is in run-lifecycle/deferred-retention semantics — analyze
       readers.finish-vs-present deferred consumption ordering next.
+      BROADER PROBE SWEEP (7 additional assisted-commit suites:
+      cancellation, completion, push-hooks, push-lifecycle, push,
+      coordinator, selection): only ONE additional failure —
+      'preserves the issuing session across push-only retry after
+      credential rotation' TIMES OUT at 15s in probe mode. A timeout
+      (not an error) suggests a wait-for-lease deadlock: some operation
+      in the credential-rotation push-retry path waits for lease release
+      inside the lease's own callback. Because production webview shares
+      probe semantics, this may be a REAL production deadlock risk in
+      the push-retry-after-rotation flow — investigate before the
+      async_hooks deletion. Total probe state: 113/114 push-boundary +
+      6/7 other suites green.
+      R5 DELETION ANALYSIS: production webview ALREADY runs with
+      propagation permanently disabled (__desktopNoAsyncPropagation in
+      the web shim), so the ambient machinery is dead weight in
+      production BY CONSTRUCTION — the threading work was the real
+      production fix. The shim deletion therefore only affects the node
+      test realm: after deletion, normal-mode becomes probe-equivalent,
+      so the deletion gate is probe-green across every suite that
+      exercises lease-held operations. The exact spike: remove the
+      createHook apparatus from repository-operation-context.ts, keep
+      sync-visible run semantics, run the full suite — failures reveal
+      remaining ambient dependencies directly.
       but the mutation pre-check fired anyway. Next diagnostic: capture
       the busy error's stack at the throw site in repository-operation.ts
       for this single test — one cycle, file-traced (fs.appendFileSync
