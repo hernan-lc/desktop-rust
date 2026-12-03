@@ -1174,8 +1174,21 @@ machinery, test fixtures, and release infrastructure remain migration work.
 
 ### R6 — Legacy deletion
 
-- [ ] Remove `dugite`, `desktop-trampoline`, vendored notification TypeScript,
+- [~] Remove `dugite`, `desktop-trampoline`, vendored notification TypeScript,
       and `printenvz` when their Rust replacements are the only paths.
+      AUDITED (later session): three of four are DONE — `dugite` and
+      `desktop-trampoline` are absent from package.json/yarn.lock with no
+      production or test imports (residual mentions are negative test
+      assertions and frozen error-vocabulary); the vendored
+      desktop-notifications integration is retired (measured zero; the
+      explicit native-notification-capabilities stub documents the
+      post-removal HTML5-notification behavior). Only `printenvz` remains:
+      Unix shell-env capture self-executes the host binary in
+      `__printenvz` mode (shell_env.rs), but Windows keeps the legacy
+      renderer path until its registry/shell discovery is migrated
+      host-side — the vendored crate and printenvz-rust-build.test.ts
+      gate on that Windows migration plus the legacy-hooks harness
+      endgame, neither verifiable in a Linux dev environment.
 - [ ] Merge useful `desktop-shell-core-legacy` services into `core` and retire
       `native` as an independent host.
 - [ ] Remove duplicated TypeScript persistence/domain projections once Rust is
