@@ -1229,136 +1229,37 @@ machinery, test fixtures, and release infrastructure remain migration work.
       host-side — the vendored crate and printenvz-rust-build.test.ts
       gate on that Windows migration plus the legacy-hooks harness
       endgame, neither verifiable in a Linux dev environment.
-- [ ] Merge useful `desktop-shell-core-legacy` services into `core` and retire
-      `native` as an independent host.
-      MERGE RECONNAISSANCE (later session): the legacy crate
-      (rust/crates/desktop-core, package desktop-shell-core-legacy, 11.6k
-      lines) is NOT dead code — it is the shell's application core.
-      desktop-app depends on it through the workspace alias `desktop_core`
-      (NOTE the treacherous naming: `desktop-core` with a dash = the NEW
-      core crate at rust/crates/core; `desktop_core` underscore alias =
-      the LEGACY crate at rust/crates/desktop-core). Usage surface in
-      desktop-app: ipc x12, error x12, io x11, models x8 (WindowState x6,
-      ThemeSource, AppMenu), platform x5 (should_use_dark_colors,
-      open_external), menu x5 (EditCommand, next_zoom, MenuAction),
-      app x5 (DesktopApp x3, STATE_CHANGED, is_app_url). The structural
-      hub is DesktopApp itself (Arc<DesktopApp> threaded through
-      actions.rs/main.rs) which pulls in state/git/api/storage
-      internally — module-level reachability: crate::git <-
-      state/commands.rs + app.rs; crate::state <- app.rs; crate::api <-
-      models/account.rs + state/commands.rs + app.rs; crate::storage <-
-      api/client.rs + io/process.rs + io.rs + app.rs. Nothing outside
-      desktop-app consumes the legacy crate (native/cli/bridge use the
-      NEW core — their `desktop_core::` paths resolve there). SUGGESTED
-      EXECUTION ORDER below SUPERSEDES the earlier leaf-first sketch
-      whose step-1 premise was VERIFIED WRONG on inspection (later
-      session): almost nothing in the legacy crate is a leaf.
-      should_use_dark_colors is LIVE IPC SURFACE — the renderer invokes
-      'should-use-dark-colors' through main-process-proxy.ts and the
-      legacy dispatcher answers it (host-bridge-loader.ts handles it
-      separately for the web host); removing it from the crate breaks
-      the shell's theme channel. MenuAction/EditCommand/action() are
-      the semantic core of menu.rs itself — the dispatcher interprets
-      menu clicks through them; they are load-bearing, not shell glue.
-      The ONLY true platform leaf is open_external (11 lines, zero
-      internal consumers, called directly from desktop-app main.rs) —
-      moving it alone is busywork that does not meaningfully shrink the
-      crate. REVISED EXECUTION ORDER (surface-first, each step
-      independently committable): (1) RETIRE DEAD IPC CHANNELS — audit
-      which channels in ipc/channels.rs the live renderer actually
-      invokes (main-process-proxy.ts + host-bridge-loader.ts are the
-      complete client surface) versus channels that only exist because
-      the legacy main process used to expose them; every dead channel
-      deletes dispatcher arms AND their platform/io handlers together
-      (e.g. if the renderer never asks the shell to resolve proxies or
-      check for updates in production, those arms and their platform
-      functions die together — the largest safe deletion surface in the
-      crate); (2) simple model types (WindowState/ThemeSource/AppMenu);
-      (3) error/io/ipc support types; (4) the DesktopApp state machine
-      proper — the real merge, requiring design decisions about what
-      core's operation-scoped architecture absorbs vs what remains
-      shell glue. The audit in step 1 is the cheap high-value start:
-      it is read-only reconnaissance whose output (a live/dead channel
-      table) makes every later step smaller. AUDIT PARTIAL DATA (later
-      session, NOT yet a deletion list): 83 channel constants exist in
-      ipc/channels.rs. Renderer-invoked through invokeProxy (results
-      awaited): check-for-updates, get-app-architecture, get-app-path,
-      get-current-window-state, get-guid, get-path,
-      is-in-application-folder, is-window-focused, is-window-maximized,
-      move-to-trash, open-external, resolve-proxy, save-guid,
-      should-use-dark-colors, show-item-in-folder, show-notification,
-      show-open-dialog, show-save-dialog, write-clipboard-text — but
-      main-process-proxy.ts has 48 total proxy calls including
-      fire-and-forget sends, and host-bridge-loader.ts answers 7
-      channels host-side in the web host. METHOD FOR COMPLETION:
-      extract every quoted channel in main-process-proxy.ts (not just
-      invokeProxy), add channels sent through other renderer paths
-      (menu-event flows shell-to-renderer; notification-event,
-      native-theme-updated, app-menu are push channels the shell
-      originates — direction matters: a channel is dead only if
-      neither direction has a live endpoint), then check the wry
-      dispatcher arms in state/dispatcher.rs against the survivor
-      list. Do NOT delete on the partial data above. AUDIT COMPLETE
-      (later session) — VERDICT: THE SURFACE IS ALIVE. The correct
-      audit must be wrapper-aware: the renderer never uses channel
-      string literals, it imports typed wrappers from
-      main-process-proxy.ts — a literal-only grep produces false
-      dead positives (getAppleActionOnDoubleClick, both notification
-      permission channels, isRunningUnderARM64Translation and
-      moveToApplicationsFolder all looked dead by literal and are all
-      live through wrapper consumers in title-bar, update-store,
-      notifications). True picture: of the 26 duplex invoke arms the
-      legacy dispatcher answers, 25 are live end-to-end; the ONLY dead
-      channel was get-exec-path (no wrapper, zero invocations) —
-      deleted across the stack as the proof-of-pattern. The 50 simplex
-      channels are not the legacy dispatcher's surface at all: window
-      and menu operations are shell-native and handled inside
-      desktop-app itself, so they were never deletion candidates for
-      the crate merge. CONSEQUENCE FOR THE MERGE: the surface-first
-      deletion shortcut does not exist — the contract stayed almost
-      fully live because main-process-proxy.ts survived the migration
-      nearly intact. The legacy crate merge is irreducibly structural:
-      the remaining path is model/error/io type relocation (small) and
-      the DesktopApp state machine design question (large). Do not
-      re-run this audit expecting more deletion yield. DESIGN
-      RESOLUTION (later session): the merge target is desktop-app,
-      NOT core. Cargo.toml evidence: desktop-app already depends on
-      BOTH crates side by side — `desktop_core` (workspace alias for
-      the legacy crate) and `desktop_backend` (alias for the NEW core
-      at crates/core) — and nothing else in the workspace consumes the
-      legacy crate (bridge/cli use only the new core). The DesktopApp
-      state machine is pure shell application logic: an IPC router +
-      state holder (app.rs is only 511 lines; the weight is in
-      state/commands.rs 757 and dispatcher.rs 363) with no affinity to
-      core's operation-scoped git/process architecture. Absorbing it
-      into core would contaminate core's headless-usable design;
-      absorbing it into desktop-app simply eliminates a crate boundary
-      that has no remaining consumers to justify it. The execution is
-      module-by-module moves from crates/desktop-core/src into
-      crates/desktop-app/src with crate:: path fixes. ORDER CORRECTION
-      (same session, verified against internal use counts): the
-      absorption must be TRUNK-FIRST, not leaf-first — leaf modules
-      cannot move while legacy-internal consumers still need them,
-      because the dependency direction is one-way (desktop-app depends
-      on legacy, never vice versa: error.rs alone has 17 internal
-      consumers). Move order: (1) the trunk — app.rs + state/ +
-      dispatcher.rs — which nothing internal depends on; moved modules
-      import leaves from the still-existing legacy crate, valid
-      throughout; (2) intermediate layers (git/api/storage/io/ipc); (3)
-      leaf modules (error/models/menu/platform) move LAST, each only
-      when its last internal consumer has already moved. The
-      alternative one-shot move (copy everything into
-      desktop-app/src/legacy/, sed crate:: path fixes, delete the
-      crate) has no invalid intermediate states but a large blast
-      radius per commit — choose per session appetite. KNOWN COLLISION
-      to resolve
-      first: both crates already have a menu.rs (desktop-app's is the
-      muda native-menu shell; legacy's is the menu MODEL builder) —
-      the merge must reconcile them as model vs shell halves, e.g.
-      desktop-app/src/menu_model.rs + menu.rs. The `native` crate
-      retirement question is unaffected and stays platform-gated. The `native`
-      retirement half is gated on platform validation (it is the
-      optional shell for the loopback application, 285 lines).
+- [x] Merge useful `desktop-shell-core-legacy` services into `core` and retire
+      the legacy crate. COMPLETE (absorption wave, 5 commits ending with the
+      crate deletion): the merge target was desktop-app, NOT core — the
+      DesktopApp state machine is pure shell application logic (IPC router +
+      state holder) with no affinity to core's operation-scoped architecture,
+      and desktop-app was the legacy crate's ONLY consumer. Absorbed
+      trunk-first because the dependency direction was one-way (error.rs
+      alone had 17 internal consumers): (1) application core {app, state,
+      io} — a circular cluster, minimum movable unit; (2) menu model as
+      menu_model.rs (KNOWN COLLISION resolved: desktop-app/menu.rs is the
+      muda native-menu shell, legacy menu.rs was the menu MODEL builder);
+      (3) platform; (4) git; (5) final self-contained cluster {api, error,
+      ipc, models, storage} with log_renderer inlined into its sole
+      consumer state/dispatcher.rs. Tests moved with their units (DesktopApp
+      tests -> app.rs, diff parser test -> git/diff.rs, base64 test merged
+      into secure_store.rs existing mod tests, URL helper tests ->
+      api/endpoints.rs). Verification at each step: cargo check clean; final
+      state cargo test --workspace fully green (FINAL-RC:0, 39 test suites)
+      with the crate directory deleted and all workspace aliases removed.
+      KEY LESSONS preserved: the treacherous naming (`desktop-core` dash =
+      NEW core crate at rust/crates/core; the deleted `desktop_core`
+      underscore alias = the legacy crate) no longer applies since only
+      one crate remains; dead-code warnings after absorption are lib->bin
+      boundary artifacts (Executor.name, Permit.bytes/shrink_to,
+      Resources.close, notification_permission_default) — API surface
+      decisions, NOT movement defects, do not delete blindly. Full recon
+      history in git log (the surface-first audit verdict: the IPC contract
+      was almost fully alive, only get-exec-path was dead — do not re-run).
+- [ ] Retire `native` as an independent host. The optional shell for the
+      loopback application (285 lines). Gated on platform validation —
+      see the platform-gates item.
 - [x] Remove duplicated TypeScript persistence/domain projections once Rust is
       authoritative. TRIAGED COMPLETE (later session) — VERDICT: NO
       DUPLICATION EXISTS. Every inventoried localStorage consumer was

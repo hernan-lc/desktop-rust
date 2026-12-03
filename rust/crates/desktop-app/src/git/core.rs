@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use desktop_core::error::{AppError, GitError, GitErrorKind, Result, parse_git_error};
+use crate::error::{AppError, GitError, GitErrorKind, Result, parse_git_error};
 
 /// Dugite caps captured git output at 256 KB; keep the same bound so a runaway
 /// command cannot balloon the IPC payload.

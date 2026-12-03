@@ -253,3 +253,19 @@ pub fn is_known(channel: &str) -> bool {
         || event::ALL.contains(&channel)
         || is_menu_event(channel)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipc_contract_covers_all_electron_channels() {
+        assert_eq!(invoke::ALL.len(), 25);
+        assert_eq!(send::ALL.len(), 30);
+        assert_eq!(event::ALL.len(), 20);
+        assert_eq!(25 + 30 + 20, 75);
+        for channel in invoke::ALL {
+            assert!(is_known(channel), "{channel}");
+        }
+    }
+}

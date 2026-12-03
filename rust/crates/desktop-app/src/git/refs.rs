@@ -3,9 +3,9 @@
 
 use std::path::Path;
 
-use desktop_core::error::Result;
-use desktop_core::models::branch::{Branch, BranchTip, BranchType};
-use desktop_core::models::repository::{Remote, WorktreeEntry};
+use crate::error::Result;
+use crate::models::branch::{Branch, BranchTip, BranchType};
+use crate::models::repository::{Remote, WorktreeEntry};
 
 use super::core::{GitEngine, GitOptions};
 

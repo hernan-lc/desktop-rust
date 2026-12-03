@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use desktop_core::error::Result;
-use desktop_core::models::diff::{Diff, DiffHunk, DiffLine, DiffLineType};
+use crate::error::Result;
+use crate::models::diff::{Diff, DiffHunk, DiffLine, DiffLineType};
 
 use super::core::{GitEngine, GitOptions};
 

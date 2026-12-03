@@ -8,8 +8,8 @@
 
 use std::path::Path;
 
-use desktop_core::error::Result;
-use desktop_core::models::branch::StashEntry;
+use crate::error::Result;
+use crate::models::branch::StashEntry;
 
 use super::core::{GitEngine, GitOptions, GitOutput};
 

@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use desktop_core::error::Result;
-use desktop_core::models::commit::{ChangedFile, Commit, CommitIdentity};
+use crate::error::Result;
+use crate::models::commit::{ChangedFile, Commit, CommitIdentity};
 
 use super::core::{GitEngine, GitOptions};
 

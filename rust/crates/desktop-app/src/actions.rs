@@ -13,11 +13,11 @@ use tao::window::{Theme, Window};
 use wry::WebView;
 
 use crate::app::DesktopApp;
-use desktop_core::error::{AppError, Result};
-use desktop_core::ipc::protocol::{
+use crate::error::{AppError, Result};
+use crate::ipc::protocol::{
     MessageOptions, OpenDialogOptions, SaveDialogOptions, WindowAction, WindowQuery,
 };
-use desktop_core::models::ThemeSource;
+use crate::models::ThemeSource;
 use crate::platform;
 
 use crate::host::WindowInfo;
@@ -42,7 +42,7 @@ pub fn apply(
         Err(error) => {
             tracing::error!(%error, "window action failed");
             app.emit(
-                desktop_core::ipc::channels::event::ERROR,
+                crate::ipc::channels::event::ERROR,
                 vec![json!({ "type": "window", "message": error.to_string() })],
             );
             (Value::Null, ActionEffect::Nothing)
@@ -63,21 +63,21 @@ fn apply_inner(
         WindowAction::Minimize => {
             window.set_minimized(true);
             info.lock().unwrap_or_else(|e| e.into_inner()).window_state =
-                desktop_core::models::WindowState::Minimized;
+                crate::models::WindowState::Minimized;
             Value::Null
         }
         WindowAction::Maximize => {
             window.set_maximized(true);
             let mut guard = info.lock().unwrap_or_else(|e| e.into_inner());
             guard.maximized = true;
-            guard.window_state = desktop_core::models::WindowState::Maximized;
+            guard.window_state = crate::models::WindowState::Maximized;
             Value::Null
         }
         WindowAction::Unmaximize => {
             window.set_maximized(false);
             let mut guard = info.lock().unwrap_or_else(|e| e.into_inner());
             guard.maximized = false;
-            guard.window_state = desktop_core::models::WindowState::Normal;
+            guard.window_state = crate::models::WindowState::Normal;
             Value::Null
         }
         WindowAction::Close | WindowAction::Quit | WindowAction::QuitAndInstallUpdate => {
@@ -175,7 +175,7 @@ fn query(query: WindowQuery, info: &Arc<Mutex<WindowInfo>>) -> Value {
 
 fn apply_filters(
     mut dialog: rfd::FileDialog,
-    filters: &[desktop_core::ipc::protocol::FileFilter],
+    filters: &[crate::ipc::protocol::FileFilter],
 ) -> rfd::FileDialog {
     for filter in filters {
         let extensions: Vec<&str> = filter.extensions.iter().map(String::as_str).collect();

@@ -223,6 +223,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn base64_roundtrip() {
+        let encoded = base64_encode(b"token:abc/123+=");
+        assert_eq!(base64_decode(&encoded).unwrap(), b"token:abc/123+=");
+    }
+
+    #[test]
     fn secrets_round_trip_and_are_private_to_the_owner() {
         let dir = std::env::temp_dir().join(format!("desktop-secure-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -277,3 +277,20 @@ impl std::fmt::Display for GitError {
 }
 
 impl std::error::Error for GitError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_error_classification() {
+        assert_eq!(
+            parse_git_error("", "Permission denied (publickey)."),
+            GitErrorKind::SshAuthenticationFailed
+        );
+        assert_eq!(
+            parse_git_error("", "fatal: not a git repository"),
+            GitErrorKind::NotAGitRepository
+        );
+    }
+}

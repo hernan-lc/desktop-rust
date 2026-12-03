@@ -5,14 +5,14 @@
 use serde_json::{Value, json};
 
 use crate::app::DesktopApp;
-use desktop_core::error::{AppError, Result};
-use desktop_core::ipc::channels::{event, invoke as ch, send as tx};
-use desktop_core::ipc::protocol::{
+use crate::error::{AppError, Result};
+use crate::ipc::channels::{event, invoke as ch, send as tx};
+use crate::ipc::protocol::{
     IpcMessage, MenuStateUpdate, OpenDialogOptions, SaveDialogOptions, SerializableMenuItem,
     WindowAction, WindowQuery,
 };
-use desktop_core::models::app_state::AppState;
-use desktop_core::models::misc::{
+use crate::models::app_state::AppState;
+use crate::models::misc::{
     AppleActionOnDoubleClick, Architecture, DesktopNotificationPermission, ThemeSource,
 };
 use crate::platform;
@@ -241,7 +241,7 @@ pub fn send(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Result<
         tx::LOG => {
             let level = msg.optional_string(0).unwrap_or_else(|| "info".into());
             let message = msg.optional_string(1).unwrap_or_default();
-            desktop_core::log_renderer(&level, &message);
+            log_renderer(&level, &message);
         }
         tx::WILL_QUIT => {
             state.quit_flags.quitting = true;
@@ -257,7 +257,7 @@ pub fn send(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Result<
             return Ok(true);
         }
         tx::UPDATE_ACCOUNTS => {
-            if let Ok(tokens) = serde_json::from_value::<Vec<desktop_core::models::account::EndpointToken>>(
+            if let Ok(tokens) = serde_json::from_value::<Vec<crate::models::account::EndpointToken>>(
                 msg.arg(0).cloned().unwrap_or(json!([])),
             ) {
                 state.endpoint_tokens = tokens;
@@ -285,7 +285,7 @@ pub fn send(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Result<
         // Push-only channels should never be sent by the renderer. Accept them
         // as no-ops so a stale renderer cannot break startup.
         other if event::ALL.contains(&other) => {}
-        other if desktop_core::ipc::channels::is_menu_event(other) => {
+        other if crate::ipc::channels::is_menu_event(other) => {
             app.emit(event::MENU_EVENT, vec![json!(other)]);
         }
         other => return Err(AppError::UnknownChannel(other.to_string())),
@@ -359,5 +359,17 @@ mod tests {
         assert!(!apply_menu_state(&mut menu, &[update("push", true)]));
         assert!(!apply_menu_state(&mut menu, &[update("unknown", false)]));
         assert!(!apply_menu_state(&mut menu, &[]));
+    }
+}
+
+/// `log` channel: renderer log lines are forwarded to the main-process logger
+/// (`main.ts` used winston). We map them onto `tracing` levels.
+fn log_renderer(level: &str, message: &str) {
+    match level.to_ascii_lowercase().as_str() {
+        "error" => tracing::error!(target: "renderer", "{message}"),
+        "warn" | "warning" => tracing::warn!(target: "renderer", "{message}"),
+        "debug" => tracing::debug!(target: "renderer", "{message}"),
+        "trace" => tracing::trace!(target: "renderer", "{message}"),
+        _ => tracing::info!(target: "renderer", "{message}"),
     }
 }

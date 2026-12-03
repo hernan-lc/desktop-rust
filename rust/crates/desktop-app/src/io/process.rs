@@ -37,10 +37,10 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use crate::app::DesktopApp;
-use desktop_core::error::{AppError, Result};
+use crate::error::{AppError, Result};
 use crate::io::limits::{ByteBudget, Permit, STREAM_BLOCK};
-use desktop_core::ipc::protocol::Host;
-use desktop_core::storage::{base64_decode, base64_encode};
+use crate::ipc::protocol::Host;
+use crate::storage::{base64_decode, base64_encode};
 
 pub const EVENT: &str = "desktop-process";
 
@@ -863,8 +863,8 @@ pub fn diagnostics(app: &DesktopApp) -> Value {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use desktop_core::error::Result as AppResult;
-    use desktop_core::ipc::protocol::WindowAction;
+    use crate::error::Result as AppResult;
+    use crate::ipc::protocol::WindowAction;
     use std::time::Instant;
 
     #[derive(Default)]

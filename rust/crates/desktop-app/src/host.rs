@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
 
-use desktop_core::error::{AppError, Result};
-use desktop_core::ipc::protocol::{Host, RpcResult, WindowAction, WindowQuery};
-use desktop_core::models::WindowState;
+use crate::error::{AppError, Result};
+use crate::ipc::protocol::{Host, RpcResult, WindowAction, WindowQuery};
+use crate::models::WindowState;
 
 /// Reply channel used by modal actions that must return a value to the caller.
 pub type ActionReply = mpsc::SyncSender<Result<Value>>;

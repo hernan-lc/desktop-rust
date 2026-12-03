@@ -27,8 +27,8 @@ use crate::app::DesktopApp;
 use crate::io::Lane;
 use crate::io::executor::{Executor, ExecutorStats, Outcome, Task};
 use crate::io::limits::MIB;
-use desktop_core::ipc::channels::{event, send as tx};
-use desktop_core::ipc::protocol::{IpcMessage, RpcResult};
+use crate::ipc::channels::{event, send as tx};
+use crate::ipc::protocol::{IpcMessage, RpcResult};
 
 use include_dir::{Dir, include_dir};
 
@@ -116,8 +116,8 @@ fn requires_commit_progress(channel: &str, args: &[Value]) -> bool {
             })
 }
 
-fn commit_progress_required() -> desktop_core::error::AppError {
-    desktop_core::error::AppError::Coded {
+fn commit_progress_required() -> crate::error::AppError {
+    crate::error::AppError::Coded {
         code: "unsupported".into(),
         message: "Request-owned commit progress is required; reload the renderer".into(),
     }
@@ -469,7 +469,7 @@ impl Bridge {
                 responder.respond(response(
                     405,
                     JSON,
-                    RpcResult::err(desktop_core::error::AppError::msg("__invoke requires POST"))
+                    RpcResult::err(crate::error::AppError::msg("__invoke requires POST"))
                         .to_bytes(),
                 ));
                 return;
@@ -514,7 +514,7 @@ impl Bridge {
                 return;
             }
             if sync && !crate::io::allowed_synchronously(&channel, &message.args) {
-                let error = desktop_core::error::AppError::Coded {
+                let error = crate::error::AppError::Coded {
                     code: "EINVAL".into(),
                     message: format!("EINVAL: {channel} is long work; use the asynchronous API"),
                 };
@@ -676,18 +676,18 @@ fn run_channel(
 /// The answer for a request that never ran.
 fn refused(channel: &str, outcome: Outcome) -> RpcResult {
     let error = match outcome {
-        Outcome::Expired => desktop_core::error::AppError::Coded {
+        Outcome::Expired => crate::error::AppError::Coded {
             code: "ETIMEDOUT".into(),
             message: format!("ETIMEDOUT: {channel} was still queued when its deadline passed"),
         },
-        Outcome::Rejected => desktop_core::error::AppError::Coded {
+        Outcome::Rejected => crate::error::AppError::Coded {
             code: "EBUSY".into(),
             message: format!("EBUSY: QUEUE_FULL, {channel} was not admitted"),
         },
-        Outcome::Shutdown => desktop_core::error::AppError::msg(format!(
+        Outcome::Shutdown => crate::error::AppError::msg(format!(
             "{channel} was cancelled: the application is closing"
         )),
-        Outcome::Run => desktop_core::error::AppError::msg("internal: a run outcome was refused"),
+        Outcome::Run => crate::error::AppError::msg("internal: a run outcome was refused"),
     };
     RpcResult::err(error)
 }

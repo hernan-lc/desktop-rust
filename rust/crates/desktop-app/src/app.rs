@@ -6,13 +6,13 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use desktop_core::api::ApiClient;
-use desktop_core::error::{AppError, Result};
+use crate::api::ApiClient;
+use crate::error::{AppError, Result};
 use crate::git::GitEngine;
-use desktop_core::ipc::protocol::{Host, IpcMessage};
-use desktop_core::models::app_state::AppState;
+use crate::ipc::protocol::{Host, IpcMessage};
+use crate::models::app_state::AppState;
 use crate::state::dispatcher;
-use desktop_core::storage::{AppPaths, SecureStore, Storage};
+use crate::storage::{AppPaths, SecureStore, Storage};
 
 /// A new channel introduced by the Rust port. The legacy shell's renderer read
 /// `AppStore` state in-process; wry has no shared memory, so Rust pushes a
@@ -157,7 +157,7 @@ impl DesktopApp {
         self.emit(channel, vec![value]);
     }
 
-    pub fn window(&self, action: desktop_core::ipc::protocol::WindowAction) -> Result<Value> {
+    pub fn window(&self, action: crate::ipc::protocol::WindowAction) -> Result<Value> {
         self.host.window(action)
     }
 
@@ -195,9 +195,9 @@ impl DesktopApp {
             Ok(state) => {
                 let menu = state.get("appMenu").cloned().unwrap_or(json!({}));
                 self.emit_value(STATE_CHANGED, state);
-                self.emit(desktop_core::ipc::channels::event::APP_MENU, vec![menu]);
+                self.emit(crate::ipc::channels::event::APP_MENU, vec![menu]);
                 self.emit(
-                    desktop_core::ipc::channels::event::LAUNCH_TIMING_STATS,
+                    crate::ipc::channels::event::LAUNCH_TIMING_STATS,
                     vec![json!({
                         "mainReadyTime": self.started.elapsed().as_millis() as f64,
                         "loadTime": 0.0,
@@ -215,17 +215,17 @@ impl DesktopApp {
         for arg in args {
             if let Some(path) = arg.strip_prefix("--cli-open=") {
                 self.emit(
-                    desktop_core::ipc::channels::event::CLI_ACTION,
+                    crate::ipc::channels::event::CLI_ACTION,
                     vec![json!({ "kind": "open-repository", "path": path })],
                 );
             } else if let Some(url) = arg.strip_prefix("--cli-clone=") {
                 self.emit(
-                    desktop_core::ipc::channels::event::CLI_ACTION,
+                    crate::ipc::channels::event::CLI_ACTION,
                     vec![json!({ "kind": "clone-url", "url": url })],
                 );
             } else if is_app_url(arg) {
                 self.emit(
-                    desktop_core::ipc::channels::event::URL_ACTION,
+                    crate::ipc::channels::event::URL_ACTION,
                     vec![parse_app_url(arg)],
                 );
             }
@@ -359,14 +359,14 @@ mod tests {
 
     #[test]
     fn unknown_channel_is_rejected() {
-        let app = DesktopApp::new(Arc::new(desktop_core::ipc::protocol::NullHost)).unwrap();
+        let app = DesktopApp::new(Arc::new(crate::ipc::protocol::NullHost)).unwrap();
         let error = app.invoke("does-not-exist", vec![]).unwrap_err();
-        assert!(matches!(error, desktop_core::error::AppError::UnknownChannel(_)));
+        assert!(matches!(error, crate::error::AppError::UnknownChannel(_)));
     }
 
     #[test]
     fn state_snapshot_never_contains_tokens() {
-        let app = DesktopApp::new(Arc::new(desktop_core::ipc::protocol::NullHost)).unwrap();
+        let app = DesktopApp::new(Arc::new(crate::ipc::protocol::NullHost)).unwrap();
         let snapshot = app.snapshot().unwrap();
         assert!(
             snapshot
@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn get_state_and_app_info_work_without_a_window() {
-        let app = DesktopApp::new(Arc::new(desktop_core::ipc::protocol::NullHost)).unwrap();
+        let app = DesktopApp::new(Arc::new(crate::ipc::protocol::NullHost)).unwrap();
         let info = app.invoke("desktop.get-app-info", vec![]).unwrap();
         assert_eq!(info["runtime"], "tao + wry");
         let state = app.invoke("desktop.get-state", vec![]).unwrap();
@@ -415,7 +415,7 @@ mod tests {
                     .unwrap()
                     .push(args[0]["preferences"]["sidebarWidth"].as_u64().unwrap());
             }
-            fn window(&self, _: desktop_core::ipc::protocol::WindowAction) -> Result<Value> {
+            fn window(&self, _: crate::ipc::protocol::WindowAction) -> Result<Value> {
                 Ok(Value::Null)
             }
         }

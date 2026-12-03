@@ -13,17 +13,17 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use desktop_core::api::client::PullRequestInput;
+use crate::api::client::PullRequestInput;
 use crate::app::DesktopApp;
-use desktop_core::error::{AppError, Result};
+use crate::error::{AppError, Result};
 use crate::git::{
     diff as git_diff, log as git_log, operations as ops, refs as git_refs, status as git_status,
 };
-use desktop_core::ipc::protocol::IpcMessage;
-use desktop_core::models::account::Account;
-use desktop_core::models::app_state::AppState;
-use desktop_core::models::misc::PopupType;
-use desktop_core::models::repository::Repository;
+use crate::ipc::protocol::IpcMessage;
+use crate::models::account::Account;
+use crate::models::app_state::AppState;
+use crate::models::misc::PopupType;
+use crate::models::repository::Repository;
 
 use super::dispatcher::Outcome;
 
@@ -99,7 +99,7 @@ fn refresh(app: &DesktopApp, state: &mut AppState, path: &Path) -> Result<Value>
     let key = path.to_string_lossy().into_owned();
     state.local_repository_state_lookup.insert(
         key,
-        desktop_core::models::repository::LocalRepositoryState {
+        crate::models::repository::LocalRepositoryState {
             ahead_behind: status.branch_ahead_behind.clone().unwrap_or_default(),
             changed_files_count: status.changed_files_count(),
             ..Default::default()
@@ -144,11 +144,11 @@ pub fn invoke(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Resul
             let mut repository = Repository::local(path.clone(), id);
             if let Ok(Some(url)) = app.git.config("remote.origin.url", Path::new(&path)) {
                 let (owner, name) = parse_remote_repo(&url);
-                repository.git_hub_repository = Some(desktop_core::models::repository::GitHubRepository {
+                repository.git_hub_repository = Some(crate::models::repository::GitHubRepository {
                     name,
-                    owner: desktop_core::models::repository::Owner {
+                    owner: crate::models::repository::Owner {
                         login: owner,
-                        endpoint: desktop_core::api::endpoints::get_endpoint_for_repository(&url),
+                        endpoint: crate::api::endpoints::get_endpoint_for_repository(&url),
                         id: None,
                         kind: "user".into(),
                     },
@@ -539,16 +539,16 @@ pub fn invoke(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Resul
         // A web-rendered menu/panel still needs a native confirmation dialog.
         // Routing it through `WindowAction` keeps rfd on the tao UI thread.
         "desktop.show-message-box" => {
-            let options: desktop_core::ipc::protocol::MessageOptions =
+            let options: crate::ipc::protocol::MessageOptions =
                 serde_json::from_value(o.clone())
                     .map_err(|e| AppError::BadArgs(format!("invalid message box options: {e}")))?;
-            app.window(desktop_core::ipc::protocol::WindowAction::ShowMessageBox(options))?
+            app.window(crate::ipc::protocol::WindowAction::ShowMessageBox(options))?
         }
         "desktop.show-popup" => {
             let kind: PopupType =
                 serde_json::from_value(o.get("type").cloned().unwrap_or(json!("unknown")))
                     .unwrap_or(PopupType::Unknown);
-            state.current_popup = Some(desktop_core::models::misc::Popup {
+            state.current_popup = Some(crate::models::misc::Popup {
                 kind,
                 repository: state.selected_repository().cloned(),
                 data: o.get("data").cloned(),
@@ -577,7 +577,7 @@ pub fn invoke(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Resul
         // -- accounts / API -------------------------------------------------
         "desktop.sign-in" => {
             let endpoint =
-                get_str(&o, "endpoint").unwrap_or_else(desktop_core::api::ApiClient::default_endpoint);
+                get_str(&o, "endpoint").unwrap_or_else(crate::api::ApiClient::default_endpoint);
             let token = required(&o, "token")?;
             let user = app.api.fetch_user(&endpoint, &token)?;
             let login = get_str(&o, "login").unwrap_or_else(|| user.login.clone());
@@ -653,7 +653,7 @@ pub fn invoke(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Resul
         // -- misc -----------------------------------------------------------
         "desktop.open-in-shell" => {
             let path = repo_path(state, &o)?;
-            let _ = app.window(desktop_core::ipc::protocol::WindowAction::OpenExternal(
+            let _ = app.window(crate::ipc::protocol::WindowAction::OpenExternal(
                 path.to_string_lossy().into_owned(),
             ));
             Value::Null

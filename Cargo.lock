@@ -688,7 +688,6 @@ dependencies = [
  "arboard",
  "base64 0.22.1",
  "desktop-core",
- "desktop-shell-core-legacy",
  "http",
  "include_dir",
  "libc",
@@ -779,22 +778,6 @@ dependencies = [
  "tokio",
  "url",
  "wry",
-]
-
-[[package]]
-name = "desktop-shell-core-legacy"
-version = "0.1.0"
-dependencies = [
- "http",
- "libc",
- "reqwest",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "thiserror 2.0.21",
- "tracing",
- "uuid",
 ]
 
 [[package]]

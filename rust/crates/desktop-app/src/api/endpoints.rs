@@ -99,3 +99,24 @@ trait Pipe: Sized {
     }
 }
 impl<T> Pipe for T {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_helpers() {
+        assert_eq!(
+            get_enterprise_api_url("acme.ghe.com"),
+            "https://api.acme.ghe.com"
+        );
+        assert_eq!(
+            get_enterprise_api_url("github.acme.com"),
+            "https://github.acme.com/api/v3"
+        );
+        assert_eq!(
+            get_html_url(DOTCOM_API_ENDPOINT),
+            "https://github.com"
+        );
+    }
+}

@@ -9,7 +9,7 @@
 //! runs them on their own threads. A long clone or HTTP request must not
 //! block the IPC worker or the state lock.
 //!
-//! [`AppState`]: desktop_core::models::app_state::AppState
+//! [`AppState`]: crate::models::app_state::AppState
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -22,9 +22,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::app::DesktopApp;
-use desktop_core::error::{AppError, Result};
+use crate::error::{AppError, Result};
 use crate::io::limits::{Resources, STREAM_BLOCK};
-use desktop_core::storage::{base64_decode, base64_encode};
+use crate::storage::{base64_decode, base64_encode};
 use sha2::Digest;
 
 pub const PREFIX: &str = "desktop.io.";
@@ -1092,7 +1092,7 @@ mod tests {
 
     #[test]
     fn generic_git_exec_is_not_available_to_the_renderer() {
-        let app = DesktopApp::new(Arc::new(desktop_core::ipc::protocol::NullHost)).unwrap();
+        let app = DesktopApp::new(Arc::new(crate::ipc::protocol::NullHost)).unwrap();
         let channel = "desktop.io.git-exec";
         assert!(matches!(
             invoke(&app, channel, &[json!({"args": ["--version"]})]),

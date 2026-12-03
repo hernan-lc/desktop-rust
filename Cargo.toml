@@ -4,7 +4,6 @@ members = [
     "rust/crates/cli",
     "rust/crates/bridge",
     "rust/crates/native",
-    "rust/crates/desktop-core",
     "rust/crates/desktop-app",
 ]
 default-members = ["rust/crates/core", "rust/crates/cli", "rust/crates/bridge"]
@@ -40,8 +39,6 @@ base64 = "0.22.1"
 include_dir = "0.7"
 desktop-core = { path = "rust/crates/core" }
 desktop-bridge = { path = "rust/crates/bridge" }
-desktop-shell-core-legacy = { package = "desktop-shell-core-legacy", path = "rust/crates/desktop-core" }
-desktop_core = { package = "desktop-shell-core-legacy", path = "rust/crates/desktop-core" }
 
 [profile.release]
 opt-level = 2

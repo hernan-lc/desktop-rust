@@ -10,7 +10,7 @@ use std::{
 };
 
 use desktop_backend::{Operation, Repository, cancellation::Cancellation};
-use desktop_core::error::{AppError, Result};
+use crate::error::{AppError, Result};
 use serde::Deserialize;
 use serde_json::Value;
 

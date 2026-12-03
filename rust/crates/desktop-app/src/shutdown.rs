@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 pub fn reject_window_action(closing: bool, reply: &mut Option<crate::host::ActionReply>) -> bool {
     if closing {
         if let Some(reply) = reply.take() {
-            let _ = reply.send(Err(desktop_core::error::AppError::msg(
+            let _ = reply.send(Err(crate::error::AppError::msg(
                 "application is shutting down",
             )));
         }

@@ -18,15 +18,19 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod api;
 mod app;
 mod backend;
 mod bridge;
+mod error;
 mod git;
 mod host;
 mod instance;
 mod io;
+mod ipc;
 mod menu;
 mod menu_model;
+mod models;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_file_drop;
 mod navigation;
@@ -34,6 +38,7 @@ mod platform;
 mod protocol;
 mod shutdown;
 mod state;
+mod storage;
 
 use std::sync::{Arc, Mutex};
 
@@ -46,7 +51,7 @@ use tao::{
 use wry::WebViewBuilder;
 
 use crate::app::DesktopApp;
-use desktop_core::ipc::channels::event;
+use crate::ipc::channels::event;
 
 use crate::actions::ActionEffect;
 use crate::bridge::{Bridge, INIT_SCRIPT, js_literal};
@@ -268,7 +273,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     // A launch that only carries a URL or CLI action belongs to the window
     // that is already open: hand it over and exit.
-    let instance_socket = desktop_core::AppPaths::detect()?
+    let instance_socket = crate::storage::AppPaths::detect()?
         .user_data
         .join("instance.sock");
     if args.iter().any(|arg| instance::is_forwardable(arg)) {
@@ -320,9 +325,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         move |args| {
             app.handle_launch_args(&args);
             // Bring the window forward: the user is coming back from a browser.
-            let _ = desktop_core::Host::window(
+            let _ = crate::ipc::protocol::Host::window(
                 &*host,
-                desktop_core::ipc::protocol::WindowAction::Focus,
+                crate::ipc::protocol::WindowAction::Focus,
             );
         }
     }) {
@@ -331,7 +336,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     // -- native menu --------------------------------------------------------
     let menu_model = app.snapshot()?.get("appMenu").cloned().unwrap_or_default();
-    let menu_model: desktop_core::models::AppMenu =
+    let menu_model: crate::models::AppMenu =
         serde_json::from_value(menu_model).unwrap_or_default();
     let mut native_menu = menu::install(proxy.clone(), &menu_model.items);
     if let Some(menu) = &native_menu {
@@ -504,7 +509,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     };
                     if changed {
                         app.emit(
-                            desktop_core::ipc::channels::event::NATIVE_THEME_UPDATED,
+                            crate::ipc::channels::event::NATIVE_THEME_UPDATED,
                             vec![],
                         );
                     }
@@ -679,7 +684,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 }
                 AppEvent::NativeMenu(id) => {
                     if shutting_down { return; }
-                    use desktop_core::ipc::protocol::WindowAction;
+                    use crate::ipc::protocol::WindowAction;
                     use crate::menu_model::MenuAction;
 
                     let run =
@@ -764,9 +769,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     if guard.maximized != maximized {
                         guard.maximized = maximized;
                         guard.window_state = if maximized {
-                            desktop_core::models::WindowState::Maximized
+                            crate::models::WindowState::Maximized
                         } else {
-                            desktop_core::models::WindowState::Normal
+                            crate::models::WindowState::Normal
                         };
                         drop(guard);
                         app_loop.emit(
@@ -857,7 +862,7 @@ fn print_help() {
 /// Headless smoke test used by CI and by `--self-test`. Exercises the full
 /// invoke path with a `NullHost`, so no window or webview is required.
 fn self_test() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use desktop_core::ipc::protocol::NullHost;
+    use crate::ipc::protocol::NullHost;
 
     let app = DesktopApp::new(Arc::new(NullHost))?;
     let cases: &[(&str, Vec<Value>)] = &[

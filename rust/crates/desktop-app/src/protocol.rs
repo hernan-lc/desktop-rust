@@ -117,7 +117,7 @@ fn register_scheme(scheme: &str) {
         tracing::warn!("cannot register a non-UTF-8 executable path");
         return;
     };
-    let Ok(data) = desktop_core::AppPaths::detect()
+    let Ok(data) = crate::storage::AppPaths::detect()
         .and_then(|paths| paths.user_data.canonicalize().map_err(Into::into))
     else {
         tracing::warn!("cannot resolve the data directory for sign-in callbacks");
