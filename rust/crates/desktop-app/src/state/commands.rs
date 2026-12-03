@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use desktop_core::api::client::PullRequestInput;
 use crate::app::DesktopApp;
 use desktop_core::error::{AppError, Result};
-use desktop_core::git::{
+use crate::git::{
     diff as git_diff, log as git_log, operations as ops, refs as git_refs, status as git_status,
 };
 use desktop_core::ipc::protocol::IpcMessage;
@@ -71,7 +71,7 @@ fn repo_path(state: &AppState, o: &Value) -> Result<PathBuf> {
         .ok_or_else(|| AppError::msg("no repository selected"))
 }
 
-fn git_value(out: &desktop_core::git::core::GitOutput) -> Value {
+fn git_value(out: &crate::git::core::GitOutput) -> Value {
     json!({
         "stdout": out.stdout,
         "stderr": out.stderr,

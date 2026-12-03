@@ -6,16 +6,15 @@
 //! `wry` binary in `desktop-app`.
 //!
 //! Being absorbed into `desktop-app` module by module: the application core
-//! (`app`, `state`, `io`, the menu model, platform integration) already
-//! lives there; this crate retains the leaf services until their last
-//! consumers move.
+//! (`app`, `state`, `io`, the menu model, platform integration, the git
+//! engine) already lives there; this crate retains the leaf services
+//! until their last consumers move.
 //!
 //! ## Layout
 //!
 //! | Module | TypeScript origin |
 //! |--------|-------------------|
 //! | [`models`] | `app/src/models/**` (61 files) |
-//! | [`git`] | `app/src/lib/git/**` (71 files) |
 //! | [`storage`] | `app/src/lib/databases`, `local-storage`, `token-store` |
 //! | [`api`] | `app/src/lib/api.ts`, `http.ts` |
 //! | [`ipc`] | `ipc-shared.ts`, `ipc-renderer.ts`, `ipc-main.ts` |
@@ -30,7 +29,6 @@
 
 pub mod api;
 pub mod error;
-pub mod git;
 pub mod ipc;
 pub mod models;
 pub mod storage;
@@ -103,14 +101,5 @@ mod tests {
             error::parse_git_error("", "fatal: not a git repository"),
             GitErrorKind::NotAGitRepository
         );
-    }
-
-    #[test]
-    fn unified_diff_parser() {
-        let raw = "@@ -1,2 +1,2 @@ fn main()\n-old\n+new\n context\n";
-        let hunks = git::diff::parse_unified_diff(raw);
-        assert_eq!(hunks.len(), 1);
-        assert_eq!(hunks[0].lines.len(), 3);
-        assert_eq!(hunks[0].lines[1].text, "new");
     }
 }

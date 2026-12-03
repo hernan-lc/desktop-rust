@@ -21,6 +21,7 @@ mod actions;
 mod app;
 mod backend;
 mod bridge;
+mod git;
 mod host;
 mod instance;
 mod io;

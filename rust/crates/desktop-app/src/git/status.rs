@@ -6,9 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::error::Result;
-use crate::models::repository::AheadBehind;
-use crate::models::status::{
+use desktop_core::error::Result;
+use desktop_core::models::repository::AheadBehind;
+use desktop_core::models::status::{
     AppFileStatusKind, StatusResult, WorkingDirectoryFileChange, git_status_entry, status_kind,
 };
 
@@ -91,7 +91,7 @@ pub fn get_status(git: &GitEngine, repo: &Path) -> Result<StatusResult> {
         result
             .working_directory_files
             .push(WorkingDirectoryFileChange {
-                change: crate::models::status::FileChange {
+                change: desktop_core::models::status::FileChange {
                     path,
                     status: kind,
                     old_path,

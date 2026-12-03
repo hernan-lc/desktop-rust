@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use crate::error::Result;
-use crate::models::diff::{Diff, DiffHunk, DiffLine, DiffLineType};
+use desktop_core::error::Result;
+use desktop_core::models::diff::{Diff, DiffHunk, DiffLine, DiffLineType};
 
 use super::core::{GitEngine, GitOptions};
 
@@ -155,4 +155,18 @@ pub fn parse_unified_diff(raw: &str) -> Vec<DiffHunk> {
         hunks.push(hunk);
     }
     hunks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unified_diff_parser() {
+        let raw = "@@ -1,2 +1,2 @@ fn main()\n-old\n+new\n context\n";
+        let hunks = parse_unified_diff(raw);
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].lines.len(), 3);
+        assert_eq!(hunks[0].lines[1].text, "new");
+    }
 }

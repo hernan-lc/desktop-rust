@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use desktop_core::api::ApiClient;
 use desktop_core::error::{AppError, Result};
-use desktop_core::git::GitEngine;
+use crate::git::GitEngine;
 use desktop_core::ipc::protocol::{Host, IpcMessage};
 use desktop_core::models::app_state::AppState;
 use crate::state::dispatcher;
