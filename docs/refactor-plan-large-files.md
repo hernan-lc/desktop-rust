@@ -223,3 +223,37 @@ Key discovery: the file already demonstrates its own decomposition pattern —
 are composed sub-objects. The plan's pilot (tutorial) is already done upstream.
 Viable next slices must be chosen by measuring fan-in of candidate method
 clusters against the stores/services already injected in the constructor.
+
+
+## app-store.ts — extraction begun, copilot vertical spec
+
+First slice landed: `copilot-model-selections.ts` (persistence/migration/
+scrubbing as pure functions; state ownership stays in AppStore). This is
+the proven low-risk shape for this file: extract pure transformations,
+keep state central, thin delegates preserve behavior exactly.
+
+### Measured inventory (489 true methods incl. underscore-prefixed)
+
+- Biggest mass is large orchestration methods, not countable clusters:
+  loadInitialState(260), _startCopilotConflictResolution(260),
+  _generateCommitMessage(249), constructor(186), _commitIncludedChanges(185),
+  performPushBranch(173), undoMultiCommitOperationCore(163),
+  _resolveConflictsWithCopilot(162), applyCopilotConflictResolutionsCore(150)
+- 56 `*Core` workflow methods ≈ 2.249 lines (16% of file) — the assisted-
+  commit workflow implementations; AssistedCommitCoordinator already exists
+  as their natural composition seam
+- Copilot vertical ≈ 1.200+ lines total: 18 cluster methods + the big
+  orchestrators above — the most cohesive vertical slice in the file
+
+### Copilot sub-store design spec (next big slice)
+
+State to migrate: selectedCopilotModelsByAccount, copilotModelsByAccount,
+copilotQuotaSnapshotsByAccount, byokProviders.
+Injected deps: emitUpdate closure, copilotStore reference, accounts accessor.
+Frozen projection: getState must emit the identical AppState snapshot shape —
+external consumers (app-state.ts, preferences/copilot.tsx, app.tsx) read the
+projected fields, never the store internals.
+Risk control: migrate state+methods in ONE slice per state field group rather
+than all at once; small pure-function extractions of already-thin methods are
+NOT worth their churn (measured: syncCopilotModelsFromCache et al are already
+minimal delegates of cache reads).
