@@ -1331,6 +1331,21 @@ machinery, test fixtures, and release infrastructure remain migration work.
       need either the core-op placement (both shells dispatch) or
       wire-boundary test doubles before migrating.
 
+      EPIC COST QUANTIFIED (same session): the authenticated-client
+      surface is smaller than the raw api.ts import count (77 files)
+      suggested — 37 token-authenticated client constructions
+      (33 `API.fromAccount` + 4 `new API(endpoint, token)`) across 23
+      files, exercising roughly 40 distinct endpoint methods (top
+      consumers: repository streaming/fetching, check-runs/status,
+      rules, creation). fetchUser has zero remaining renderer
+      consumers — the proof-of-pattern endpoint is fully migrated.
+      Per-endpoint migration cost is now empirically known small
+      (host method + dispatch + wire shape + consumer rewiring,
+      verified in one session for fetchUser), so the epic is
+      bounded at roughly 40 repetitions of a proven pattern plus
+      the placement decision for failure-visible consumers — no
+      longer an unexplored multi-session unknown.
+
 ### R5 — Renderer Node API removal
 
 - [x] Reach zero measured renderer imports for `dugite`, `os`, `crypto`, and
