@@ -40,7 +40,7 @@ describe('assisted push lifecycle ownership', () => {
         () => now
       )
       const h = await createAssistedCommitRunHarness(t, accounts)
-      h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
+      h.appStore['copilotModelsProjection'].updateForCurrentAccount = () => {}
       h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
       h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
       const original = h.appStore['accounts'][0]
@@ -100,7 +100,7 @@ describe('assisted push lifecycle ownership', () => {
       await writeFile(join(source.path, 'file'), 'after\n')
       const h = await createAssistedCommitRunHarness(t)
       h.appStore['updateRepositorySelectionAfterRepositoriesChanged'] = () => {}
-      h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
+      h.appStore['copilotModelsProjection'].updateForCurrentAccount = () => {}
       h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
       h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
       const original = h.appStore['accounts'][0]

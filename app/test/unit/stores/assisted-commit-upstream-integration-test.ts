@@ -44,7 +44,7 @@ async function credentialHarness(t: TestContext) {
     () => now
   )
   const h = await createAssistedCommitRunHarness(t, accountsStore)
-  h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
+  h.appStore['copilotModelsProjection'].updateForCurrentAccount = () => {}
   h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
   h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
   const original = h.appStore['accounts'][0]
@@ -64,7 +64,7 @@ async function credentialHarness(t: TestContext) {
 async function assignedAccountHarness(t: TestContext) {
   const h = await createAssistedCommitRunHarness(t)
   h.appStore['updateRepositorySelectionAfterRepositoriesChanged'] = () => {}
-  h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
+  h.appStore['copilotModelsProjection'].updateForCurrentAccount = () => {}
   h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
   h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
   const original = h.appStore['accounts'][0]
