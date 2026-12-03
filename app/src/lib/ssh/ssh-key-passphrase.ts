@@ -78,3 +78,31 @@ export async function setMostRecentSSHKeyPassphrase(
     log.error('Could not store passphrase for SSH key:', e)
   }
 }
+
+/**
+ * Stores the passphrase immediately, without the deferred operation-scoped
+ * bookkeeping. The askpass handler self-corrects wrong entries: a repeated
+ * prompt for the same key within one operation means the stored passphrase
+ * failed, so it is deleted and the user is asked again.
+ */
+export async function storeSSHKeyPassphrase(
+  keyPath: string,
+  passphrase: string
+) {
+  try {
+    const keyHash = await getHashForSSHKey(keyPath)
+    await TokenStore.setItem(SSHKeyPassphraseTokenStoreKey, keyHash, passphrase)
+  } catch (e) {
+    log.error('Could not store passphrase for SSH key:', e)
+  }
+}
+
+/** Deletes any stored passphrase for the SSH key in the given path. */
+export async function deleteSSHKeyPassphrase(keyPath: string) {
+  try {
+    const keyHash = await getHashForSSHKey(keyPath)
+    await TokenStore.deleteItem(SSHKeyPassphraseTokenStoreKey, keyHash)
+  } catch (e) {
+    log.error('Could not delete passphrase for SSH key:', e)
+  }
+}

@@ -67,6 +67,7 @@ import { NotificationsStore } from '../lib/stores/notifications-store'
 import * as ipcRenderer from '../lib/ipc-renderer'
 import { migrateRendererGUID } from '../lib/get-renderer-guid'
 import { initializeRendererNotificationHandler } from '../lib/notifications/notification-handler'
+import { installAskpassHandler } from '../lib/ssh/askpass-handler'
 import { Grid } from 'react-virtualized'
 import { NotificationsDebugStore } from '../lib/stores/notifications-debug-store'
 
@@ -318,6 +319,8 @@ document.body.classList.add(`platform-${process.platform}`)
 dispatcher.initializeAppFocusState()
 
 initializeRendererNotificationHandler(notificationsStore)
+
+installAskpassHandler(dispatcher)
 
 
 ipcRenderer.on('focus', () => {

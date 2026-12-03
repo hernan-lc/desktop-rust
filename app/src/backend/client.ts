@@ -1041,6 +1041,24 @@ class WryTransport {
                   channel,
                   value => {
                     if (!settled) {
+                      if (
+                        isRecord(value) &&
+                        value.event === 'askpass_prompt'
+                      ) {
+                        routeAskpassPrompt(
+                          secret =>
+                            this.askpassReply(
+                              typeof value.prompt_id === 'string'
+                                ? value.prompt_id
+                                : '',
+                              secret
+                            ),
+                          undefined,
+                          value.prompt_id,
+                          value.prompt
+                        )
+                        return
+                      }
                       deliverFetchProgress(opts.onProgress, value)
                       try {
                         opts.onCommitEvent?.(value)
@@ -1113,6 +1131,52 @@ class WryTransport {
       ignore_failure: ignoreFailure,
     })
   }
+
+  public askpassReply(promptId: string, secret: string | null): void {
+    this.bridge.send('desktop.backend.askpass_reply', {
+      prompt_id: promptId,
+      secret,
+    })
+  }
+}
+
+type AskpassPromptHandler = (prompt: {
+  readonly requestId: number | undefined
+  readonly promptId: string
+  readonly prompt: string
+}) => void
+
+let askpassPromptHandler: AskpassPromptHandler | null = null
+
+/**
+ * Route one askpass prompt event to the registered interactive handler.
+ * Invalid events are dropped; without a handler — or when it throws — the
+ * prompt is refused immediately so ssh children never hang on a dead end.
+ */
+function routeAskpassPrompt(
+  reply: (secret: string | null) => void,
+  requestId: number | undefined,
+  promptId: unknown,
+  prompt: unknown
+): void {
+  if (
+    typeof promptId !== 'string' ||
+    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(promptId) ||
+    typeof prompt !== 'string' ||
+    prompt.length === 0 ||
+    prompt.length > 4096
+  ) {
+    return
+  }
+  if (!askpassPromptHandler) {
+    reply(null)
+    return
+  }
+  try {
+    askpassPromptHandler({ requestId, promptId, prompt })
+  } catch {
+    reply(null)
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1130,6 +1194,8 @@ interface BridgeRpcReply {
   request_id?: number
   stream?: unknown
   data?: unknown
+  prompt_id?: unknown
+  prompt?: unknown
 }
 
 function disconnectedError(): BackendError {
@@ -1320,6 +1386,23 @@ class WebSocketTransport {
             deliverFetchProgress(
               this.pending.get(data.request_id!)?.onProgress,
               data
+            )
+          }
+          return
+        }
+        if (data.event === 'askpass_prompt') {
+          const requestId = Number.isSafeInteger(data.request_id)
+            ? (data.request_id as number)
+            : undefined
+          if (requestId !== undefined) {
+            routeAskpassPrompt(
+              secret =>
+                typeof data.prompt_id === 'string'
+                  ? this.askpassReply(requestId, data.prompt_id as string, secret)
+                  : undefined,
+              requestId,
+              data.prompt_id,
+              data.prompt
             )
           }
           return
@@ -1665,6 +1748,35 @@ class WebSocketTransport {
     }
   }
 
+  public askpassReply(
+    requestId: number,
+    promptId: string,
+    secret: string | null
+  ): void {
+    if (
+      !this.socket ||
+      this.socket.readyState !== WebSocket.OPEN ||
+      !Number.isSafeInteger(requestId) ||
+      requestId < 1
+    ) {
+      return
+    }
+    try {
+      this.socket.send(
+        JSON.stringify({
+          id: this.nextId++,
+          method: 'askpass_reply',
+          request_id: requestId,
+          prompt_id: promptId,
+          secret,
+        })
+      )
+    } catch {
+      // Closing the transport refuses the pending prompt rather than approving it.
+      this.socket.close()
+    }
+  }
+
   subscribe(event: string, listener: (...args: unknown[]) => void): () => void {
     let set = this.listeners.get(event)
     if (!set) {
@@ -1839,6 +1951,24 @@ export class BackendClient {
     if (this.transport === 'ws') {
       this.ws!.hookDecision(requestId, decisionId, ignoreFailure)
     }
+  }
+
+  sendAskpassReply(
+    requestId: number | undefined,
+    promptId: string,
+    secret: string | null
+  ): void {
+    if (this.transport === 'wry') this.wry!.askpassReply(promptId, secret)
+    else if (this.transport === 'ws' && typeof requestId === 'number')
+      this.ws!.askpassReply(requestId, promptId, secret)
+  }
+
+  /**
+   * Register the single interactive SSH askpass handler. When no handler is
+   * registered, prompts are refused immediately so ssh children never hang.
+   */
+  public setAskpassPromptHandler(handler: AskpassPromptHandler | null): void {
+    askpassPromptHandler = handler
   }
 
   subscribe(event: string, listener: (...args: unknown[]) => void): () => void {
