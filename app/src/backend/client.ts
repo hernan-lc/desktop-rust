@@ -80,6 +80,7 @@ import {
 import { CopilotBackend } from './client-copilot'
 import { CloneBackend } from './client-clone'
 import { BranchBackend } from './client-branch'
+import { HostIntegrationBackend } from './client-host-integration'
 import { RemoteBackend } from './client-remote'
 import { RebaseBackend } from './client-rebase'
 import { MergeBackend } from './client-merge'
@@ -283,88 +284,28 @@ export class BackendClient {
   }
 
   /** Find graphical terminals using the Rust host's fixed discovery list. */
+  // Host-integration domain — delegated to the extracted HostIntegrationBackend module.
+  private readonly hostIntegrationBackend = new HostIntegrationBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
   async availableRustTerminals(): Promise<
     ReadonlyArray<{ name: string; path: string; bundleID?: string }>
   > {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: { type: 'available_terminals' },
-          })
-        : await this.request('available_terminals', {})
-    if (
-      !isRecord(value) ||
-      !Array.isArray(value.terminals) ||
-      value.terminals.length > 64
-    ) {
-      throw invalidResponse('Invalid terminal discovery response')
-    }
-    return value.terminals.map(terminal => {
-      if (
-        !isRecord(terminal) ||
-        typeof terminal.name !== 'string' ||
-        !terminal.name ||
-        terminal.name.length > 256 ||
-        typeof terminal.path !== 'string' ||
-        !terminal.path ||
-        terminal.path.length > 65536 ||
-        (terminal.bundle_id !== undefined &&
-          (typeof terminal.bundle_id !== 'string' ||
-            !terminal.bundle_id ||
-            terminal.bundle_id.length > 256))
-      ) {
-        throw invalidResponse('Invalid terminal discovery response')
-      }
-      return {
-        name: terminal.name,
-        path: terminal.path,
-        ...(typeof terminal.bundle_id === 'string'
-          ? { bundleID: terminal.bundle_id }
-          : {}),
-      }
-    })
+    return this.hostIntegrationBackend.availableRustTerminals()
   }
 
-  /** Launch a fixed host terminal in a directory inside the requested repository. */
   async openRepositoryTerminal(
     repositoryPath: string,
     name: string,
     directory: string
   ): Promise<void> {
-    try {
-      if (this.transport === 'wry') {
-        await this.request('git_info', {
-          operation: {
-            type: 'open_terminal',
-            repository_path: repositoryPath,
-            name,
-            directory,
-          },
-        })
-      } else {
-        await this.request('open_terminal', {
-          repository_path: repositoryPath,
-          name,
-          directory,
-        })
-      }
-    } catch (error) {
-      const result = toBackendError(error)
-      if (
-        !result.retryable &&
-        result.message.includes('The terminal may have launched')
-      )
-        throw error
-      const rewritten = rewriteUncertainSideEffectError(
-        error,
-        'The terminal may have launched; check before retrying.'
-      )
-      if (rewritten === undefined) throw error
-      throw rewritten
-    }
+    return this.hostIntegrationBackend.openRepositoryTerminal(repositoryPath, name, directory)
   }
 
-  /** Launch a validated custom terminal in a directory inside the requested repository. */
   async openCustomRepositoryTerminal(
     repositoryPath: string,
     directory: string,
@@ -374,40 +315,120 @@ export class BackendClient {
       readonly bundleID?: string
     }
   ): Promise<void> {
-    const terminal = {
-      program: command.program,
-      args: command.args,
-      ...(command.bundleID === undefined
-        ? {}
-        : { bundle_id: command.bundleID }),
-    }
-    try {
-      if (this.transport === 'wry') {
-        await this.request('git_info', {
-          operation: {
-            type: 'open_custom_terminal',
-            repository_path: repositoryPath,
-            directory,
-            terminal,
-          },
-        })
-      } else {
-        await this.request('open_custom_terminal', {
-          repository_path: repositoryPath,
-          directory,
-          terminal,
-        })
-      }
-    } catch (error) {
-      const rewritten = rewriteUncertainSideEffectError(
-        error,
-        'The terminal may have launched; check before retrying.'
-      )
-      if (rewritten === undefined) throw error
-      throw rewritten
-    }
+    return this.hostIntegrationBackend.openCustomRepositoryTerminal(repositoryPath, directory, command)
   }
 
+  async availableRustEditors(): Promise<
+    ReadonlyArray<{ editor: string; path: string }>
+  > {
+    return this.hostIntegrationBackend.availableRustEditors()
+  }
+
+  async openNamedRepositoryEditor(
+    repositoryPath: string,
+    path: string | null,
+    name: string
+  ): Promise<void> {
+    return this.hostIntegrationBackend.openNamedRepositoryEditor(repositoryPath, path, name)
+  }
+
+  async validateCustomIntegrationPath(
+    path: string
+  ): Promise<{ readonly isValid: boolean; readonly bundleID?: string }> {
+    return this.hostIntegrationBackend.validateCustomIntegrationPath(path)
+  }
+
+  async resolveMacOSAppPath(bundleID: string): Promise<string> {
+    return this.hostIntegrationBackend.resolveMacOSAppPath(bundleID)
+  }
+
+  async parseWindowsIntegrationArguments(
+    argumentsString: string
+  ): Promise<ReadonlyArray<string>> {
+    return this.hostIntegrationBackend.parseWindowsIntegrationArguments(argumentsString)
+  }
+
+  async openCustomRepositoryEditor(
+    repositoryPath: string,
+    path: string | null,
+    command: ICustomEditorCommand
+  ): Promise<void> {
+    return this.hostIntegrationBackend.openCustomRepositoryEditor(repositoryPath, path, command)
+  }
+
+  async openCustomGlobalGitConfigEditor(
+    command: ICustomEditorCommand
+  ): Promise<void> {
+    return this.hostIntegrationBackend.openCustomGlobalGitConfigEditor(command)
+  }
+
+  async openGlobalGitConfigEditor(name: string): Promise<void> {
+    return this.hostIntegrationBackend.openGlobalGitConfigEditor(name)
+  }
+
+  async shellEnvironment(
+    cwd?: string,
+    shellKind?: 'git-bash' | 'pwsh' | 'powershell' | 'cmd'
+  ): Promise<
+    | { readonly kind: 'success'; readonly env: Record<string, string> }
+    | {
+        readonly kind: 'failure'
+        readonly shellKind?: 'git-bash' | 'pwsh' | 'powershell' | 'cmd'
+      }
+  > {
+    return this.hostIntegrationBackend.shellEnvironment(cwd, shellKind)
+  }
+
+  async resolveExecutable(
+    command: string,
+    path?: string
+  ): Promise<string | null> {
+    return this.hostIntegrationBackend.resolveExecutable(command, path)
+  }
+
+  async gitForWindowsInstallPath(): Promise<string | null> {
+    return this.hostIntegrationBackend.gitForWindowsInstallPath()
+  }
+
+  async windowsCopilotInstallMetadata(): Promise<{
+    readonly displayName: string | null
+    readonly publisher: string | null
+    readonly installLocation: string | null
+    readonly mainBinaryName: string | null
+    readonly displayIcon: string | null
+  }> {
+    return this.hostIntegrationBackend.windowsCopilotInstallMetadata()
+  }
+
+  async openCopilotApp(
+    executable: string,
+    repositoryPath: string
+  ): Promise<{
+    readonly kind: 'success' | 'not-found' | 'launch-failed'
+    readonly message: string
+  }> {
+    return this.hostIntegrationBackend.openCopilotApp(executable, repositoryPath)
+  }
+
+  async gitVersion(): Promise<string> {
+    return this.hostIntegrationBackend.gitVersion()
+  }
+
+  async globalGitSettingValue(
+    key: 'user.name' | 'user.email' | 'init.defaultbranch'
+  ): Promise<string | null> {
+    return this.hostIntegrationBackend.globalGitSettingValue(key)
+  }
+
+  async setGlobalGitSetting(
+    key: 'user.name' | 'user.email' | 'init.defaultbranch',
+    value: string
+  ): Promise<void> {
+    return this.hostIntegrationBackend.setGlobalGitSetting(key, value)
+  }
+
+  /** Launch a fixed host terminal in a directory inside the requested repository. */
+  /** Launch a validated custom terminal in a directory inside the requested repository. */
   /** Reveal a saved repository with the host's fixed file manager command. */
   async revealRegisteredRepository(
     repositoryPath: string,
@@ -517,496 +538,21 @@ export class BackendClient {
   }
 
   /** Find graphical editors using the Rust host's fixed discovery list. */
-  async availableRustEditors(): Promise<
-    ReadonlyArray<{ editor: string; path: string }>
-  > {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: { type: 'available_editors' },
-          })
-        : await this.request('available_editors', {})
-    if (
-      !isRecord(value) ||
-      !Array.isArray(value.editors) ||
-      value.editors.length > 128
-    ) {
-      throw invalidResponse('Invalid editor discovery response')
-    }
-    return value.editors
-      .map(editor => {
-        if (
-          !isRecord(editor) ||
-          typeof editor.name !== 'string' ||
-          !editor.name ||
-          editor.name.length > 256 ||
-          typeof editor.program !== 'string' ||
-          !editor.program ||
-          editor.program.length > 65536 ||
-          typeof editor.terminal !== 'boolean' ||
-          typeof editor.directories !== 'boolean'
-        ) {
-          throw invalidResponse('Invalid editor discovery response')
-        }
-        return editor
-      })
-      .filter(editor => !editor.terminal)
-      .map(editor => ({
-        editor:
-          editor.name === 'Visual Studio Code Insiders'
-            ? 'Visual Studio Code (Insiders)'
-            : (editor.name as string),
-        path: editor.program as string,
-      }))
-  }
-
   /** Launch an explicitly selected discovered editor on a repository path. */
-  async openNamedRepositoryEditor(
-    repositoryPath: string,
-    path: string | null,
-    name: string
-  ): Promise<void> {
-    const nativeName =
-      name === 'Visual Studio Code (Insiders)'
-        ? 'Visual Studio Code Insiders'
-        : name
-    try {
-      if (this.transport === 'wry') {
-        await this.request('git_info', {
-          operation: {
-            type: 'open_named_editor',
-            repository_path: repositoryPath,
-            path,
-            name: nativeName,
-          },
-        })
-      } else {
-        await this.repositoryRead(repositoryPath, 'open_editor', {
-          path,
-          editor_name: nativeName,
-        })
-      }
-    } catch (error) {
-      const rewritten = rewriteUncertainSideEffectError(
-        error,
-        'The editor may have launched; check before retrying.'
-      )
-      if (rewritten === undefined) throw error
-      throw rewritten
-    }
-  }
-
   /** Validate a user-selected executable or macOS application on the host. */
-  async validateCustomIntegrationPath(
-    path: string
-  ): Promise<{ readonly isValid: boolean; readonly bundleID?: string }> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: { type: 'validate_custom_integration', path },
-          })
-        : await this.request('validate_custom_integration', { path })
-    if (
-      !isRecord(value) ||
-      typeof value.is_valid !== 'boolean' ||
-      (value.bundle_id !== undefined &&
-        value.bundle_id !== null &&
-        typeof value.bundle_id !== 'string')
-    ) {
-      throw invalidResponse('Invalid custom integration validation response')
-    }
-    return {
-      isValid: value.is_valid,
-      bundleID:
-        typeof value.bundle_id === 'string' ? value.bundle_id : undefined,
-    }
-  }
-
   /** Resolve a macOS application bundle identifier through the host. */
-  async resolveMacOSAppPath(bundleID: string): Promise<string> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: { type: 'resolve_macos_app_path', bundle_id: bundleID },
-          })
-        : await this.request('resolve_macos_app_path', {
-            bundle_id: bundleID,
-          })
-    if (
-      typeof value !== 'string' ||
-      value.length === 0 ||
-      value.length > 4096 ||
-      !value.startsWith('/') ||
-      !value.endsWith('.app') ||
-      value.includes('\0')
-    ) {
-      throw invalidResponse('Invalid macOS application path response')
-    }
-    return value
-  }
-
   /** Parse Windows arguments with the same operating-system API used by the previous host. */
-  async parseWindowsIntegrationArguments(
-    argumentsString: string
-  ): Promise<ReadonlyArray<string>> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'parse_windows_integration_arguments',
-              arguments: argumentsString,
-            },
-          })
-        : await this.request('parse_windows_integration_arguments', {
-            arguments: argumentsString,
-          })
-    if (
-      !Array.isArray(value) ||
-      value.length > 64 ||
-      !value.every(item => typeof item === 'string')
-    ) {
-      throw invalidResponse('Invalid custom integration arguments')
-    }
-    return value
-  }
-
   /** Launch the user-selected custom editor on the bound repository. */
-  async openCustomRepositoryEditor(
-    repositoryPath: string,
-    path: string | null,
-    command: ICustomEditorCommand
-  ): Promise<void> {
-    const editor = {
-      program: command.program,
-      args: command.args,
-      macos_app: command.macosApp,
-    }
-    try {
-      if (this.transport === 'wry') {
-        await this.request('git_info', {
-          operation: {
-            type: 'open_custom_editor',
-            repository_path: repositoryPath,
-            path,
-            editor,
-          },
-        })
-      } else {
-        await this.repositoryRead(repositoryPath, 'open_custom_editor', {
-          path,
-          editor,
-        })
-      }
-    } catch (error) {
-      const rewritten = rewriteUncertainSideEffectError(
-        error,
-        'The editor may have launched; check before retrying.'
-      )
-      if (rewritten === undefined) throw error
-      throw rewritten
-    }
-  }
-
   /** Open only the host-selected global Git configuration with a custom editor. */
-  async openCustomGlobalGitConfigEditor(
-    command: ICustomEditorCommand
-  ): Promise<void> {
-    const editor = {
-      program: command.program,
-      args: command.args,
-      macos_app: command.macosApp,
-    }
-    try {
-      if (this.transport === 'wry') {
-        await this.request('git_info', {
-          operation: { type: 'open_custom_global_git_config_editor', editor },
-        })
-      } else {
-        await this.request('open_custom_global_git_config_editor', { editor })
-      }
-    } catch (error) {
-      const rewritten = rewriteUncertainSideEffectError(
-        error,
-        'The editor may have launched; check before retrying.'
-      )
-      if (rewritten === undefined) throw error
-      throw rewritten
-    }
-  }
-
   /** Open the host-selected global Git configuration, without accepting a path. */
-  async openGlobalGitConfigEditor(name: string): Promise<void> {
-    const nativeName =
-      name === 'Visual Studio Code (Insiders)'
-        ? 'Visual Studio Code Insiders'
-        : name
-    try {
-      if (this.transport === 'wry') {
-        await this.request('git_info', {
-          operation: {
-            type: 'open_global_git_config_editor',
-            name: nativeName,
-          },
-        })
-      } else {
-        await this.request('open_global_git_config_editor', {
-          editor_name: nativeName,
-        })
-      }
-    } catch (error) {
-      const rewritten = rewriteUncertainSideEffectError(
-        error,
-        'The editor may have launched; check before retrying.'
-      )
-      if (rewritten === undefined) throw error
-      throw rewritten
-    }
-  }
-
   /** Capture the login-shell environment for hooks through the Rust host. */
-  async shellEnvironment(
-    cwd?: string,
-    shellKind?: 'git-bash' | 'pwsh' | 'powershell' | 'cmd'
-  ): Promise<
-    | { readonly kind: 'success'; readonly env: Record<string, string> }
-    | {
-        readonly kind: 'failure'
-        readonly shellKind?: 'git-bash' | 'pwsh' | 'powershell' | 'cmd'
-      }
-  > {
-    if (cwd !== undefined && (cwd.length === 0 || cwd.includes('\0'))) {
-      throw backendFailure('invalid_input', 'Invalid hooks shell directory')
-    }
-    if (
-      shellKind !== undefined &&
-      !['git-bash', 'pwsh', 'powershell', 'cmd'].includes(shellKind)
-    ) {
-      throw backendFailure('invalid_input', 'Invalid hooks shell kind')
-    }
-    const params: Record<string, string> = {}
-    if (cwd !== undefined) params.cwd = cwd
-    if (shellKind !== undefined) params.shell_kind = shellKind
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: { type: 'renderer_shell_env', ...params },
-          })
-        : await this.request('renderer_shell_env', params)
-    if (
-      !isRecord(value) ||
-      (value.kind !== 'success' && value.kind !== 'failure')
-    ) {
-      throw invalidResponse('Invalid hooks shell environment response')
-    }
-    if (value.kind === 'failure') {
-      return { kind: 'failure', shellKind }
-    }
-    if (!isRecord(value.env) || Object.keys(value.env).length > 1024) {
-      throw invalidResponse('Invalid hooks shell environment entries')
-    }
-    const env: Record<string, string> = Object.create(null)
-    for (const [name, entry] of Object.entries(value.env)) {
-      if (
-        name.length === 0 ||
-        name.length > 4096 ||
-        name.includes('\0') ||
-        name.includes('=') ||
-        typeof entry !== 'string' ||
-        entry.length > 256 * 1024 ||
-        entry.includes('\0')
-      ) {
-        throw invalidResponse('Invalid hooks shell environment entry')
-      }
-      env[name] = entry
-    }
-    return { kind: 'success', env }
-  }
-
   /** Resolve an executable through the Rust host without renderer filesystem access. */
-  async resolveExecutable(
-    command: string,
-    path?: string
-  ): Promise<string | null> {
-    if (
-      command.length === 0 ||
-      command.length > 4096 ||
-      command.includes('\0') ||
-      (path !== undefined && (path.length > 1024 * 1024 || path.includes('\0')))
-    ) {
-      throw backendFailure('invalid_request', 'Invalid executable resolution request')
-    }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'resolve_executable',
-              command,
-              ...(path === undefined ? {} : { path }),
-            },
-          })
-        : await this.request('resolve_executable', {
-            command,
-            ...(path === undefined ? {} : { path }),
-          })
-    if (
-      value !== null &&
-      (typeof value !== 'string' ||
-        value.length === 0 ||
-        value.length > 65536 ||
-        value.includes('\0'))
-    ) {
-      throw invalidResponse('Invalid executable resolution response')
-    }
-    return value
-  }
-
   /** Read Git for Windows' install location through the host registry. */
-  async gitForWindowsInstallPath(): Promise<string | null> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: { type: 'git_for_windows_install_path' },
-          })
-        : await this.request('git_for_windows_install_path', {})
-    if (
-      value !== null &&
-      (typeof value !== 'string' ||
-        value.length === 0 ||
-        value.length > 4096 ||
-        value.includes('\0'))
-    ) {
-      throw invalidResponse('Invalid Git install path response')
-    }
-    return value
-  }
-
   /** Read the fixed Copilot uninstall metadata used for Windows discovery. */
-  async windowsCopilotInstallMetadata(): Promise<{
-    readonly displayName: string | null
-    readonly publisher: string | null
-    readonly installLocation: string | null
-    readonly mainBinaryName: string | null
-    readonly displayIcon: string | null
-  }> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: { type: 'windows_copilot_install_metadata' },
-          })
-        : await this.request('windows_copilot_install_metadata', {})
-    const validString = (entry: unknown) =>
-      entry === null ||
-      (typeof entry === 'string' &&
-        entry.length <= 4096 &&
-        !entry.includes('\0'))
-    if (
-      typeof value !== 'object' ||
-      value === null ||
-      Array.isArray(value) ||
-      !validString((value as Record<string, unknown>).display_name) ||
-      !validString((value as Record<string, unknown>).publisher) ||
-      !validString((value as Record<string, unknown>).install_location) ||
-      !validString((value as Record<string, unknown>).main_binary_name) ||
-      !validString((value as Record<string, unknown>).display_icon)
-    ) {
-      throw invalidResponse('Invalid Copilot install metadata response')
-    }
-    const record = value as Record<string, unknown>
-    return {
-      displayName: record.display_name as string | null,
-      publisher: record.publisher as string | null,
-      installLocation: record.install_location as string | null,
-      mainBinaryName: record.main_binary_name as string | null,
-      displayIcon: record.display_icon as string | null,
-    }
-  }
-
   /** Open a repository in GitHub Copilot through scoped host process execution. */
-  async openCopilotApp(
-    executable: string,
-    repositoryPath: string
-  ): Promise<{
-    readonly kind: 'success' | 'not-found' | 'launch-failed'
-    readonly message: string
-  }> {
-    for (const value of [executable, repositoryPath]) {
-      if (value.length === 0 || value.length > 4096 || value.includes('\0')) {
-        throw backendFailure('invalid_request', 'Invalid Copilot app handoff path')
-      }
-    }
-    const operation = {
-      type: 'open_copilot_app',
-      executable,
-      repository_path: repositoryPath,
-    }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', { operation })
-        : await this.request('open_copilot_app', {
-            executable,
-            repository_path: repositoryPath,
-          })
-    if (
-      !isRecord(value) ||
-      (value.kind !== 'success' &&
-        value.kind !== 'not-found' &&
-        value.kind !== 'launch-failed') ||
-      typeof value.message !== 'string' ||
-      value.message.length > 1024 * 1024
-    ) {
-      throw invalidResponse('Invalid Copilot app handoff response')
-    }
-    return { kind: value.kind, message: value.message }
-  }
-
   /** Read the installed Git version through the Rust host. */
-  async gitVersion(): Promise<string> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'version' } })
-        : await this.request('git_version', {})
-    if (typeof value !== 'string' || value.length === 0 || value.length > 256) {
-      throw invalidResponse('Invalid Git version response')
-    }
-    return value
-  }
-
   /** Read one allowlisted global Git setting through Rust. */
-  async globalGitSettingValue(
-    key: 'user.name' | 'user.email' | 'init.defaultbranch'
-  ): Promise<string | null> {
-    const result =
-      this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'read' } })
-        : await this.request('git_settings', { scope: 'global' })
-    if (
-      !isRecord(result) ||
-      result.scope !== 'global' ||
-      !isRecord(result.values)
-    ) {
-      throw invalidResponse('Invalid global Git settings response')
-    }
-    const value = result.values[key]
-    if (value !== null && typeof value !== 'string') {
-      throw invalidResponse('Invalid global Git setting value')
-    }
-    return value
-  }
-
   /** Write one allowlisted global Git setting through Rust. */
-  async setGlobalGitSetting(
-    key: 'user.name' | 'user.email' | 'init.defaultbranch',
-    value: string
-  ): Promise<void> {
-    if (this.transport === 'wry') {
-      await this.request('git_info', {
-        operation: { type: 'set', key, value },
-      })
-    } else {
-      await this.request('set_git_setting', { scope: 'global', key, value })
-    }
-  }
-
   /** Prepare the global Git config file and return the path chosen by Git. */
   async globalGitConfigPath(): Promise<string> {
     const value =
