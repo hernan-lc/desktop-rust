@@ -208,6 +208,30 @@ machinery, test fixtures, and release infrastructure remain migration work.
       createHook apparatus from repository-operation-context.ts, keep
       sync-visible run semantics, run the full suite — failures reveal
       remaining ambient dependencies directly.
+      LAST-TEST OBSERVATIONAL FACTS (deferred-history retry test): traced
+      resumeHistory across the run — first call early-returns via the
+      active-run guard, second call (post-push present) READ-SUCCESS and
+      consumes/deletes the deferred entry, yet the third call (recovery
+      retry present) still finds deferred=def (so readers.loadHistory
+      re-registers it during the retry while the run is active) and its
+      read FAILS with the synthetic injected fault — impossible via
+      re-execution because the interception consumes the fault exactly
+      once. Therefore the synthetic error is replayed from stored state
+      somewhere, OR the fault was never consumed in round one of the
+      retry variant (pushArguments.length may still be 0 when the first
+      log executes, since the initial push fails before capture — making
+      the interception condition false and deferring consumption to the
+      retry round — meaning the FIRST round error may arrive through the
+      refresh chain rather than the exec). Next diagnostic: trace when
+      the intercepting exec actually consumes the fault (log each
+      consumption with the args) and trace who re-registers deferred
+      during the retry — two cheap probes, then the fix is structural.
+      The credential-rotation timeout is SEPARATE: zero lease-wait
+      traces before the hang, so it is not the lease-wait path — likely
+      a promise that never settles when an operation's error is
+      swallowed (performFailableOperation emitError channel) inside a
+      dependency chain — diagnose by tracing the last git operation
+      before the hang.
       but the mutation pre-check fired anyway. Next diagnostic: capture
       the busy error's stack at the throw site in repository-operation.ts
       for this single test — one cycle, file-traced (fs.appendFileSync
