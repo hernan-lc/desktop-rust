@@ -343,6 +343,17 @@ impl Bridge {
             }
             return;
         }
+        if channel == "desktop.backend.askpass_reply" {
+            if let Some(value) = args.first() {
+                if let Some(id) = value.get("prompt_id").and_then(Value::as_str) {
+                    let secret = value
+                        .get("secret")
+                        .and_then(|secret| secret.as_str().map(str::to_owned));
+                    desktop_backend::askpass::resolve(id, secret);
+                }
+            }
+            return;
+        }
         if channel == "desktop.backend.cancel" {
             if let Err(error) = self.backend.cancel(&args) {
                 tracing::warn!(%error, "invalid backend cancellation");
@@ -636,6 +647,14 @@ fn run_channel(
                         let _ = proxy.send_event(AppEvent::RpcProgress {
                             id: *id,
                             payload: json!({"stream":stream,"data":data}),
+                        });
+                    }
+                }
+                desktop_backend::hook_progress::CommitEvent::AskpassPrompt { prompt_id, prompt } => {
+                    if let Some((proxy, id)) = &progress_target {
+                        let _ = proxy.send_event(AppEvent::RpcProgress {
+                            id: *id,
+                            payload: json!({"event":"askpass_prompt","prompt_id":prompt_id,"prompt":prompt}),
                         });
                     }
                 }

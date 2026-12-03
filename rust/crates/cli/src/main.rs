@@ -144,6 +144,8 @@ enum Action {
     CredentialHelper { operation: String },
     #[command(name = "__printenvz", hide = true)]
     Printenvz,
+    #[command(name = "__askpass", hide = true)]
+    Askpass { prompt: Option<String> },
     /// Open a file or repository in the selected editor, preserving the terminal.
     Editor {
         path: Option<PathBuf>,
@@ -718,6 +720,17 @@ async fn async_main() -> Result<std::process::ExitCode> {
         desktop_core::git_credential_helper(operation).await?;
         return Ok(std::process::ExitCode::SUCCESS);
     }
+    if let Action::Askpass { prompt } = &cli.command {
+        // ssh treats a nonzero exit as a cancelled prompt; the helper never
+        // prints diagnostic detail that could echo prompt contents.
+        let Some(prompt) = prompt else {
+            return Ok(std::process::ExitCode::FAILURE);
+        };
+        return match desktop_core::askpass::helper(prompt).await {
+            Ok(()) => Ok(std::process::ExitCode::SUCCESS),
+            Err(_) => Ok(std::process::ExitCode::FAILURE),
+        };
+    }
     if matches!(cli.command, Action::Printenvz) {
         desktop_core::printenvz::print_environment()?;
         return Ok(std::process::ExitCode::SUCCESS);
@@ -816,7 +829,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         repository_scope.record_id = Some(record.id);
     }
     match cli.command {
-        Action::CredentialHelper { .. } | Action::Printenvz => unreachable!("private helper handled before repository startup"),
+        Action::CredentialHelper { .. } | Action::Printenvz | Action::Askpass { .. } => unreachable!("private helper handled before repository startup"),
         Action::Editor {path,list} => {
             let configuration = registry(cli.config)?.preferences().read()?.external_editor;
             if list {

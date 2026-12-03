@@ -316,6 +316,11 @@ enum ControlOperation {
         decision_id: String,
         ignore_failure: bool,
     },
+    AskpassReply {
+        request_id: u64,
+        prompt_id: String,
+        secret: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1518,6 +1523,20 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
             }
             Some(Rpc {
                 id,
+                operation:
+                    ApplicationOperation::Control(ControlOperation::AskpassReply {
+                        request_id,
+                        prompt_id,
+                        secret,
+                    }),
+                ..
+            }) => {
+                let accepted = active.as_ref().is_some_and(|job| job.id == request_id)
+                    && desktop_core::askpass::resolve(&prompt_id, secret);
+                json!({"id":id,"result":{"accepted":accepted}})
+            }
+            Some(Rpc {
+                id,
                 operation: ApplicationOperation::Control(ControlOperation::Cancel { request_id }),
                 ..
             }) => {
@@ -1651,6 +1670,9 @@ fn commit_event_value(
         }
         CommitEvent::FetchOutput { stream, data } => {
             json!({"event":"fetch_output","request_id":request_id,"stream":stream,"data":data})
+        }
+        CommitEvent::AskpassPrompt { prompt_id, prompt } => {
+            json!({"event":"askpass_prompt","request_id":request_id,"prompt_id":prompt_id,"prompt":prompt})
         }
     }
 }

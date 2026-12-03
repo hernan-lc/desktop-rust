@@ -29,6 +29,12 @@ pub enum CommitEvent {
         stream: &'static str,
         data: String,
     },
+    /// An interactive SSH askpass prompt owned by the receiving request.
+    /// Replies are single-use and never authorize anything by themselves.
+    AskpassPrompt {
+        prompt_id: String,
+        prompt: String,
+    },
 }
 
 tokio::task_local! { static SENDER: (mpsc::Sender<(u64, CommitEvent)>, u64); }

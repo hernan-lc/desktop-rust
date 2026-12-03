@@ -4772,6 +4772,7 @@ mod tests {
                         }
                         desktop_backend::hook_progress::CommitEvent::FetchOutput { .. } => {}
                         desktop_backend::hook_progress::CommitEvent::HookDecision { .. } => {}
+                        desktop_backend::hook_progress::CommitEvent::AskpassPrompt { .. } => {}
                     }
                 }
                 backend.cancel(&[json!({"request_id":request_id})]).unwrap();

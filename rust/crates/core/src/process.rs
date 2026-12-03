@@ -182,14 +182,27 @@ async fn run_clone_inner(
             "GIT_ASKPASS",
             "GIT_USER_AGENT",
             "SSH_ASKPASS",
+            "SSH_ASKPASS_REQUIRE",
             "DISPLAY",
             "GIT_SSH_COMMAND",
             "GIT_CONFIG_PARAMETERS",
             "GIT_CONFIG",
+            crate::askpass::BROKER_ENV,
+            crate::askpass::CAPABILITY_ENV,
         ] {
             command.env_remove(variable);
         }
         command.env("GIT_CONFIG_COUNT", "0");
+    }
+    // SSH askpass plumbing: passphrase and host-key prompts are answered
+    // interactively through the owning renderer request. When no renderer
+    // channel exists (non-interactive contexts) no plumbing is installed and
+    // ssh authentication fails exactly as before.
+    let askpass = crate::askpass::Askpass::start().await.ok().flatten();
+    if let Some(askpass) = &askpass {
+        for (key, value) in askpass.env() {
+            command.env(key, value);
+        }
     }
     // Renderer-supplied configuration applies after the scrub so it survives
     // in every credential arrangement. The renderer is input-validated and
@@ -916,10 +929,23 @@ async fn run_bound_remote_operation(
             "GIT_ASKPASS",
             "GIT_USER_AGENT",
             "SSH_ASKPASS",
+            "SSH_ASKPASS_REQUIRE",
             "DISPLAY",
             "GIT_SSH_COMMAND",
+            crate::askpass::BROKER_ENV,
+            crate::askpass::CAPABILITY_ENV,
         ] {
             command.env_remove(variable);
+        }
+    }
+    // SSH askpass plumbing: passphrase and host-key prompts are answered
+    // interactively through the owning renderer request. When no renderer
+    // channel exists (non-interactive contexts) no plumbing is installed and
+    // ssh authentication fails exactly as before.
+    let askpass = crate::askpass::Askpass::start().await.ok().flatten();
+    if let Some(askpass) = &askpass {
+        for (key, value) in askpass.env() {
+            command.env(key, value);
         }
     }
     if let Some(parameters) = operation_config_parameters {
