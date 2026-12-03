@@ -58,13 +58,21 @@ machinery, test fixtures, and release infrastructure remain migration work.
       remember-persistence, and wrong-secret self-correction via
       same-operation retry detection. Verified: 6/6 Rust round-trip tests,
       real OpenSSH 10.6 chain semantics, real-binary helper round trip,
-      8/8 renderer tests. Deferred with exact semantics: (1) host-key
-      confirmation prompts are REFUSED — first connections to new hosts
-      still fail unless the host is already in known_hosts; the pinned
-      GitHub fingerprint table plus the existing AddSSHHost popup are the
-      designed slice; (2) password-auth prompts refused likewise;
-      (3) Windows wrapper semantics need real Windows verification;
-      (4) full e2e ssh-clone automation needs key-in-HOME orchestration.
+      8/8 renderer tests. HOST-KEY SLICE IMPLEMENTED (38f79e88a9):
+      GitHub's three current host-key fingerprints (RSA/ECDSA/ED25519)
+      are pinned in the host broker binary — verified byte-exact against
+      the live keys served by github.com:22 and ssh.github.com:443 — and
+      matching prompts are answered silently without renderer-controlled
+      code in the acceptance path; every other host key surfaces through
+      the existing AddSSHHost dialog where the user alone decides, and
+      declining replies empty so ssh fails exactly as before the broker.
+      Verified: 8/8 Rust tests (pin parsing, exact-match acceptance,
+      wrong-host/wrong-fingerprint/wrong-key-type refusal), 9/9 renderer
+      tests (accept and decline round trips). Deferred with exact
+      semantics: (1) password-auth prompts refused — password-based ssh
+      still fails; (2) Windows wrapper semantics need real Windows
+      verification; (3) full e2e ssh-clone automation needs key-in-HOME
+      orchestration.
       Historical decomposition below kept for the credential-helper part.
       Measured decomposition of the trampoline slice: the renderer supplies
       `RendererCloneTrampoline` (ssh_askpass path, desktop_port, token,
