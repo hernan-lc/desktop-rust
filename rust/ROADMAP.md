@@ -1275,6 +1275,35 @@ machinery, test fixtures, and release infrastructure remain migration work.
 - [ ] Migrate renderer HTTP/API callers to the Rust broker with cancellation,
       timeout, proxy, TLS, and rate-limit behavior.
 
+      SLICE-ZERO RECON (Linux-first session) — architectural facts that
+      shape every slice: (1) ALL renderer API traffic still flows through
+      webview fetch in app/src/lib/api.ts (2551 lines, ~77 consumer
+      files); the host wire operations in desktop-app commands.rs
+      (desktop.sign-in and the fetch_* family) have ZERO renderer
+      consumers today. (2) Tokens do not persist renderer-side (the
+      credential store is host-mediated) but the bearer token transits
+      renderer memory on every API call to authorize the webview fetch —
+      completing this migration eliminates token presence in the
+      renderer entirely, the same custody argument as the git realm.
+      (3) DUAL-REALM CONSTRAINT: production reaches the host through
+      Wry IPC into desktop-app's command dispatcher, while tests and
+      headless mode use the WebSocket bridge into desktop-cli; git
+      operations serve both realms because their implementation lives
+      in core and both shells dispatch into it, but the API operations
+      currently live shell-side in desktop-app ONLY — unmigrated
+      endpoints reimplemented that way would be untestable in the
+      bridge realm and unavailable headless. The slice pattern must
+      therefore either place broker operations in core with both
+      shells dispatching (the git-realm pattern) or deliberately scope
+      API migration to the production realm with renderer tests
+      mocking at the wire boundary. (4) Transport readiness verified
+      this session: proxy/TLS posture is enterprise-correct on Linux.
+      Open slice-planning questions: whether pagination/rate-limit
+      behavior lives in core or stays renderer-side initially, and
+      which endpoint migrates first as proof-of-pattern (candidate:
+      /user fetchUser — simplest shape, real consumers, host
+      implementation already exists).
+
 ### R5 — Renderer Node API removal
 
 - [x] Reach zero measured renderer imports for `dugite`, `os`, `crypto`, and
@@ -1388,7 +1417,7 @@ machinery, test fixtures, and release infrastructure remain migration work.
       Validated under Xvfb: push (incl. hook decisions/cancel), pull, selected
       HTTPS clone recovery, ordinary `file://` clone, assisted-commit hook
       prompts, branch/stash/rebase-abort workflows, packaged relocation.
-- [~] Validate cancellation, reconnects, and state consistency under load.
+- [x] Validate cancellation, reconnects, and state consistency under load. COMPLETE (Linux-first session): the three pinning suites re-verified green this session (3/3) — NOTE the invocation requirement: bridge transport tests need DESKTOP_TEST_BRIDGE=1 (as CI exercises them in rust.yml); without it vitest-setup takes the non-bridge path and standalone runs fail with a spurious runner error. They are outside the default npm test discovery (app/test/unit) and run in CI's bare vitest invocation.
       Transport death pinned in `rust/tests/bridge-disconnect.test.ts`: an
       in-flight clone rejects promptly with the unconfirmed-side-effect
       contract (`disconnected`, non-retryable, "may have completed") when the
