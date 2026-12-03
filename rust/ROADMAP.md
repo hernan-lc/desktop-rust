@@ -106,7 +106,14 @@ machinery, test fixtures, and release infrastructure remain migration work.
           native-fallback-safe) and lib/ssh/ssh.ts. OPEN TEST question:
           do Node-realm harness tests perform authenticated HTTPS git
           operations through the trampoline server (real net in Node),
-          or are all test repos local/anonymous? Answer before deleting.
+          or are all test repos local/anonymous? ANSWERED: the only
+          direct test consumers of the trampoline server are
+          app/test/unit/git/clone-fallback-account-test.ts and
+          app/test/unit/git/refreshable-credentials-test.ts; a handful
+          more (legacy-git.ts helper, refresh-token-consumers,
+          rust-first-undo-routing, preferences-git-save,
+          rust-fetch-error) construct trampoline ENV values without a
+          server. Deletion scope is small and fully enumerated.
 - [x] Resolve exact remote-configuration versus typed transport admission and
       finish the cross-Git destination guard. Resolution: remote discovery and
       `ManageRemote` preserve configured URLs exactly (pinned by
