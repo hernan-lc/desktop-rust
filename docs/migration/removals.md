@@ -57,6 +57,23 @@ progress, security, and byte-exact behavior.
   `script/test.mts`; the binary-stdin corruption the conversion exposed in
   the streaming shim (cross-realm `instanceof` failure) is fixed and pinned
   by `host-git-exec-binary-stdin-test.ts`.
+- The `desktop-shell-core-legacy` crate entirely. Its application core,
+  menu model, platform integration, git engine, and the api/error/ipc/
+  models/storage cluster were absorbed into `rust/crates/desktop-app`
+  (the crate's only consumer) across five commits; workspace members and
+  dependency aliases are removed and `cargo test --workspace` is green
+  with the crate directory absent. Only one core crate remains:
+  `rust/crates/core`.
+- The legacy-hooks test harness and the renderer hook-interception
+  machinery. Hook execution for commit/push is host-owned in Rust with
+  progress/decision callbacks streamed through typed operations;
+  `interceptHooks` had no production consumer and the harness circularly
+  tested itself. Deleted: the six `helpers/legacy-hooks` files, three
+  machinery self-tests, `lib/hooks/get-repo-hooks` and
+  `git-config-parameters` with their circular tests, and the
+  `interceptHooks` execution option. The behavior hook suites are kept
+  and exercise real Rust-host hook execution; seam-mocking suites were
+  rewired to the live `require_hook_callbacks` contracts.
 
 ## Temporary compatibility pieces
 
@@ -71,9 +88,7 @@ progress, security, and byte-exact behavior.
 
 | Candidate | Required before deletion |
 | --- | --- |
-| `rust/crates/desktop-shell-core-legacy` | Useful services are merged into `rust/crates/core`; GUI, CLI, and bridge no longer depend on it. |
 | `rust/crates/native` as an independent host | The definitive shell is validated on supported platforms; any required executable compatibility is represented explicitly. |
-| TypeScript persistence/domain projections | Rust is authoritative and TypeScript uses generated or narrow contracts. |
 | Residual release scripts | Versioning, packaging, signing, updates, and license inventory are validated without them. |
 | Stale migration documentation | Current concise documentation covers architecture, status, roadmap, and removal gates. |
 
