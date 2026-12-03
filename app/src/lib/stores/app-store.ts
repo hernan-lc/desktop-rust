@@ -34,9 +34,8 @@ import type {
   CopilotModelSelections,
   CopilotModelSelectionsByAccount,
   CopilotModelsByAccount,
-  CopilotQuotaSnapshots,
-  CopilotQuotaSnapshotsByAccount,
 } from './copilot-store'
+import { CopilotQuotaProjection } from './copilot-quota-projection'
 import {
   CommitMessageGenerationCancelledError,
   getCopilotAccountCacheKey,
@@ -657,6 +656,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   )
   private readonly gitStoreCache: GitStoreCache
   private readonly assistedCommits: AssistedCommitCoordinator
+  private copilotQuotaProjection!: CopilotQuotaProjection
 
   private accounts: ReadonlyArray<Account> = new Array<Account>()
   private repositories: ReadonlyArray<Repository> = new Array<Repository>()
@@ -852,8 +852,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private selectedCopilotModelsByAccount: CopilotModelSelectionsByAccount =
     new Map()
   private copilotModelsByAccount: CopilotModelsByAccount = new Map()
-  private copilotQuotaSnapshotsByAccount: CopilotQuotaSnapshotsByAccount =
-    new Map()
   private byokProviders: ReadonlyArray<IBYOKProvider> = []
 
   public constructor(
@@ -1194,9 +1192,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
       )
       this.assistedCommits.context.abortUnauthorized()
       this.syncCopilotModelsFromCache()
-      this.syncCopilotQuotaSnapshotsFromCache()
+      this.copilotQuotaProjection.syncFromCache()
       this.updateCopilotModelsForCurrentAccount()
-      this.updateCopilotQuotaSnapshotsForCurrentAccount()
+      this.copilotQuotaProjection.updateForCurrentAccount()
       const endpointTokens = accounts.map<EndpointToken>(
         ({ endpoint, token }) => ({ endpoint, token })
       )
@@ -1245,9 +1243,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // UpdateState in the AppState so we need to emit whenever it updates.
     updateStore.onDidChange(() => this.emitUpdate())
 
+    this.copilotQuotaProjection = new CopilotQuotaProjection(
+      this.copilotStore,
+      () => this.getCopilotSettingsAccounts(),
+      () => this.emitUpdate()
+    )
+
     this.copilotStore.onDidUpdate(() => {
       this.syncCopilotModelsFromCache()
-      this.syncCopilotQuotaSnapshotsFromCache()
+      this.copilotQuotaProjection.syncFromCache()
       this.emitUpdate()
     })
   }
@@ -1280,23 +1284,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.copilotModelsByAccount = copilotModelsByAccount
   }
 
-  private syncCopilotQuotaSnapshotsFromCache(): void {
-    const accounts = this.getCopilotSettingsAccounts()
-    const copilotQuotaSnapshotsByAccount = new Map<
-      string,
-      CopilotQuotaSnapshots | null
-    >()
-
-    for (const account of accounts) {
-      copilotQuotaSnapshotsByAccount.set(
-        getCopilotAccountCacheKey(account),
-        this.copilotStore.getCachedQuotaSnapshots(account)
-      )
-    }
-
-    this.copilotQuotaSnapshotsByAccount = copilotQuotaSnapshotsByAccount
-  }
-
   private updateCopilotModelsForCurrentAccount(): void {
     const accounts = this.getCopilotSettingsAccounts()
 
@@ -1312,26 +1299,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.fetchCopilotModelsForCurrentAccounts().catch(e => {
       log.warn(
         'AppStore: Failed to fetch Copilot models after account update',
-        e
-      )
-    })
-  }
-
-  private updateCopilotQuotaSnapshotsForCurrentAccount(): void {
-    const accounts = this.getCopilotSettingsAccounts()
-
-    if (
-      accounts.length === 0 ||
-      accounts.every(
-        account => this.copilotStore.getCachedQuotaSnapshots(account) !== null
-      )
-    ) {
-      return
-    }
-
-    this.fetchCopilotQuotaSnapshotsForCurrentAccounts().catch(e => {
-      log.warn(
-        'AppStore: Failed to fetch Copilot quota snapshots after account update',
         e
       )
     })
@@ -1538,7 +1505,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       showChangesFilter: this.showChangesFilter,
       selectedCopilotModelsByAccount: this.selectedCopilotModelsByAccount,
       copilotModelsByAccount: this.copilotModelsByAccount,
-      copilotQuotaSnapshotsByAccount: this.copilotQuotaSnapshotsByAccount,
+      copilotQuotaSnapshotsByAccount: this.copilotQuotaProjection.byAccount,
       byokProviders: this.byokProviders,
     }
   }
@@ -13449,7 +13416,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public async _fetchCopilotQuotaSnapshots(): Promise<void> {
-    return this.fetchCopilotQuotaSnapshotsForCurrentAccounts()
+    return this.copilotQuotaProjection.fetchForCurrentAccounts()
   }
 
   private async fetchCopilotModelsForCurrentAccounts(): Promise<void> {
@@ -13472,29 +13439,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
     if ([...copilotModelsByAccount.values()].some(models => models !== null)) {
       this.scrubMissingCopilotModelSelections()
     }
-    this.emitUpdate()
-  }
-
-  private async fetchCopilotQuotaSnapshotsForCurrentAccounts(): Promise<void> {
-    const accounts = this.getCopilotSettingsAccounts()
-    if (accounts.length === 0) {
-      this.copilotQuotaSnapshotsByAccount = new Map()
-      this.emitUpdate()
-      return
-    }
-
-    const copilotQuotaSnapshotsByAccount = new Map(
-      this.copilotQuotaSnapshotsByAccount
-    )
-
-    for (const account of accounts) {
-      copilotQuotaSnapshotsByAccount.set(
-        getCopilotAccountCacheKey(account),
-        await this.copilotStore.getQuotaSnapshots(account)
-      )
-    }
-
-    this.copilotQuotaSnapshotsByAccount = copilotQuotaSnapshotsByAccount
     this.emitUpdate()
   }
 

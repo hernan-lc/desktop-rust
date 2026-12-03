@@ -101,7 +101,7 @@ describe('AppStore token refresh usage stats wiring', () => {
     )
     // Account changes must not perform real authenticated background work here.
     appStore['updateCopilotModelsForCurrentAccount'] = () => {}
-    appStore['updateCopilotQuotaSnapshotsForCurrentAccount'] = () => {}
+    appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
     appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
     await accountsStore.getAll()
   })

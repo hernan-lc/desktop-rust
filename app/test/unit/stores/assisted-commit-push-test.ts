@@ -281,7 +281,7 @@ describe('AppStore assisted push with real local remotes', () => {
       )
       const h = await createAssistedCommitRunHarness(t, accounts)
       h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
-      h.appStore['updateCopilotQuotaSnapshotsForCurrentAccount'] = () => {}
+      h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
       h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
       const original = h.appStore['accounts'][0]
       const account = await accounts.addAccount(original, {
