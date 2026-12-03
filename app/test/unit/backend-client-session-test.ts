@@ -13,8 +13,17 @@ function snapshotTransport(client: BackendClient) {
       method: string,
       params: Record<string, unknown>
     ) => Promise<unknown>
-    releaseComparisonSnapshot: (id: string) => Promise<void>
   }
+}
+
+function comparisonSessionOf(client: BackendClient) {
+  return (
+    client as unknown as {
+      comparisonSession: {
+        releaseComparisonSnapshot: (id: string) => Promise<void>
+      }
+    }
+  ).comparisonSession
 }
 
 function installWryBridge(bridge: Record<string, unknown>) {
@@ -923,7 +932,7 @@ describe('backend Copilot session cleanup', () => {
       .spyOn(snapshotTransport(client), 'repositoryRendererRequest')
       .mockResolvedValue({ kind: 'snapshot', id, size: 11 })
     const release = vi
-      .spyOn(snapshotTransport(client), 'releaseComparisonSnapshot')
+      .spyOn(comparisonSessionOf(client), 'releaseComparisonSnapshot')
       .mockResolvedValue(undefined)
     await expect(
       client.repositoryReadSnapshot('/repo', 'renderer_working_file', {
@@ -964,7 +973,7 @@ describe('backend Copilot session cleanup', () => {
         throw new Error(`Unexpected request: ${method}`)
       })
     const release = vi
-      .spyOn(snapshotTransport(client), 'releaseComparisonSnapshot')
+      .spyOn(comparisonSessionOf(client), 'releaseComparisonSnapshot')
       .mockResolvedValue(undefined)
     const params = { path: 'file', max_bytes: 10 }
     const result = await client.repositoryReadSnapshot(
@@ -1158,7 +1167,7 @@ describe('backend Copilot session cleanup', () => {
         throw new Error('preview failed')
       })
     const release = vi
-      .spyOn(snapshotTransport(client), 'releaseComparisonSnapshot')
+      .spyOn(comparisonSessionOf(client), 'releaseComparisonSnapshot')
       .mockResolvedValue(undefined)
     const content = 'x'.repeat(50_000)
     await expect(

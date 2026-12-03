@@ -81,6 +81,7 @@ import { CopilotBackend } from './client-copilot'
 import { CloneBackend } from './client-clone'
 import { BranchBackend } from './client-branch'
 import { HostIntegrationBackend } from './client-host-integration'
+import { ComparisonSession } from './client-comparison-session'
 import { RemoteBackend } from './client-remote'
 import { RebaseBackend } from './client-rebase'
 import { MergeBackend } from './client-merge'
@@ -93,7 +94,6 @@ export class BackendClient {
   private wsChangelog: WebSocketTransport | null = null
   private changelogRequests = 0
   private transport: 'wry' | 'ws' | 'none' = 'none'
-  private comparisonTurn: Promise<void> = Promise.resolve()
 
   constructor() {
     const w = (window as any).__desktop as WryBridge | undefined
@@ -290,6 +290,18 @@ export class BackendClient {
     (method, params, opts) => this.request(method, params, opts),
     (repositoryPath, method, params, options) =>
       this.repositoryRead(repositoryPath, method, params, options)
+  )
+
+  // Comparison-session machinery — mutex + snapshot upload/decode protocol.
+  private readonly comparisonSession = new ComparisonSession(
+    () => this.transport,
+    (method, params) => this.request(method, params),
+    (repositoryPath, method, params) =>
+      this.repositoryRendererRequest(
+        repositoryPath,
+        method as 'renderer_resolution_begin',
+        params
+      )
   )
 
   async availableRustTerminals(): Promise<
@@ -2293,13 +2305,13 @@ export class BackendClient {
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) {
       throw backendFailure('invalid_request', 'Invalid assisted blob request')
     }
-    return this.serializedComparison(async () => {
+    return this.comparisonSession.serializedComparison(async () => {
       const value = await this.repositoryRead(
         repositoryPath,
         'assisted_commit_blob',
         { sha, environment: serializeGitEnvironment(environment) }
       )
-      const decoded = await this.decodeComparisonSnapshot(
+      const decoded = await this.comparisonSession.decodeComparisonSnapshot(
         repositoryPath,
         value,
         false
@@ -2323,7 +2335,7 @@ export class BackendClient {
     ) {
       throw backendFailure('invalid_request', 'Invalid assisted hash blob request')
     }
-    return this.withUploadedSessionBytes(
+    return this.comparisonSession.withUploadedSessionBytes(
       repositoryPath,
       bytes,
       'assisted blob',
@@ -2479,7 +2491,7 @@ export class BackendClient {
     ) {
       throw backendFailure('invalid_request', 'Invalid assisted frozen diff request')
     }
-    return this.serializedComparison(async () => {
+    return this.comparisonSession.serializedComparison(async () => {
       const value = await this.repositoryRead(
         repositoryPath,
         'assisted_commit_frozen_diff',
@@ -2490,7 +2502,7 @@ export class BackendClient {
           environment: serializeGitEnvironment(environment),
         }
       )
-      const decoded = await this.decodeComparisonSnapshot(
+      const decoded = await this.comparisonSession.decodeComparisonSnapshot(
         repositoryPath,
         value,
         false,
@@ -2518,7 +2530,7 @@ export class BackendClient {
     ) {
       throw backendFailure('invalid_request', 'Invalid assisted certification diff request')
     }
-    return this.serializedComparison(async () => {
+    return this.comparisonSession.serializedComparison(async () => {
       const value = await this.repositoryRead(
         repositoryPath,
         'assisted_commit_certify_diff',
@@ -2528,7 +2540,7 @@ export class BackendClient {
           environment: serializeGitEnvironment(environment),
         }
       )
-      const decoded = await this.decodeComparisonSnapshot(
+      const decoded = await this.comparisonSession.decodeComparisonSnapshot(
         repositoryPath,
         value,
         false,
@@ -2563,7 +2575,7 @@ export class BackendClient {
     ) {
       throw backendFailure('invalid_request', 'Invalid assisted native conversion request')
     }
-    return this.withUploadedSessionBytes(
+    return this.comparisonSession.withUploadedSessionBytes(
       repositoryPath,
       bytes,
       'native conversion',
@@ -4287,12 +4299,7 @@ export class BackendClient {
     oldPath: string | undefined,
     hideWhitespace: boolean
   ): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array }> {
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => {
-      releaseTurn = resolve
-    })
-    await previous
+    const releaseTurn = await this.comparisonSession.acquireTurn()
     try {
       const params = {
         revision,
@@ -4323,7 +4330,7 @@ export class BackendClient {
       }
       // Older hosts return a bare base64 string.
       if (typeof value === 'string') value = { kind: 'diff', data: value }
-      const result = await this.decodeComparisonSnapshot(
+      const result = await this.comparisonSession.decodeComparisonSnapshot(
         repositoryPath,
         value,
         false
@@ -4347,12 +4354,7 @@ export class BackendClient {
   ): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array } | null> {
     // A transport handles one request at a time. Keep each snapshot and its
     // chunk reads together so another comparison cannot block their release.
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => {
-      releaseTurn = resolve
-    })
-    await previous
+    const releaseTurn = await this.comparisonSession.acquireTurn()
     try {
       return await this.readComparisonSnapshot(
         repositoryPath,
@@ -4374,12 +4376,7 @@ export class BackendClient {
     after: string,
     mergeBase: boolean
   ): Promise<Uint8Array | null> {
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => {
-      releaseTurn = resolve
-    })
-    await previous
+    const releaseTurn = await this.comparisonSession.acquireTurn()
     try {
       const result = await this.readComparisonSnapshot(
         repositoryPath,
@@ -4443,7 +4440,7 @@ export class BackendClient {
         params
       )
     }
-    return this.decodeComparisonSnapshot(repositoryPath, value, !mergeBase)
+    return this.comparisonSession.decodeComparisonSnapshot(repositoryPath, value, !mergeBase)
   }
 
   async repositoryReadSnapshot(
@@ -4476,12 +4473,7 @@ export class BackendClient {
         : method === 'renderer_staged_diff'
           ? 10 * 1024 * 1024
           : 70_000_000
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => {
-      releaseTurn = resolve
-    })
-    await previous
+    const releaseTurn = await this.comparisonSession.acquireTurn()
     try {
       const value = await this.repositoryRendererRequest(
         repositoryPath,
@@ -4495,7 +4487,7 @@ export class BackendClient {
         value.kind === 'too_large'
       )
         throw backendFailure('file_too_large', 'Working file exceeds the supported size')
-      const result = await this.decodeComparisonSnapshot(
+      const result = await this.comparisonSession.decodeComparisonSnapshot(
         repositoryPath,
         value,
         method === 'renderer_staged_diff',
@@ -4521,12 +4513,7 @@ export class BackendClient {
     options: { content: string } | { stage: 'ours' | 'theirs' },
     hideWhitespace: boolean
   ): Promise<{ oldContents: string; newContents: string; raw: Uint8Array }> {
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => {
-      releaseTurn = resolve
-    })
-    await previous
+    const releaseTurn = await this.comparisonSession.acquireTurn()
     let uploadId: string | undefined
     try {
       const content = new TextEncoder().encode(
@@ -4571,7 +4558,7 @@ export class BackendClient {
           hide_whitespace: hideWhitespace,
         }
       )
-      const result = await this.decodeComparisonSnapshot(
+      const result = await this.comparisonSession.decodeComparisonSnapshot(
         repositoryPath,
         value,
         false
@@ -4591,189 +4578,8 @@ export class BackendClient {
         raw: result.subarray(end),
       }
     } finally {
-      if (uploadId !== undefined) await this.releaseComparisonSnapshot(uploadId)
+      if (uploadId !== undefined) await this.comparisonSession.releaseComparisonSnapshot(uploadId)
       releaseTurn()
-    }
-  }
-
-  private async serializedComparison<T>(
-    operation: () => Promise<T>
-  ): Promise<T> {
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => {
-      releaseTurn = resolve
-    })
-    await previous
-    try {
-      return await operation()
-    } finally {
-      releaseTurn()
-    }
-  }
-
-  private async uploadSessionBytes(
-    repositoryPath: string,
-    bytes: Uint8Array,
-    label: string
-  ): Promise<string> {
-    const upload = await this.repositoryRendererRequest(
-      repositoryPath,
-      'renderer_resolution_begin',
-      {}
-    )
-    if (
-      !isRecord(upload) ||
-      upload.kind !== 'snapshot' ||
-      upload.size !== 0 ||
-      typeof upload.id !== 'string' ||
-      !/^[0-9a-f-]{36}$/.test(upload.id)
-    ) {
-      throw invalidResponse(`Invalid ${label} upload`)
-    }
-    const uploadId = upload.id
-    for (let offset = 0; offset < bytes.length; ) {
-      const chunk = bytes.subarray(offset, offset + 24 * 1024)
-      const data = btoa(String.fromCharCode(...chunk))
-      const result = await this.repositoryRendererRequest(
-        repositoryPath,
-        'renderer_resolution_append',
-        { snapshot_id: uploadId, offset, data }
-      )
-      offset += chunk.length
-      if (!isRecord(result) || result.size !== offset) {
-        throw invalidResponse(`Invalid ${label} upload progress`)
-      }
-    }
-    return uploadId
-  }
-
-  private async withUploadedSessionBytes<T>(
-    repositoryPath: string,
-    bytes: Uint8Array,
-    label: string,
-    operation: (input: Record<string, unknown>) => Promise<T>
-  ): Promise<T> {
-    if (bytes.length > 70_000_000) {
-      throw backendFailure('invalid_request', `${label} input exceeds the supported size`)
-    }
-    if (bytes.length <= 24 * 1024) {
-      return operation({ bytes_base64: Buffer.from(bytes).toString('base64') })
-    }
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => {
-      releaseTurn = resolve
-    })
-    await previous
-    let uploadId: string | undefined
-    try {
-      uploadId = await this.uploadSessionBytes(repositoryPath, bytes, label)
-      return await operation({
-        bytes_base64: '',
-        snapshot_id: uploadId,
-        size: bytes.length,
-      })
-    } catch (error) {
-      if (uploadId !== undefined) await this.releaseComparisonSnapshot(uploadId)
-      throw error
-    } finally {
-      releaseTurn()
-    }
-  }
-
-  private async releaseComparisonSnapshot(id: string): Promise<void> {
-    await (this.transport === 'ws'
-      ? this.request('release_comparison_snapshot', { snapshot_id: id })
-      : this.request('git_info', {
-          operation: { type: 'release_comparison_snapshot', snapshot_id: id },
-        })
-    ).catch(() => {})
-  }
-
-  private async decodeComparisonSnapshot(
-    repositoryPath: string,
-    value: unknown,
-    allowBadRevision: boolean,
-    maxBytes = 70_000_000
-  ): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array } | null> {
-    if (isRecord(value) && allowBadRevision && value.kind === 'bad_revision')
-      return null
-    if (
-      isRecord(value) &&
-      value.kind === 'diff' &&
-      typeof value.data === 'string' &&
-      value.data.length <= 2_796_204 &&
-      /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-        value.data
-      )
-    ) {
-      const decoded = atob(value.data)
-      if (decoded.length > Math.min(2 * 1024 * 1024, maxBytes))
-        throw invalidResponse('Invalid legacy comparison size')
-      return Uint8Array.from(decoded, character => character.charCodeAt(0))
-    }
-    if (
-      isRecord(value) &&
-      value.kind === 'unrenderable' &&
-      typeof value.prefix === 'string' &&
-      value.prefix.length <= 87384 &&
-      /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-        value.prefix
-      )
-    ) {
-      const decoded = atob(value.prefix)
-      return {
-        kind: 'unrenderable',
-        prefix: Uint8Array.from(decoded, character => character.charCodeAt(0)),
-      }
-    }
-    if (
-      !isRecord(value) ||
-      value.kind !== 'snapshot' ||
-      typeof value.id !== 'string' ||
-      !/^[0-9a-f-]{36}$/.test(value.id)
-    )
-      throw invalidResponse('Invalid comparison snapshot')
-    const id = value.id
-    try {
-      if (
-        !Number.isSafeInteger(value.size) ||
-        (value.size as number) < 0 ||
-        (value.size as number) > maxBytes
-      )
-        throw invalidResponse('Invalid comparison size')
-      const size = value.size as number
-      const bytes = new Uint8Array(size)
-      for (let offset = 0; offset < size; ) {
-        const length = Math.min(512 * 1024, size - offset)
-        const chunk = await this.repositoryRendererRequest(
-          repositoryPath,
-          'renderer_compare_diff_chunk',
-          { snapshot_id: id, offset, length }
-        )
-        if (
-          !isRecord(chunk) ||
-          chunk.offset !== offset ||
-          chunk.size !== size ||
-          typeof chunk.data !== 'string' ||
-          chunk.data.length > Math.ceil(length / 3) * 4 ||
-          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-            chunk.data
-          )
-        )
-          throw invalidResponse('Invalid comparison chunk')
-        const decoded = atob(chunk.data)
-        if (decoded.length !== length)
-          throw invalidResponse('Incomplete comparison chunk')
-        for (let index = 0; index < decoded.length; index++)
-          bytes[offset + index] = decoded.charCodeAt(index)
-        offset += length
-      }
-      return bytes
-    } finally {
-      // A disconnected session or failed release is reclaimed by the host's TTL.
-      await this.releaseComparisonSnapshot(id)
     }
   }
 
@@ -6184,12 +5990,7 @@ export class BackendClient {
     revision: string,
     path: string
   ): Promise<Uint8Array | null | 'unsupported'> {
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => {
-      releaseTurn = resolve
-    })
-    await previous
+    const releaseTurn = await this.comparisonSession.acquireTurn()
     try {
       let value: unknown
       try {
@@ -6210,7 +6011,7 @@ export class BackendClient {
       }
       if (value === null) return null
       if (isRecord(value) && value.kind === 'too_large') return 'unsupported'
-      const result = await this.decodeComparisonSnapshot(
+      const result = await this.comparisonSession.decodeComparisonSnapshot(
         repositoryPath,
         value,
         false
