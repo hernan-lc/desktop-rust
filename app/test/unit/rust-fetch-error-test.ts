@@ -10,9 +10,6 @@ import { PopupType } from '../../src/models/popup'
 import { samlReauthRequired } from '../../src/ui/dispatcher/error-handlers'
 import type { Dispatcher } from '../../src/ui/dispatcher'
 
-vi.mock('../../src/lib/trampoline/trampoline-environment', () => ({
-  withTrampolineEnv: vi.fn(),
-}))
 vi.mock('../helpers/legacy-hooks/with-hooks-env', () => ({
   withHooksEnv: vi.fn(),
 }))

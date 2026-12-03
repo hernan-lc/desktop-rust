@@ -30,16 +30,6 @@ vi.mock('../../src/lib/helpers/default-branch', () => ({
   getDefaultBranch: vi.fn(),
   setDefaultBranch: mocks.setBranch,
 }))
-vi.mock('../../src/lib/trampoline/trampoline-environment', () => ({
-  withTrampolineEnv: vi.fn(),
-  getIsBackgroundTaskEnvironment: vi.fn(),
-  getDesktopAskpassTrampolinePath: vi.fn(),
-  getSSHWrapperPath: vi.fn(),
-  getTrampolineEnvironmentPath: vi.fn(),
-  getTrampolineFallbackAccount: vi.fn(),
-  holdCredentialLease: vi.fn(),
-  setHasRejectedCredentialsForEndpoint: vi.fn(),
-}))
 import { Preferences } from '../../src/ui/preferences/preferences'
 
 function createPreferences() {
