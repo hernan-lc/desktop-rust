@@ -14,6 +14,13 @@ const hostKeyPopups: Array<{
   fingerprint: string
   onSubmit: (addHost: boolean) => void
 }> = []
+const passwordPopups: Array<{
+  username: string
+  onSubmit: (
+    password: string | undefined,
+    storePassword: boolean
+  ) => void
+}> = []
 
 let registeredHandler:
   | ((prompt: {
@@ -39,6 +46,19 @@ vi.mock('../../src/backend/client', () => ({
 }))
 
 const storedPassphrases = new Map<string, string>()
+const storedPasswords = new Map<string, string>()
+
+vi.mock('../../src/lib/ssh/ssh-user-password', () => ({
+  getSSHUserPassword: async (username: string) =>
+    storedPasswords.get(username) ?? null,
+  storeSSHUserPassword: async (username: string, password: string) => {
+    storedPasswords.set(username, password)
+  },
+  deleteSSHUserPassword: async (username: string) => {
+    storedPasswords.delete(username)
+  },
+}))
+
 vi.mock('../../src/lib/ssh/ssh-key-passphrase', () => ({
   getSSHKeyPassphrase: async (keyPath: string) =>
     storedPassphrases.get(keyPath) ?? null,
@@ -72,8 +92,21 @@ const dispatcher = {
           fingerprint: string
           onSubmit: (addHost: boolean) => void
         }
+      | {
+          type: PopupType.SSHUserPassword
+          username: string
+          onSubmit: (
+            password: string | undefined,
+            storePassword: boolean
+          ) => void
+        }
   ) => {
-    if (popup.type === PopupType.AddSSHHost) {
+    if (popup.type === PopupType.SSHUserPassword) {
+      passwordPopups.push({
+        username: popup.username,
+        onSubmit: popup.onSubmit,
+      })
+    } else if (popup.type === PopupType.AddSSHHost) {
       hostKeyPopups.push({
         host: popup.host,
         fingerprint: popup.fingerprint,
@@ -90,7 +123,9 @@ describe('SSH askpass handler', () => {
     replies.length = 0
     popups.length = 0
     hostKeyPopups.length = 0
+    passwordPopups.length = 0
     storedPassphrases.clear()
+    storedPasswords.clear()
     installAskpassHandler(dispatcher)
   })
   afterEach(() => {
@@ -177,6 +212,54 @@ describe('SSH askpass handler', () => {
     assert.equal(replies[0].secret, 'yes')
   })
 
+  it('answers ssh password prompts with the stored password silently', async () => {
+    storedPasswords.set('git@git.example.com', 'stored-secret')
+    prompt("git@git.example.com's password: ")
+    await vi.waitFor(() => assert.equal(replies.length, 1))
+    assert.equal(replies[0].secret, 'stored-secret')
+    assert.equal(passwordPopups.length, 0)
+  })
+
+  it('asks the user for unknown ssh passwords and remembers on opt-in', async () => {
+    prompt("git@git.example.com's password: ")
+    await vi.waitFor(() => assert.equal(passwordPopups.length, 1))
+    assert.equal(passwordPopups[0].username, 'git@git.example.com')
+    assert.equal(replies.length, 0)
+    passwordPopups[0].onSubmit('typed-secret', true)
+    assert.equal(replies.length, 1)
+    assert.equal(replies[0].secret, 'typed-secret')
+    assert.equal(storedPasswords.get('git@git.example.com'), 'typed-secret')
+  })
+
+  it('drops a stored password that ssh rejected and asks the user', async () => {
+    storedPasswords.set('git@git.example.com', 'wrong-secret')
+    prompt("git@git.example.com's password: ")
+    await vi.waitFor(() => assert.equal(replies.length, 1))
+    assert.equal(replies[0].secret, 'wrong-secret')
+    // ssh re-prompts within the same operation: the stored secret failed.
+    prompt("git@git.example.com's password: ")
+    await vi.waitFor(() => assert.equal(passwordPopups.length, 1))
+    assert.equal(storedPasswords.has('git@git.example.com'), false)
+    passwordPopups[0].onSubmit('corrected', false)
+    assert.equal(replies.length, 2)
+    assert.equal(replies[1].secret, 'corrected')
+    assert.equal(storedPasswords.has('git@git.example.com'), false)
+  })
+
+  it('refuses the password prompt when the user cancels', async () => {
+    prompt("git@git.example.com's password: ")
+    await vi.waitFor(() => assert.equal(passwordPopups.length, 1))
+    passwordPopups[0].onSubmit(undefined, false)
+    assert.equal(replies.length, 1)
+    assert.equal(replies[0].secret, null)
+  })
+
+  it('refuses unrecognized prompt shapes', async () => {
+    prompt('some totally unexpected askpass prompt')
+    await vi.waitFor(() => assert.equal(replies.length, 1))
+    assert.equal(replies[0].secret, null)
+  })
+
   it('refuses host-key confirmation when the user declines', async () => {
     prompt(
       "The authenticity of host 'git.example.com (192.0.2.1)' can't be established.\nRSA key fingerprint is SHA256:abc123.\n"
@@ -187,10 +270,11 @@ describe('SSH askpass handler', () => {
     assert.equal(replies[0].secret, null)
   })
 
-  it('refuses malformed and password prompts', async () => {
-    prompt("user@github.com's password:")
+  it('refuses password prompts with control characters in the user part', async () => {
+    prompt("user@host\ninjected's password: ")
     await vi.waitFor(() => assert.equal(replies.length, 1))
     assert.equal(replies[0].secret, null)
+    assert.equal(passwordPopups.length, 0)
   })
 
   it('treats key paths with control characters as unparseable', async () => {

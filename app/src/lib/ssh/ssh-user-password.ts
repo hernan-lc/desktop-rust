@@ -59,3 +59,29 @@ export function setMostRecentSSHUserPassword(
     username
   )
 }
+
+/**
+ * Stores the password immediately, without the deferred operation-scoped
+ * bookkeeping. The askpass handler self-corrects wrong entries: a repeated
+ * prompt for the same user within one operation means the stored password
+ * failed, so it is deleted and the user is asked again.
+ */
+export async function storeSSHUserPassword(
+  username: string,
+  password: string
+) {
+  try {
+    await TokenStore.setItem(SSHUserPasswordTokenStoreKey, username, password)
+  } catch (e) {
+    log.error('Could not store password for SSH user:', e)
+  }
+}
+
+/** Deletes any stored password for the given SSH username. */
+export async function deleteSSHUserPassword(username: string) {
+  try {
+    await TokenStore.deleteItem(SSHUserPasswordTokenStoreKey, username)
+  } catch (e) {
+    log.error('Could not delete password for SSH user:', e)
+  }
+}

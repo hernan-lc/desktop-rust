@@ -6,6 +6,11 @@ import {
   storeSSHKeyPassphrase,
   deleteSSHKeyPassphrase,
 } from './ssh-key-passphrase'
+import {
+  getSSHUserPassword,
+  storeSSHUserPassword,
+  deleteSSHUserPassword,
+} from './ssh-user-password'
 
 /**
  * Interactive SSH askpass flow.
@@ -20,9 +25,11 @@ import {
  * Host-key confirmation prompts reach the user through the existing
  * AddSSHHost dialog unless the host broker already recognized a binary-pinned
  * GitHub fingerprint — pins never involve renderer-controlled code in the
- * silent-acceptance path. Password-authentication prompts are refused for
- * now: ssh then fails exactly as it did before the broker existed, never
- * with a silently weakened policy.
+ * silent-acceptance path. Password-authentication prompts follow the same
+ * stored-or-asked flow as passphrases through the existing SSHUserPassword
+ * dialog. Unrecognized prompt shapes are refused: ssh then fails exactly
+ * as it did before the broker existed, never with a silently weakened
+ * policy.
  */
 
 /** Minimal surface the handler needs from the popup dispatcher. */
@@ -45,6 +52,14 @@ export interface IAskpassPopupDispatcher {
           readonly fingerprint: string
           readonly onSubmit: (addHost: boolean) => void
         }
+      | {
+          readonly type: PopupType.SSHUserPassword
+          readonly username: string
+          readonly onSubmit: (
+            password: string | undefined,
+            storePassword: boolean
+          ) => void
+        }
   ) => void
 }
 
@@ -62,6 +77,16 @@ function parsePassphraseKeyPath(prompt: string): string | null {
     return null
   }
   return keyPath
+}
+
+// OpenSSH password-authentication askpass prompt: `user@host's password: `.
+// The user@host part never contains quotes in practice; control characters
+// would only serve terminal-injection through the dialog label.
+const passwordPrompt = /^([^'\r\n\0]{1,1024})'s password:\s*$/
+
+function parsePasswordPromptUser(prompt: string): string | null {
+  const match = passwordPrompt.exec(prompt)
+  return match === null ? null : match[1]
 }
 
 export function installAskpassHandler(dispatcher: IAskpassPopupDispatcher) {
@@ -94,8 +119,14 @@ async function handlePrompt(
   if (keyPath === null) {
     const hostKey = parseAddSSHHostPrompt(prompt)
     if (hostKey === null) {
-      // Password-authentication prompts stay refused for now.
-      reply(null)
+      const user = parsePasswordPromptUser(prompt)
+      if (user === null) {
+        // Unrecognized prompt shapes stay refused: ssh then fails exactly
+        // as it did before the broker existed.
+        reply(null)
+        return
+      }
+      await handlePasswordPrompt(user, requestId, reply, dispatcher, answers)
       return
     }
     // GitHub's pinned fingerprints never reach the renderer: the host broker
@@ -145,6 +176,50 @@ async function handlePrompt(
         void storeSSHKeyPassphrase(keyPath, passphrase)
       }
       reply(passphrase)
+    },
+  })
+}
+
+async function handlePasswordPrompt(
+  user: string,
+  requestId: number | undefined,
+  reply: (secret: string | null) => void,
+  dispatcher: IAskpassPopupDispatcher,
+  answers: Map<string, number>
+): Promise<void> {
+  const operationKey = `${requestId ?? 'wry'}`
+  const answerKey = `${operationKey}:password:${user}`
+  if (answers.size >= 4096) {
+    answers.clear()
+  }
+  const attempt = answers.get(answerKey) ?? 0
+
+  if (attempt === 0) {
+    const stored = await getSSHUserPassword(user)
+    if (stored !== null && stored !== undefined) {
+      answers.set(answerKey, 1)
+      reply(stored)
+      return
+    }
+  } else {
+    // ssh re-prompted for a user already answered in this operation: the
+    // answer was wrong. Drop it so the user — not the stale secret — answers.
+    await deleteSSHUserPassword(user)
+  }
+
+  dispatcher.showPopup({
+    type: PopupType.SSHUserPassword,
+    username: user,
+    onSubmit: (password, storePassword) => {
+      if (password === undefined) {
+        reply(null)
+        return
+      }
+      answers.set(answerKey, attempt + 1)
+      if (storePassword) {
+        void storeSSHUserPassword(user, password)
+      }
+      reply(password)
     },
   })
 }
