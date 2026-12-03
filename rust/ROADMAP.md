@@ -680,6 +680,48 @@ machinery, test fixtures, and release infrastructure remain migration work.
       shim deletion probe). Completing this migration is the gate for the
       final shim deletions.
 
+      SESSION-INFRASTRUCTURE CORRECTION (verified later session): the host
+      session stack is substantially MORE complete than the module header
+      admits. copilot_create_session / copilot_send_message /
+      copilot_close_session are fully implemented in copilot_bridge.rs
+      (session registry with bounded capacity, per-account basis fencing,
+      multi-turn persistence, cancellation through the in-flight turn) and
+      dispatched in core/lib.rs; cli/tests/bridge_cancellation.rs exercises
+      multi-turn sessions with cancellation over the real wire protocol.
+      copilot_generate_commit is end-to-end AND ALREADY CONSUMED:
+      app-store.ts _generateCommitMessage routes to
+      backend().copilotGenerateForRepository whenever useNative holds
+      (whole-file non-conflicted selections); the SDK fallback covers only
+      conflicted/submodule partial selections. CRITICAL STREAMING FINDING:
+      the planner never needs incremental streaming — sendCopilotPlanningRequest
+      composes final assistant.message + idle into what is semantically a
+      request/response turn, exactly what NativeSession.send implements.
+
+      Wire surface extension + adapter committed: copilot_create_session now
+      accepts system_message/provider over the wire; copilot_send_message
+      exposes turn timeout_ms; session.error structured fields propagate via
+      a `copilot_session_error:` JSON envelope preserving 402/errorCode
+      fidelity; app/src/lib/copilot-host-session.ts implements
+      ICopilotMessageSession/ICopilotPlanningSession/ICopilotPlanningClient
+      over backend() host operations (6/6 unit tests). Host session policy
+      (tools off, hooks off, session store off, coauthor off) matches the
+      planner's deny-all config; permission requests fail closed.
+
+      REMAINING for SDK deletion, in order: (1) STREAMING NEED CONFIRMED but
+      scoped: the deltaContent consumer at copilot-store.ts:869 is Copilot
+      CONFLICT RESOLUTION, which streams assistant.reasoning_delta into a
+      live reasoning display (UX enhancement; the final resolution uses the
+      complete assistant.message as authoritative). Commit messages and
+      planning need no incremental streaming; conflict resolution either
+      needs host-forwarded reasoning events or a deliberate temporary
+      degradation of the live reasoning display; (2) rewire createAssistedCommitClient
+      to getHostCopilotPlanningClient; (3) rewire the generateCommitMessage
+      SDK fallback for conflicted/submodule partial selections; (4) delete
+      the SDK runtime import and copilot-in-memory-session-fs-provider;
+      (5) validate session-config fidelity gaps the host does not yet pin
+      (excludedTools, memory/infiniteSessions off, MCP servers never
+      configured) against the native runtime's actual defaults.
+
       Blast radius outside the assisted-commit family: zero. Probe-mode
       passes include git-store 9/9, ahead-behind-store 4/4,
       repositories-store 19/19, app-store-test-harness 6/6 — non-assisted
