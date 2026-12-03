@@ -202,6 +202,17 @@ export class BackendClient {
     }
   }
 
+  /** Dual-realm hook-decision dispatch — the single home for both branches. */
+  private respondHookDecision(
+    requestId: unknown,
+    decisionId: string,
+    ignore: boolean
+  ): void {
+    if (this.transport === 'wry') this.wry!.hookDecision(decisionId, ignore)
+    else if (this.transport === 'ws' && typeof requestId === 'number')
+      this.sendHookDecision(requestId, decisionId, ignore)
+  }
+
   sendAskpassReply(
     requestId: number | undefined,
     promptId: string,
@@ -2701,10 +2712,7 @@ export class BackendClient {
               return
             const respond = (ignore: boolean) => {
               if (!active) return
-              if (this.transport === 'wry')
-                this.wry!.hookDecision(decisionId, ignore)
-              else if (this.transport === 'ws' && typeof requestId === 'number')
-                this.sendHookDecision(requestId, decisionId, ignore)
+              this.respondHookDecision(requestId, decisionId, ignore)
             }
             if (decisions.size >= 256) {
               respond(false)
@@ -3348,7 +3356,7 @@ export class BackendClient {
               key,
               value,
             }
-      await this.wry!.request('git_info', { operation }, {})
+      await this.request('git_info', { operation }, {})
       return
     }
     await this.repositoryRead(repositoryPath, 'set_git_setting', {
@@ -5300,11 +5308,7 @@ export class BackendClient {
       const decisionId = event.decision_id
       const requestId = event.request_id
       const respond = (verified: boolean) => {
-        if (this.transport === 'wry') {
-          this.wry!.hookDecision(decisionId, verified)
-        } else if (this.transport === 'ws' && typeof requestId === 'number') {
-          this.sendHookDecision(requestId, decisionId, verified)
-        }
+        this.respondHookDecision(requestId, decisionId, verified)
       }
       if (verification !== undefined) {
         respond(false)
@@ -7125,7 +7129,7 @@ export class BackendClient {
     options: BackendRequestOptions
   ): Promise<unknown> {
     if (this.transport === 'wry') {
-      return this.wry!.request(
+      return this.request(
         'copilot',
         { repository_path: repositoryPath, operation: { ...params, method } },
         options
