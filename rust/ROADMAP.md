@@ -707,7 +707,26 @@ machinery, test fixtures, and release infrastructure remain migration work.
       (tools off, hooks off, session store off, coauthor off) matches the
       planner's deny-all config; permission requests fail closed.
 
-      REMAINING for SDK deletion, in order: (1) STREAMING NEED CONFIRMED but
+      SDK RUNTIME ELIMINATED (verified this session): generateCommitMessage
+      and resolveConflicts migrated to host sessions; createClient — the last
+      runtime import of @github/copilot-sdk — deleted along with the token
+      rotation/lease bookkeeping, SDK session factory, fs-provider flow, and
+      the streaming-turn machinery. Every remaining SDK reference in renderer
+      source is type-only and erased at compile time. The vite probe is
+      decisive: with all shim aliases redirected to nonexistent files the
+      production bundle builds — the child_process/path/fs/fs-promises/stream
+      alias families, crypto override, koffi alias, and desktop-stream-impl
+      are DELETED from vite.config.ts. The shim files themselves remain only
+      for the legacy-hooks test harness (direct-path imports); their deletion
+      is the harness endgame. Trade accepted: conflict-resolution live
+      reasoning-delta display degrades to the spinner (the authoritative
+      resolution path is unchanged). Validation debt: the byok-auto model
+      aliasing the SDK applied at session creation must be confirmed
+      equivalent in the host wireModel path; session-config knobs the host
+      does not pin (excludedTools, memory/infiniteSessions) verified
+      unnecessary against native runtime defaults.
+
+      HISTORICAL — superseded remaining list: (1) STREAMING NEED CONFIRMED but
       scoped: the deltaContent consumer at copilot-store.ts:869 is Copilot
       CONFLICT RESOLUTION, which streams assistant.reasoning_delta into a
       live reasoning display (UX enhancement; the final resolution uses the
