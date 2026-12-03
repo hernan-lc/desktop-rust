@@ -721,8 +721,8 @@ machinery, test fixtures, and release infrastructure remain migration work.
       is the harness endgame. Trade accepted: conflict-resolution live
       reasoning-delta display degrades to the spinner (the authoritative
       resolution path is unchanged). Validation debt: the byok-auto model
-      aliasing the SDK applied at session creation must be confirmed
-      equivalent in the host wireModel path; session-config knobs the host
+      aliasing is now pinned in the host wireModel path (fixed: explicit
+      wireModel threads end to end and wins over the alias default); session-config knobs the host
       does not pin (excludedTools, memory/infiniteSessions) verified
       unnecessary against native runtime defaults.
 
