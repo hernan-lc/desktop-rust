@@ -90,6 +90,18 @@ machinery, test fixtures, and release infrastructure remain migration work.
           trampoline askpass for this). Needs a host-side askpass
           design (UI-mediated prompt through the host, not a TCP
           trampoline) or a documented non-support decision.
+          IMPLEMENTATION RECON (latest session): the interactive-decision
+          infrastructure the design requires ALREADY EXISTS —
+          rust/crates/core/src/hook_decision.rs implements single-use
+          request-owned capabilities round-tripping host→renderer→host
+          (128-pending cap, oneshot channels, 120s deadline, cancellation-
+          aware). The pre-push hook failure flow exercises this in
+          production today. The askpass implementation can mirror the
+          pattern directly: a decision channel carrying prompt strings
+          instead of booleans, plus the __askpass subcommand using the
+          git_credentials.rs loopback. This materially de-risks the
+          feature — the novel part reduces to the subcommand plumbing
+          and the renderer dialog wiring.
           DESIGN (this session): the upstream askpass handler covers four
           flows — SSH host-authenticity verification (with github.com
           RSA auto-accept by pinned fingerprint), SSH key passphrase
