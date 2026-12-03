@@ -76,7 +76,9 @@ describe('Rust branch enumeration', () => {
       '/repo-a',
       'read',
       expect.any(Function),
-      true
+      true,
+      undefined,
+      undefined
     )
     expect(mocks.git).not.toHaveBeenCalled()
     expect(branches).toMatchObject([
@@ -186,7 +188,9 @@ describe('Rust branch enumeration', () => {
       '/repo-a',
       'read',
       expect.any(Function),
-      true
+      true,
+      undefined,
+      undefined
     )
     expect(mocks.git).not.toHaveBeenCalled()
   })
