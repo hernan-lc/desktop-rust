@@ -1323,23 +1323,30 @@ machinery, test fixtures, and release infrastructure remain migration work.
       re-run this audit expecting more deletion yield. The `native`
       retirement half is gated on platform validation (it is the
       optional shell for the loopback application, 285 lines).
-- [ ] Remove duplicated TypeScript persistence/domain projections once Rust is
-      authoritative.
-      RECON SEED (later session, unscored): renderer files still touching
-      localStorage/sessionStorage directly: lib/local-storage.ts (the
-      boolean/enum feature-flag helper layer itself), lib/copilot/byok.ts,
-      lib/databases/issues-database.ts, lib/endpoint-capabilities.ts,
-      lib/generic-git-auth.ts, lib/get-renderer-guid.ts,
-      lib/git/authentication.ts, lib/hooks/config.ts. Rust storage owns
-      json_store.rs + secure_store.rs + paths.rs. The triage question
-      per file: does the key duplicate state Rust is authoritative for
-      (deletion candidate), or is it legitimately renderer-local UI
-      state (feature flags, layout) that correctly stays in the
-      webview? get-renderer-guid is the known-likely duplicate: the
-      shell already owns a guid (save-guid/get-guid IPC round trips
-      through the Rust json store), so the renderer-local guid key is
-      the canonical first file to score. No file has been audited yet;
-      do not delete on this inventory alone.
+- [x] Remove duplicated TypeScript persistence/domain projections once Rust is
+      authoritative. TRIAGED COMPLETE (later session) — VERDICT: NO
+      DUPLICATION EXISTS. Every inventoried localStorage consumer was
+      scored per file: (1) get-renderer-guid is a one-time MIGRATION
+      shim — getRendererGUID reads exclusively through getGUID IPC
+      (the Rust json store is already authoritative); the localStorage
+      access only upgrades legacy installs and deletes the key after
+      itself, correct by design; (2) issues-database similarly only
+      CLEARS deprecated keys; (3) byok provider config, endpoint
+      versions and generic-git usernames are RENDERER-AUTHORITATIVE
+      live state with no Rust counterpart — the host is deliberately
+      stateless about BYOK providers (the renderer passes config
+      per-request) and usernames must key the credential lookups, so
+      none of these duplicate anything; (4) hooks shell config and the
+      git-trace flag are legitimate renderer-local preferences/debug
+      toggles (the hooks shell preference is Windows-only and tied to
+      the printenvz migration item, not duplication). Secrets are
+      fully host-migrated: TokenStore is a thin pass-through to
+      host-secret-store — no secret material persists renderer-side
+      anywhere. The item's premise was already satisfied by the
+      credential and Copilot migration waves; nothing remains to
+      remove. Moving renderer-local PREFERENCES into the Rust json
+      store would be a new optional item (preference migration), not
+      duplication removal — not scored here.
 - [ ] Build and test the tree with legacy directories absent.
 
 ### R7 — Linux validation
