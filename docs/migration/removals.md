@@ -40,6 +40,15 @@ progress, security, and byte-exact behavior.
   discovery now uses typed host-owned operations.
 - The `fs-admin` compatibility surface; no production consumer, test, package
   entry, or migration artifact still references it.
+- The `desktop-trampoline` package and its renderer credential/askpass
+  server. SSH interactive authentication — key passphrases, host-key
+  confirmation with binary-pinned GitHub fingerprints, and password auth —
+  is served by the host-mediated askpass broker (`rust/crates/core/src/askpass.rs`)
+  with renderer dialogs answering through the owning operation's channel,
+  and HTTPS credentials resolve in the host credential broker. The package
+  is absent from `package.json` and `yarn.lock`; residual mentions are
+  negative test assertions (`input.trampoline` is undefined) and the frozen
+  error-kind vocabulary.
 - The `dugite` package entirely. Test-side Git execution routes through the
   host bridge adapter (42 files converted, then the four assisted-commit hook
   harnesses and `refreshable-credentials`), the stderr error-kind table is a
@@ -54,7 +63,6 @@ progress, security, and byte-exact behavior.
 | Piece | Current state | Final removal condition |
 | --- | --- | --- |
 | `keytar` | Web shim/Rust-backed account flows remain. | No production consumer or test depends on the shim. |
-| `desktop-trampoline` | Real dependency and renderer credential/trampoline logic remain. | Git/SSH/askpass credential environments are served completely by Rust. |
 | `printenvz` | Vendored helper remains for hook shell-environment capture. | Hook environment capture is Rust-owned or removed. |
 | `app/src/web/*` shims | Browser compatibility layer for renderer/dependencies. | Remove file by file after consumers and shim-specific tests are gone. |
 | `node-compatible-mock` | Removed; assisted-commit harnesses and assertions use Vitest mock APIs. | Keep new tests on direct `vi.fn`/`vi.spyOn` APIs. |

@@ -44,7 +44,13 @@ machinery, test fixtures, and release infrastructure remain migration work.
 - [x] Route Unix login-shell environment capture through a typed Rust operation.
 - [ ] Move Windows hook-environment capture and the remaining process-proxy
       ownership into Rust.
-- [~] Move remaining trampoline credential/environment ownership into Rust.
+- [x] Move remaining trampoline credential/environment ownership into Rust.
+      COMPLETE: the desktop-trampoline package is fully removed from
+      package.json/yarn.lock, no trampoline branch remains in process.rs,
+      and SSH interactive auth parity (passphrase + pinned host-key +
+      password) is host-brokered. Residual mentions are negative test
+      assertions and frozen error-kind vocabulary; recorded in
+      docs/migration/removals.md.
       Done: native explicit-account scopes cover selected clone, ordinary
       HTTPS clone, push for unassigned repositories, and the tutorial push.
       Remaining: SSH askpass HOST-KEY CONFIRMATION and password-auth prompts,
