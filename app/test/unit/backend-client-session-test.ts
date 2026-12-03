@@ -6,16 +6,6 @@ import {
 
 // The snapshot transport is private in production; this shape keeps the
 // request arguments checked when observing it in focused client tests.
-function snapshotTransport(client: BackendClient) {
-  return client as unknown as {
-    repositoryRendererRequest: (
-      path: string,
-      method: string,
-      params: Record<string, unknown>
-    ) => Promise<unknown>
-  }
-}
-
 function rendererBackendOf(client: BackendClient) {
   return (
     client as unknown as {
