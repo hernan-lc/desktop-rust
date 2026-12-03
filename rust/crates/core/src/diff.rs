@@ -113,8 +113,36 @@ impl Repository {
                 if side.oversized {
                     bail!("file exceeds the working diff limit");
                 }
-                command.extend(args(&["--no-index", "--", "/dev/null", "-"]));
-                process::run_git(&self.path, &command, Some(side.bytes), None).await?
+                // `-w` combined with `--patch-with-raw` makes Git read the
+                // input twice, which fails for non-seekable stdin with
+                // "fatal: unable to read files to diff". Spool the snapshot
+                // to a temporary file so Git can re-read it, then rewrite the
+                // temporary path in the output back to the `-` token the
+                // stdin form would have produced.
+                let spool = std::env::temp_dir()
+                    .join(format!("desktop-diff-spool-{}", uuid::Uuid::new_v4()));
+                let spool_path = spool.to_string_lossy().into_owned();
+                let spool_bytes = spool_path.as_bytes().to_vec();
+                let write_result = std::fs::write(&spool, &side.bytes);
+                let output = match write_result {
+                    Ok(()) => {
+                        command.push("--no-index".into());
+                        command.push("--".into());
+                        command.push("/dev/null".into());
+                        command.push(spool_path.clone().into());
+                        let output = process::run_git(&self.path, &command, None, None).await;
+                        let _ = std::fs::remove_file(&spool);
+                        output?
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                let stdout = replace_bytes(&output.stdout, &spool_bytes, b"-");
+                let stderr = replace_bytes(&output.stderr, &spool_bytes, b"-");
+                crate::process::RawOutput {
+                    code: output.code,
+                    stdout,
+                    stderr,
+                }
             }
             _ => {
                 if matches!(base, crate::RendererDiffBase::Head) {
@@ -141,6 +169,24 @@ impl Repository {
             json!({"stdout":STANDARD.encode(output.stdout), "stderr":STANDARD.encode(output.stderr)}),
         )
     }
+}
+
+fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+    if needle.is_empty() {
+        return haystack.to_vec();
+    }
+    let mut result = Vec::with_capacity(haystack.len());
+    let mut index = 0;
+    while index < haystack.len() {
+        if haystack[index..].starts_with(needle) {
+            result.extend_from_slice(replacement);
+            index += needle.len();
+        } else {
+            result.push(haystack[index]);
+            index += 1;
+        }
+    }
+    result
 }
 
 const CONTENT_LIMIT: usize = 1024 * 1024;
@@ -2277,6 +2323,54 @@ fn select_content(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn empty_base_working_diff_supports_hide_whitespace() {
+        // `-w` with `--patch-with-raw` makes Git read its input twice, which
+        // fails for non-seekable stdin. The empty-base diff spools the file
+        // snapshot to a temporary file so hide-whitespace diffs of untracked
+        // files succeed.
+        let root =
+            std::env::temp_dir().join(format!("desktop-empty-diff-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["init", "-q"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::write(
+            root.join("file"),
+            "first  line
+second
+",
+        )
+        .unwrap();
+        let repo = Repository::open(&root).await.unwrap();
+        for hide_whitespace in [false, true] {
+            let result = repo
+                .renderer_working_diff(
+                    crate::GitPath::Text("file".into()),
+                    crate::RendererDiffBase::Empty,
+                    hide_whitespace,
+                    false,
+                )
+                .await
+                .unwrap();
+            let stdout = STANDARD.decode(result["stdout"].as_str().unwrap()).unwrap();
+            let text = String::from_utf8_lossy(&stdout);
+            assert!(text.contains("new file mode 100644"), "{text}");
+            assert!(text.contains("+first  line"), "{text}");
+            // The spooled temporary path must not leak into the output; the
+            // stdin `-` token the frontend expects must be present instead.
+            assert!(!text.contains("desktop-diff-spool-"), "{text}");
+            assert!(text.contains("diff --git a- b-"), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[tokio::test]
     async fn staged_patch_snapshot_matches_git_and_preserves_index() {
