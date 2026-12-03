@@ -104,6 +104,30 @@ machinery, test fixtures, and release infrastructure remain migration work.
       production the activated refresh could surface error states where
       deferral previously hid them — verify the hasAccess failure mechanism
       before treating this path as production-settled.
+      DOUBLE-FAIL MECHANISM PINNED (single-test state.fail trace, probe
+      vs normal): the deferred-refresh test outcome is kind='error' with
+      AggregateError('Assisted commit run needs attention') because
+      state.fail fires TWICE in probe mode: first with the expected
+      containment failure ('...could not refresh the changes', retry=
+      refresh), then AGAIN with the raw busy admission error
+      ('An assisted commit run owns this repository'). The second failure
+      aggregates with the first (state.ts dedup by cause-identity misses
+      it because the busy error is a distinct object) and escapes the
+      push execute containment as outcome kind='error'. In normal mode
+      state.fail fires exactly once. So the residual question is NOT
+      why containment fails but WHICH operation inside the lease-owned
+      refresh hits busy admission in probe mode only — the hasAccess
+      trace showed ZERO failing admissions while the lease was held, so
+      candidates narrow to: (a) an operation on the push-DESTINATION
+      operations object (mutation pre-check isRepositoryAffectedBy
+      AssistedCommit consults a different repo), (b) an operation that
+      starts after the lease release but captures a stale busy error,
+      or (c) the busy error arises in a path whose hasAccess call passed
+      but the mutation pre-check fired anyway. Next diagnostic: capture
+      the busy error's stack at the throw site in repository-operation.ts
+      for this single test — one cycle, file-traced (fs.appendFileSync
+      with a static import; require() is unavailable in the ESM transform
+      and vitest swallows process.stderr.write inconsistently).
 
 - [~] Replace the assisted-commit transaction's Node async-hooks ownership
       with explicit scoped ownership (done: `IRepositoryGitScope` threaded
