@@ -28,7 +28,6 @@
     "codemirror-mode-luau": "^1.0.2",
     "codemirror-mode-zig": "^1.0.7",
     "date-fns": "^4.1.0",
-    "desktop-trampoline": "file:../vendor/desktop-trampoline",
     "dexie": "^4.4.6",
     "dompurify": "^3.4.17",
     "event-kit": "^2.0.0",
