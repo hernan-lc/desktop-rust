@@ -124,3 +124,48 @@ app-wide).
   — never by importing the parent class.
 - Progress is tracked per-slice in `rust/ROADMAP.md` with measured
   line counts at each commit, same as the mechanical phase.
+
+
+## Commit-domain extraction attempt — rejected per risk controls (redesign spec)
+
+A full-cluster extraction of the 72 commit methods was attempted and **reverted**
+per this plan's risk controls. The attempt produced precise measurements of the
+blocking couplings — this is the redesign spec for the dedicated session:
+
+### Measured coupling inventory
+
+1. **Shared mutable concurrency state**: `comparisonTurn` (private promise-chain
+   turn-taker) is used BOTH by extracted commit methods AND by non-commit
+   comparison methods remaining in client.ts. It cannot move with the domain and
+   cannot be a function primitive. Redesign: extract the turn machinery into a
+   small `ComparisonTurnGate` class instantiated once in client.ts, injected by
+   reference into CommitBackend — shared ownership of a synchronization object
+   is legitimate; shared ownership of validation logic is not.
+2. **16 inline dual-realm dispatch sites**: commit methods access `this.transport`
+   / `this.wry` directly instead of funneling through `request`/`repositoryRead`.
+   Injecting transport itself would leak plumbing into the domain layer.
+   Redesign: first refactor those sites onto narrow primitives (hand-work,
+   ~16 sites), THEN extract. This pre-refactor is valuable independently.
+3. **`repositoryRendererRequest`**: generic private request helper — a natural
+   primitive, injectable exactly like `repositoryReadFn` (no redesign needed).
+4. **Cross-domain call into `checkoutBackend`**: commit methods call the already
+   -extracted checkout backend. Redesign: inject the specific checkout operation
+   as a narrow function primitive, never the backend object.
+5. **`BackendClient.hostPathResult` static**: pure validation helper. Resolved
+   cleanly by promoting to a free function in client-support.ts (this part of
+   the attempt was correct and is preserved in the redesign).
+
+### Tooling fixes banked from the attempt (in /tmp/extract-domain.py)
+
+- Scanner now regex-literal-aware (`/pattern/` no longer corrupts brace counting)
+- Constructor-parameter comma generation fixed
+- Static-helper removal must skip return-type object literals when locating the
+  body brace (the corruption source in the attempt)
+
+### Recommendation
+
+Do not retry commit extraction until items 1 and 2 are pre-refactored inside
+client.ts as standalone slices. Estimated ordering: (a) ComparisonTurnGate
+extraction — small, self-contained; (b) transport-dispatch narrowing — 16 sites,
+mechanical-ish but needs care; (c) then the cluster extraction becomes the same
+shape as the eight already-landed domains.
