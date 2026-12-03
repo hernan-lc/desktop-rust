@@ -322,6 +322,9 @@ async function cloneCore(
         ...(process.env.GIT_ALLOW_PROTOCOL === undefined
           ? {}
           : { allow_protocol: process.env.GIT_ALLOW_PROTOCOL }),
+        ...(process.env.GIT_CONFIG_PARAMETERS === undefined
+          ? {}
+          : { config_parameters: process.env.GIT_CONFIG_PARAMETERS }),
         ...(account === undefined ? {} : { account }),
       },
       {

@@ -6159,6 +6159,7 @@ export class BackendClient {
       readonly default_branch?: string
       readonly proxy?: { readonly http?: string; readonly https?: string }
       readonly allow_protocol?: string
+      readonly config_parameters?: string
       readonly trampoline?: ICloneTrampolineEnvironment
       readonly account?: {
         readonly host: string
@@ -6207,6 +6208,17 @@ export class BackendClient {
         }))
     ) {
       throw new TypeError('Invalid clone protocol allowlist')
+    }
+    if (
+      input.config_parameters !== undefined &&
+      (input.config_parameters.length > 256 * 1024 ||
+        input.config_parameters.includes('\0'))
+    ) {
+      throw new BackendError({
+        code: 'invalid_request',
+        message: 'Invalid clone config parameters',
+        retryable: false,
+      })
     }
     const request = {
       ...input,

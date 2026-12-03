@@ -532,6 +532,8 @@ enum ManagementOperation {
         #[serde(default)]
         trampoline: Option<Box<desktop_core::RendererCloneTrampoline>>,
         #[serde(default)]
+        config_parameters: Option<String>,
+        #[serde(default)]
         account: Option<desktop_core::CloneAccount>,
     },
 }
@@ -1243,6 +1245,7 @@ async fn execute(
             proxy,
             allow_protocol,
             trampoline,
+            config_parameters: _,
             account: Some(account),
         }) if report_retained_staging => {
             anyhow::ensure!(
@@ -1271,6 +1274,7 @@ async fn execute(
                     proxy: None,
                     allow_protocol: None,
                     trampoline: None,
+                    config_parameters: None,
                     account: None,
                 },
                 account,
@@ -1321,6 +1325,7 @@ async fn execute(
                     proxy,
                     allow_protocol,
                     trampoline,
+                    config_parameters,
                     account,
                 } => {
                     anyhow::ensure!(
@@ -1336,6 +1341,7 @@ async fn execute(
                         proxy,
                         allow_protocol,
                         trampoline: trampoline.map(|value| *value),
+                        config_parameters,
                         account,
                     };
                     desktop_core::clone_repository_with_options(&url, &destination, options).await?

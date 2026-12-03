@@ -60,7 +60,7 @@ pub(crate) async fn run_clone(
     args: &[OsString],
     report_progress: bool,
 ) -> Result<RawOutput> {
-    run_clone_inner(path, args, report_progress, &[], None, None, None).await
+    run_clone_inner(path, args, report_progress, &[], None, None, None, None).await
 }
 
 /// Run clone with explicitly reviewed proxy and protocol environment values.
@@ -71,6 +71,7 @@ pub(crate) async fn run_clone_with_transport(
     proxy: Option<&crate::RendererProxy>,
     allow_protocol: Option<&str>,
     trampoline: Option<&crate::RendererCloneTrampoline>,
+    config_parameters: Option<&str>,
 ) -> Result<RawOutput> {
     run_clone_inner(
         path,
@@ -80,6 +81,7 @@ pub(crate) async fn run_clone_with_transport(
         proxy,
         allow_protocol,
         trampoline,
+        config_parameters,
     )
     .await
 }
@@ -101,7 +103,7 @@ pub(crate) async fn run_clone_with_inherited_fd(
         descriptors.iter().all(|fd| *fd >= 3),
         "Clone directory descriptor overlaps a standard stream"
     );
-    run_clone_inner(path, args, report_progress, &descriptors, None, None, None).await
+    run_clone_inner(path, args, report_progress, &descriptors, None, None, None, None).await
 }
 
 async fn run_clone_inner(
@@ -112,6 +114,7 @@ async fn run_clone_inner(
     proxy: Option<&crate::RendererProxy>,
     allow_protocol: Option<&str>,
     trampoline: Option<&crate::RendererCloneTrampoline>,
+    config_parameters: Option<&str>,
 ) -> Result<RawOutput> {
     let mut command = git_native_paths(None);
     if let Some(proxy) = proxy {
@@ -205,6 +208,18 @@ async fn run_clone_inner(
             command.env_remove(variable);
         }
         command.env("GIT_CONFIG_COUNT", "0");
+    }
+    // Renderer-supplied configuration applies after the scrub so it survives
+    // in every credential arrangement. The renderer is input-validated and
+    // the values merge additively with any broker configuration.
+    if trampoline.is_none() {
+        if let Some(parameters) = config_parameters {
+            if parameters.is_empty() {
+                command.env_remove("GIT_CONFIG_PARAMETERS");
+            } else {
+                command.env("GIT_CONFIG_PARAMETERS", parameters);
+            }
+        }
     }
     if crate::git_credentials::clone::active() {
         command.env("GIT_ALLOW_PROTOCOL", "https");
