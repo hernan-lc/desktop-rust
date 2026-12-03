@@ -12929,25 +12929,30 @@ export class BackendClient {
     opts: {
       model?: string
       reasoning_effort?: string
+      system_message?: string
       account?: ICopilotAccount
+      provider?: ICopilotCommitOptions['provider']
     } = {}
   ): Promise<{ id: string; connection_id: string; model: string }> {
     return this.request('copilot_create_session', {
       model: opts.model,
       reasoning_effort: opts.reasoning_effort,
+      system_message: opts.system_message,
       account: opts.account,
+      provider: opts.provider,
     })
   }
 
   copilotSendMessage(
     sessionId: string,
     message: string,
-    opts: BackendRequestOptions = {}
+    opts: BackendRequestOptions & { readonly timeout_ms?: number } = {}
   ): Promise<{ content: string; session_id: string }> {
+    const { timeout_ms, ...requestOptions } = opts
     return this.request(
       'copilot_send_message',
-      { session_id: sessionId, message },
-      opts
+      { session_id: sessionId, message, timeout_ms },
+      requestOptions
     )
   }
 

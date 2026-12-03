@@ -487,14 +487,25 @@ impl Repository {
         &self,
         model: Option<String>,
         reasoning_effort: Option<String>,
+        system_message: Option<String>,
         account: Option<CopilotAccount>,
+        provider: Option<Box<CopilotProvider>>,
     ) -> Result<Value> {
+        anyhow::ensure!(
+            system_message
+                .as_ref()
+                .is_none_or(|message| !message.is_empty() && message.len() <= 32_768),
+            "Copilot system message is invalid"
+        );
+        if let Some(provider) = &provider {
+            validate_provider(provider)?;
+        }
         self.copilot_create_session_with_system(
             model,
             reasoning_effort,
-            None,
+            system_message.as_deref(),
             account.as_ref(),
-            None,
+            provider.as_deref(),
         )
         .await
     }

@@ -1712,10 +1712,18 @@ impl Repository {
             Operation::CopilotCreateSession {
                 model,
                 reasoning_effort,
+                system_message,
                 account,
+                provider,
             } => {
                 return self
-                    .copilot_create_session(model, reasoning_effort, account)
+                    .copilot_create_session(
+                        model,
+                        reasoning_effort,
+                        system_message,
+                        account,
+                        provider,
+                    )
                     .await;
             }
             Operation::CopilotSendMessage {

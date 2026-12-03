@@ -1344,7 +1344,11 @@ pub enum Operation {
         #[serde(default)]
         reasoning_effort: Option<String>,
         #[serde(default)]
+        system_message: Option<String>,
+        #[serde(default)]
         account: Option<CopilotAccount>,
+        #[serde(default)]
+        provider: Option<Box<CopilotProvider>>,
     },
     CopilotSendMessage {
         session_id: String,

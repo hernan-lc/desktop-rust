@@ -2868,7 +2868,7 @@ mod tests {
                 report_progress: false,
                 proxy: None,
                 allow_protocol: None,
-                trampoline: None,
+                config_parameters: None,
                 account: None,
             },
             CloneAccount {
@@ -2946,7 +2946,7 @@ mod tests {
                 report_progress: false,
                 proxy: None,
                 allow_protocol: None,
-                trampoline: None,
+                config_parameters: None,
                 account: None,
             },
             CloneAccount {
@@ -3040,7 +3040,7 @@ mod tests {
                 report_progress: false,
                 proxy: None,
                 allow_protocol: None,
-                trampoline: None,
+                config_parameters: None,
                 account: None,
             },
             CloneAccount {
@@ -3153,7 +3153,7 @@ mod tests {
                 report_progress: false,
                 proxy: None,
                 allow_protocol: Some("file".into()),
-                trampoline: None,
+                config_parameters: None,
                 account: None,
             },
         )
@@ -3429,20 +3429,8 @@ mod tests {
         }
     }
 
-    fn valid_clone_trampoline() -> crate::RendererCloneTrampoline {
-        crate::RendererCloneTrampoline {
-            desktop_port: 1,
-            trampoline_token: "token".into(),
-            user_agent: "agent".into(),
-            ssh_askpass: "askpass".into(),
-            display: ":0".into(),
-            git_ssh_command: None,
-            config_parameters: "'credential.helper=' 'credential.helper=desktop'".into(),
-        }
-    }
-
     #[tokio::test]
-    async fn ordinary_clone_account_rejects_trampoline_combination_and_bad_ids() {
+    async fn ordinary_clone_account_rejects_bad_ids() {
         let fixture = RegistryFixture::new();
         let destination = fixture.directory.join("cloned");
         for id in [0, 9_007_199_254_740_992] {
@@ -3463,22 +3451,6 @@ mod tests {
             .expect("clone must reject invalid account IDs");
             assert_eq!(error.to_string(), "Invalid repository account actor ID");
         }
-        let error = clone_repository_with_options(
-            "https://github.com/owner/repo",
-            &destination,
-            CloneOptions {
-                trampoline: Some(valid_clone_trampoline()),
-                account: Some(valid_clone_account()),
-                ..CloneOptions::default()
-            },
-        )
-        .await
-        .err()
-        .expect("clone must reject account + trampoline");
-        assert_eq!(
-            error.to_string(),
-            "Clone account credentials cannot be combined with trampoline credentials"
-        );
     }
 
     #[cfg(unix)]

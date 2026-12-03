@@ -119,7 +119,18 @@ impl LegacyTurn {
                 }
             }
             Some("session.error") if originating.is_none() || originating == Some(message_id) => {
-                bail!("Copilot session failed")
+                // Preserve the runtime's structured error fields so the
+                // renderer can reconstruct payment-required failures (402,
+                // errorCode) with the same fidelity the SDK event payload
+                // carried. The `copilot_session_error:` prefix is a stable
+                // machine-readable envelope; the JSON object extends to the
+                // end of the message.
+                let detail = serde_json::json!({
+                    "message": data["message"],
+                    "statusCode": data["statusCode"],
+                    "errorCode": data["errorCode"],
+                });
+                bail!("copilot_session_error:{detail}")
             }
             Some("session.idle") if self.started && data["mode"] != "autopilot" => {
                 ensure!(data["aborted"] != true, "Copilot turn was aborted");
