@@ -244,14 +244,45 @@ machinery, test fixtures, and release infrastructure remain migration work.
       exactly the lease-owned admission context that fails; in the
       retry-false path the lease is already released and the refresh
       takes the withRepositoryGitOperation branch, where admission
-      succeeds. FIX DIRECTION (unverified): the nested refresh readers
-      must gain admission inside the lease-owned context — the same
-      unresolved mechanism as the getRecentBranches question — OR the
-      reader must close on admission failure instead of staying
-      pending forever. Do not re-attempt the ownership-proof
-      re-baseline: it does not address the guard, and the
-      proof-mismatch errors visible in whole-file traces belong to
-      tests that intentionally change owners.
+      succeeds. RESOLVED (later session): neither hypothesis was right.
+      A race probe (500ms delay before dispatching recovery makes the
+      test pass) proved the in-flight readers are NOT deadlocked — they
+      are finite refresh readers still settling when the retry is
+      dispatched. The admission-trace log stayed empty: no reader ever
+      waits in the lease admission loop in this path, so the lease-owned
+      admission machinery works. The real defect was in the recovery
+      retry guard itself: it silently early-returned when any selection
+      reader was in flight, and nothing re-triggered recovery after the
+      readers settled — a genuine production bug, not a test artifact
+      (a user clicking retry while background refresh readers drain
+      would see the button silently do nothing). Fix: retry now drains
+      the pending reader snapshot (bounded loop) when reader presence
+      is the guard's only blocker, then re-evaluates the FULL guard
+      strictly — run identity, finished state, kind, retry mode, and
+      reader quiescence — because the run and its state may change
+      during the drain. Strictness against continuous external
+      interference is preserved: readers that never settle still block
+      recovery. Validated: the isolated test passes without any probe
+      and the whole boundary file passes 114/114 (including the strict
+      owner-change tests). The proof-fence and admission hypotheses are
+      both retired. The lesson stands: never diagnose from whole-file
+      traces of tests that intentionally inject errors — always isolate
+      with --test-name-pattern first. FOLLOW-UP (same session): with all
+      4333 tests passing, the suite exit code was still 1 because of
+      PRE-EXISTING unhandled busy rejections — proven pre-existing by
+      re-running the implicated files with the recovery fix stashed.
+      Mechanism: three tests in assisted-commit-reader-publication and
+      assisted-commit-selection fire h.appStore._loadStatus(repository)
+      inside their propose mocks and only attach .catch AFTER awaiting
+      the operation — node reports unhandledRejection in the window
+      before the late handler attaches (vitest captures it even though
+      the catch eventually lands). The established correct pattern
+      already existed in the same file (line 494): attach
+      .catch(() => {}) INLINE at promise creation. Fixed all three
+      sites; the busy rejection itself is expected realm-dependent
+      behavior documented by the tests' own comments ("production
+      webview semantics reject it busy"), so this was harness hygiene,
+      not production semantics.
       DIAGNOSTIC TRICK: vitest capture swallowed process.stderr.write in
       some runs — use fs.appendFileSync to a tmp file for reliable tracing.
       WAIT-VS-THROW ASYMMETRY PINNED (clone-test probe analysis):
