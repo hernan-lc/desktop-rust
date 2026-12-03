@@ -36,6 +36,7 @@ import type {
 import { CopilotQuotaProjection } from './copilot-quota-projection'
 import { CopilotModelsProjection } from './copilot-models-projection'
 import { CopilotSelectionsState } from './copilot-selections-state'
+import { CopilotByokState } from './copilot-byok-state'
 import {
   CommitMessageGenerationCancelledError,
   getCopilotAccountCacheKey,
@@ -62,10 +63,6 @@ import {
 } from '../copilot/commit-selection'
 import {
   IBYOKProvider,
-  loadBYOKProviders,
-  saveBYOKProviders,
-  setBYOKSecret,
-  deleteBYOKSecret,
   getBYOKSecret,
   parseModelKey,
 } from '../copilot/byok'
@@ -652,6 +649,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private copilotQuotaProjection!: CopilotQuotaProjection
   private copilotModelsProjection!: CopilotModelsProjection
   private copilotSelections!: CopilotSelectionsState
+  private copilotByok!: CopilotByokState
 
   private accounts: ReadonlyArray<Account> = new Array<Account>()
   private repositories: ReadonlyArray<Repository> = new Array<Repository>()
@@ -844,7 +842,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private showChangesFilter: boolean = false
 
-  private byokProviders: ReadonlyArray<IBYOKProvider> = []
 
   public constructor(
     private readonly gitHubUserStore: GitHubUserStore,
@@ -923,7 +920,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       },
       () => ({
         accounts: this.accounts,
-        providers: this.byokProviders,
+        providers: this.copilotByok.all,
         models: this.copilotSelections.byAccount,
         selectedRepository: this.selectedRepository,
         hideWhitespace: this.hideWhitespaceInChangesDiff,
@@ -1246,10 +1243,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
       () => this.emitUpdate(),
       () => this.copilotSelections.scrubMissing()
     )
+    this.copilotByok = new CopilotByokState(
+      id => this.assistedCommits.context.invalidateProvider(id),
+      () => this.copilotSelections.scrubMissing(),
+      () => this.emitUpdate()
+    )
     this.copilotSelections = new CopilotSelectionsState(
       () => this.accounts,
       () => this.copilotModelsProjection.byAccount,
-      () => this.byokProviders,
+      () => this.copilotByok.all,
       () => this.emitUpdate()
     )
 
@@ -1473,7 +1475,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       selectedCopilotModelsByAccount: this.copilotSelections.byAccount,
       copilotModelsByAccount: this.copilotModelsProjection.byAccount,
       copilotQuotaSnapshotsByAccount: this.copilotQuotaProjection.byAccount,
-      byokProviders: this.byokProviders,
+      byokProviders: this.copilotByok.all,
     }
   }
 
@@ -2947,7 +2949,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     )
 
     this.copilotSelections.initialize()
-    this.byokProviders = loadBYOKProviders()
+    this.copilotByok.initialize()
 
     this.emitUpdateNow()
 
@@ -8763,7 +8765,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const copilotResolutionModel = getConflictResolutionModelDisplay(
       this.copilotSelections.getSelected(account)['conflict-resolution'] ?? null,
       copilotModels,
-      this.byokProviders
+      this.copilotByok.all
     )
     this.repositoryStateCache.updateMultiCommitOperationState(
       repository,
@@ -13161,7 +13163,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       }
     }
 
-    const provider = this.byokProviders.find(p => p.id === key.providerId)
+    const provider = this.copilotByok.all.find(p => p.id === key.providerId)
     const model = provider?.models.find(m => m.id === key.modelId)
     if (provider === undefined || model === undefined) {
       // Selection points at a deleted provider/model; fall back to default.
@@ -13224,16 +13226,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     provider: IBYOKProvider,
     secret: string | null
   ): Promise<void> {
-    // Write the secret first so a keychain failure doesn't leave a provider
-    // in localStorage without its credentials.
-    if (secret !== null && secret.length > 0) {
-      await setBYOKSecret(provider.id, secret)
-    }
-
-    this.byokProviders = [...this.byokProviders, provider]
-    saveBYOKProviders(this.byokProviders)
-
-    this.emitUpdate()
+    return this.copilotByok.addProvider(provider, secret)
   }
 
   /**
@@ -13246,51 +13239,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
     provider: IBYOKProvider,
     secret: string | null | undefined
   ): Promise<void> {
-    const idx = this.byokProviders.findIndex(p => p.id === provider.id)
-    if (idx === -1) {
-      // Treat as add to keep the call idempotent from the UI's perspective.
-      return this._addCopilotBYOKProvider(provider, secret ?? null)
-    }
-    this.assistedCommits.context.invalidateProvider(provider.id)
-
-    // Apply the keychain change first; if it throws, the persisted provider
-    // and its in-memory copy stay consistent with the existing secret.
-    if (secret === null) {
-      await deleteBYOKSecret(provider.id)
-    } else if (secret !== undefined && secret.length > 0) {
-      await setBYOKSecret(provider.id, secret)
-    }
-
-    const updated = [...this.byokProviders]
-    updated[idx] = provider
-    this.byokProviders = updated
-    saveBYOKProviders(this.byokProviders)
-
-    // If the user removed the model that was selected for any feature, fall
-    // back to the default for that feature.
-    this.copilotSelections.scrubMissing()
-
-    this.emitUpdate()
+    return this.copilotByok.updateProvider(provider, secret)
   }
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public async _deleteCopilotBYOKProvider(id: string): Promise<void> {
-    if (!this.byokProviders.some(p => p.id === id)) {
-      return
-    }
-    this.assistedCommits.context.invalidateProvider(id)
-
-    // Purge the secret first; on failure we keep the provider visible so the
-    // user can retry rather than ending up with an orphaned keychain entry
-    // and no UI to manage it.
-    await deleteBYOKSecret(id)
-
-    this.byokProviders = this.byokProviders.filter(p => p.id !== id)
-    saveBYOKProviders(this.byokProviders)
-
-    this.copilotSelections.scrubMissing()
-
-    this.emitUpdate()
+    return this.copilotByok.deleteProvider(id)
   }
 
   /**

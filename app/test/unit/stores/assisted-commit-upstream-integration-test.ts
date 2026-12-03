@@ -505,7 +505,7 @@ describe('assisted run account and BYOK authorization', () => {
         authKind: 'none' as const,
         models: [{ id: 'synthetic-model', name: 'Synthetic model' }],
       }
-      h.appStore['byokProviders'] = [provider]
+      h.appStore['copilotByok']['providers'] = [provider]
       h.appStore['copilotSelections']['selectionsByAccount'] = new Map([
         [
           getCopilotAccountCacheKey(makeCopilotAccount()),
@@ -519,7 +519,7 @@ describe('assisted run account and BYOK authorization', () => {
         repository,
         h.request(repository)
       )
-      h.appStore['byokProviders'] =
+      h.appStore['copilotByok']['providers'] =
         change === 'deleted'
           ? []
           : [{ ...provider, baseUrl: 'http://127.0.0.1:2' }]
@@ -557,7 +557,7 @@ describe('assisted run account and BYOK authorization', () => {
         getItem.mockRestore()
         deleteItem.mockRestore()
       })
-      h.appStore['byokProviders'] = [provider]
+      h.appStore['copilotByok']['providers'] = [provider]
       h.appStore['copilotSelections']['selectionsByAccount'] = new Map([
         [
           getCopilotAccountCacheKey(makeCopilotAccount()),
@@ -607,7 +607,7 @@ describe('assisted run account and BYOK authorization', () => {
       authKind: 'none' as const,
       models: [{ id: 'synthetic-model', name: 'Synthetic model' }],
     }
-    h.appStore['byokProviders'] = [provider]
+    h.appStore['copilotByok']['providers'] = [provider]
     h.appStore['copilotSelections']['selectionsByAccount'] = new Map([
       [
         getCopilotAccountCacheKey(makeCopilotAccount()),
