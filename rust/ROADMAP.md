@@ -213,36 +213,45 @@ machinery, test fixtures, and release infrastructure remain migration work.
       refresh even with the admitted scope threaded — hasAccess returns
       false; owner should be the copied lease reference and repository
       object identity should match, so the failure mechanism is unresolved.
-      RETRY-TRUE RESIDUAL DIAGNOSED (later session, instrumentation
-      reverted after capture): the one remaining full-suite failure —
-      "returns actual final deferred History error after acknowledged
-      push, retry true" — is NOT the propagation-realm question above.
-      Failure chain captured end-to-end: recovery.retry enters with
-      kind=error retry=refresh finalized=true pushPublicationPending=true,
-      then completePublication/verifyOriginalOwner throws
-      AssistedCommitFileVersionMismatchError: "Repository metadata changed
-      before push entry: <repo>/.git/config" — the config file-version
-      fence frozen during push preparation no longer verifies at recovery
-      time. Mechanism: the harness injects "Synthetic initial response
-      lost" AFTER the underlying git push fully executes, so the first
-      attempt completes at the git level while the client treats it as
-      failed; the retried push then performs upstream setup, which writes
-      branch.<name>.* into .git/config — a write the push flow itself
-      performs AFTER the ownership proof fences were frozen. The fences
-      are not re-frozen (or refreshed around the flow's own writes) for
-      the retried attempt, so verification fails with publicationStale and
-      recovery can never converge — the state machine is stuck at error.
-      OPEN QUESTION FOR THE FIX: whether production has the same window
-      depends on exactly when upstream config writes land relative to
-      fence capture in the retried-push path — if the write is the flow's
-      own, the fix is to re-freeze or exclude self-writes with a captured
-      post-write fence refresh; if external interference can produce the
-      same signature, the fence must stay strict and the retry path must
-      re-prepare ownership instead. Either way the correct fix is in the
-      push-retry proof lifecycle, NOT in the recovery state machine.
-      Reproduction: npm test -- app/test/unit/stores/assisted-commit-
-      push-boundary-test.ts (113/114 pass; only the retry-true variant
-      fails).
+      RETRY-TRUE RESIDUAL — CORRECTED DIAGNOSIS (later session; an
+      earlier version of this note blamed the ownership-proof fences —
+      that was TRACE CONTAMINATION from the file's owner-change tests,
+      which intentionally produce those errors; a re-baseline fix built
+      on it was implemented, tested, and REVERTED). Methodology advance:
+      script/test.mts accepts --test-name-pattern=<substring> — the
+      failing test reproduces in ~3 seconds isolated instead of a 155s
+      full-file run: npm test -- app/test/unit/stores/assisted-commit-
+      push-boundary-test.ts "--test-name-pattern=deferred History error
+      after acknowledged push, retry true". Isolated single-test tracing
+      (instrumentation reverted) proves the real mechanism: recovery
+      retry EARLY-RETURNS at its admission guard because
+      owner.selectionReaders.has(repository.id) is still true with
+      run.lease undefined — recovery never starts at all. The reader
+      outliving the push retry is NOT one of run.selectionReaders
+      (readers.finish awaits those before retryRun resolves); it is a
+      reader registered without run association inside the deferred
+      history refresh chain (loadHistory defers while the run is
+      unfinished, the deferred refreshAll in retryRun's finally consumes
+      it, and nested refresh readers — the getRecentBranches admission
+      failure documented above — never complete admission inside the
+      lease-owned refresh, so their read() finally never runs and the
+      global selectionReaders entry never clears). This IS the
+      propagation-realm admission bug above, surfacing in the recovery
+      guard rather than as a thrown error: the failed admission leaves
+      a permanently-pending reader promise. Why retry-true only: the
+      retry variant's deferred refresh executes inside run.lease.run
+      (the lease still exists in the retry finally path), which is
+      exactly the lease-owned admission context that fails; in the
+      retry-false path the lease is already released and the refresh
+      takes the withRepositoryGitOperation branch, where admission
+      succeeds. FIX DIRECTION (unverified): the nested refresh readers
+      must gain admission inside the lease-owned context — the same
+      unresolved mechanism as the getRecentBranches question — OR the
+      reader must close on admission failure instead of staying
+      pending forever. Do not re-attempt the ownership-proof
+      re-baseline: it does not address the guard, and the
+      proof-mismatch errors visible in whole-file traces belong to
+      tests that intentionally change owners.
       DIAGNOSTIC TRICK: vitest capture swallowed process.stderr.write in
       some runs — use fs.appendFileSync to a tmp file for reliable tracing.
       WAIT-VS-THROW ASYMMETRY PINNED (clone-test probe analysis):
