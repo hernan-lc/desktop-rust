@@ -506,7 +506,7 @@ describe('assisted run account and BYOK authorization', () => {
         models: [{ id: 'synthetic-model', name: 'Synthetic model' }],
       }
       h.appStore['byokProviders'] = [provider]
-      h.appStore['selectedCopilotModelsByAccount'] = new Map([
+      h.appStore['copilotSelections']['selectionsByAccount'] = new Map([
         [
           getCopilotAccountCacheKey(makeCopilotAccount()),
           {
@@ -558,7 +558,7 @@ describe('assisted run account and BYOK authorization', () => {
         deleteItem.mockRestore()
       })
       h.appStore['byokProviders'] = [provider]
-      h.appStore['selectedCopilotModelsByAccount'] = new Map([
+      h.appStore['copilotSelections']['selectionsByAccount'] = new Map([
         [
           getCopilotAccountCacheKey(makeCopilotAccount()),
           {
@@ -608,7 +608,7 @@ describe('assisted run account and BYOK authorization', () => {
       models: [{ id: 'synthetic-model', name: 'Synthetic model' }],
     }
     h.appStore['byokProviders'] = [provider]
-    h.appStore['selectedCopilotModelsByAccount'] = new Map([
+    h.appStore['copilotSelections']['selectionsByAccount'] = new Map([
       [
         getCopilotAccountCacheKey(makeCopilotAccount()),
         {

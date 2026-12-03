@@ -31,11 +31,11 @@ import {
 } from '.'
 import type {
   CopilotFeature,
-  CopilotModelSelections,
   CopilotModelSelectionsByAccount,
 } from './copilot-store'
 import { CopilotQuotaProjection } from './copilot-quota-projection'
 import { CopilotModelsProjection } from './copilot-models-projection'
+import { CopilotSelectionsState } from './copilot-selections-state'
 import {
   CommitMessageGenerationCancelledError,
   getCopilotAccountCacheKey,
@@ -60,12 +60,6 @@ import {
   getReviewedCopilotLines,
   getWholeFileCopilotSelection,
 } from '../copilot/commit-selection'
-import {
-  loadCopilotModelSelectionsByAccount as loadSelectionsByAccount,
-  saveCopilotModelSelectionsByAccount as persistCopilotModelSelectionsByAccount,
-  migrateCopilotModelSelections as migrateSelections,
-  scrubMissingCopilotModelSelections as scrubMissingSelections,
-} from './copilot-model-selections'
 import {
   IBYOKProvider,
   loadBYOKProviders,
@@ -657,6 +651,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private readonly assistedCommits: AssistedCommitCoordinator
   private copilotQuotaProjection!: CopilotQuotaProjection
   private copilotModelsProjection!: CopilotModelsProjection
+  private copilotSelections!: CopilotSelectionsState
 
   private accounts: ReadonlyArray<Account> = new Array<Account>()
   private repositories: ReadonlyArray<Repository> = new Array<Repository>()
@@ -849,8 +844,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private showChangesFilter: boolean = false
 
-  private selectedCopilotModelsByAccount: CopilotModelSelectionsByAccount =
-    new Map()
   private byokProviders: ReadonlyArray<IBYOKProvider> = []
 
   public constructor(
@@ -931,7 +924,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       () => ({
         accounts: this.accounts,
         providers: this.byokProviders,
-        models: this.selectedCopilotModelsByAccount,
+        models: this.copilotSelections.byAccount,
         selectedRepository: this.selectedRepository,
         hideWhitespace: this.hideWhitespaceInChangesDiff,
       }),
@@ -1251,7 +1244,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
       this.copilotStore,
       () => this.getCopilotSettingsAccounts(),
       () => this.emitUpdate(),
-      () => this.scrubMissingCopilotModelSelections()
+      () => this.copilotSelections.scrubMissing()
+    )
+    this.copilotSelections = new CopilotSelectionsState(
+      () => this.accounts,
+      () => this.copilotModelsProjection.byAccount,
+      () => this.byokProviders,
+      () => this.emitUpdate()
     )
 
     this.copilotStore.onDidUpdate(() => {
@@ -1471,7 +1470,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       alwaysUseCopilotForConflictResolution:
         this.alwaysUseCopilotForConflictResolution,
       showChangesFilter: this.showChangesFilter,
-      selectedCopilotModelsByAccount: this.selectedCopilotModelsByAccount,
+      selectedCopilotModelsByAccount: this.copilotSelections.byAccount,
       copilotModelsByAccount: this.copilotModelsProjection.byAccount,
       copilotQuotaSnapshotsByAccount: this.copilotQuotaProjection.byAccount,
       byokProviders: this.byokProviders,
@@ -2947,9 +2946,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       showChangesFilterDefault
     )
 
-    this.selectedCopilotModelsByAccount =
-      this.loadCopilotModelSelectionsByAccount()
-    this.migrateCopilotModelSelections()
+    this.copilotSelections.initialize()
     this.byokProviders = loadBYOKProviders()
 
     this.emitUpdateNow()
@@ -8054,7 +8051,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
           )
         const request = sdkEnabled
           ? await this.resolveCopilotModelRequest(
-              this.getSelectedCopilotModels(account)[
+              this.copilotSelections.getSelected(account)[
                 'commit-message-generation'
               ] ?? null
             )
@@ -8386,7 +8383,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       )
       failureStage = 'resolve-model'
       const modelRequest = await this.resolveCopilotModelRequest(
-        this.getSelectedCopilotModels(account)['conflict-resolution'] ?? null
+        this.copilotSelections.getSelected(account)['conflict-resolution'] ?? null
       )
       try {
         const result = await this.copilotStore.resolveConflicts(
@@ -8764,7 +8761,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       this.copilotModelsProjection.byAccount.get(getCopilotAccountCacheKey(account)) ??
       null
     const copilotResolutionModel = getConflictResolutionModelDisplay(
-      this.getSelectedCopilotModels(account)['conflict-resolution'] ?? null,
+      this.copilotSelections.getSelected(account)['conflict-resolution'] ?? null,
       copilotModels,
       this.byokProviders
     )
@@ -13138,75 +13135,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
     feature: CopilotFeature,
     model: string | null
   ) {
-    const accountKey = getCopilotAccountCacheKey(account)
-    const currentSelections =
-      this.selectedCopilotModelsByAccount.get(accountKey) ?? {}
-    const current = currentSelections[feature] ?? null
-    if (model !== current) {
-      const updatedSelections = { ...currentSelections }
-      if (model === null) {
-        delete updatedSelections[feature]
-      } else {
-        updatedSelections[feature] = model
-      }
-
-      const updatedByAccount = new Map(this.selectedCopilotModelsByAccount)
-      if (Object.keys(updatedSelections).length === 0) {
-        updatedByAccount.delete(accountKey)
-      } else {
-        updatedByAccount.set(accountKey, updatedSelections)
-      }
-      this.selectedCopilotModelsByAccount = updatedByAccount
-      this.saveCopilotModelSelectionsByAccount()
-      this.emitUpdate()
-    }
+    this.copilotSelections.setSelectedModel(account, feature, model)
   }
 
-
-  private loadCopilotModelSelectionsByAccount(): CopilotModelSelectionsByAccount {
-    return loadSelectionsByAccount()
-  }
-
-  private saveCopilotModelSelectionsByAccount(): void {
-    persistCopilotModelSelectionsByAccount(this.selectedCopilotModelsByAccount)
-  }
-
-  // TODO: to be removed after the migration period. Now Copilot models are stored
-  // per account, not globally.
-  private migrateCopilotModelSelections(): void {
-    const migrated = migrateSelections(
-      this.selectedCopilotModelsByAccount,
-      this.accounts
-    )
-    if (migrated !== undefined) {
-      this.selectedCopilotModelsByAccount = migrated
-      persistCopilotModelSelectionsByAccount(migrated)
-    }
-  }
-
-  private getSelectedCopilotModels(account: Account): CopilotModelSelections {
-    return (
-      this.selectedCopilotModelsByAccount.get(
-        getCopilotAccountCacheKey(account)
-      ) ?? {}
-    )
-  }
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public _setSelectedCopilotModelsByAccount(
     modelsByAccount: CopilotModelSelectionsByAccount
   ) {
-    this.selectedCopilotModelsByAccount = new Map(
-      [...modelsByAccount].map(([key, models]) => [key, { ...models }])
-    )
-    // The Preferences dialog keeps its own copy of the selections in
-    // component state. If the user deletes/edits a BYOK provider through
-    // the popup stack while the dialog is open, that local copy can still
-    // reference a model that no longer exists; scrub on save so we never
-    // resurrect a stale selection.
-    this.scrubMissingCopilotModelSelections()
-    this.saveCopilotModelSelectionsByAccount()
-    this.emitUpdate()
+    this.copilotSelections.setAll(modelsByAccount)
   }
 
   private async resolveCopilotModelRequest(
@@ -13331,7 +13268,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     // If the user removed the model that was selected for any feature, fall
     // back to the default for that feature.
-    this.scrubMissingCopilotModelSelections()
+    this.copilotSelections.scrubMissing()
 
     this.emitUpdate()
   }
@@ -13351,7 +13288,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.byokProviders = this.byokProviders.filter(p => p.id !== id)
     saveBYOKProviders(this.byokProviders)
 
-    this.scrubMissingCopilotModelSelections()
+    this.copilotSelections.scrubMissing()
 
     this.emitUpdate()
   }
@@ -13364,17 +13301,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * been fetched at least once); while still loading we leave them alone
    * so a transient empty list doesn't downgrade valid selections.
    */
-  private scrubMissingCopilotModelSelections(): void {
-    const scrubbed = scrubMissingSelections(
-      this.selectedCopilotModelsByAccount,
-      this.copilotModelsProjection.byAccount,
-      this.byokProviders
-    )
-    if (scrubbed !== undefined) {
-      this.selectedCopilotModelsByAccount = scrubbed
-      persistCopilotModelSelectionsByAccount(scrubbed)
-    }
-  }
 
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
