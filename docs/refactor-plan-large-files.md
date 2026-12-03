@@ -257,3 +257,44 @@ Risk control: migrate state+methods in ONE slice per state field group rather
 than all at once; small pure-function extractions of already-thin methods are
 NOT worth their churn (measured: syncCopilotModelsFromCache et al are already
 minimal delegates of cache reads).
+
+
+## Copilot vertical state migration — complete (4 slices)
+
+All copilot state ownership is now outside AppStore:
+
+```
+copilot-quota-projection.ts     quota snapshot mirror + sync/update/fetch
+copilot-models-projection.ts    model-list mirror + sync/update/fetch
+copilot-selections-state.ts     selections map + mutation + migration + scrub
+copilot-byok-state.ts           BYOK provider list + CRUD with keychain ordering
+copilot-model-selections.ts     pure persistence/migration/scrub functions
+```
+
+Proven migration pattern (reusable for other app-store verticals):
+1. State field moves into a state-owning class with constructor-injected
+   accessors (lazy closures, never snapshots) and emitUpdate callback
+2. Dispatcher-facing public methods stay as one-line delegates — frozen API
+3. getState projection rewires to the state object's getter — snapshot shape
+   frozen for external consumers
+4. Test fixtures/stubs migrate to the state object (`store['copilotByok']['providers']`)
+5. Initialization order in loadInitialState is preserved exactly
+
+### What remains in the copilot vertical (app-store)
+
+The orchestration layer: _startCopilotConflictResolution (~260),
+_generateCommitMessage (~249), _resolveConflictsWithCopilot (~162),
+applyCopilotConflictResolutionsCore (~150), resolveCopilotModelRequest —
+deeply interactive with repository flow, popup stack, and assisted-commit
+coordinator. These are the hardest extraction candidates in the file;
+they now consume the extracted state objects, so their coupling surface
+is smaller than before the migration, but extraction requires careful
+per-method reading rather than mechanical transformation.
+
+### app-store overall status
+
+13.798 -> 13.484 lines. The remaining mass is ~490 methods of UI
+orchestration. Next viable verticals by the same pattern: repository
+state/projection fields, popup management, width/layout preferences
+(the loadInitialState repetitive block is idiomatic upstream — do NOT
+table-drive it, it fights codebase conventions).
