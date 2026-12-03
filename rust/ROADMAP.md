@@ -1800,3 +1800,46 @@ did for production Electron. Affected tests: the two `rejects rewrites`
 variants, two `preserves recursive` variants, and `clones with a custom
 default branch name` in clone-test.ts.
 
+
+## Renderer/host code-size refactor state (DRY modularization effort)
+
+Completed mechanical slices (all verified green at commit time):
+
+- Rust inline-test extractions: backend.rs 7109→3400, diff.rs 3221→2324,
+  process.rs 2628→1911, commit_checkpoint.rs 2494→1461,
+  registry.rs 5019→2638 — production lines; test modules now live in
+  per-module tests.rs files (Rust 2018 file+submodule layout).
+- client.ts support-layer extraction: wire types, validation guards,
+  error mapping and both transports moved to client-support.ts (1814
+  lines); the public API is preserved exactly via re-export. The one
+  genuine coupling (module-level mutable askpass binding) uses an
+  explicit registerAskpassPromptHandler setter.
+- Error-construction DRY transforms: 242 uniform invalid_response
+  constructions collapsed into invalidResponse(message); 135 more
+  uniform non-retryable constructions (invalid_request x87, git_error
+  x19, unsupported x7, ...) collapsed into backendFailure(code,
+  message). client.ts 13225 → 9977 lines.
+
+What remains, with honest cost assessments:
+
+- app-store.ts (13798 lines, 602 methods): the class starts at line
+  645 — it is essentially pure monolithic class. TypeScript has no
+  clean multi-file class splitting; real modularization means
+  extracting method groups into delegate objects the store composes —
+  multi-session work with wide blast radius. The file already uses
+  factored helpers (withAssistedCommitMutationResources x45,
+  withRepositoryGitOperation x41) — low-hanging duplication there does
+  not exist.
+- BackendClient domain split (9977 lines, ~278 methods): methods are
+  validation-dense dual-transport dispatch logic, not boilerplate; a
+  domain split (git/copilot/clone/…) is multi-session delegate-object
+  work of the same kind as app-store.
+- Cross-file UI duplication detected by shingle scan: the paired list
+  abstractions (list.tsx/section-list.tsx,
+  augmented-filter-list.tsx/section-filter-list.tsx) share structural
+  row-rendering and modifier-key logic (e.g. the altKey||ctrlKey||
+  metaKey||shiftKey guard x4); renderBranch is copied across 3-4
+  branch-picker components. Consolidation is an architectural merge of
+  the section/non-section component variants, not a mechanical move.
+- octicons.generated.ts (6120 lines) is generated code — excluded by
+  design.
