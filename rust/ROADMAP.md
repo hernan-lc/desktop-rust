@@ -165,6 +165,26 @@ machinery, test fixtures, and release infrastructure remain migration work.
       configuration round-trips, publication staging ownership. Those
       need the flip-phase harness work (test doubles that respect the
       realm), not more production threading.
+      CAPTURE-FORWARD FIX COLLAPSED THE RESIDUALS FURTHER: 13 → 1. The
+      remaining probe failures were ALL the same production bug class —
+      resumeHistory's operation callback captured the outer scope
+      (undefined post-release) instead of the admitted child scope, so
+      withAcceptedAliasFence received no owned scope and the spawn fence
+      threw 'Git spawn certification requires an owned operation scope'.
+      In production webview the post-release history resume hits the same
+      crash — the probe correctly represented a real bug. Fixed by
+      accepting admittedScope in the callback (readers.ts) plus threading
+      updateOrSelectFirstCommit/readers.loadHistory. Probe suite now
+      113/114. Normal mode stayed 114/114 throughout. The ONE remaining
+      probe failure — 'returns actual final deferred History error after
+      acknowledged push, retry true' — is NOT admission/fence related
+      (zero busy/fence traces): after retryCopilotAssistedCommitRecovery
+      the state stays error with an aggregate of ONLY the synthetic
+      injected fault twice, i.e. the retry presentation re-delivers the
+      stale error rather than re-executing the history read (or the read
+      re-fails with a stale object). No scope gap detected; the mechanism
+      is in run-lifecycle/deferred-retention semantics — analyze
+      readers.finish-vs-present deferred consumption ordering next.
       but the mutation pre-check fired anyway. Next diagnostic: capture
       the busy error's stack at the throw site in repository-operation.ts
       for this single test — one cycle, file-traced (fs.appendFileSync

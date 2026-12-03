@@ -1897,7 +1897,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async updateOrSelectFirstCommit(
     repository: Repository,
-    commitSHAs: ReadonlyArray<string>
+    commitSHAs: ReadonlyArray<string>,
+    scope?: IRepositoryGitScope
   ) {
     const state = this.repositoryStateCache.get(repository)
     let selectedSHA =
@@ -1917,9 +1918,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     if (selectedSHA === null && commitSHAs.length > 0) {
       this._changeCommitSelection(repository, [commitSHAs[0]], true)
-      await this.assistedCommits.readers.loadHistory(repository)
+      await this.assistedCommits.readers.loadHistory(repository, scope)
     }
-    await this.assistedCommits.readers.resumeHistory(repository)
+    await this.assistedCommits.readers.resumeHistory(repository, undefined, scope)
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
@@ -2051,7 +2052,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         filterText: '',
         showBranchList: false,
       }))
-      await this.updateOrSelectFirstCommit(repository, commits)
+      await this.updateOrSelectFirstCommit(repository, commits, scope)
 
       return this.emitUpdate()
     }
@@ -2121,7 +2122,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     this.emitUpdate()
 
-    await this.updateOrSelectFirstCommit(repository, commitSHAs)
+    await this.updateOrSelectFirstCommit(repository, commitSHAs, scope)
 
     if (this.currentMergeTreePromise != null) {
       return this.currentMergeTreePromise
@@ -4906,7 +4907,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     return this.updateOrSelectFirstCommit(
       repository,
-      state.compareState.commitSHAs
+      state.compareState.commitSHAs,
+      scope
     )
   }
 

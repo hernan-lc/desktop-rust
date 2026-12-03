@@ -107,13 +107,19 @@ export class AssistedCommitReaders {
   }
 
   /** History selection delivery waits for the exact run's complete lifetime. */
-  public async loadHistory(repository: Repository): Promise<void> {
+  public async loadHistory(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const run = this.state.runs.get(repository.id)
     if (run !== undefined && (!run.finished || run.lease !== undefined)) {
       this.deferredHistory.set(repository.id, repository)
     } else {
       this.deferredHistory.delete(repository.id)
-      await this.repository.loadHistory(this.repository.getCurrent(repository))
+      await this.repository.loadHistory(
+        this.repository.getCurrent(repository),
+        scope
+      )
     }
   }
 
@@ -360,10 +366,15 @@ export class AssistedCommitReaders {
           ? accepted.pushDestination.path
           : execution.path,
         'read',
-        () =>
+        admittedScope =>
           fencedAccepted === undefined
-            ? read(scope)
-            : withAcceptedAliasFence(fencedAccepted, [deferred], read, scope),
+            ? read(admittedScope)
+            : withAcceptedAliasFence(
+                fencedAccepted,
+                [deferred],
+                read,
+                admittedScope
+              ),
         false,
         () => verifyAcceptedOwner(fencedAccepted),
         scope
