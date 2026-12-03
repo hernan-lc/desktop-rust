@@ -15,7 +15,6 @@ import {
 } from './host-git-exec'
 import * as GitPerf from '../../src/ui/lib/git-perf'
 import { isErrnoException } from '../../src/lib/errno-exception'
-import { withHooksEnv } from './legacy-hooks/with-hooks-env'
 import { coerceToString } from '../../src/lib/git/coerce-to-string'
 import { GitErrorKind as DugiteError } from '../../src/lib/git/error-kind'
 import { pushTerminalChunk } from '../../src/lib/git/push-terminal-chunk'
@@ -193,7 +192,7 @@ export async function git(
   }
 
   const execute = () =>
-    withHooksEnv(async hooksEnv => {
+    (async () => {
             const commandName = `${name}: git ${args.join(' ')}`
             const enter =
               opts.prepareForSpawn === undefined
@@ -213,7 +212,6 @@ export async function git(
                   TERM: 'dumb',
                   ...opts.env,
                   ...getRepositoryGitReadEnvironment(),
-                  ...hooksEnv,
                 },
               })
             }).catch(err => {
@@ -308,10 +306,7 @@ export async function git(
             log.error(errorMessage.join('\n'))
 
             throw new GitError(gitResult, args, terminalOutput)
-  },
-  path,
-  options
-)
+  })()
   const operationPath = getRepositoryGitOperationPath(args, path)
   return operationPath === undefined
     ? execute()

@@ -24,13 +24,11 @@ let nativeExecFault:
     ) => Promise<Dugite.IGitResult> | undefined)
   | undefined
 let nativeExec: typeof Dugite.exec
-let loginGitParameters: string | undefined
 
 beforeAll(async () => {
   // Unit tests do not have the packaged binary assets. Resolve only those
   // assets and the login-shell environment; all Git, hooks and proxy IPC are real.
   const copy = FileSystem.cp
-  const resolveExecPath = Dugite.resolveGitExecPath
   const originalExec = Dugite.exec
   nativeExec = originalExec
   vi.doMock('fs/promises', async () => ({
@@ -60,19 +58,6 @@ beforeAll(async () => {
         actual.exec(args, cwd, options),
     }
   })
-  vi.doMock('../../helpers/legacy-hooks/get-shell-env.ts', async () => ({
-    ...(await vi.importActual('../../helpers/legacy-hooks/get-shell-env.ts')),
-    getShellEnv: async () => ({
-      kind: 'success',
-      env: {
-        ...process.env,
-        GIT_EXEC_PATH: resolveExecPath(),
-        ...(loginGitParameters === undefined
-          ? {}
-          : { GIT_CONFIG_PARAMETERS: loginGitParameters }),
-      },
-    }),
-  }))
   ;[engine, fixtures, config] = await Promise.all([
     import('../../../src/lib/git/assisted-commit'),
     import('../../helpers/assisted-commit'),
@@ -88,7 +73,6 @@ describe('git/assisted-commit real hook interception', () => {
   afterEach(() => {
     uninstallNodeHostBridge()
     nativeExecFault = undefined
-    loginGitParameters = undefined
     localStorage.removeItem('git-hooks-env-enabled')
   })
 
@@ -665,7 +649,6 @@ describe('git/assisted-commit real hook interception', () => {
       '#!/bin/sh\nexit 0\n'
     )
     await FileSystem.chmod(join(second, 'pre-commit'), 0o755)
-    loginGitParameters = `'core.hooksPath=${second}'`
     const input = await fixtures.request(repository, ['file'])
     let rejected = false
     await assert.rejects(

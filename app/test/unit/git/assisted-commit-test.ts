@@ -24,7 +24,6 @@ const fsSpies = vi.hoisted(() => ({
   unlink: vi.fn(),
   rm: vi.fn(),
 }))
-const hookProxy = vi.hoisted(() => ({ wrap: vi.fn() }))
 let realFs: typeof import('fs/promises')
 let originalWorkspaceRemove:
   | ReturnType<typeof backend>['repositoryAssistedCommitWorkspaceRemove']
@@ -48,12 +47,6 @@ vi.mock('fs/promises', async importOriginal => {
     rm: (...args: Parameters<typeof actual.rm>) => fsSpies.rm(...args),
   }
 })
-vi.mock('../../helpers/legacy-hooks/with-hooks-env', async importOriginal => ({
-  ...(await importOriginal<
-    typeof import('../../helpers/legacy-hooks/with-hooks-env')
-  >()),
-  withHooksEnv: hookProxy.wrap,
-}))
 import {
   chmod,
   cp,
@@ -141,7 +134,6 @@ describe('git/assisted-commit', () => {
     vi.restoreAllMocks()
     installNodeHostBridge()
     setHooksEnvEnabled(false)
-    hookProxy.wrap.mockReset().mockImplementation(async run => run(undefined))
     fsSpies.rename.mockReset().mockImplementation(realFs.rename)
     fsSpies.open.mockReset().mockImplementation(realFs.open)
     fsSpies.readFile.mockReset().mockImplementation(realFs.readFile)
@@ -1233,12 +1225,8 @@ describe('git/assisted-commit', () => {
       ].join('\n')
     )
     setHooksEnvEnabled(true)
-    hookProxy.wrap.mockRejectedValueOnce(
-      new Error('renderer hook proxy unavailable')
-    )
     const result = await single(repository, input)
     assert.strictEqual(result.commits.length, 1)
-    assert.strictEqual(hookProxy.wrap.mock.calls.length, 0)
     assert.strictEqual(
       await readFile(join(root, 'hook-checked'), 'utf8'),
       'checked'

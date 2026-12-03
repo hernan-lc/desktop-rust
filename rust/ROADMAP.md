@@ -1504,6 +1504,36 @@ legacy-hooks harness endgame first, then printenvz removal is trivial.
       and the shim's flow-control contract matters only in the webview,
       where nothing consumes it anymore.
 
+      EXECUTION (later session, same-session cascade): the harness is
+      DELETED — all six helpers/legacy-hooks files, the three machinery
+      self-tests, lib/hooks/get-repo-hooks + git-config-parameters with
+      their circular tests (hooks-discovery-test,
+      git-config-parameters-test), and the interceptHooks field in
+      git/core.ts. legacy-git.ts lost its withHooksEnv wrap (the closure
+      became an async IIFE, hook env spread removed). The four rewire
+      files kept their LIVE contract assertions and dropped the harness
+      seam: pull-hook-callbacks still pins require_hook_callbacks:false
+      with no hook_environment; rust-push-routing still pins
+      require_hook_callbacks:true + interactive_hook_decision with the
+      decision-callback wiring; rust-fetch-error and assisted-commit-test
+      dropped provably dead mocks. The three behavior hook suites dropped
+      their dead get-shell-env mocks (Dugite/resolveGitExecPath imports
+      became orphaned in two files and were removed too). The security
+      test in assisted-commit-hooks-test lost its vacuous injection
+      mechanism (loginGitParameters) — the test body still pins host
+      hook execution from the configured hooksPath with streamed output
+      and abort; REMAINING COVERAGE DEBT: the injection defense deserves
+      a Rust-side pin (spawned git must not observe host-inherited
+      GIT_CONFIG_PARAMETERS; only validated renderer-supplied parameters
+      apply) — no such test exists today even though the scrub in
+      process.rs is structural. PRINTENVZ CORRECTION: the vendored
+      printenvz crate does NOT cascade with the harness — it is the
+      Windows shell-env capture production path (migration incomplete,
+      line-45 item) and backend-websocket-integration-test exercises the
+      host printenvz protocol markers; it stays until the Windows
+      migration resolves. Verification at deletion time: tsc clean,
+      zero straggler references, rewire+behavior targeted suites 45/45.
+
 ### Full-suite verification gate (this session)
 
 Post-deletion full-suite result: **4353/4354 tests passing (416/427 files)**.

@@ -3,7 +3,6 @@ import type { Repository } from '../../src/models/repository'
 
 const mocks = vi.hoisted(() => ({
   pull: vi.fn(),
-  withHooksEnv: vi.fn(),
 }))
 
 vi.mock('../../src/backend/client', () => ({
@@ -19,9 +18,6 @@ vi.mock('../../src/lib/git/core', () => ({
 vi.mock('../../src/lib/git/environment', () => ({
   envForProxy: async () => undefined,
   backendRemoteProxy: () => undefined,
-}))
-vi.mock('../helpers/legacy-hooks/with-hooks-env', () => ({
-  withHooksEnv: mocks.withHooksEnv,
 }))
 vi.mock('../../src/lib/git/repository-operation', () => ({
   withRepositoryGitOperation: async (
@@ -42,9 +38,6 @@ describe('pull hook callbacks', () => {
     'does not start the renderer hook proxy (progress observer: %s)',
     async withProgress => {
       mocks.pull.mockReset().mockResolvedValue(undefined)
-      mocks.withHooksEnv
-        .mockReset()
-        .mockRejectedValueOnce(new Error('renderer proxy unavailable'))
       const onHookProgress = vi.fn()
       const onHookFailure = vi.fn(async () => 'abort' as const)
       const onTerminalOutputAvailable = vi.fn()
@@ -58,7 +51,6 @@ describe('pull hook callbacks', () => {
           ...(withProgress ? { progressCallback: vi.fn() } : {}),
         }
       )
-      expect(mocks.withHooksEnv).not.toHaveBeenCalled()
       expect(onHookProgress).not.toHaveBeenCalled()
       expect(onHookFailure).not.toHaveBeenCalled()
       expect(mocks.pull).toHaveBeenCalledWith(

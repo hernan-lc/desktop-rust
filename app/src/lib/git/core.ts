@@ -32,10 +32,9 @@ export type HookCallbackOptions = {
   readonly onTerminalOutputAvailable?: TerminalOutputCallback
 }
 
-/** Options shared by the typed repository operations and hook interception. */
+/** Options shared by the typed repository operations. */
 export interface IGitExecutionOptions extends HookCallbackOptions {
   readonly env?: Record<string, string | undefined>
-  readonly interceptHooks?: string[]
 }
 
 /**
