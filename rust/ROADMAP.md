@@ -229,6 +229,35 @@ machinery, test fixtures, and release infrastructure remain migration work.
       Deletion spike shape confirmed: remove the createHook apparatus,
       rewrite/remove the realm-dependent machinery tests in the same
       series, verify the two residuals' status, run the full suite.
+
+      DELETION EXECUTED (commits 7b3a8efdd8 series): the createHook
+      apparatus is removed — createRepositoryOperationContext is now
+      synchronously visible only, supportsAsyncPropagation hardcoded
+      false, exactly matching the webview shim semantics in every realm.
+      requireRepositoryGitAsyncOwnership and
+      supportsRepositoryGitAsyncOwnership deleted as dead code (no
+      production consumers; the legacy ambient transaction they gated
+      no longer exists). Verified post-deletion: repository-operation-test
+      41/41, clone-test 90/90, canonical-path 10/10, symbolic-ref 4/4,
+      reader-publication 23/23, all routing suites green, tsc clean.
+      Adaptation framework applied per test: mechanical scope threading
+      for owned-chain scenarios, semantic rewrites to fail-fast busy for
+      independent-operation scenarios (the production webview behavior),
+      deletions only for machinery unreachable in any production path.
+      REMAINING R5 cleanup: delete the web async_hooks shim file plus
+      its vite alias and the three shim-mocking tests (web-async-ownership,
+      browser-async-ownership-integration, assisted-commit-coordinator-
+      browser — their vi.mock of node:async_hooks is now inert), remove
+      the inert PROBE_NO_PROPAGATION env var plumbing.
+      OPEN DESIGN ITEM (post-deletion): scoped-reader failure association
+      during run settlement — how in-flight scoped refresh readers settle
+      when a run releases mid-flight, and whether their failures surface
+      in the run error or tolerate quietly. The rewritten
+      reader-publication test documents the current fail-fast behavior;
+      the production design question stays open for the assisted-commit
+      hardening pass. Also remaining: the push-boundary deferred-history
+      replay residual (documented) and the credential-rotation timeout
+      (documented) — both harness-realm interaction depth.
       Production-safety note: the committed fixes assume the nested
       admission failure is a test-realm artifact; if it reproduces in
       production the activated refresh could surface error states where
