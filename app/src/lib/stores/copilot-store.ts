@@ -1,6 +1,5 @@
 import type {
   CopilotClient,
-  CopilotSession,
   SessionConfig,
   ModelBillingTokenPrices,
   GitHubTokenProvider,
@@ -31,10 +30,6 @@ import {
   IFileConflictContext,
   formatConflictContextForPrompt,
 } from '../copilot-conflict-context'
-import {
-  createCopilotInMemorySessionFsProvider,
-  ICopilotInMemorySessionFsProvider,
-} from '../copilot-in-memory-session-fs-provider'
 import {
   awaitCancellableCopilotOperation,
   ICopilotMessageSession,
@@ -741,174 +736,6 @@ export function isCopilotConflictResolutionAbortError(
   return error instanceof CopilotConflictResolutionAbortError
 }
 
-/** Options for {@link runConflictResolutionTurn}. */
-interface IRunConflictResolutionTurnOptions {
-  /** Maximum time to wait for a complete response before timing out. */
-  readonly timeoutMs: number
-  /** Optional signal used to cancel the turn while it's in flight. */
-  readonly signal?: AbortSignal
-  /** Called with each complete sentence of the model's live reasoning. */
-  readonly onReasoningSnippet?: (snippet: string) => void
-}
-
-/**
- * Drive a single Copilot streaming turn to completion and return the final
- * assistant message content.
- *
- * Uses `send()` + `session.on()` (rather than `sendAndWait`) so the caller can
- * stream the model's live reasoning to the UI sentence-by-sentence.
- *
- * Supports real cancellation via an `AbortSignal`: when the signal aborts, the
- * turn is torn down immediately — all listeners are removed and the promise is
- * rejected with a {@link CopilotConflictResolutionAbortError}. The session is
- * always destroyed exactly once before this function returns, whether the turn
- * succeeded, failed, or was aborted.
- *
- * Note: destroying the session tears down the local SDK turn immediately;
- * whether the backend stops generating depends on the SDK's `destroy()`
- * semantics.
- */
-export async function runConflictResolutionTurn(
-  session: CopilotSession,
-  prompt: string,
-  options: IRunConflictResolutionTurnOptions
-): Promise<string> {
-  const { timeoutMs, signal, onReasoningSnippet } = options
-
-  try {
-    return await new Promise<string>((resolve, reject) => {
-      let settled = false
-      let reasoningBuffer = ''
-
-      // Unsub handles are collected here as listeners are attached, so
-      // `cleanup()` is safe to call from any early path (e.g. an already-aborted
-      // signal, where the array is still empty).
-      const unsubs: Array<() => void> = []
-
-      // Match a sentence terminator (`.`, `!`, `?`, or newline) — when we see
-      // one, flush the accumulated reasoning text as a single user-facing
-      // snippet. Negative lookbehind for digits avoids splitting list markers
-      // like `1. ` mid-sentence.
-      const sentenceTerminator = /(?<!\d)([.!?])\s+|\n+/
-
-      const flushReasoning = (force: boolean) => {
-        while (true) {
-          const match = sentenceTerminator.exec(reasoningBuffer)
-          if (match === null) {
-            break
-          }
-          const end = match.index + match[0].length
-          const sentence = reasoningBuffer.slice(0, end).trim()
-          reasoningBuffer = reasoningBuffer.slice(end)
-          if (sentence.length > 0) {
-            if (__DEV__) {
-              log.info(`[Copilot SDK] reasoning sentence: ${sentence}`)
-            }
-            onReasoningSnippet?.(sentence)
-          }
-        }
-        if (force && reasoningBuffer.trim().length > 0) {
-          if (__DEV__) {
-            log.info(
-              `[Copilot SDK] reasoning sentence (forced): ${reasoningBuffer.trim()}`
-            )
-          }
-          onReasoningSnippet?.(reasoningBuffer.trim())
-          reasoningBuffer = ''
-        }
-      }
-
-      // Remove every subscription, the timeout, and the abort listener. Called
-      // once, from finish(), which gates on `settled`.
-      const cleanup = () => {
-        clearTimeout(timer)
-        signal?.removeEventListener('abort', onAbort)
-        for (const unsub of unsubs) {
-          unsub()
-        }
-      }
-
-      // Run a terminal action (resolve/reject) at most once, cleaning up first.
-      const finish = (action: () => void) => {
-        if (settled) {
-          return
-        }
-        settled = true
-        cleanup()
-        action()
-      }
-
-      const onAbort = () => {
-        finish(() => reject(new CopilotConflictResolutionAbortError()))
-      }
-
-      const timer = setTimeout(() => {
-        finish(() => reject(new Error('Copilot conflict resolution timed out')))
-      }, timeoutMs)
-
-      // If the signal already aborted before we got here, tear down now. The
-      // outer `finally` still destroys the session.
-      if (signal?.aborted) {
-        onAbort()
-        return
-      }
-      signal?.addEventListener('abort', onAbort)
-
-      // Stream the model's extended-thinking text sentence-by-sentence so the
-      // UI can show what Copilot is currently reasoning about.
-      unsubs.push(
-        session.on('assistant.reasoning_delta', event => {
-          if (__DEV__) {
-            log.info(
-              `[Copilot SDK] reasoning_delta: ${JSON.stringify(
-                event.data.deltaContent
-              )}`
-            )
-          }
-          reasoningBuffer += event.data.deltaContent
-          flushReasoning(false)
-        })
-      )
-
-      // First message_delta marks the transition into the actual response (the
-      // JSON payload). Flush any leftover reasoning so it isn't stranded —
-      // idempotent once the reasoning buffer is empty.
-      unsubs.push(
-        session.on('assistant.message_delta', () => {
-          flushReasoning(true)
-        })
-      )
-
-      // The assistant.message event contains the complete, final response
-      // content. This is the authoritative source — NOT the accumulated deltas.
-      unsubs.push(
-        session.on('assistant.message', event => {
-          const content = event.data.content
-          if (!content) {
-            finish(() => reject(new Error('No response from Copilot')))
-          } else {
-            finish(() => resolve(content))
-          }
-        })
-      )
-
-      unsubs.push(
-        session.on('session.error', event => {
-          finish(() =>
-            reject(new Error(`Copilot error: ${event.data.message}`))
-          )
-        })
-      )
-
-      // Send the prompt (fire-and-forget; events drive completion)
-      session.send({ prompt }).catch(err => {
-        finish(() => reject(err))
-      })
-    })
-  } finally {
-    await session.disconnect().catch(() => {})
-  }
-}
 
 /**
  * This store manages Copilot model metadata and creates clients lazily when a
@@ -1071,8 +898,6 @@ export class CopilotStore extends BaseStore {
     let session: ICopilotPlanningSession | null = null
     let failed = false
     let failure: unknown
-    let disposed = false
-    const fileSystems: ICopilotInMemorySessionFsProvider[] = []
     try {
       throwIfCancelled()
       const tags = generateCommitMessagePromptTags()
@@ -1119,15 +944,6 @@ export class CopilotStore extends BaseStore {
             model: modelId,
             reasoningEffort,
             provider,
-            createSessionFsProvider: () => {
-              const fs = createCopilotInMemorySessionFsProvider()
-              if (disposed) {
-                fs.dispose()
-              } else {
-                fileSystems.push(fs)
-              }
-              return fs
-            },
           }),
         {
           signal,
@@ -1161,9 +977,6 @@ export class CopilotStore extends BaseStore {
         }
       } catch (error) {
         cleanupErrors.push(error)
-      } finally {
-        disposed = true
-        fileSystems.forEach(fs => fs.dispose())
       }
       if (cleanupErrors.length > 0) {
         throw new CopilotAssistedCommitError(

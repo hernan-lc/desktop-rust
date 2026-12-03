@@ -107,14 +107,6 @@ export function sassLoadPaths(root: string): string[] {
 }
 
 // The stream-browserify package that vite-plugin-node-polyfills ships.
-// app/src/web/stream.ts wraps it, so it needs a name the `stream` aliases do not capture.
-const polyfillRequire = createRequire(
-  createRequire(import.meta.url).resolve('vite-plugin-node-polyfills')
-)
-const legacyStreamPackage = createRequire(
-  polyfillRequire.resolve('node-stdlib-browser')
-).resolve('stream-browserify')
-
 const staticDirName =
   process.platform === 'darwin'
     ? 'darwin'
@@ -505,9 +497,6 @@ export default defineConfig({
       include: ['buffer', 'crypto', 'events'],
       globals: { Buffer: true, global: true, process: true },
       protocolImports: true,
-      // `crypto` is replaced for both import and require paths (the Copilot
-      // SDK's CommonJS build reads it with require); see app/src/web/crypto.ts.
-      overrides: { crypto: path.resolve(__dirname, 'app/src/web/crypto.ts') },
     }),
   ],
   define: {
@@ -551,52 +540,7 @@ export default defineConfig({
         find: /^@desktop-assets\//,
         replacement: path.resolve(__dirname, 'app/static/common') + '/',
       },
-      {
-        find: /^koffi$/,
-        replacement: path.resolve(__dirname, 'app/src/web/koffi.ts'),
-      },
-      { find: /^desktop-stream-impl$/, replacement: legacyStreamPackage },
-      {
-        find: /^child_process$/,
-        replacement: path.resolve(__dirname, 'app/src/web/child_process.ts'),
-      },
-      {
-        find: /^path$/,
-        replacement: path.resolve(__dirname, 'app/src/web/path.ts'),
-      },
-      {
-        find: /^node:fs$/,
-        replacement: path.resolve(__dirname, 'app/src/web/fs.ts'),
-      },
-      {
-        find: /^node:fs\/promises$/,
-        replacement: path.resolve(__dirname, 'app/src/web/fs-promises.ts'),
-      },
-      {
-        find: 'node:path',
-        replacement: path.resolve(__dirname, 'app/src/web/path.ts'),
-      },
-      {
-        find: 'node:stream',
-        replacement: path.resolve(__dirname, 'app/src/web/stream.ts'),
-      },
-      {
-        find: 'node:child_process',
-        replacement: path.resolve(__dirname, 'app/src/web/child_process.ts'),
-      },
 
-      {
-        find: /^fs$/u,
-        replacement: path.resolve(__dirname, 'app/src/web/fs.ts'),
-      },
-      {
-        find: /^fs\/promises$/,
-        replacement: path.resolve(__dirname, 'app/src/web/fs-promises.ts'),
-      },
-      {
-        find: /^stream$/u,
-        replacement: path.resolve(__dirname, 'app/src/web/stream.ts'),
-      },
     ],
     extensions: ['.ts', '.tsx', '.js', '.jsx'],
   },

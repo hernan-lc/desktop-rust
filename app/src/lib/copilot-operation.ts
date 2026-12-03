@@ -1,7 +1,5 @@
 import type {
   AssistantMessageEvent,
-  CopilotClient,
-  CopilotSession,
   MessageOptions,
   SessionConfig,
   SessionEventPayload,
@@ -124,31 +122,6 @@ export interface ICopilotPlanningClient {
   forceStop(): Promise<void>
 }
 
-/** Adapt SDK event overloads without weakening their types in callers/tests. */
-export function getCopilotMessageSession(
-  session: CopilotSession
-): ICopilotMessageSession {
-  return {
-    onSessionError: handler =>
-      session.on('session.error', event => handler(event.data)),
-    sendAndWait: (options, timeoutMs) =>
-      session.sendAndWait(options, timeoutMs),
-    disconnect: () => session.disconnect(),
-  }
-}
-
-/** Adapt SDK send/events while keeping all response subscriptions owned by Desktop. */
-export function getCopilotPlanningSession(
-  session: CopilotSession
-): ICopilotPlanningSession {
-  return {
-    ...getCopilotMessageSession(session),
-    onAssistantMessage: handler => session.on('assistant.message', handler),
-    onIdle: handler => session.on('session.idle', handler),
-    send: options => session.send(options),
-  }
-}
-
 /**
  * Await the SDK's response with caller-owned cancellation and billing metadata.
  *
@@ -267,16 +240,3 @@ export async function sendCopilotPlanningRequest(
   })
 }
 
-/** Reuse an existing SDK client; the adapter does not create or own extra resources. */
-export function getCopilotPlanningClient(
-  client: CopilotClient,
-  createSession: (config: SessionConfig) => Promise<CopilotSession> = config =>
-    client.createSession(config)
-): ICopilotPlanningClient {
-  return {
-    createSession: async config =>
-      getCopilotPlanningSession(await createSession(config)),
-    stop: () => client.stop(),
-    forceStop: () => client.forceStop(),
-  }
-}
