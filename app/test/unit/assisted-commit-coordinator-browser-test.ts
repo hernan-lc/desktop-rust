@@ -3,9 +3,6 @@ import { describe, it, vi } from 'vitest'
 
 // Browser runtimes cannot propagate ownership across await; the assisted
 // pipeline must admit its nested operations through explicit scopes instead.
-vi.mock('node:async_hooks', async () =>
-  vi.importActual('../../src/web/async_hooks')
-)
 
 import { AssistedCommitCoordinator } from '../../src/lib/assisted-commit/coordinator'
 import { IAssistedCommitRepository } from '../../src/lib/assisted-commit/types'

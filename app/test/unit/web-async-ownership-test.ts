@@ -1,9 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({ canonical: vi.fn(), realpath: vi.fn() }))
-vi.mock('node:async_hooks', async () =>
-  vi.importActual('../../src/web/async_hooks')
-)
 vi.mock('fs/promises', () => ({
   realpath: mocks.realpath,
   default: { realpath: mocks.realpath },

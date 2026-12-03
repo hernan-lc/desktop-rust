@@ -569,14 +569,6 @@ export default defineConfig({
         replacement: path.resolve(__dirname, 'app/src/web/path.ts'),
       },
       {
-        find: /^async_hooks$/,
-        replacement: path.resolve(__dirname, 'app/src/web/async_hooks.ts'),
-      },
-      {
-        find: /^node:async_hooks$/,
-        replacement: path.resolve(__dirname, 'app/src/web/async_hooks.ts'),
-      },
-      {
         find: /^node:fs$/,
         replacement: path.resolve(__dirname, 'app/src/web/fs.ts'),
       },
