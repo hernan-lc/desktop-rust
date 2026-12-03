@@ -1279,7 +1279,26 @@ machinery, test fixtures, and release infrastructure remain migration work.
       core's operation-scoped architecture absorbs vs what remains
       shell glue. The audit in step 1 is the cheap high-value start:
       it is read-only reconnaissance whose output (a live/dead channel
-      table) makes every later step smaller. The `native`
+      table) makes every later step smaller. AUDIT PARTIAL DATA (later
+      session, NOT yet a deletion list): 83 channel constants exist in
+      ipc/channels.rs. Renderer-invoked through invokeProxy (results
+      awaited): check-for-updates, get-app-architecture, get-app-path,
+      get-current-window-state, get-guid, get-path,
+      is-in-application-folder, is-window-focused, is-window-maximized,
+      move-to-trash, open-external, resolve-proxy, save-guid,
+      should-use-dark-colors, show-item-in-folder, show-notification,
+      show-open-dialog, show-save-dialog, write-clipboard-text — but
+      main-process-proxy.ts has 48 total proxy calls including
+      fire-and-forget sends, and host-bridge-loader.ts answers 7
+      channels host-side in the web host. METHOD FOR COMPLETION:
+      extract every quoted channel in main-process-proxy.ts (not just
+      invokeProxy), add channels sent through other renderer paths
+      (menu-event flows shell-to-renderer; notification-event,
+      native-theme-updated, app-menu are push channels the shell
+      originates — direction matters: a channel is dead only if
+      neither direction has a live endpoint), then check the wry
+      dispatcher arms in state/dispatcher.rs against the survivor
+      list. Do NOT delete on the partial data above. The `native`
       retirement half is gated on platform validation (it is the
       optional shell for the loopback application, 285 lines).
 - [ ] Remove duplicated TypeScript persistence/domain projections once Rust is
