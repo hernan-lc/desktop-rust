@@ -2,7 +2,10 @@ import type { Repository } from '../../models/repository'
 import { type Branch, BranchType, type IAheadBehind } from '../../models/branch'
 import type { CommitOneLine } from '../../models/commit'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /**
  * Convert two refs into the Git range syntax representing the set of commits
@@ -53,16 +56,25 @@ export function revSymmetricDifference(from: string, to: string) {
 /** Calculate the number of commits the range is ahead and behind. */
 export async function getAheadBehind(
   repository: Repository,
-  range: string
+  range: string,
+  scope?: IRepositoryGitScope
 ): Promise<IAheadBehind | null> {
   const read = () => backend().repositoryAheadBehind(repository.path, range)
-  return withRepositoryGitOperation(repository.path, 'read', read, true)
+  return withRepositoryGitOperation(
+    repository.path,
+    'read',
+    read,
+    true,
+    undefined,
+    scope
+  )
 }
 
 /** Calculate the number of commits `branch` is ahead/behind its upstream. */
 export async function getBranchAheadBehind(
   repository: Repository,
-  branch: Branch
+  branch: Branch,
+  scope?: IRepositoryGitScope
 ): Promise<IAheadBehind | null> {
   if (branch.type === BranchType.Remote) {
     return null
@@ -77,7 +89,7 @@ export async function getBranchAheadBehind(
   // of the branch and its upstream. Practically this is important for seeing
   // "through" merges.
   const range = revSymmetricDifference(branch.name, upstream)
-  return getAheadBehind(repository, range)
+  return getAheadBehind(repository, range, scope)
 }
 
 /**

@@ -253,13 +253,26 @@ export class GitStore extends BaseStore {
   }
 
   /** Load a batch of commits from the repository, using a given commitish object as the starting point */
-  public async loadCommitBatch(commitish: string, skip: number) {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadCommitBatchReadCore(commitish, skip)
+  public async loadCommitBatch(
+    commitish: string,
+    skip: number,
+    scope?: IRepositoryGitScope
+  ) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadCommitBatchReadCore(commitish, skip, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async loadCommitBatchReadCore(commitish: string, skip: number) {
+  private async loadCommitBatchReadCore(
+    commitish: string,
+    skip: number,
+    scope?: IRepositoryGitScope
+  ) {
     if (this.requestsInFight.has(LoadingHistoryRequestKey)) {
       return null
     }
@@ -273,8 +286,11 @@ export class GitStore extends BaseStore {
 
     const commits = await (async () => {
       try {
-        return await this.performFailableOperation(() =>
-          getCommits(this.repository, commitish, CommitBatchSize, skip)
+        return await this.performFailableOperation(
+          s =>
+            getCommits(this.repository, commitish, CommitBatchSize, skip, [], s),
+          undefined,
+          scope
         )
       } finally {
         this.requestsInFight.delete(requestKey)
@@ -1845,16 +1861,23 @@ export class GitStore extends BaseStore {
    */
   public async getCompareCommits(
     branch: Branch,
-    comparisonMode: ComparisonMode
+    comparisonMode: ComparisonMode,
+    scope?: IRepositoryGitScope
   ): Promise<ICompareResult | null> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.getCompareCommitsReadCore(branch, comparisonMode)
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.getCompareCommitsReadCore(branch, comparisonMode, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async getCompareCommitsReadCore(
     branch: Branch,
-    comparisonMode: ComparisonMode
+    comparisonMode: ComparisonMode,
+    scope?: IRepositoryGitScope
   ): Promise<ICompareResult | null> {
     if (this.tip.kind !== TipState.Valid) {
       return null
@@ -1863,7 +1886,8 @@ export class GitStore extends BaseStore {
     const base = this.tip.branch
     const aheadBehind = await getAheadBehind(
       this.repository,
-      revSymmetricDifference(base.name, branch.name)
+      revSymmetricDifference(base.name, branch.name),
+      scope
     )
 
     if (aheadBehind == null) {
@@ -1881,7 +1905,10 @@ export class GitStore extends BaseStore {
     const commits = await getCommits(
       this.repository,
       revisionRange,
-      commitsToLoad
+      commitsToLoad,
+      undefined,
+      undefined,
+      scope
     )
 
     if (commits.length > 0) {

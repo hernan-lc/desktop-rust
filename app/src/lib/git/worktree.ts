@@ -2,11 +2,15 @@ import type { Repository } from '../../models/repository'
 import type { WorktreeEntry } from '../../models/worktree'
 import { pathExists } from '../path-exists'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 import { normalizeGitReportedHostPath } from '../path-basename'
 
 export async function listWorktrees(
-  repositoryOrPath: Repository | string
+  repositoryOrPath: Repository | string,
+  scope?: IRepositoryGitScope
 ): Promise<ReadonlyArray<WorktreeEntry>> {
   const repositoryPath =
     typeof repositoryOrPath === 'string'
@@ -17,7 +21,9 @@ export async function listWorktrees(
     repositoryPath,
     'read',
     read,
-    true
+    true,
+    undefined,
+    scope
   )
   return entries.map(entry => ({
     ...entry,

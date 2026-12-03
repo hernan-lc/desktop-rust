@@ -146,6 +146,25 @@ machinery, test fixtures, and release infrastructure remain migration work.
       repository-operation.ts ~line 540 with appendFileSync of
       new Error().stack, run a single probe test, fix the top frame,
       repeat) — each cycle is one test run of seconds.
+      CHAIN COMPLETED AND MEASURED: threading the leaf chain (reflog,
+      refs/getSymbolicRef, remote/getRemoteHEAD, find-default-branch,
+      stash/getStashes, tag/getAllTags, rev-list/getAheadBehind,
+      git-store loadBranches/loadStashEntries/refreshTags/
+      updateLastFetched/loadCommitBatch/getCompareCommits read-cores,
+      app-store refreshRepositoryCore/refreshHistorySection/
+      refreshChangesSection/_refreshAuthor/_refreshWorktrees/
+      _initializeCompare/_executeCompare/updateCompareToBranch) collapsed
+      the probe suite from 111 failures to 13 (101/114 passing). The
+      activation-cascade hypothesis confirmed: once the lease-owned
+      refresh chain admits through explicit scopes, outcomes normalize
+      suite-wide. Normal mode stayed 114/114 through every batch. The
+      remaining 13 probe failures are the documented harness-redesign
+      residuals, NOT scope gaps — clusters: publication byte pinning
+      through host descriptors, native external object roots, shallow
+      metadata certification hooks, deferred History errors, stdin
+      configuration round-trips, publication staging ownership. Those
+      need the flip-phase harness work (test doubles that respect the
+      realm), not more production threading.
       but the mutation pre-check fired anyway. Next diagnostic: capture
       the busy error's stack at the throw site in repository-operation.ts
       for this single test — one cycle, file-traced (fs.appendFileSync

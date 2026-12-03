@@ -1925,16 +1925,23 @@ export class AppStore extends TypedBaseStore<IAppState> {
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _initializeCompare(
     repository: Repository,
-    initialAction?: CompareAction
+    initialAction?: CompareAction,
+    scope?: IRepositoryGitScope
   ) {
-    return withRepositoryGitOperation(repository.path, 'read', () =>
-      this.initializeCompareReadCore(repository, initialAction)
+    return withRepositoryGitOperation(
+      repository.path,
+      'read',
+      () => this.initializeCompareReadCore(repository, initialAction, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async initializeCompareReadCore(
     repository: Repository,
-    initialAction?: CompareAction
+    initialAction?: CompareAction,
+    scope?: IRepositoryGitScope
   ) {
     const state = this.repositoryStateCache.get(repository)
 
@@ -1969,22 +1976,29 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const cachedState = compareState.formState
     const action =
       initialAction != null ? initialAction : getInitialAction(cachedState)
-    await this._executeCompare(repository, action)
+    await this._executeCompare(repository, action, scope)
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _executeCompare(
     repository: Repository,
-    action: CompareAction
+    action: CompareAction,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    return withRepositoryGitOperation(repository.path, 'read', () =>
-      this.executeCompareReadCore(repository, action)
+    return withRepositoryGitOperation(
+      repository.path,
+      'read',
+      () => this.executeCompareReadCore(repository, action, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async executeCompareReadCore(
     repository: Repository,
-    action: CompareAction
+    action: CompareAction,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     const gitStore = this.gitStoreCache.get(repository)
     const kind = action.kind
@@ -2020,7 +2034,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       }
 
       // load initial group of commits for current branch
-      const commits = await gitStore.loadCommitBatch('HEAD', 0)
+      const commits = await gitStore.loadCommitBatch('HEAD', 0, scope)
 
       if (commits === null) {
         return
@@ -2043,7 +2057,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
 
     if (action.kind === HistoryTabMode.Compare) {
-      return this.updateCompareToBranch(repository, action)
+      return this.updateCompareToBranch(repository, action, scope)
     }
 
     return assertNever(action, `Unknown action: ${kind}`)
@@ -2051,14 +2065,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async updateCompareToBranch(
     repository: Repository,
-    action: ICompareToBranch
+    action: ICompareToBranch,
+    scope?: IRepositoryGitScope
   ) {
     const gitStore = this.gitStoreCache.get(repository)
 
     const comparisonBranch = action.branch
     const compare = await gitStore.getCompareCommits(
       comparisonBranch,
-      action.comparisonMode
+      action.comparisonMode,
+      scope
     )
 
     this.statsStore.increment('branchComparisons')
@@ -4613,7 +4629,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       gitStore.updateLastFetched(scope),
       gitStore.loadStashEntries(scope),
       this._refreshAuthor(repository, scope),
-      this._refreshWorktrees(repository),
+      this._refreshWorktrees(repository, scope),
       refreshSectionPromise,
     ])
 
@@ -4632,7 +4648,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       this.updateMenuItemLabels(latestState)
     }
 
-    await this._initializeCompare(repository)
+    await this._initializeCompare(repository, undefined, scope)
 
     await this.updateCurrentTutorialStep(repository)
   }
@@ -4912,9 +4928,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.emitUpdate()
   }
 
-  private async _refreshWorktrees(repository: Repository): Promise<void> {
+  private async _refreshWorktrees(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     try {
-      const worktrees = await listWorktrees(repository)
+      const worktrees = await listWorktrees(repository, scope)
       this.repositoryStateCache.update(repository, () => ({ worktrees }))
       this.statsStore.recordWorktreeCount(worktrees.length)
 
