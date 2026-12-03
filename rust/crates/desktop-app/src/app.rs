@@ -30,7 +30,7 @@ pub struct DesktopApp {
     state: Mutex<AppState>,
     /// Serialize snapshots through disk publication and renderer notification.
     state_publication: Mutex<()>,
-    menu_labels: Mutex<desktop_core::menu::MenuLabels>,
+    menu_labels: Mutex<crate::menu_model::MenuLabels>,
     host: Arc<dyn Host>,
     started: Instant,
 }
@@ -52,7 +52,7 @@ impl DesktopApp {
         state.accounts = state.accounts.iter().map(|a| a.without_token()).collect();
         state.endpoint_tokens.clear();
         // The menu is rebuilt on every start; a persisted copy may predate it.
-        state.app_menu.items = desktop_core::menu::build(&desktop_core::menu::MenuLabels::default());
+        state.app_menu.items = crate::menu_model::build(&crate::menu_model::MenuLabels::default());
 
         tracing::info!(
             git = %git.binary.to_string_lossy(),
@@ -70,7 +70,7 @@ impl DesktopApp {
             resources: crate::io::limits::Resources::from_env(),
             state: Mutex::new(state),
             state_publication: Mutex::new(()),
-            menu_labels: Mutex::new(desktop_core::menu::MenuLabels::default()),
+            menu_labels: Mutex::new(crate::menu_model::MenuLabels::default()),
             host,
             started: Instant::now(),
         }))
@@ -92,20 +92,20 @@ impl DesktopApp {
     }
 
     /// The renderer state the menu wording currently reflects.
-    pub fn menu_labels(&self) -> desktop_core::menu::MenuLabels {
+    pub fn menu_labels(&self) -> crate::menu_model::MenuLabels {
         self.menu_labels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 
-    pub fn set_menu_labels(&self, labels: desktop_core::menu::MenuLabels) {
+    pub fn set_menu_labels(&self, labels: crate::menu_model::MenuLabels) {
         *self.menu_labels.lock().unwrap_or_else(|e| e.into_inner()) = labels;
     }
 
     /// What clicking the menu item `id` does.
-    pub fn menu_action(&self, id: &str) -> Option<desktop_core::menu::MenuAction> {
-        desktop_core::menu::action(id, &self.menu_labels())
+    pub fn menu_action(&self, id: &str) -> Option<crate::menu_model::MenuAction> {
+        crate::menu_model::action(id, &self.menu_labels())
     }
 
     /// Duplex IPC (`ipcRenderer.invoke`). Returns the value that resolves the
@@ -449,7 +449,7 @@ mod tests {
             resources: crate::io::limits::Resources::from_env(),
             state: Mutex::new(AppState::default()),
             state_publication: Mutex::new(()),
-            menu_labels: Mutex::new(desktop_core::menu::MenuLabels::default()),
+            menu_labels: Mutex::new(crate::menu_model::MenuLabels::default()),
             host: host.clone(),
             started: Instant::now(),
         });

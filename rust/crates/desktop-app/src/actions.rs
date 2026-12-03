@@ -334,8 +334,8 @@ fn parse_color(value: &str) -> Option<(u8, u8, u8, u8)> {
 
 /// Run a text editing command in the web view, as the legacy shell's Edit menu
 /// roles did.
-pub fn edit(webview: &WebView, command: desktop_core::menu::EditCommand) {
-    use desktop_core::menu::EditCommand;
+pub fn edit(webview: &WebView, command: crate::menu_model::EditCommand) {
+    use crate::menu_model::EditCommand;
 
     // WebKitGTK only lets the embedder paste; script-initiated paste is
     // refused without a user gesture.

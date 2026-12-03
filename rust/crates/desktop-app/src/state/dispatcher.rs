@@ -220,13 +220,13 @@ pub fn send(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Result<
             // `MenuLabelsEvent`: renderer state (selected editor, force-push,
             // ...) that changes the wording of some items. Rebuild the menu
             // and keep which items the renderer had disabled.
-            let labels: desktop_core::menu::MenuLabels =
+            let labels: crate::menu_model::MenuLabels =
                 serde_json::from_value(msg.arg(0).cloned().unwrap_or(json!({})))?;
             if labels == app.menu_labels() {
                 return Ok(false);
             }
-            let mut rebuilt = desktop_core::menu::build(&labels);
-            desktop_core::menu::merge_state(&mut rebuilt, &state.app_menu.items);
+            let mut rebuilt = crate::menu_model::build(&labels);
+            crate::menu_model::merge_state(&mut rebuilt, &state.app_menu.items);
             state.app_menu.items = rebuilt;
             app.set_menu_labels(labels);
             app.emit(

@@ -25,6 +25,7 @@ mod host;
 mod instance;
 mod io;
 mod menu;
+mod menu_model;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_file_drop;
 mod navigation;
@@ -677,7 +678,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 AppEvent::NativeMenu(id) => {
                     if shutting_down { return; }
                     use desktop_core::ipc::protocol::WindowAction;
-                    use desktop_core::menu::MenuAction;
+                    use crate::menu_model::MenuAction;
 
                     let run =
                         |action| actions::apply(action, &window, &webview, &info_loop, &app_loop);
@@ -698,7 +699,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .zoom_factor;
-                            let next = desktop_core::menu::next_zoom(current, direction);
+                            let next = crate::menu_model::next_zoom(current, direction);
                             run(WindowAction::SetZoomFactor(next));
                             app_loop.emit(event::ZOOM_FACTOR_CHANGED, vec![json!(next)]);
                         }

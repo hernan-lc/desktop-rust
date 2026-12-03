@@ -32,7 +32,6 @@ pub mod api;
 pub mod error;
 pub mod git;
 pub mod ipc;
-pub mod menu;
 pub mod models;
 pub mod platform;
 pub mod storage;

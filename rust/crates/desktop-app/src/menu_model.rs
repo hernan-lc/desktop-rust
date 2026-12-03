@@ -11,7 +11,7 @@
 
 use serde::Deserialize;
 
-use crate::ipc::protocol::SerializableMenuItem;
+use desktop_core::ipc::protocol::SerializableMenuItem;
 
 /// `MenuLabelsEvent`: renderer state that changes the wording of some items.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
