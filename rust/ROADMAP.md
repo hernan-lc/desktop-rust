@@ -1557,11 +1557,29 @@ legacy-hooks harness endgame first, then printenvz removal is trivial.
       test in assisted-commit-hooks-test lost its vacuous injection
       mechanism (loginGitParameters) — the test body still pins host
       hook execution from the configured hooksPath with streamed output
-      and abort; REMAINING COVERAGE DEBT: the injection defense deserves
-      a Rust-side pin (spawned git must not observe host-inherited
-      GIT_CONFIG_PARAMETERS; only validated renderer-supplied parameters
-      apply) — no such test exists today even though the scrub in
-      process.rs is structural. PRINTENVZ CORRECTION: the vendored
+      and abort. COVERAGE DEBT ANALYSIS RESOLVED (later session): the
+      debt's original invariant ("spawned git must not observe
+      host-inherited GIT_CONFIG_PARAMETERS") was conceptually
+      mistaken. A direct probe (positive control: repo-configured
+      core.hooksPath fires a marker hook during branch creation;
+      ambient-injected hooksPath ALSO fires it) empirically confirmed
+      that host-process ambient parameters DO reach spawned git —
+      intentionally, via inherited_parameters(), which propagates
+      caller-owned configuration with the operation credential policy
+      appended after caller entries. This is correct in the threat
+      model: a process that controls the host's launch environment
+      already controls PATH/LD_PRELOAD-equivalent vectors, so ambient
+      config is not an escalation path. The process.rs scrub exists to
+      give the host control over WHICH operations observe caller
+      configuration, not to strip it universally. The genuinely open
+      question is narrower and remains recorded: key-shape filtering
+      of renderer-wire-supplied config_parameters (clone and
+      assisted-push channels, format-validated for length/NUL at the
+      wire boundary in client.ts) — whether keys like core.hooksPath
+      should be rejected at admission is a thin-boundary design
+      decision, since the renderer/host boundary in this architecture
+      mediates credentials and secrets rather than operation
+      authorization. PRINTENVZ CORRECTION: the vendored
       printenvz crate does NOT cascade with the harness — it is the
       Windows shell-env capture production path (migration incomplete,
       line-45 item) and backend-websocket-integration-test exercises the
