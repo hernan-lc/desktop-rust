@@ -1250,16 +1250,36 @@ machinery, test fixtures, and release infrastructure remain migration work.
       api/client.rs + io/process.rs + io.rs + app.rs. Nothing outside
       desktop-app consumes the legacy crate (native/cli/bridge use the
       NEW core — their `desktop_core::` paths resolve there). SUGGESTED
-      EXECUTION ORDER (leaf-first, each independently committable):
-      (1) shell-specific leaf utilities with no domain deps —
-      platform::should_use_dark_colors/open_external and menu
-      EditCommand/next_zoom/MenuAction are shell concerns that arguably
-      belong IN desktop-app, not core: moving them there shrinks the
-      legacy surface without semantic migration risk; (2) simple model
-      types (WindowState/ThemeSource/AppMenu); (3) error/io/ipc support
-      types; (4) the DesktopApp state machine proper — the real merge,
-      requiring design decisions about what core's operation-scoped
-      architecture absorbs vs what remains shell glue. The `native`
+      EXECUTION ORDER below SUPERSEDES the earlier leaf-first sketch
+      whose step-1 premise was VERIFIED WRONG on inspection (later
+      session): almost nothing in the legacy crate is a leaf.
+      should_use_dark_colors is LIVE IPC SURFACE — the renderer invokes
+      'should-use-dark-colors' through main-process-proxy.ts and the
+      legacy dispatcher answers it (host-bridge-loader.ts handles it
+      separately for the web host); removing it from the crate breaks
+      the shell's theme channel. MenuAction/EditCommand/action() are
+      the semantic core of menu.rs itself — the dispatcher interprets
+      menu clicks through them; they are load-bearing, not shell glue.
+      The ONLY true platform leaf is open_external (11 lines, zero
+      internal consumers, called directly from desktop-app main.rs) —
+      moving it alone is busywork that does not meaningfully shrink the
+      crate. REVISED EXECUTION ORDER (surface-first, each step
+      independently committable): (1) RETIRE DEAD IPC CHANNELS — audit
+      which channels in ipc/channels.rs the live renderer actually
+      invokes (main-process-proxy.ts + host-bridge-loader.ts are the
+      complete client surface) versus channels that only exist because
+      the legacy main process used to expose them; every dead channel
+      deletes dispatcher arms AND their platform/io handlers together
+      (e.g. if the renderer never asks the shell to resolve proxies or
+      check for updates in production, those arms and their platform
+      functions die together — the largest safe deletion surface in the
+      crate); (2) simple model types (WindowState/ThemeSource/AppMenu);
+      (3) error/io/ipc support types; (4) the DesktopApp state machine
+      proper — the real merge, requiring design decisions about what
+      core's operation-scoped architecture absorbs vs what remains
+      shell glue. The audit in step 1 is the cheap high-value start:
+      it is read-only reconnaissance whose output (a live/dead channel
+      table) makes every later step smaller. The `native`
       retirement half is gated on platform validation (it is the
       optional shell for the loopback application, 285 lines).
 - [ ] Remove duplicated TypeScript persistence/domain projections once Rust is
