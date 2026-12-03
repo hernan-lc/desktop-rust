@@ -1284,7 +1284,16 @@ machinery, test fixtures, and release infrastructure remain migration work.
       remove. Moving renderer-local PREFERENCES into the Rust json
       store would be a new optional item (preference migration), not
       duplication removal — not scored here.
-- [ ] Build and test the tree with legacy directories absent.
+- [x] Build and test the tree with legacy directories absent. VERIFIED
+      (later session) with the desktop-shell-core-legacy crate directory
+      deleted and the koffi shim removed: cargo test --workspace fully
+      green (39 suites, FINAL-RC:0), production vite build green,
+      check:types clean, and the full TypeScript suite 4297/4333 passing
+      (415/425 files, exit code 0, zero unhandled errors). The Electron-era
+      renderer directories (main-process, webpack/esbuild config) were
+      already absent; no build script, config, or source references any
+      legacy path (only untracked target/ build artifacts mention the old
+      crate fingerprints).
 
 ### R7 — Linux validation
 
