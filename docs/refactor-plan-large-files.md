@@ -169,3 +169,57 @@ client.ts as standalone slices. Estimated ordering: (a) ComparisonTurnGate
 extraction — small, self-contained; (b) transport-dispatch narrowing — 16 sites,
 mechanical-ish but needs care; (c) then the cluster extraction becomes the same
 shape as the eight already-landed domains.
+
+
+## Execution status update — BackendClient decomposition complete
+
+The BackendClient decomposition is now executed end-to-end. Final state:
+
+```
+client.ts   13.225 -> 5.050 lines (-62%)
+
+extracted modules:
+  client-support.ts             types, guards, transports, error helpers
+  client-copilot.ts             copilot domain
+  client-clone.ts               clone domain
+  client-branch.ts              branch lifecycle domain
+  client-stash.ts               stash domain
+  client-checkout.ts            checkout domain
+  client-merge.ts               merge domain
+  client-rebase.ts              rebase domain
+  client-remote.ts              remote/push/pull/fetch domain
+  client-host-integration.ts    terminals/editors/git-config (19 methods)
+  client-comparison-session.ts  comparison mutex + snapshot protocol
+  client-commit.ts              commit domain — 72 methods, largest cluster
+  client-renderer.ts            renderer-scoped ops + renderer dispatch primitive
+```
+
+What remains in client.ts is legitimately central: transport plumbing,
+repository selection, the request/repositoryRead primitives, wiring
+composition, and thin frozen-API delegates (~122 one-line forwarders —
+composition, not duplication).
+
+### Hard-won mechanical lessons (for app-store work)
+
+1. Dependency analysis must distinguish real methods from existing delegates
+   — the assisted-commit false-positive cluster was a sweep of already-
+   extracted delegate forwarders. Filter delegates before clustering.
+2. Test spies on internal seams break silently when the call graph moves —
+   the fix is uniform: point spies at the extracted instance where the real
+   internal calls happen. Assertions on spy call counts are what catch
+   vacuous-pass regressions.
+3. Private methods swept into a cluster must not receive client delegates.
+4. Cross-domain methods captured by name-prefix matching (e.g.
+   checkoutDetachedCommit in the commit sweep) must be returned to their
+   own backend.
+5. Static helpers referenced as `ClassName.staticMethod` create circular
+   module references — promote them to free functions in the support module.
+
+### app-store.ts — next target (13.798 lines)
+
+Key discovery: the file already demonstrates its own decomposition pattern —
+`tutorialAssessor` (OnboardingTutorialAssessor), `assistedCommits`
+(AssistedCommitCoordinator), `gitStoreCache`, `repositoryIndicatorUpdater`
+are composed sub-objects. The plan's pilot (tutorial) is already done upstream.
+Viable next slices must be chosen by measuring fan-in of candidate method
+clusters against the stores/services already injected in the constructor.
