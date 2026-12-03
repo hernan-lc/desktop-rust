@@ -160,9 +160,33 @@ export function createAssistedCommitRecovery(
 
   /** Retry full recovery before cleanup-only capabilities, preserving original causes. */
   async function retry(repository: Repository, runId: string): Promise<void> {
-    const run = owner.runs.get(repository.id)
-    const state = owner.cache.get(run?.repository ?? repository).changesState
+    let run = owner.runs.get(repository.id)
+    let state = owner.cache.get(run?.repository ?? repository).changesState
       .assistedCommit
+    if (
+      run?.id === runId &&
+      run.finished &&
+      run.lease === undefined &&
+      state.kind === 'error' &&
+      state.retry !== null &&
+      state.retry !== 'recovery' &&
+      owner.selectionReaders.has(repository.id)
+    ) {
+      // A user-initiated retry must not silently no-op while finite in-flight
+      // refresh readers are still settling: drain the readers present now,
+      // then re-verify every admission condition strictly, since the run and
+      // its state may have changed while draining.
+      for (let drains = 0; drains < 50; drains++) {
+        const pending = owner.selectionReaders.get(repository.id)?.pending
+        if (pending === undefined || pending.size === 0) {
+          break
+        }
+        await Promise.all([...pending])
+      }
+      run = owner.runs.get(repository.id)
+      state = owner.cache.get(run?.repository ?? repository).changesState
+        .assistedCommit
+    }
     if (
       run?.id !== runId ||
       !run.finished ||
