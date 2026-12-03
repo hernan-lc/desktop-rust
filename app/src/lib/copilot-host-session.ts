@@ -1,6 +1,5 @@
 import type {
   AssistantMessageEvent,
-  MessageOptions,
   SessionConfig,
 } from '@github/copilot-sdk'
 import { backend } from '../backend/client'
@@ -8,7 +7,6 @@ import {
   getCopilotPaymentRequiredErrorFromSessionError,
   CopilotError,
 } from './copilot-error'
-import { HttpStatusCode } from './http-status-code'
 import { isRecord } from './is-record'
 import type {
   ICopilotMessageSession,
@@ -63,7 +61,7 @@ export function mapHostCopilotError(error: unknown): unknown {
   if (data.statusCode !== undefined || data.message !== undefined) {
     return new CopilotError(
       data.message ?? 'Copilot session failed',
-      data.statusCode ?? HttpStatusCode.InternalServerError
+      data.statusCode ?? 500
     )
   }
   return error
@@ -195,9 +193,9 @@ export function getHostCopilotPlanningClient(
     createSession: async (config: SessionConfig) => {
       const provider = config.provider as
         | {
-            type?: string
-            baseUrl?: string
-            wireApi?: string
+            type?: 'anthropic' | 'azure' | 'openai'
+            baseUrl: string
+            wireApi?: 'completions' | 'responses'
             apiKey?: string
             bearerToken?: string
             azure?: { apiVersion?: string }

@@ -4,7 +4,6 @@ import type {
   SessionConfig,
   ModelBillingTokenPrices,
   GitHubTokenProvider,
-  CopilotClientOptions,
 } from '@github/copilot-sdk'
 import { AccountsStore } from './accounts-store'
 import { backend } from '../../backend/client'
@@ -34,27 +33,27 @@ import {
 } from '../copilot-conflict-context'
 import {
   createCopilotInMemorySessionFsProvider,
-  getCopilotInMemorySessionFsConfig,
   ICopilotInMemorySessionFsProvider,
 } from '../copilot-in-memory-session-fs-provider'
 import {
   awaitCancellableCopilotOperation,
-  getCopilotMessageSession,
-  getCopilotPlanningClient,
   ICopilotMessageSession,
   ICopilotPlanningClient,
   ICopilotPlanningSession,
   sendCopilotMessageRequest,
   sendCopilotPlanningRequest,
 } from '../copilot-operation'
-import { getHostCopilotPlanningClient } from '../copilot-host-session'
+import {
+  getHostCopilotMessageSession,
+  getHostCopilotPlanningClient,
+  mapHostCopilotError,
+} from '../copilot-host-session'
 import {
   assertAssistedCommitAnalysis,
   buildAssistedCommitSystemPrompt,
   buildAssistedCommitUserPrompt,
   CopilotAssistedCommitError,
   CopilotAssistedCommitResponse,
-  getAssistedCommitClientEnvironment,
   getAssistedCommitSessionConfig,
   ICopilotAssistedCommitPlanningOptions,
   parseCopilotAssistedCommitResponse,
@@ -233,11 +232,6 @@ interface ICopilotModelCacheEntry {
 interface ICopilotQuotaCacheEntry {
   readonly quotaSnapshots: CopilotQuotaSnapshots
   readonly cachedAt: number
-}
-
-interface ICopilotCredentialContext {
-  readonly getToken: ReturnType<AccountsStore['createTokenGetter']>
-  readonly tokenProvider: GitHubTokenProvider | undefined
 }
 
 /**
@@ -921,10 +915,6 @@ export async function runConflictResolutionTurn(
  * Copilot feature is used.
  */
 export class CopilotStore extends BaseStore {
-  private readonly clientTokenProviders = new WeakMap<
-    CopilotClient,
-    GitHubTokenProvider
-  >()
   private readonly modelCaches = new Map<string, ICopilotModelCacheEntry>()
   private readonly modelsInFlight = new Map<
     string,
@@ -1003,120 +993,6 @@ export class CopilotStore extends BaseStore {
     }
   }
 
-  /** Bind client authentication and session callbacks before asynchronous work. */
-  private createCredentialContext(account: Account): ICopilotCredentialContext {
-    return {
-      getToken: this.accountsStore.createTokenGetter(account),
-      tokenProvider: createCopilotTokenProvider(this.accountsStore, account),
-    }
-  }
-
-  /**
-   * Creates a new Copilot client for the account.
-   *
-   * @throws Error if the account has no token or its sign-in has retired
-   */
-  private async createClient(
-    account: Account,
-    repositoryPath?: string,
-    credentials: ICopilotCredentialContext = this.createCredentialContext(
-      account
-    ),
-    options: Pick<CopilotClientOptions, 'logLevel' | 'env'> = {}
-  ): Promise<CopilotClient> {
-    const runtimePath = await this.resolveRuntimePath()
-    if (runtimePath === null) {
-      throw new Error(
-        'Cannot create Copilot client: Runtime entry point not found'
-      )
-    }
-
-    const { accessToken } = await credentials.getToken()
-    if (!accessToken) {
-      throw new Error('Cannot create Copilot client: Account has no token')
-    }
-
-    // The SDK is large and only needed once a client is created.
-    const sdk = await import('@github/copilot-sdk')
-    const client = new sdk.CopilotClient({
-      connection: sdk.RuntimeConnection.forStdio({
-        path: runtimePath,
-      }),
-      env: {
-        ...options.env,
-        GH_HOST: getCopilotGHHost(account),
-        GITHUB_COPILOT_INTEGRATION_ID: `copilot-desktop${
-          __DEV__ ? '-dev' : ''
-        }`,
-      },
-      workingDirectory: repositoryPath,
-      logLevel: options.logLevel,
-      sessionFs: getCopilotInMemorySessionFsConfig(
-        repositoryPath,
-        __WIN32__ ? 'windows' : 'posix'
-      ),
-      gitHubToken: accessToken,
-    })
-    if (credentials.tokenProvider !== undefined) {
-      this.clientTokenProviders.set(client, credentials.tokenProvider)
-    }
-    return client
-  }
-
-  /** Preserve custom instructions without discovering hooks, config, or skills. */
-  private createSession(client: CopilotClient, config: SessionConfig) {
-    const provider = config.provider
-    // The runtime reserves 'auto' for Copilot routing. Use a session alias
-    // for custom providers where, for whatever reason, the model is named 'auto',
-    // while keeping the provider's actual model name on the wire.
-    const isProviderAuto = provider !== undefined && config.model === 'auto'
-
-    return client.createSession({
-      ...config,
-      enableFileHooks: false,
-      enableConfigDiscovery: false,
-      enableSkills: false,
-      model: isProviderAuto ? 'byok-auto' : config.model,
-      provider: isProviderAuto
-        ? {
-            ...provider,
-            wireModel: provider.wireModel ?? config.model,
-          }
-        : provider,
-      gitHubTokenProvider:
-        provider === undefined
-          ? this.clientTokenProviders.get(client)
-          : undefined,
-    })
-  }
-
-  /**
-   * Stops the given Copilot client.
-   *
-   * Deliberately "fire-and-forget" because the SDK's `stop()` can take a while
-   * to complete, and we don't want to block the UI or any other Copilot
-   * operations while waiting for it. Any errors during stopping are logged but
-   * not propagated.
-   */
-  private stopClient(client: CopilotClient): void {
-    client.stop().catch(error => {
-      log.error('CopilotStore: Error stopping client', error)
-    })
-  }
-
-  /**
-   * The Copilot runtime executable selected and validated by the Rust host.
-   * The SDK still receives that executable path until session startup moves
-   * fully into Rust, but renderer filesystem probing no longer decides
-   * availability.
-   */
-  private async resolveRuntimePath(): Promise<string | null> {
-    const capability = await backend().copilotProbe()
-    return capability.available && typeof capability.runtime_path === 'string'
-      ? capability.runtime_path
-      : null
-  }
-
   /** Whether the packaged SDK runtime needed for assisted commit planning is installed. */
   public async isAssistedCommitRuntimeAvailable(): Promise<boolean> {
     return (await backend().copilotProbe()).available
@@ -1137,22 +1013,6 @@ export class CopilotStore extends BaseStore {
       login: account.login,
       id: account.id,
     })
-  }
-
-  private async createCancellableSession(
-    client: CopilotClient,
-    config: SessionConfig,
-    signal: AbortSignal | undefined,
-    cancellationError: () => Error
-  ): Promise<CopilotSession> {
-    return awaitCancellableCopilotOperation(
-      () => this.createSession(client, config),
-      {
-        signal,
-        cancellationError,
-        disposeLateValue: session => session.disconnect(),
-      }
-    )
   }
 
   /**
@@ -1361,8 +1221,6 @@ export class CopilotStore extends BaseStore {
 
     throwIfCancelled()
 
-    const credentials = this.createCredentialContext(account)
-
     let modelId: string
     let reasoningEffort: ReasoningEffort | undefined
     let provider: CopilotProviderConfig | undefined
@@ -1385,52 +1243,60 @@ export class CopilotStore extends BaseStore {
       reasoningEffort = resolved.reasoningEffort
     }
 
-    let client: CopilotClient | null = null
-    let session: Awaited<ReturnType<CopilotClient['createSession']>> | null =
-      null
+    let sessionId: string | null = null
 
     try {
-      client = await awaitCancellableCopilotOperation(
-        () => this.createClient(account, repositoryPath, credentials),
-        {
-          signal,
-          cancellationError: () => new CommitMessageGenerationCancelledError(),
-          disposeLateValue: lateClient => this.stopClient(lateClient),
-        }
-      )
-      throwIfCancelled()
-
       const tags = generateCommitMessagePromptTags()
       const cleanedRuleDescriptions =
         getCleanedEnforcedRuleDescriptions(commitMessageRules)
       const hasRules = cleanedRuleDescriptions.length > 0
 
-      // Create a session for commit message generation
-      session = await this.createCancellableSession(
-        client,
+      // The host owns runtime startup, authentication and the session
+      // lifecycle; the system prompt is appended host-side and the session
+      // runs with the same deny-all policy the SDK config pinned.
+      const handle = await awaitCancellableCopilotOperation(
+        () =>
+          backend().copilotCreateSession(
+            {
+              model: modelId,
+              reasoning_effort: reasoningEffort,
+              system_message: buildCommitMessageSystemPrompt(hasRules, tags),
+              account: {
+                host: getCopilotGHHost(account) ?? 'github.com',
+                login: account.login,
+                id: account.id,
+              },
+              provider:
+                provider === undefined
+                  ? undefined
+                  : {
+                      type: provider.type ?? 'openai',
+                      baseUrl: provider.baseUrl,
+                      wireApi: provider.wireApi,
+                      apiKey: provider.apiKey,
+                      bearerToken: provider.bearerToken,
+                      ...(provider.azure?.apiVersion === undefined
+                        ? {}
+                        : {
+                            azure: {
+                              apiVersion: provider.azure.apiVersion,
+                            },
+                          }),
+                    },
+            },
+            { signal }
+          ),
         {
-          clientName: CopilotClientNames['commit-message-generation'],
-          model: modelId,
-          reasoningEffort,
-          provider,
-          systemMessage: {
-            // It's important to 'append' the system prompt so that it doesn't
-            // override any instructions, like copilot-instructions.md (in which
-            // we rely for custom commit message generation instructions).
-            mode: 'append',
-            content: buildCommitMessageSystemPrompt(hasRules, tags),
+          signal,
+          cancellationError: () => new CommitMessageGenerationCancelledError(),
+          disposeLateValue: lateHandle => {
+            void backend()
+              .copilotCloseSession(lateHandle.id)
+              .catch(() => {})
           },
-          coauthorEnabled: false,
-          availableTools: [],
-          enableSessionStore: false,
-          createSessionFsProvider: createCopilotInMemorySessionFsProvider,
-          onPermissionRequest: async () => ({
-            kind: 'reject',
-          }),
-        },
-        signal,
-        () => new CommitMessageGenerationCancelledError()
+        }
       )
+      sessionId = handle.id
 
       throwIfCancelled()
 
@@ -1445,7 +1311,7 @@ export class CopilotStore extends BaseStore {
       )
 
       const response = await sendCopilotMessageRequest(
-        getCopilotMessageSession(session),
+        getHostCopilotMessageSession(sessionId, signal),
         { prompt: userPrompt },
         timeoutMs,
         {
@@ -1473,12 +1339,14 @@ export class CopilotStore extends BaseStore {
       log.warn('CopilotStore: Failed to generate commit message', e)
       throw e
     } finally {
-      // Clean up the session
-      await session?.disconnect().catch(() => {})
-
-      // Stop the client after use
-      if (client !== null) {
-        this.stopClient(client)
+      // Close the host session exactly once; the host also reaps sessions
+      // whose runtime exits, so late close failures are not fatal.
+      if (sessionId !== null) {
+        await backend()
+          .copilotCloseSession(sessionId)
+          .catch(error =>
+            log.error('CopilotStore: Error closing host session', error)
+          )
       }
     }
   }
@@ -1610,25 +1478,6 @@ export class CopilotStore extends BaseStore {
       throw new CopilotConflictResolutionError(error, 'resolve-model')
     }
 
-    const clientTimer = startTimer('createClient')
-    let client: CopilotClient
-    try {
-      client = await awaitCancellableCopilotOperation(
-        () => this.createClient(account, repositoryPath),
-        {
-          signal,
-          cancellationError: () => new CopilotConflictResolutionAbortError(),
-          disposeLateValue: lateClient => this.stopClient(lateClient),
-        }
-      )
-    } catch (error) {
-      if (isCopilotConflictResolutionAbortError(error)) {
-        throw error
-      }
-      throw new CopilotConflictResolutionError(error, 'create-client')
-    }
-    clientTimer.done()
-
     try {
       if (filesTotal <= SinglePromptFileLimit) {
         const filteredContext: IConflictResolutionContext = {
@@ -1637,7 +1486,7 @@ export class CopilotStore extends BaseStore {
         }
         const prompt = formatConflictContextForPrompt(filteredContext)
         const chunkResult = await this.resolveChunk(
-          client,
+          account,
           prompt,
           resolvableFiles,
           modelConfig,
@@ -1684,7 +1533,7 @@ export class CopilotStore extends BaseStore {
             }
             const prompt = formatConflictContextForPrompt(chunkContext)
             return this.resolveChunk(
-              client,
+              account,
               prompt,
               chunkFiles,
               modelConfig,
@@ -1739,7 +1588,8 @@ export class CopilotStore extends BaseStore {
         references: firstReferences,
       }
     } finally {
-      this.stopClient(client)
+      // Host sessions are per-chunk and closed by each turn; nothing shared
+      // remains to tear down here.
     }
   }
 
@@ -1756,7 +1606,7 @@ export class CopilotStore extends BaseStore {
    * structured references the model cited.
    */
   private async resolveChunk(
-    client: CopilotClient,
+    account: Account,
     prompt: string,
     expectedFiles: ReadonlyArray<IFileConflictContext>,
     modelConfig: IResolvedConflictModelConfig,
@@ -1782,34 +1632,59 @@ export class CopilotStore extends BaseStore {
         const sessionTimer = startTimer(
           `createSession (attempt ${attempt + 1})`
         )
-        const session = await this.createCancellableSession(
-          client,
+        // The host owns runtime startup, authentication and teardown. The
+        // turn is request/response host-side: incremental reasoning deltas
+        // are not forwarded (the live reasoning display degrades to the
+        // progress spinner; the authoritative resolution is unchanged).
+        const providerConfig = modelConfig.provider
+        const handle = await awaitCancellableCopilotOperation(
+          () =>
+            backend().copilotCreateSession(
+              {
+                model: modelConfig.modelId,
+                reasoning_effort: modelConfig.reasoningEffort,
+                system_message: ConflictResolutionSystemPrompt,
+                account: {
+                  host: getCopilotGHHost(account) ?? 'github.com',
+                  login: account.login,
+                  id: account.id,
+                },
+                provider:
+                  providerConfig === undefined
+                    ? undefined
+                    : {
+                        type: providerConfig.type ?? 'openai',
+                        baseUrl: providerConfig.baseUrl,
+                        wireApi: providerConfig.wireApi,
+                        apiKey: providerConfig.apiKey,
+                        bearerToken: providerConfig.bearerToken,
+                        ...(providerConfig.azure?.apiVersion === undefined
+                          ? {}
+                          : {
+                              azure: {
+                                apiVersion: providerConfig.azure.apiVersion,
+                              },
+                            }),
+                      },
+              },
+              { signal }
+            ),
           {
-            clientName: CopilotClientNames['conflict-resolution'],
-            model: modelConfig.modelId,
-            reasoningEffort: modelConfig.reasoningEffort,
-            provider: modelConfig.provider,
-            streaming: true,
-            availableTools: [],
-            enableSessionStore: false,
-            createSessionFsProvider: createCopilotInMemorySessionFsProvider,
-            systemMessage: {
-              mode: 'append',
-              content: ConflictResolutionSystemPrompt,
+            signal,
+            cancellationError: () => new CopilotConflictResolutionAbortError(),
+            disposeLateValue: lateHandle => {
+              void backend()
+                .copilotCloseSession(lateHandle.id)
+                .catch(() => {})
             },
-            onPermissionRequest: async () => ({
-              kind: 'reject',
-            }),
-          },
-          signal,
-          () => new CopilotConflictResolutionAbortError()
+          }
         )
         sessionTimer.done()
 
-        // The user may have cancelled while the session was being created. Tear
-        // it down immediately rather than starting a turn we're about to abandon.
         if (signal?.aborted) {
-          await session.disconnect().catch(() => {})
+          void backend()
+            .copilotCloseSession(handle.id)
+            .catch(() => {})
           throw new CopilotConflictResolutionAbortError()
         }
 
@@ -1818,17 +1693,24 @@ export class CopilotStore extends BaseStore {
           `streaming response (attempt ${attempt + 1})`
         )
 
-        // runConflictResolutionTurn owns the session lifecycle for this turn —
-        // it destroys the session exactly once on success, error, or abort.
-        const responseContent = await runConflictResolutionTurn(
-          session,
-          prompt,
-          {
-            timeoutMs: modelConfig.timeoutMs ?? 600_000,
+        let responseContent: string
+        try {
+          const turn = await backend().copilotSendMessage(handle.id, prompt, {
             signal,
-            onReasoningSnippet,
-          }
-        )
+            timeout_ms: modelConfig.timeoutMs ?? 600_000,
+          })
+          responseContent = turn.content
+        } catch (error) {
+          throw mapHostCopilotError(error)
+        } finally {
+          await backend()
+            .copilotCloseSession(handle.id)
+            .catch(() => {})
+        }
+
+        if (typeof responseContent !== 'string' || responseContent.length === 0) {
+          throw new Error('No response from Copilot')
+        }
 
         streamTimer.done()
 
