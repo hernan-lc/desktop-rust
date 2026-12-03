@@ -90,6 +90,25 @@ machinery, test fixtures, and release infrastructure remain migration work.
           trampoline askpass for this). Needs a host-side askpass
           design (UI-mediated prompt through the host, not a TCP
           trampoline) or a documented non-support decision.
+          DESIGN (this session): the upstream askpass handler covers four
+          flows — SSH host-authenticity verification (with github.com
+          RSA auto-accept by pinned fingerprint), SSH key passphrase
+          prompt + secure storage, SSH user password prompt + storage,
+          and background-task suppression. The host-mediated replacement
+          mirrors the existing credential broker architecture exactly:
+          (1) the host sets SSH_ASKPASS to its own binary with an
+          `__askpass` subcommand (same pattern as __credential-helper);
+          (2) the subcommand connects over the ephemeral authenticated
+          loopback already used by git_credentials.rs; (3) the host
+          forwards prompt requests to the renderer UI through the
+          bridge as a typed dialog action and blocks the askpass child
+          on the response; (4) passphrase/password persistence moves to
+          the SecureStore already in desktop-core (replacing the
+          renderer ssh-key-passphrase/ssh-user-password stores);
+          (5) host-authenticity auto-accept keeps the pinned github.com
+          fingerprint table in Rust. All interactive pieces (dialog UI,
+          parseAddSSHHostPrompt) already exist in TypeScript and can be
+          reused as-is — only the transport changes.
         R2-remainder-2 — unauthenticated/generic HTTPS credential
           resolution for hosts without a verified account: verify what
           production does today (git's own fail-closed behavior?) and
