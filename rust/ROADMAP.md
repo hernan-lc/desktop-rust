@@ -1438,6 +1438,72 @@ legacy-hooks harness endgame first, then printenvz removal is trivial.
       Only after that classification can printenvz, the shim stack, and
       the harness itself be retired together.
 
+      PER-FILE DELETION MAP (later session, evidence-complete — execution
+      is mechanical from here). Decisive production evidence: interceptHooks
+      — the interception trigger — has ZERO consumers in app/src (only the
+      type declaration in git/core.ts); spawnTraditionalHook/getShellEnv
+      have zero app/src consumers; enableHooksEnvironment() is hardcoded
+      true so the PREFERENCE is live production UI (keep lib/hooks/config.ts
+      and preferences/git.tsx — the Windows shell-env preference must
+      survive for the future host-side capture migration), but no
+      production execution path consumes it because renderer-driven git
+      is at zero. Suite architecture fact that reframes everything:
+      script/test.mts builds desktop-cli and sets DESKTOP_TEST_RUST_BACKEND=1
+      by default on Linux — the hook behavior tests exercise REAL Rust-host
+      hook execution end-to-end; the TS harness cannot be in that path.
+      DELETE (pure circular machinery — tests nothing production reaches):
+        helpers/legacy-hooks/{hooks-proxy,traditional-hook,with-hooks-env,
+        get-shell-env,get-shell,shell-escape}.ts;
+        unit/{traditional-hook-test,get-shell-env-test,with-hooks-env-test}.ts;
+        lib/hooks/get-repo-hooks.ts + lib/hooks/git-config-parameters.ts
+        (verify zero production consumers at execution time — measured
+        consumers today are harness-only plus their own circular tests
+        hooks-discovery-test/git-config-parameters-test, which delete
+        alongside); the interceptHooks field in git/core.ts once the
+        legacy-git wiring is gone; the vendored printenvz TS copy (the
+        Rust host's built-in printenvz stays — Windows capture migration
+        is unaffected).
+      REWIRE (pin LIVE contracts expressed through the dead harness seam):
+        pull-hook-callbacks-test (mocks withHooksEnv as vi.fn and asserts
+        on it — re-express against the backend require_hook_callbacks
+        surface); rust-push-routing-test and rust-fetch-error-test (wrap
+        withHooksEnv — check each assertion's real target);
+        assisted-commit-test (hookProxy.wrap — same). legacy-git.ts loses
+        its withHooksEnv wrap (line ~196) but keeps everything else — it
+        is the suite's fixture git backbone.
+      KEEP (pin real native contracts): the three assisted-commit hook
+        suites — they drive real Rust-host hook execution with real hook
+        scripts. Their get-shell-env mocks are PROBABLY dead weight
+        (nothing in the backend->Rust chain loads TS modules) BUT the
+        probe was INCONCLUSIVE: removing the mock from push-hooks-test
+        and running the file produced a timeout in 'joins the killed
+        process' — yet the CONTROL (mock intact) fails IDENTICALLY in
+        --test-name-pattern isolation, proving the test is
+        timing/order-sensitive (15s timeout against a sleep-10 hook with
+        abort-mid-flight timing), not mock-dependent. Verify mock removal
+        only with FULL-FILE runs, never isolation, and expect marginal
+        timing. SPECIAL CASE: 'does not let login-shell Git parameters
+        replace captured private hook policy' in assisted-commit-hooks-test
+        — a SECURITY test whose injection mechanism (loginGitParameters
+        through the TS mock) is dead in the host architecture, so the
+        injection half is vacuous today; the defense it wants is REAL and
+        structural host-side (process.rs scrubs GIT_CONFIG_PARAMETERS and
+        only re-applies validated renderer-supplied parameters). Port the
+        injection-defense coverage to a Rust-side test (host receives
+        config_parameters attempting hooksPath override) before deleting
+        the TS original, or accept the coverage gap explicitly.
+      REMAINING AFTER THE HARNESS: the web shim stack (fs/child_process/
+      path/stream/crypto/fs-promises, 2591 lines) is production-dead but
+      load-bearing for the suite backbone — host-git-exec spawns through
+      web/child_process mediated by the node host fixture across 51 test
+      files. Deleting the shims requires deciding whether the fixture git
+      backbone re-points at node:child_process directly (simpler, honest
+      process behavior) or keeps the mediation as implicit shim coverage
+      of a production-dead surface (circular). Recommendation: re-point at
+      node:child_process — fixture operations want REAL process behavior,
+      and the shim's flow-control contract matters only in the webview,
+      where nothing consumes it anymore.
+
 ### Full-suite verification gate (this session)
 
 Post-deletion full-suite result: **4353/4354 tests passing (416/427 files)**.
