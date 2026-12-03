@@ -1098,6 +1098,25 @@ zero. Three dead-machinery test files were deleted
 `refresh-token-consumers-test` — the latter two's credential-refresh coverage
 should be re-established against the native broker as follow-up).
 
+### Full-suite verification gate (this session)
+
+Post-deletion full-suite result: **4353/4354 tests passing (416/427 files)**.
+The single failure is the documented harness-realm residual
+(`returns actual final deferred History error after acknowledged push,
+retry true` in assisted-commit-push-boundary-test.ts — the synthetic-error
+replay mechanism with no demonstrated production relevance). 10 files are
+pre-existing skips. This covers the async_hooks apparatus deletion, the
+trampoline/net deletion, and the clone config_parameters channel with zero
+regressions. Additionally verified in the opt-in `DESKTOP_TEST_RUST_BACKEND=1`
+mode against the real Rust host: clone-test 90/90, push/fetch/status 22/22.
+
+Newly measured migration-relevant gap: the Rust pull route refuses
+`require_hook_callbacks` (`unsupported_hooks` in renderer_pull.rs) — hook
+environment capture (user shell env loading) is not yet implemented in the
+host pull path, though hook_proxy.rs/hook_progress.rs exist for other
+operations. Renderer commit/pull/push pass hook callbacks, so pull-with-
+hooks currently cannot use the Rust route.
+
 ### Web-shim deletion probe (measured, this session)
 
 A build-level probe (pointing each vite alias at a nonexistent path) measured
