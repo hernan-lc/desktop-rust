@@ -1832,3 +1832,12 @@ export function serializeGitEnvironment(
   )
 }
 
+export function hostPathResult(
+  value: unknown,
+  what: string
+): { kind: string; [key: string]: unknown } {
+  if (!isRecord(value) || typeof value.kind !== 'string') {
+    throw invalidResponse(`Invalid ${what} response`)
+  }
+  return value as { kind: string; [key: string]: unknown }
+}
