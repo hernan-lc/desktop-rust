@@ -31,7 +31,7 @@ wry = { version = "0.57", features = ["devtools"] }
 muda = "0.21"
 rfd = "0.17"
 arboard = "3"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls", "rustls-tls-native-roots", "system-proxy"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "process", "io-util", "io-std", "net", "signal", "time", "sync", "fs"] }
 uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10.9"

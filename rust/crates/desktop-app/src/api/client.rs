@@ -269,3 +269,261 @@ impl ApiClient {
         get_dot_com_api_endpoint()
     }
 }
+
+
+/// Enterprise transport posture probes (Linux-first migration verification).
+///
+/// These probes empirically resolve the questions the roadmap's enterprise
+/// recon raised statically: whether the host HTTP client trusts custom CAs
+/// installed in the system store, and whether it honors proxy environment
+/// variables. The client is built with the exact builder chain of
+/// [`ApiClient::new`] because TLS/proxy posture is entirely determined by
+/// reqwest's compiled features and builder configuration — the SecureStore
+/// and JSON layers above it are irrelevant to transport behavior.
+///
+/// Environment variables are process-global, so all probes run inside a
+/// single test function; no other test in this crate touches TLS or proxy
+/// configuration, making the brief mutation window race-free in practice.
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    struct EnvGuard {
+        entries: Vec<(&'static str, Option<String>)>,
+    }
+
+    impl EnvGuard {
+        fn set(vars: &[(&'static str, &str)]) -> Self {
+            let entries = vars
+                .iter()
+                .map(|(key, value)| {
+                    let saved = std::env::var(key).ok();
+                    unsafe { std::env::set_var(key, value) };
+                    (*key, saved)
+                })
+                .collect();
+            Self { entries }
+        }
+        fn clear(vars: &[&'static str]) -> Self {
+            let entries = vars
+                .iter()
+                .map(|key| {
+                    let saved = std::env::var(key).ok();
+                    unsafe { std::env::remove_var(key) };
+                    (*key, saved)
+                })
+                .collect();
+            Self { entries }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (key, saved) in &self.entries {
+                match saved {
+                    Some(value) => unsafe { std::env::set_var(key, value) },
+                    None => unsafe { std::env::remove_var(key) },
+                }
+            }
+        }
+    }
+
+    fn probe_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "desktop-transport-probe-{}-{label}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn run(dir: &Path, program: &str, args: &[&str]) {
+        let output = Command::new(program)
+            .args(args)
+            .current_dir(dir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{program} {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn generate_ca_signed_server_cert(dir: &Path) {
+        run(
+            dir,
+            "openssl",
+            &[
+                "req", "-x509", "-newkey", "rsa:2048", "-keyout", "ca.key", "-out", "ca.crt",
+                "-days", "1", "-nodes", "-subj", "/CN=desktop-test-ca",
+            ],
+        );
+        run(
+            dir,
+            "openssl",
+            &[
+                "req", "-newkey", "rsa:2048", "-keyout", "server.key", "-out", "server.csr",
+                "-nodes", "-subj", "/CN=localhost", "-addext",
+                "subjectAltName=IP:127.0.0.1,DNS:localhost",
+            ],
+        );
+        run(
+            dir,
+            "openssl",
+            &[
+                "x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
+                "-CAcreateserial", "-out", "server.crt", "-days", "1", "-copy_extensions", "copy",
+            ],
+        );
+    }
+
+    fn free_port() -> u16 {
+        TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    struct ServerChild(Child);
+    impl Drop for ServerChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn spawn_tls_server(dir: &Path, port: u16) -> ServerChild {
+        let child = Command::new("openssl")
+            .args([
+                "s_server",
+                "-accept",
+                &port.to_string(),
+                "-cert",
+                "server.crt",
+                "-key",
+                "server.key",
+                "-www",
+                "-quiet",
+                "-naccept",
+                "20",
+            ])
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Wait until the listener is ready. A bare TCP connect that is
+        // dropped mid-handshake is tolerated by s_server in -naccept mode.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if std::net::TcpStream::connect(format!("127.0.0.1:{port}")).is_ok() {
+                return ServerChild(child);
+            }
+            assert!(Instant::now() < deadline, "s_server did not start");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Build a client exactly as [`super::ApiClient::new`] does.
+    fn probe_client() -> reqwest::blocking::Client {
+        reqwest::blocking::Client::builder()
+            .user_agent("desktop-transport-probe")
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap()
+    }
+
+    /// Count one accepted connection (if any) within `window` on `listener`.
+    fn accept_probe(listener: TcpListener, window: Duration) -> bool {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut byte = [0u8; 1];
+                // The connection existing is the signal; reading is best-effort.
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let _ = stream.read(&mut byte);
+                let _ = tx.send(true);
+            }
+        });
+        rx.recv_timeout(window).is_ok()
+    }
+
+    #[test]
+    fn enterprise_transport_posture() {
+        // Probe A — custom CA trust. rustls-native-certs honors SSL_CERT_FILE
+        // on Linux, so installing the test CA there is exactly what an
+        // enterprise deployment does through the system store. If the client
+        // trusts the server only with SSL_CERT_FILE set, native roots are
+        // active; if it never trusts it, the Mozilla/webpki bundle is in use
+        // and enterprise CAs are unreachable.
+        let dir = probe_dir("tls");
+        generate_ca_signed_server_cert(&dir);
+        let port = free_port();
+        let _server = spawn_tls_server(&dir, port);
+        let url = format!("https://127.0.0.1:{port}/");
+
+        {
+            let _guard = EnvGuard::clear(&["SSL_CERT_FILE", "SSL_CERT_DIR"]);
+            let untrusted = probe_client().get(&url).send();
+            assert!(
+                untrusted.is_err(),
+                "self-signed server must not be trusted without the CA installed"
+            );
+        }
+
+        let ca_file = dir.join("ca.crt");
+        {
+            let _guard = EnvGuard::set(&[("SSL_CERT_FILE", ca_file.to_str().unwrap())]);
+            let trusted = probe_client().get(&url).send();
+            assert!(
+                trusted.is_ok(),
+                "system-store CA must be trusted (native roots active): {trusted:?}"
+            );
+            assert_eq!(trusted.unwrap().status().as_u16(), 200);
+        }
+
+        // Probe B — proxy environment detection. The proxy listener does not
+        // implement any protocol; which listener receives the connection is
+        // the entire signal. NO_PROXY is emptied because typical developer
+        // environments exclude localhost, which would mask the verdict.
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_port = target.local_addr().unwrap().port();
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        {
+            let _guard = EnvGuard::set(&[
+                ("HTTP_PROXY", &format!("http://127.0.0.1:{proxy_port}")),
+                ("http_proxy", &format!("http://127.0.0.1:{proxy_port}")),
+                ("NO_PROXY", ""),
+                ("no_proxy", ""),
+            ]);
+            let proxy_hit = std::thread::spawn(move || accept_probe(proxy, Duration::from_secs(5)));
+            let target_hit =
+                std::thread::spawn(move || accept_probe(target, Duration::from_secs(5)));
+            let _ = probe_client()
+                .get(format!("http://127.0.0.1:{target_port}/"))
+                .send();
+            assert!(
+                proxy_hit.join().unwrap(),
+                "HTTP_PROXY must route the request through the proxy listener"
+            );
+            assert!(
+                !target_hit.join().unwrap(),
+                "the target must not be reached directly when a proxy is configured"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

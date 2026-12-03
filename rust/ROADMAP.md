@@ -1230,39 +1230,42 @@ machinery, test fixtures, and release infrastructure remain migration work.
           static analysis — empirical fixtures pending): three transport
           realms exist today with divergent enterprise postures. (1) HOST
           API client (desktop-app/api/client.rs, reqwest blocking):
-          system-proxy is a reqwest DEFAULT feature and the workspace
-          uses default-features=false without re-enabling it — verified
-          in reqwest-0.12.28 Cargo.toml — so the host client ignores
-          HTTP_PROXY/HTTPS_PROXY entirely; every host-side API operation
-          fails in mandatory-proxy enterprises. TLS roots are ambiguous
-          by construction: desktop-app enables plain rustls-tls
-          (webpki/ Mozilla bundle) while core enables
-          rustls-tls-native-roots; cargo feature unification merges them
-          in the final binary but precedence between webpki and native
-          roots in reqwest 0.12.28's builder is version-specific and
-          fragile — enterprise custom CAs may or may not be trusted
-          depending on feature resolution luck. (2) GIT CLI transport:
-          honors user git config (http.proxy, http.sslCAInfo) — the one
-          realm that already works in enterprise setups because users
-          configure git itself. (3) RENDERER webview fetch: delegates to
-          WebKitGTK/libsoup networking whose proxy behavior follows
-          GNOME system settings opaquely. VERIFICATION PLAN (next
-          sessions, all Linux-executable): (a) fixture with a local
-          self-signed-CA HTTPS server + host client probe asserts
-          whether system-store-installed CA is trusted (answers the
-          native-roots question empirically); (b) fixture with a local
-          HTTP proxy asserting whether host traffic routes through it
-          (expected FAIL per static analysis — pinning the gap);
-          (c) same probes against the git transport as positive control.
-          The verdict then decides the broker migration ordering: if the
-          host client cannot traverse enterprise networks, migrating
-          renderer API traffic INTO the broker without first fixing
-          proxy/TLS would be a regression — so proxy+CA support is a
-          prerequisite slice, not optional hardening.
-Priority REVISED DOWNWARD: verify
-          enterprise TLS/proxy first, then decide whether shape
-          migration is worth doing at all versus keeping shape logic in
-          TypeScript where it is testable with the existing suite.
+          system-proxy is a reqwest DEFAULT feature the workspace
+          disables — STATICALLY alarming but EMPIRICALLY REFUTED for
+          Linux: hyper-util's matcher reads HTTP_PROXY/HTTPS_PROXY/
+          ALL_PROXY/NO_PROXY unconditionally in from_env(); the feature
+          only gates macOS system-preferences and Windows registry
+          proxy sources. Env-var proxies work on Linux regardless. TLS roots were statically ambiguous
+          (webpki vs native-roots feature-unification luck). (2) GIT CLI
+          transport: honors user git config (http.proxy, http.sslCAInfo)
+          — the one realm that already works in enterprise setups
+          because users configure git itself. (3) RENDERER webview
+          fetch: delegates to WebKitGTK/libsoup networking whose proxy
+          behavior follows GNOME system settings opaquely.
+          ENTERPRISE VERIFICATION COMPLETE (Linux-first session,
+          empirical): the probe suite
+          api::client::tests::enterprise_transport_posture resolves
+          every recon question against the REAL transport. (a) custom
+          CA trust — a self-signed CA installed through SSL_CERT_FILE
+          IS trusted (openssl s_server fixture, negative control
+          without the CA fails the handshake): native roots are active
+          in practice, so enterprise CAs deployed through the system
+          store work. (b) proxy env detection — HTTP_PROXY routes the
+          request through the proxy listener with the direct target
+          receiving nothing: env proxies work on Linux despite the
+          disabled system-proxy feature (the feature only gates
+          macOS/Windows system-settings sources). HARDENING APPLIED
+          with the verdict: rustls-tls-native-roots moved into the
+          workspace reqwest features so the CA behavior no longer
+          depends on feature-unification luck, and system-proxy
+          enabled so future Windows/macOS builds honor system-level
+          proxy configuration (zero behavior change on Linux, verified
+          by the same probes). CONSEQUENCE for the broker decision:
+          the host transport traverses enterprise networks correctly
+          on Linux — migrating renderer API traffic into the broker
+          does NOT regress enterprise deployability, and the ordering
+          question reduces to implementation cost versus testability,
+          not transport capability.
 
 - [ ] Complete PR, issue, check, workflow-run, enterprise, pagination, and
       network-failure behavior through the Rust broker or a reviewed `gh` path.
