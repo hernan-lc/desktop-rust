@@ -664,9 +664,15 @@ machinery, test fixtures, and release infrastructure remain migration work.
       copilot.rs (547) + copilot_app.rs (260) + copilot_bridge.rs (1237) +
       copilot/native_turn.rs implement runtime discovery, the JSON-RPC
       handshake ($(INTERNAL) + $/sdkDrain), in-memory sessions, and
-      capability reporting. Per the module header, remaining: durable
-      session recovery, account changes, streaming, and the full assisted
-      commit workflow. The renderer still drives sessions through the
+      capability reporting. Renderer verification (same session): the
+      renderer ALREADY consumes host operations for copilotProbe,
+      copilotListModels, and copilotQuotaSnapshots (copilot-store.ts) —
+      model/quota/capability ownership migration is DONE. Only interactive
+      session execution (createSession + streaming turns) still drives the
+      SDK directly (dynamic import in copilot-store.ts:1039), which is the
+      precise remaining slice and the hardest part. Per the module header,
+      remaining: durable session recovery, account changes, streaming, and
+      the full assisted commit workflow. The renderer still drives sessions through the
       pinned @github/copilot-sdk (5 files: copilot-assisted-commit,
       copilot-in-memory-session-fs-provider, copilot-operation,
       copilot/types, copilot-store) — which is why the vite aliases for
