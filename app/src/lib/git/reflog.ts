@@ -26,7 +26,9 @@ export async function getRecentBranches(
     repository.path,
     'read',
     read,
-    true
+    true,
+    undefined,
+    scope
   )
   if (result === null) return []
   const stdout = result
@@ -70,7 +72,8 @@ export async function getRecentBranches(
  */
 export async function getBranchCheckouts(
   repository: Repository,
-  afterDate: Date
+  afterDate: Date,
+  scope?: IRepositoryGitScope
 ): Promise<Map<string, Date>> {
   //regexr.com/46n1v
   const regex = new RegExp(
@@ -82,7 +85,9 @@ export async function getBranchCheckouts(
     repository.path,
     'read',
     read,
-    true
+    true,
+    undefined,
+    scope
   )
   if (result === null) return new Map()
   const stdout = result

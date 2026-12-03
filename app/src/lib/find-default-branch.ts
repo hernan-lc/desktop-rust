@@ -6,6 +6,7 @@ import {
 import { getRemoteHEAD } from './git'
 import { getDefaultBranch } from './helpers/default-branch'
 import { UpstreamRemoteName } from './stores/helpers/find-upstream-remote'
+import type { IRepositoryGitScope } from './git/repository-operation'
 
 /**
  * Attempts to locate the default branch as determined by the HEAD symbolic link
@@ -21,14 +22,15 @@ import { UpstreamRemoteName } from './stores/helpers/find-upstream-remote'
 export async function findDefaultBranch(
   repository: Repository,
   branches: ReadonlyArray<Branch>,
-  defaultRemoteName: string | undefined
+  defaultRemoteName: string | undefined,
+  scope?: IRepositoryGitScope
 ) {
   const remoteName = isForkedRepositoryContributingToParent(repository)
     ? UpstreamRemoteName
     : defaultRemoteName
 
   const remoteHead = remoteName
-    ? await getRemoteHEAD(repository, remoteName)
+    ? await getRemoteHEAD(repository, remoteName, scope)
     : null
 
   const defaultBranchName = remoteHead ?? (await getDefaultBranch())

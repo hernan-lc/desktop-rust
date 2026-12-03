@@ -123,6 +123,29 @@ machinery, test fixtures, and release infrastructure remain migration work.
       AssistedCommit consults a different repo), (b) an operation that
       starts after the lease release but captures a stale busy error,
       or (c) the busy error arises in a path whose hasAccess call passed
+      RESOLVED BY STACK CAPTURE: the busy errors are scope-less nested
+      operations inside the lease-held refresh — in probe mode there is no
+      ambient fallback, so any refresh-chain operation that fails to thread
+      the explicit scope throws busy at admission (reads with
+      current===undefined throw when supportsAsyncPropagation is false).
+      The threading is production-critical for webview, not harness-only.
+      Fixed this session: getRecentBranches accepted but did not forward
+      its scope internally (reflog.ts), and getBranchCheckouts gained the
+      scope parameter. REMAINING UNTHREADED CHAIN (mapped by iterative
+      stack capture, in order): loadBranchesReadCore calls
+      refreshDefaultBranch()/checkPullWithRebase() without scope — those
+      need scope parameters and internal forwarding through
+      findDefaultBranch, getRemoteHEAD and their own nested git calls;
+      beyond them the refresh chain continues through loadStashEntries,
+      _refreshAuthor, _refreshWorktrees, refreshTags, refreshHistorySection/
+      refreshChangesSection, _initializeCompare and updateCurrentTutorialStep
+      (app-store.ts refreshRepositoryCore ~4586-4640) — every async function
+      in that tree needs the scope parameter and every nested git/store
+      operation must forward it. This is mechanical but voluminous;
+      iterate with the busy-stack capture (instrument the throw at
+      repository-operation.ts ~line 540 with appendFileSync of
+      new Error().stack, run a single probe test, fix the top frame,
+      repeat) — each cycle is one test run of seconds.
       but the mutation pre-check fired anyway. Next diagnostic: capture
       the busy error's stack at the throw site in repository-operation.ts
       for this single test — one cycle, file-traced (fs.appendFileSync

@@ -1,6 +1,9 @@
 import { Repository } from '../../models/repository'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /**
  * Format a local branch in the ref syntax, ensuring situations when the branch
@@ -24,8 +27,16 @@ export function formatAsLocalRef(name: string): string {
  */
 export async function getSymbolicRef(
   repository: Repository,
-  ref: string
+  ref: string,
+  scope?: IRepositoryGitScope
 ): Promise<string | null> {
   const read = () => backend().repositorySymbolicRef(repository.path, ref)
-  return withRepositoryGitOperation(repository.path, 'read', read, true)
+  return withRepositoryGitOperation(
+    repository.path,
+    'read',
+    read,
+    true,
+    undefined,
+    scope
+  )
 }

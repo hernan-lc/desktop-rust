@@ -130,10 +130,11 @@ export async function updateRemoteHEAD(
 
 export async function getRemoteHEAD(
   repository: Repository,
-  remote: string
+  remote: string,
+  scope?: IRepositoryGitScope
 ): Promise<string | null> {
   const remoteNamespace = `refs/remotes/${remote}/`
-  const match = await getSymbolicRef(repository, `${remoteNamespace}HEAD`)
+  const match = await getSymbolicRef(repository, `${remoteNamespace}HEAD`, scope)
   if (
     match != null &&
     match.length > remoteNamespace.length &&

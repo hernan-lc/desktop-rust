@@ -470,7 +470,7 @@ export class GitStore extends BaseStore {
     this._allBranches = this.mergeRemoteAndLocalBranches(localAndRemoteBranches)
 
     // refreshRecentBranches is dependent on having a default branch
-    await this.refreshDefaultBranch()
+    await this.refreshDefaultBranch(scope)
     this.refreshRecentBranches(recentBranchNames)
 
     await this.checkPullWithRebase()
@@ -537,17 +537,23 @@ export class GitStore extends BaseStore {
     }
   }
 
-  public async refreshDefaultBranch() {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.refreshDefaultBranchReadCore()
+  public async refreshDefaultBranch(scope?: IRepositoryGitScope) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.refreshDefaultBranchReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async refreshDefaultBranchReadCore() {
+  private async refreshDefaultBranchReadCore(scope?: IRepositoryGitScope) {
     this._defaultBranch = await findDefaultBranch(
       this.repository,
       this.allBranches,
-      this.defaultRemote?.name
+      this.defaultRemote?.name,
+      scope
     )
 
     // The upstream default branch is only relevant for forked GitHub repos when
@@ -562,7 +568,7 @@ export class GitStore extends BaseStore {
     }
 
     const upstreamDefaultBranch =
-      (await getRemoteHEAD(this.repository, UpstreamRemoteName)) ??
+      (await getRemoteHEAD(this.repository, UpstreamRemoteName, scope)) ??
       getDefaultBranch()
 
     this._upstreamDefaultBranch =
