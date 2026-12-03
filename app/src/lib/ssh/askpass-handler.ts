@@ -17,21 +17,35 @@ import {
  * operation the previous answer failed, so it is dropped and the user is
  * asked instead of looping on the stored secret.
  *
- * Host-key confirmation and password-authentication prompts are refused for
- * now: ssh then fails exactly as it did before the broker existed, never with
- * a silently weakened policy.
+ * Host-key confirmation prompts reach the user through the existing
+ * AddSSHHost dialog unless the host broker already recognized a binary-pinned
+ * GitHub fingerprint — pins never involve renderer-controlled code in the
+ * silent-acceptance path. Password-authentication prompts are refused for
+ * now: ssh then fails exactly as it did before the broker existed, never
+ * with a silently weakened policy.
  */
 
 /** Minimal surface the handler needs from the popup dispatcher. */
 export interface IAskpassPopupDispatcher {
-  readonly showPopup: (popup: {
-    readonly type: PopupType.SSHKeyPassphrase
-    readonly keyPath: string
-    readonly onSubmit: (
-      passphrase: string | undefined,
-      storePassphrase: boolean
-    ) => void
-  }) => void
+  readonly showPopup: (
+    popup:
+      | {
+          readonly type: PopupType.SSHKeyPassphrase
+          readonly keyPath: string
+          readonly onSubmit: (
+            passphrase: string | undefined,
+            storePassphrase: boolean
+          ) => void
+        }
+      | {
+          readonly type: PopupType.AddSSHHost
+          readonly host: string
+          readonly ip: string
+          readonly keyType: string
+          readonly fingerprint: string
+          readonly onSubmit: (addHost: boolean) => void
+        }
+  ) => void
 }
 
 const passphrasePrompt = /^Enter passphrase for key '([^']{1,4096})':\s*$/
@@ -78,10 +92,23 @@ async function handlePrompt(
 ): Promise<void> {
   const keyPath = parsePassphraseKeyPath(prompt)
   if (keyPath === null) {
-    if (parseAddSSHHostPrompt(prompt) !== null) {
-      log.info('SSH host-key confirmation prompts are not yet interactive')
+    const hostKey = parseAddSSHHostPrompt(prompt)
+    if (hostKey === null) {
+      // Password-authentication prompts stay refused for now.
+      reply(null)
+      return
     }
-    reply(null)
+    // GitHub's pinned fingerprints never reach the renderer: the host broker
+    // answers them itself. Everything here is an unknown or non-GitHub host,
+    // so the user — and only the user — decides whether to trust it.
+    dispatcher.showPopup({
+      type: PopupType.AddSSHHost,
+      host: hostKey.host,
+      ip: hostKey.ip,
+      keyType: hostKey.keyType,
+      fingerprint: hostKey.fingerprint,
+      onSubmit: addHost => reply(addHost ? 'yes' : null),
+    })
     return
   }
 

@@ -9,6 +9,11 @@ const popups: Array<{
     storePassphrase: boolean
   ) => void
 }> = []
+const hostKeyPopups: Array<{
+  host: string
+  fingerprint: string
+  onSubmit: (addHost: boolean) => void
+}> = []
 
 let registeredHandler:
   | ((prompt: {
@@ -49,15 +54,34 @@ import { installAskpassHandler } from '../../src/lib/ssh/askpass-handler'
 import { PopupType } from '../../src/models/popup'
 
 const dispatcher = {
-  showPopup: (popup: {
-    type: PopupType.SSHKeyPassphrase
-    keyPath: string
-    onSubmit: (
-      passphrase: string | undefined,
-      storePassphrase: boolean
-    ) => void
-  }) => {
-    popups.push({ keyPath: popup.keyPath, onSubmit: popup.onSubmit })
+  showPopup: (
+    popup:
+      | {
+          type: PopupType.SSHKeyPassphrase
+          keyPath: string
+          onSubmit: (
+            passphrase: string | undefined,
+            storePassphrase: boolean
+          ) => void
+        }
+      | {
+          type: PopupType.AddSSHHost
+          host: string
+          ip: string
+          keyType: string
+          fingerprint: string
+          onSubmit: (addHost: boolean) => void
+        }
+  ) => {
+    if (popup.type === PopupType.AddSSHHost) {
+      hostKeyPopups.push({
+        host: popup.host,
+        fingerprint: popup.fingerprint,
+        onSubmit: popup.onSubmit,
+      })
+    } else {
+      popups.push({ keyPath: popup.keyPath, onSubmit: popup.onSubmit })
+    }
   },
 }
 
@@ -65,6 +89,7 @@ describe('SSH askpass handler', () => {
   beforeEach(() => {
     replies.length = 0
     popups.length = 0
+    hostKeyPopups.length = 0
     storedPassphrases.clear()
     installAskpassHandler(dispatcher)
   })
@@ -140,13 +165,26 @@ describe('SSH askpass handler', () => {
     )
   })
 
-  it('refuses host-key confirmation prompts without weakening policy', async () => {
+  it('asks the user about unknown host keys and honors acceptance', async () => {
     prompt(
-      "The authenticity of host 'github.com (140.82.112.3)' can't be established.\nED25519 key fingerprint is SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU.\n"
+      "The authenticity of host 'git.example.com (192.0.2.1)' can't be established.\nED25519 key fingerprint is SHA256:abc123.\n"
     )
-    await vi.waitFor(() => assert.equal(replies.length, 1))
+    await vi.waitFor(() => assert.equal(hostKeyPopups.length, 1))
+    assert.equal(hostKeyPopups[0].host, 'git.example.com')
+    assert.equal(replies.length, 0)
+    hostKeyPopups[0].onSubmit(true)
+    assert.equal(replies.length, 1)
+    assert.equal(replies[0].secret, 'yes')
+  })
+
+  it('refuses host-key confirmation when the user declines', async () => {
+    prompt(
+      "The authenticity of host 'git.example.com (192.0.2.1)' can't be established.\nRSA key fingerprint is SHA256:abc123.\n"
+    )
+    await vi.waitFor(() => assert.equal(hostKeyPopups.length, 1))
+    hostKeyPopups[0].onSubmit(false)
+    assert.equal(replies.length, 1)
     assert.equal(replies[0].secret, null)
-    assert.equal(popups.length, 0)
   })
 
   it('refuses malformed and password prompts', async () => {

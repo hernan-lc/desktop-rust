@@ -126,6 +126,74 @@ fn constant_time_equal(a: &[u8], b: &[u8]) -> bool {
             == 0
 }
 
+/// GitHub's documented SSH host key fingerprints (docs.github.com SSH key
+/// fingerprints page; RSA is the post-2023 rotation value). First-time
+/// connections to GitHub must not depend on interactive confirmation for a
+/// host the product itself is built around — but silent acceptance is only
+/// ever legitimate for keys pinned in the binary itself, which is why the
+/// table lives host-side rather than in renderer-controlled code.
+const PINNED_GITHUB_FINGERPRINTS: &[(&str, &str)] = &[
+    ("RSA", "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s"),
+    ("ECDSA", "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM"),
+    ("ED25519", "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"),
+];
+
+/// Parse an OpenSSH host-key confirmation prompt into (host, key type,
+/// fingerprint). The host may carry `[host]:port` syntax for nonstandard
+/// ports, and the bracketed/port suffix is normalized away for matching.
+fn parse_host_key_prompt(prompt: &str) -> Option<(String, String, String)> {
+    let first_line_end = prompt.find('\n')?;
+    let first_line = &prompt[..first_line_end];
+    let rest = &prompt[first_line_end + 1..];
+    if !first_line.starts_with("The authenticity of host '") {
+        return None;
+    }
+    let host_start = "The authenticity of host '".len();
+    let host_end = first_line[host_start..].find('\'')? + host_start;
+    let host_part = &first_line[host_start..host_end];
+    // Strip the " (ip)" suffix inside the quotes, then any [..]:port or :port.
+    let host_part = host_part.split(' ').next()?;
+    let host = host_part
+        .trim_start_matches('[')
+        .split(']')
+        .next()
+        .unwrap_or(host_part)
+        .split(':')
+        .next()?
+        .to_owned();
+    if host.is_empty() || host.len() > 253 {
+        return None;
+    }
+    let second_line = rest.lines().next()?;
+    let (key_type, remainder) = second_line.split_once(" key fingerprint is ")?;
+    if key_type.is_empty() || key_type.len() > 64 {
+        return None;
+    }
+    let fingerprint = remainder.trim_end_matches(['.', '\n', '\r']).to_owned();
+    if fingerprint.is_empty() || fingerprint.len() > 256 {
+        return None;
+    }
+    Some((host, key_type.to_owned(), fingerprint))
+}
+
+/// Answer host-key prompts for binary-pinned GitHub fingerprints without any
+/// interactive round trip. Everything else returns None and follows the
+/// interactive path. Matching is exact on host, key type, and fingerprint:
+/// rotation windows publish the new fingerprint in GitHub's metadata before
+/// it serves, and a binary update is the correct channel for table changes.
+fn pinned_host_key_answer(prompt: &str) -> Option<&'static str> {
+    let (host, key_type, fingerprint) = parse_host_key_prompt(prompt)?;
+    if host != "github.com" && host != "ssh.github.com" {
+        return None;
+    }
+    PINNED_GITHUB_FINGERPRINTS
+        .iter()
+        .any(|(pinned_type, pinned)| {
+            pinned_type.eq_ignore_ascii_case(&key_type) && *pinned == fingerprint
+        })
+        .then_some("yes")
+}
+
 async fn read_frame(stream: &mut TcpStream) -> Result<Vec<u8>> {
     let length = stream.read_u32().await? as usize;
     ensure!(length <= MAX_FRAME, "Askpass frame exceeds limit");
@@ -161,6 +229,12 @@ async fn serve_connection(mut stream: TcpStream, state: Arc<BrokerState>) -> Res
             && !request.prompt.contains('\0'),
         "Invalid askpass prompt"
     );
+    if let Some(answer) = pinned_host_key_answer(&request.prompt) {
+        let reply = serde_json::to_vec(&AskpassReply {
+            secret: Some(answer.to_owned()),
+        })?;
+        return write_frame(&mut stream, &reply).await;
+    }
     let mut pending = PendingAskpass::new()?;
     let sent = state
         .sender
@@ -400,6 +474,57 @@ mod tests {
         assert!(!resolve(&id, Some("multi\nline".into())));
         assert!(!resolve(&id, Some("nul\0byte".into())));
         drop(prompt);
+    }
+
+    #[test]
+    fn parses_host_key_prompts() {
+        let (host, key_type, fingerprint) = parse_host_key_prompt(
+            "The authenticity of host 'github.com (140.82.112.3)' can't be established.\nED25519 key fingerprint is SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ",
+        )
+        .unwrap();
+        assert_eq!(host, "github.com");
+        assert_eq!(key_type, "ED25519");
+        assert_eq!(fingerprint, "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU");
+        let (host, _, _) = parse_host_key_prompt(
+            "The authenticity of host '[ssh.github.com]:443 ([140.82.112.36]:443)' can't be established.\nRSA key fingerprint is SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s.\n",
+        )
+        .unwrap();
+        assert_eq!(host, "ssh.github.com");
+    }
+
+    #[test]
+    fn pinned_github_fingerprints_auto_accept() {
+        assert_eq!(
+            pinned_host_key_answer(
+                "The authenticity of host 'github.com (140.82.112.3)' can't be established.\nED25519 key fingerprint is SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU.\n",
+            ),
+            Some("yes")
+        );
+        assert_eq!(
+            pinned_host_key_answer(
+                "The authenticity of host '[ssh.github.com]:443 ([140.82.112.36]:443)' can't be established.\nRSA key fingerprint is SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s.\n",
+            ),
+            Some("yes")
+        );
+        // Unknown hosts, wrong fingerprints, and wrong key types never match.
+        assert_eq!(
+            pinned_host_key_answer(
+                "The authenticity of host 'evil-github.com (1.2.3.4)' can't be established.\nED25519 key fingerprint is SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU.\n",
+            ),
+            None
+        );
+        assert_eq!(
+            pinned_host_key_answer(
+                "The authenticity of host 'github.com (140.82.112.3)' can't be established.\nED25519 key fingerprint is SHA256:WRONGvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU.\n",
+            ),
+            None
+        );
+        assert_eq!(
+            pinned_host_key_answer(
+                "The authenticity of host 'github.com (140.82.112.3)' can't be established.\nRSA key fingerprint is SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU.\n",
+            ),
+            None
+        );
     }
 
     #[cfg(unix)]
