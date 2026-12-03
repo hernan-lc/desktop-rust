@@ -41,7 +41,6 @@ pub fn invoke(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Resul
         // its resources from, i.e. its `__dirname`. The web build's resources
         // are served from the page origin under this virtual root instead.
         ch::GET_APP_PATH => json!(crate::io::BUNDLE_ROOT),
-        ch::GET_EXEC_PATH => json!(app.paths.exec_path.to_string_lossy()),
         ch::IS_RUNNING_UNDER_ARM64_TRANSLATION => {
             json!(platform::is_running_under_arm64_translation())
         }

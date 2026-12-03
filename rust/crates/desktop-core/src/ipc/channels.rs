@@ -10,7 +10,6 @@ pub mod invoke {
     pub const GET_PATH: &str = "get-path";
     pub const GET_APP_ARCHITECTURE: &str = "get-app-architecture";
     pub const GET_APP_PATH: &str = "get-app-path";
-    pub const GET_EXEC_PATH: &str = "get-exec-path";
     pub const IS_RUNNING_UNDER_ARM64_TRANSLATION: &str = "is-running-under-arm64-translation";
     pub const MOVE_TO_TRASH: &str = "move-to-trash";
     pub const SHOW_ITEM_IN_FOLDER: &str = "show-item-in-folder";
@@ -38,7 +37,6 @@ pub mod invoke {
         GET_PATH,
         GET_APP_ARCHITECTURE,
         GET_APP_PATH,
-        GET_EXEC_PATH,
         IS_RUNNING_UNDER_ARM64_TRANSLATION,
         MOVE_TO_TRASH,
         SHOW_ITEM_IN_FOLDER,

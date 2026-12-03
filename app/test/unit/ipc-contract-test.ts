@@ -76,7 +76,6 @@ describe('IPC channel contract', () => {
     'get-path',
     'get-app-architecture',
     'get-app-path',
-    'get-exec-path',
     'is-running-under-arm64-translation',
     'move-to-trash',
     'show-item-in-folder',
