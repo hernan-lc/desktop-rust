@@ -1298,7 +1298,29 @@ machinery, test fixtures, and release infrastructure remain migration work.
       originates — direction matters: a channel is dead only if
       neither direction has a live endpoint), then check the wry
       dispatcher arms in state/dispatcher.rs against the survivor
-      list. Do NOT delete on the partial data above. The `native`
+      list. Do NOT delete on the partial data above. AUDIT COMPLETE
+      (later session) — VERDICT: THE SURFACE IS ALIVE. The correct
+      audit must be wrapper-aware: the renderer never uses channel
+      string literals, it imports typed wrappers from
+      main-process-proxy.ts — a literal-only grep produces false
+      dead positives (getAppleActionOnDoubleClick, both notification
+      permission channels, isRunningUnderARM64Translation and
+      moveToApplicationsFolder all looked dead by literal and are all
+      live through wrapper consumers in title-bar, update-store,
+      notifications). True picture: of the 26 duplex invoke arms the
+      legacy dispatcher answers, 25 are live end-to-end; the ONLY dead
+      channel was get-exec-path (no wrapper, zero invocations) —
+      deleted across the stack as the proof-of-pattern. The 50 simplex
+      channels are not the legacy dispatcher's surface at all: window
+      and menu operations are shell-native and handled inside
+      desktop-app itself, so they were never deletion candidates for
+      the crate merge. CONSEQUENCE FOR THE MERGE: the surface-first
+      deletion shortcut does not exist — the contract stayed almost
+      fully live because main-process-proxy.ts survived the migration
+      nearly intact. The legacy crate merge is irreducibly structural:
+      the remaining path is model/error/io type relocation (small) and
+      the DesktopApp state machine design question (large). Do not
+      re-run this audit expecting more deletion yield. The `native`
       retirement half is gated on platform validation (it is the
       optional shell for the loopback application, 285 lines).
 - [ ] Remove duplicated TypeScript persistence/domain projections once Rust is
