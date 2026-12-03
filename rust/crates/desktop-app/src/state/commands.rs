@@ -610,7 +610,14 @@ pub fn invoke(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Resul
         }
         "desktop.fetch-user" => {
             let (endpoint, token, _) = account_context(app, state, &o)?;
-            serde_json::to_value(app.api.fetch_user(&endpoint, &token)?)?
+            // Optional `user` selects a public profile by login (the
+            // mentionables/avatar lookup); omission fetches /user itself.
+            match get_str(&o, "user") {
+                Some(user) => {
+                    serde_json::to_value(app.api.fetch_user_named(&endpoint, &token, &user)?)?
+                }
+                None => serde_json::to_value(app.api.fetch_user(&endpoint, &token)?)?,
+            }
         }
         "desktop.fetch-repositories" => {
             let (endpoint, token, _) = account_context(app, state, &o)?;

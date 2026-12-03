@@ -146,4 +146,8 @@ pub struct ApiIdentity {
     pub kind: Option<String>,
     #[serde(default, rename = "html_url")]
     pub html_url: Option<String>,
+    #[serde(default, rename = "email")]
+    pub email: Option<String>,
+    #[serde(default, rename = "name")]
+    pub name: Option<String>,
 }

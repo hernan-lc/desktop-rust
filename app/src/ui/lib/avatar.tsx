@@ -2,6 +2,7 @@ import * as React from 'react'
 import { IAvatarUser } from '../../models/avatar'
 import { Octicon, OcticonSymbolVariant } from '../octicons'
 import { API, getDotComAPIEndpoint, getHTMLURL } from '../../lib/api'
+import { fetchHostUserByLogin } from '../../lib/host-api'
 import { TooltippedContent } from './tooltipped-content'
 import { TooltipDirection } from './tooltip'
 import {
@@ -78,10 +79,11 @@ const botAvatarCache = new ExpiringOperationCache<
       throw new Error('Email does not appear to be a bot email')
     }
 
-    const api = new API(endpoint, account.token)
-    const apiUser = await api.fetchUser(login)
+    // Host-mediated: the bearer token never enters the renderer — the host
+    // resolves the account credential and performs the lookup itself.
+    const apiUser = await fetchHostUserByLogin(account, login)
 
-    if (!apiUser?.avatar_url) {
+    if (!apiUser.avatar_url) {
       throw new Error('No avatar url returned from API')
     }
 

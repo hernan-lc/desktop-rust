@@ -1304,6 +1304,33 @@ machinery, test fixtures, and release infrastructure remain migration work.
       /user fetchUser — simplest shape, real consumers, host
       implementation already exists).
 
+      PROOF-OF-PATTERN EXECUTED (later session): `/users/{login}`
+      fetchUser migrated end-to-end as the first endpoint. Shape of the
+      pattern, for replication across the remaining endpoints:
+      (1) HOST — desktop-app gains `fetch_user_named` on ApiClient
+      hitting `/users/{login}`, dispatched by the existing
+      `desktop.fetch-user` command; `account_context` resolves the
+      bearer token from stored accounts host-side, so the token never
+      enters the renderer. `ApiIdentity` gained the `email`/`name`
+      fields the renderer needs; the wire shape is the subset of the
+      GitHub user object the consumers actually read.
+      (2) RENDERER — `app/src/lib/host-api.ts` is the typed invocation
+      wrapper (mirroring host-secret-store.ts precedent); consumers
+      pass the account object rather than constructing
+      `new API(endpoint, token)`. Both consumers rewired:
+      github-user-store mentionables lookup and avatar.tsx bot avatar
+      resolution. (3) VERIFICATION — host endpoint-shape test (wire
+      path, bearer header, snake_case round-trip via plaintext loopback
+      fixture) plus the renderer suites green. KNOWN LIMIT that shapes
+      the next slices: desktop.* commands only exist in the production
+      Wry realm, so in the test/headless realm the host call fails and
+      both consumers degrade exactly as an API failure would (mentionable
+      nulls out, avatar cache entry errors) — semantically tolerated for
+      these two consumers because both were already failure-tolerant,
+      but NOT a general answer: endpoints with failure-visible consumers
+      need either the core-op placement (both shells dispatch) or
+      wire-boundary test doubles before migrating.
+
 ### R5 — Renderer Node API removal
 
 - [x] Reach zero measured renderer imports for `dugite`, `os`, `crypto`, and

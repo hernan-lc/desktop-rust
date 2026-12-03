@@ -107,6 +107,31 @@ impl ApiClient {
         self.request(reqwest::Method::GET, endpoint, "/user", Some(token), None)
     }
 
+    /// `/users/{login}` — public profile of any user, authenticated as the
+    /// account so rate limits and private visibility match the signed-in
+    /// identity. Mirrors `api.fetchUser(login)` in the renderer API.
+    pub fn fetch_user_named(
+        &self,
+        endpoint: &str,
+        token: &str,
+        login: &str,
+    ) -> Result<ApiIdentity> {
+        if login.is_empty()
+            || login
+                .bytes()
+                .any(|b| !(b.is_ascii_alphanumeric() || b == b'-'))
+        {
+            return Err(AppError::msg(format!("Invalid user login '{login}'")));
+        }
+        self.request(
+            reqwest::Method::GET,
+            endpoint,
+            &format!("/users/{login}"),
+            Some(token),
+            None,
+        )
+    }
+
     /// `/user/emails`.
     pub fn fetch_emails(&self, endpoint: &str, token: &str) -> Result<Value> {
         self.request_value(
@@ -525,5 +550,58 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Endpoint-shape verification for the brokered user-by-login lookup:
+    /// the request must target `/users/{login}` with the bearer token, and
+    /// the GitHub snake_case payload must round-trip into the wire shape the
+    /// renderer consumes. Plaintext loopback keeps the fixture trivial; TLS
+    /// posture is covered by the enterprise probe above.
+    #[test]
+    fn fetch_user_named_targets_login_and_parses_wire_shape() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = r#"{"login":"octocat","id":101,"avatar_url":"https://avatars.example.com/octocat","type":"User","email":null,"name":"Mona Lisa"}"#;
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            let _ = tx.send(String::from_utf8_lossy(&buf[..read]).to_string());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            use std::io::Write;
+            let _ = stream.write_all(response.as_bytes());
+        });
+
+        let endpoint = format!("http://127.0.0.1:{port}");
+        let store_dir = probe_dir("user-named");
+        let secure = crate::storage::SecureStore::new(store_dir.clone()).unwrap();
+        let api = super::ApiClient::new(secure).unwrap();
+        let user = api
+            .fetch_user_named(&endpoint, "secret-token", "octocat")
+            .unwrap();
+        assert_eq!(user.login, "octocat");
+        assert_eq!(user.id, 101);
+        assert_eq!(user.kind.as_deref(), Some("User"));
+        assert_eq!(user.name.as_deref(), Some("Mona Lisa"));
+
+        let request = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(
+            request.starts_with("GET /users/octocat "),
+            "unexpected request line: {request}"
+        );
+        assert!(
+            request.contains("authorization: Bearer secret-token")
+                || request.contains("Authorization: Bearer secret-token"),
+            "missing bearer header: {request}"
+        );
+
+        let _ = std::fs::remove_dir_all(&store_dir);
     }
 }
