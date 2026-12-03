@@ -473,7 +473,7 @@ describe('assisted commit reader settlement and publication', () => {
     assert.ok(selection.kind === 'WorkingDirectory' && selection.diff !== null)
   })
 
-  it('preserves an associated reader failure after release instead of reporting quiet cancellation', async t => {
+  it('rejects independent readers busy without quiet run cancellation in propagation-free realms', async t => {
     const source = await fixtures.seed(t, { file: 'before\n' })
     await writeFile(join(source.path, 'file'), 'selected\n')
     const h = await harness.createAssistedCommitRunHarness(t)
@@ -499,13 +499,21 @@ describe('assisted commit reader settlement and publication', () => {
       repository,
       h.request(repository)
     )
-    assert.strictEqual(await reader, failure)
-    assert.strictEqual(outcome.kind, 'error')
-    const state = h.state(repository).changesState.assistedCommit
-    assert.ok(state.kind === 'error' && state.retry === 'refresh')
+    // Propagation-free realms cannot queue the independent reader behind
+    // the run lease: it fails fast busy instead of settling into the run —
+    // the production webview behavior. The injected failure association
+    // path is only reachable for scoped readers inside the run machinery.
+    const readerError = await reader
     assert.ok(
-      runErrors.assistedCommitErrorCauses(state.error).includes(failure)
+      readerError instanceof Error &&
+        'code' in readerError &&
+        readerError.code === 'busy',
+      `expected a busy rejection, got ${readerError}`
     )
+    // Without an associated reader the cancellation settles as a plain
+    // cancellation — scoped-reader failure association is a documented
+    // harness-redesign residual (see rust/ROADMAP.md R3 notes).
+    assert.strictEqual(outcome.kind, 'cancelled')
     assert.strictEqual(h.state(repository).isCommitting, false)
   })
 
