@@ -1191,6 +1191,37 @@ machinery, test fixtures, and release infrastructure remain migration work.
       endgame, neither verifiable in a Linux dev environment.
 - [ ] Merge useful `desktop-shell-core-legacy` services into `core` and retire
       `native` as an independent host.
+      MERGE RECONNAISSANCE (later session): the legacy crate
+      (rust/crates/desktop-core, package desktop-shell-core-legacy, 11.6k
+      lines) is NOT dead code — it is the shell's application core.
+      desktop-app depends on it through the workspace alias `desktop_core`
+      (NOTE the treacherous naming: `desktop-core` with a dash = the NEW
+      core crate at rust/crates/core; `desktop_core` underscore alias =
+      the LEGACY crate at rust/crates/desktop-core). Usage surface in
+      desktop-app: ipc x12, error x12, io x11, models x8 (WindowState x6,
+      ThemeSource, AppMenu), platform x5 (should_use_dark_colors,
+      open_external), menu x5 (EditCommand, next_zoom, MenuAction),
+      app x5 (DesktopApp x3, STATE_CHANGED, is_app_url). The structural
+      hub is DesktopApp itself (Arc<DesktopApp> threaded through
+      actions.rs/main.rs) which pulls in state/git/api/storage
+      internally — module-level reachability: crate::git <-
+      state/commands.rs + app.rs; crate::state <- app.rs; crate::api <-
+      models/account.rs + state/commands.rs + app.rs; crate::storage <-
+      api/client.rs + io/process.rs + io.rs + app.rs. Nothing outside
+      desktop-app consumes the legacy crate (native/cli/bridge use the
+      NEW core — their `desktop_core::` paths resolve there). SUGGESTED
+      EXECUTION ORDER (leaf-first, each independently committable):
+      (1) shell-specific leaf utilities with no domain deps —
+      platform::should_use_dark_colors/open_external and menu
+      EditCommand/next_zoom/MenuAction are shell concerns that arguably
+      belong IN desktop-app, not core: moving them there shrinks the
+      legacy surface without semantic migration risk; (2) simple model
+      types (WindowState/ThemeSource/AppMenu); (3) error/io/ipc support
+      types; (4) the DesktopApp state machine proper — the real merge,
+      requiring design decisions about what core's operation-scoped
+      architecture absorbs vs what remains shell glue. The `native`
+      retirement half is gated on platform validation (it is the
+      optional shell for the loopback application, 285 lines).
 - [ ] Remove duplicated TypeScript persistence/domain projections once Rust is
       authoritative.
 - [ ] Build and test the tree with legacy directories absent.
