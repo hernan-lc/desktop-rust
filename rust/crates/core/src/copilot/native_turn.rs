@@ -256,14 +256,20 @@ async fn open_session_rpc(
         }
         params["provider"] = provider;
     }
+    // Host-created sessions are always non-interactive automation: no tools,
+    // no hooks, no skills, no config discovery, no session store — regardless
+    // of which renderer feature created them. This matches the lockdown the
+    // SDK-side config applied uniformly and must never become conditional on
+    // the caller passing a system message.
+    params["availableTools"] = json!([]);
+    params["excludedTools"] = json!(["builtin:*", "mcp:*", "custom:*"]);
+    params["enableSessionStore"] = json!(false);
+    params["enableFileHooks"] = json!(false);
+    params["enableConfigDiscovery"] = json!(false);
+    params["enableSkills"] = json!(false);
     if let Some(message) = commit_system_message {
         params["systemMessage"] = json!({"mode":"append", "content":message});
-        params["availableTools"] = json!([]);
-        params["enableSessionStore"] = json!(false);
         params["clientName"] = json!("github/desktop:commit-message-generation");
-        params["enableFileHooks"] = json!(false);
-        params["enableConfigDiscovery"] = json!(false);
-        params["enableSkills"] = json!(false);
     }
     let created = request(reader, writer, 2, "session.create", params, None).await?;
     let created = required_reply(created, "session.create")?;

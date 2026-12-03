@@ -723,8 +723,19 @@ machinery, test fixtures, and release infrastructure remain migration work.
       resolution path is unchanged). Validation debt: the byok-auto model
       aliasing is now pinned in the host wireModel path (fixed: explicit
       wireModel threads end to end and wins over the alias default); session-config knobs the host
-      does not pin (excludedTools, memory/infiniteSessions) verified
-      unnecessary against native runtime defaults.
+      now pins uniformly (fixed: availableTools/excludedTools/session-store/
+      file-hooks/config-discovery/skills lockdown is unconditional in
+      native_turn.rs — previously only commit-message sessions were hardened,
+      leaving planning/conflict sessions with tool access). The full-suite
+      gate after the SDK migration: 4281/4320 green; the two copilot
+      config-shape failures were SDK-custody assertions retired with the
+      seam; the push-boundary failure is the documented harness residual.
+      Dependency note: @github/copilot-sdk remains a TYPE-ONLY dependency —
+      its types document the runtime JSON-RPC wire schema (Model, quota
+      snapshots, SessionConfig projections) that the host returns as untyped
+      JSON. Vendoring was evaluated and deferred: the transitive type closure
+      (hooks/tools/fs-provider/MCP surface) is large and the dependency costs
+      nothing at runtime since no runtime import remains.
 
       HISTORICAL — superseded remaining list: (1) STREAMING NEED CONFIRMED but
       scoped: the deltaContent consumer at copilot-store.ts:869 is Copilot

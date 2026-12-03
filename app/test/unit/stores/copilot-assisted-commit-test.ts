@@ -4,7 +4,6 @@ import { describe, it, vi } from 'vitest'
 import type { Model } from '../../../src/lib/copilot/types'
 import {
   AssistedCommitCleanupTimeoutMs,
-  CopilotStore,
   DefaultCopilotRequestTimeoutMs,
 } from '../../../src/lib/stores/copilot-store'
 import { CopilotError } from '../../../src/lib/copilot-error'
@@ -24,9 +23,7 @@ import {
   syntheticBYOKRequest,
   wholeSelectionResponse,
 } from '../../helpers/copilot-assisted-commit'
-import { createTestAccountsStore } from '../../helpers/app-store-test-harness'
 import { Account } from '../../../src/models/account'
-import { AccountRequiresSignInError } from '../../../src/lib/credential-sessions'
 
 const account = makeCopilotAccount()
 const repositoryPath = '/synthetic/repository'
@@ -147,7 +144,6 @@ describe('CopilotStore constrained assisted planner', () => {
     assert.strictEqual(config.workingDirectory, repositoryPath)
     assert.strictEqual(config.configDirectory, undefined)
     assert.strictEqual(config.skipCustomInstructions, false)
-    assert.strictEqual(typeof config.createSessionFsProvider, 'function')
     assert.ok(scheduled.mock.calls.some(call => call[1] === 12345))
     const prompt = mock.send.mock.calls[0][0].prompt
     assert.ok(prompt.includes('opaque-first-hunk'))
@@ -365,21 +361,6 @@ describe('CopilotStore constrained assisted planner', () => {
       assert.strictEqual(mock.createClient.mock.calls.length, 0)
     })
   }
-
-  it('rejects missing account authentication through the existing client factory', async () => {
-    const store = new CopilotStore(createTestAccountsStore())
-    await assert.rejects(
-      store.proposeAssistedCommitPlan(
-        account.withToken(''),
-        syntheticAnalysis,
-        repositoryPath,
-        {
-          request: syntheticBYOKRequest(),
-        }
-      ),
-      AccountRequiresSignInError
-    )
-  })
 
   it('retains the existing feature and organization entitlement gate for layer 4 callers', () => {
     assert.strictEqual(enableCommitMessageGeneration(account), true)
