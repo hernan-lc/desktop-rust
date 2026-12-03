@@ -42,7 +42,6 @@ import {
   getCopilotAccountCacheKey,
   getCopilotGHHost,
   getCleanedEnforcedRuleDescriptions,
-  migrateCopilotModelSelectionsToAccounts,
 } from './copilot-store'
 import {
   backend,
@@ -62,6 +61,12 @@ import {
   getReviewedCopilotLines,
   getWholeFileCopilotSelection,
 } from '../copilot/commit-selection'
+import {
+  loadCopilotModelSelectionsByAccount as loadSelectionsByAccount,
+  saveCopilotModelSelectionsByAccount as persistCopilotModelSelectionsByAccount,
+  migrateCopilotModelSelections as migrateSelections,
+  scrubMissingCopilotModelSelections as scrubMissingSelections,
+} from './copilot-model-selections'
 import {
   IBYOKProvider,
   loadBYOKProviders,
@@ -638,8 +643,6 @@ export const showChangesFilterKey = 'show-changes-filter'
 
 // TODO: to be removed after the migration period. Now Copilot models are stored
 // per account, not globally.
-const selectedCopilotModelsKey = 'selected-copilot-models'
-const selectedCopilotModelsByAccountKey = 'selected-copilot-models-by-account'
 export const showChangesFilterDefault = true
 
 export class AppStore extends TypedBaseStore<IAppState> {
@@ -13224,67 +13227,26 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
   }
 
-  private loadLegacyCopilotModelSelections(): CopilotModelSelections {
-    const raw = localStorage.getItem(selectedCopilotModelsKey)
-    if (raw !== null) {
-      try {
-        const parsed: unknown = JSON.parse(raw)
-        if (typeof parsed === 'object' && parsed !== null) {
-          return parsed as CopilotModelSelections
-        }
-      } catch {
-        // fall through to migration
-      }
-    }
-
-    return {}
-  }
 
   private loadCopilotModelSelectionsByAccount(): CopilotModelSelectionsByAccount {
-    const raw = localStorage.getItem(selectedCopilotModelsByAccountKey)
-    if (raw === null) {
-      return new Map()
-    }
-
-    try {
-      const parsed: unknown = JSON.parse(raw)
-      if (typeof parsed === 'object' && parsed !== null) {
-        return new Map(Object.entries(parsed))
-      }
-    } catch {
-      // Ignore invalid persisted selections.
-    }
-
-    return new Map()
+    return loadSelectionsByAccount()
   }
 
   private saveCopilotModelSelectionsByAccount(): void {
-    if (this.selectedCopilotModelsByAccount.size === 0) {
-      localStorage.removeItem(selectedCopilotModelsByAccountKey)
-      return
-    }
-
-    localStorage.setItem(
-      selectedCopilotModelsByAccountKey,
-      JSON.stringify(Object.fromEntries(this.selectedCopilotModelsByAccount))
-    )
+    persistCopilotModelSelectionsByAccount(this.selectedCopilotModelsByAccount)
   }
 
   // TODO: to be removed after the migration period. Now Copilot models are stored
   // per account, not globally.
   private migrateCopilotModelSelections(): void {
-    const legacySelections = this.loadLegacyCopilotModelSelections()
-    if (Object.keys(legacySelections).length > 0) {
-      this.selectedCopilotModelsByAccount =
-        migrateCopilotModelSelectionsToAccounts(
-          legacySelections,
-          this.selectedCopilotModelsByAccount,
-          this.accounts
-        )
-      this.saveCopilotModelSelectionsByAccount()
+    const migrated = migrateSelections(
+      this.selectedCopilotModelsByAccount,
+      this.accounts
+    )
+    if (migrated !== undefined) {
+      this.selectedCopilotModelsByAccount = migrated
+      persistCopilotModelSelectionsByAccount(migrated)
     }
-
-    localStorage.removeItem(selectedCopilotModelsKey)
   }
 
   private getSelectedCopilotModels(account: Account): CopilotModelSelections {
@@ -13468,66 +13430,17 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * so a transient empty list doesn't downgrade valid selections.
    */
   private scrubMissingCopilotModelSelections(): void {
-    const selectionsByAccount = new Map<string, CopilotModelSelections>()
-
-    for (const [accountKey, selections] of this
-      .selectedCopilotModelsByAccount) {
-      const updated = this.scrubCopilotModelSelections(
-        selections,
-        this.copilotModelsByAccount.get(accountKey)
-      )
-      if (Object.keys(updated).length > 0) {
-        selectionsByAccount.set(accountKey, updated)
-      }
-    }
-
-    if (
-      selectionsByAccount.size !== this.selectedCopilotModelsByAccount.size ||
-      [...selectionsByAccount].some(
-        ([key, selections]) =>
-          selections !== this.selectedCopilotModelsByAccount.get(key)
-      )
-    ) {
-      this.selectedCopilotModelsByAccount = selectionsByAccount
-      this.saveCopilotModelSelectionsByAccount()
+    const scrubbed = scrubMissingSelections(
+      this.selectedCopilotModelsByAccount,
+      this.copilotModelsByAccount,
+      this.byokProviders
+    )
+    if (scrubbed !== undefined) {
+      this.selectedCopilotModelsByAccount = scrubbed
+      persistCopilotModelSelectionsByAccount(scrubbed)
     }
   }
 
-  private scrubCopilotModelSelections(
-    selections: CopilotModelSelections,
-    copilotModels?: ReadonlyArray<Model> | null
-  ): CopilotModelSelections {
-    const updated: CopilotModelSelections = {}
-
-    for (const [feature, raw] of Object.entries(selections)) {
-      if (raw === undefined) {
-        continue
-      }
-      const key = parseModelKey(raw)
-      if (key.kind === 'byok') {
-        const provider = this.byokProviders.find(p => p.id === key.providerId)
-        if (
-          provider === undefined ||
-          !provider.models.some(m => m.id === key.modelId)
-        ) {
-          continue
-        }
-      } else if (
-        key.kind === 'copilot' &&
-        key.modelId !== '' &&
-        copilotModels !== undefined &&
-        copilotModels !== null &&
-        !copilotModels.some(m => m.id === key.modelId)
-      ) {
-        continue
-      }
-      updated[feature as CopilotFeature] = raw
-    }
-
-    return Object.keys(updated).length === Object.keys(selections).length
-      ? selections
-      : updated
-  }
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public async _fetchCopilotModels(): Promise<void> {
