@@ -1098,6 +1098,24 @@ zero. Three dead-machinery test files were deleted
 `refresh-token-consumers-test` — the latter two's credential-refresh coverage
 should be re-established against the native broker as follow-up).
 
+### Host-side trampoline contract deleted (this session)
+
+Following the renderer deletion, the host-side trampoline machinery is now
+also deleted: env-construction branches in process.rs (clone + push paths),
+the RendererCloneTrampoline struct/validation/Debug impl, contract fields in
+CloneOptions/protocol/bridge/desktop-app, and the client.ts validation and
+combination guards. cargo check --workspace clean; 110/110 in clone/push/
+push-routing under DESKTOP_TEST_RUST_BACKEND=1. The vendored
+desktop-trampoline module and its build test are deleted (155MB).
+
+printenvz analysis (for R6): the Rust host has printenvz built in
+(`desktop_core::printenvz`, `__printenvz` subcommand) and production no
+longer references the vendored copy — remaining consumers are harness-only
+(`legacy-hooks/get-shell-env.ts` and three test files). Its deletion is
+coupled to the legacy-hooks harness machinery, which is itself vestigial
+(production webview has no hook interception). Correct sequence: decide the
+legacy-hooks harness endgame first, then printenvz removal is trivial.
+
 ### Full-suite verification gate (this session)
 
 Post-deletion full-suite result: **4353/4354 tests passing (416/427 files)**.
