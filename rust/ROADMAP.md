@@ -213,6 +213,36 @@ machinery, test fixtures, and release infrastructure remain migration work.
       refresh even with the admitted scope threaded — hasAccess returns
       false; owner should be the copied lease reference and repository
       object identity should match, so the failure mechanism is unresolved.
+      RETRY-TRUE RESIDUAL DIAGNOSED (later session, instrumentation
+      reverted after capture): the one remaining full-suite failure —
+      "returns actual final deferred History error after acknowledged
+      push, retry true" — is NOT the propagation-realm question above.
+      Failure chain captured end-to-end: recovery.retry enters with
+      kind=error retry=refresh finalized=true pushPublicationPending=true,
+      then completePublication/verifyOriginalOwner throws
+      AssistedCommitFileVersionMismatchError: "Repository metadata changed
+      before push entry: <repo>/.git/config" — the config file-version
+      fence frozen during push preparation no longer verifies at recovery
+      time. Mechanism: the harness injects "Synthetic initial response
+      lost" AFTER the underlying git push fully executes, so the first
+      attempt completes at the git level while the client treats it as
+      failed; the retried push then performs upstream setup, which writes
+      branch.<name>.* into .git/config — a write the push flow itself
+      performs AFTER the ownership proof fences were frozen. The fences
+      are not re-frozen (or refreshed around the flow's own writes) for
+      the retried attempt, so verification fails with publicationStale and
+      recovery can never converge — the state machine is stuck at error.
+      OPEN QUESTION FOR THE FIX: whether production has the same window
+      depends on exactly when upstream config writes land relative to
+      fence capture in the retried-push path — if the write is the flow's
+      own, the fix is to re-freeze or exclude self-writes with a captured
+      post-write fence refresh; if external interference can produce the
+      same signature, the fence must stay strict and the retry path must
+      re-prepare ownership instead. Either way the correct fix is in the
+      push-retry proof lifecycle, NOT in the recovery state machine.
+      Reproduction: npm test -- app/test/unit/stores/assisted-commit-
+      push-boundary-test.ts (113/114 pass; only the retry-true variant
+      fails).
       DIAGNOSTIC TRICK: vitest capture swallowed process.stderr.write in
       some runs — use fs.appendFileSync to a tmp file for reliable tracing.
       WAIT-VS-THROW ASYMMETRY PINNED (clone-test probe analysis):
