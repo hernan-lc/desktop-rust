@@ -103,7 +103,7 @@ pub fn invoke(app: &DesktopApp, channel: &str, args: &[Value]) -> Result<Value> 
         "http-fetch" => http_fetch(&app.resources, o),
         "fs-read-range" => read_range(o),
         "fs-hash" => file_hash(o),
-        "open-path" => Ok(json!(desktop_core::platform::open_path(&string(o, "path")?))),
+        "open-path" => Ok(json!(crate::platform::open_path(&string(o, "path")?))),
         "cancel" => cancel(o),
         "keychain-get" => Ok(app
             .secure

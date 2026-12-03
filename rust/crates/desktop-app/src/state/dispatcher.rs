@@ -15,7 +15,7 @@ use desktop_core::models::app_state::AppState;
 use desktop_core::models::misc::{
     AppleActionOnDoubleClick, Architecture, DesktopNotificationPermission, ThemeSource,
 };
-use desktop_core::platform;
+use crate::platform;
 
 use super::commands;
 

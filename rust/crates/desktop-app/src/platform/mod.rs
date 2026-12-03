@@ -10,8 +10,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::error::{AppError, Result};
-use crate::models::misc::DesktopNotificationPermission;
+use desktop_core::error::{AppError, Result};
+use desktop_core::models::misc::DesktopNotificationPermission;
 
 // Keep asynchronous launcher reapers bounded if an application holds its
 // opener process open. A slot remains held until that process exits.
@@ -556,7 +556,7 @@ pub fn request_notifications_permission() -> bool {
 pub fn show_notification(title: &str, body: &str, user_info: &serde_json::Value) -> Option<String> {
     let id = format!(
         "{:016x}",
-        crate::models::repository::simple_hash(&format!("{title}{body}{user_info}"))
+        desktop_core::models::repository::simple_hash(&format!("{title}{body}{user_info}"))
     );
     tracing::info!(id = %id, title = %title, "notification");
     Some(id)

@@ -18,7 +18,7 @@ use desktop_core::ipc::protocol::{
     MessageOptions, OpenDialogOptions, SaveDialogOptions, WindowAction, WindowQuery,
 };
 use desktop_core::models::ThemeSource;
-use desktop_core::platform;
+use crate::platform;
 
 use crate::host::WindowInfo;
 

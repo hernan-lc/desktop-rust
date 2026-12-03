@@ -6,8 +6,9 @@
 //! `wry` binary in `desktop-app`.
 //!
 //! Being absorbed into `desktop-app` module by module: the application core
-//! (`app`, `state`, `io`) already lives there; this crate retains the leaf
-//! services until their last consumers move.
+//! (`app`, `state`, `io`, the menu model, platform integration) already
+//! lives there; this crate retains the leaf services until their last
+//! consumers move.
 //!
 //! ## Layout
 //!
@@ -18,7 +19,6 @@
 //! | [`storage`] | `app/src/lib/databases`, `local-storage`, `token-store` |
 //! | [`api`] | `app/src/lib/api.ts`, `http.ts` |
 //! | [`ipc`] | `ipc-shared.ts`, `ipc-renderer.ts`, `ipc-main.ts` |
-//! | [`platform`] | `main-process/*`, `shell.ts`, `notifications.ts` |
 //!
 //! ## Why no Tauri
 //!
@@ -33,7 +33,6 @@ pub mod error;
 pub mod git;
 pub mod ipc;
 pub mod models;
-pub mod platform;
 pub mod storage;
 
 pub use error::{AppError, GitError, GitErrorKind, Result, RpcError};

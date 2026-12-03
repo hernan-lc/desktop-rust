@@ -29,6 +29,7 @@ mod menu_model;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_file_drop;
 mod navigation;
+mod platform;
 mod protocol;
 mod shutdown;
 mod state;
@@ -298,7 +299,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let info = Arc::new(Mutex::new(WindowInfo {
-        dark: desktop_core::platform::should_use_dark_colors(),
+        dark: crate::platform::should_use_dark_colors(),
         ..WindowInfo::default()
     }));
     let host = TaoHost::new(proxy.clone(), info.clone());
@@ -368,13 +369,13 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 return true;
             }
             if navigation::external(&url) {
-                desktop_core::platform::open_external(&url);
+                crate::platform::open_external(&url);
             }
             false
         })
         .with_new_window_req_handler(|url, _| {
             if navigation::external(&url) {
-                desktop_core::platform::open_external(&url);
+                crate::platform::open_external(&url);
             }
             wry::NewWindowResponse::Deny
         })
@@ -493,7 +494,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .spawn(move || {
                 loop {
                     nudge.wait(THEME_POLL_INTERVAL);
-                    let dark = desktop_core::platform::should_use_dark_colors();
+                    let dark = crate::platform::should_use_dark_colors();
                     let changed = {
                         let mut guard = info.lock().unwrap_or_else(|e| e.into_inner());
                         let changed = guard.dark != dark;
