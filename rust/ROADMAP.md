@@ -168,6 +168,23 @@ machinery, test fixtures, and release infrastructure remain migration work.
       object identity should match, so the failure mechanism is unresolved.
       DIAGNOSTIC TRICK: vitest capture swallowed process.stderr.write in
       some runs — use fs.appendFileSync to a tmp file for reliable tracing.
+      WAIT-VS-THROW ASYMMETRY PINNED (clone-test probe analysis):
+      withRepositoryGitOperation deliberately FAILS FAST for unscoped
+      reads in propagation-free realms (repository-operation.ts:536) even
+      though the same unscoped read WAITS for lease release in
+      propagation realms. Rationale: without propagation an unscoped
+      read inside the lease-owner's own chain (scope lost to a threading
+      gap) would deadlock the lease silently — the throw converts it
+      into a visible error. Consequence for harness redesign: tests
+      asserting wait-for-recovery behavior are realm-dependent BY DESIGN
+      — in probe the correct expectation is a busy error. Harness fixes
+      must be realm-aware, not uniform. Confirmed working fix pattern
+      for independent-operation tests: thread lease scope explicitly —
+      lease.run(async scope => ...) passes the scope as the callback's
+      first argument; helpers (request, getStatusOrThrow) now accept
+      optional trailing scope params and IAssistedCommitOperationOptions
+      already carries a scope field end-to-end. clone-test shared-peer
+      variants fixed this way pass in probe with no normal regression.
       Production-safety note: the committed fixes assume the nested
       admission failure is a test-realm artifact; if it reproduces in
       production the activated refresh could surface error states where

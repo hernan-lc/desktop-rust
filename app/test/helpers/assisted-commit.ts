@@ -1,3 +1,4 @@
+import type { IRepositoryGitScope } from '../../src/lib/git/repository-operation'
 import assert from 'node:assert'
 import type { TestCleanupContext } from './temp'
 import { exec, IGitExecutionOptions } from './host-git-exec'
@@ -141,9 +142,10 @@ export async function seed(
 export async function request(
   repository: Repository,
   selected?: ReadonlyArray<string>,
-  overrides: Partial<ICopilotAssistedCommitRequest> = {}
+  overrides: Partial<ICopilotAssistedCommitRequest> = {},
+  scope?: IRepositoryGitScope
 ): Promise<ICopilotAssistedCommitRequest> {
-  const status = await getStatusOrThrow(repository)
+  const status = await getStatusOrThrow(repository, scope)
   return {
     files: status.workingDirectory.files
       .filter(f => selected === undefined || selected.includes(f.path))

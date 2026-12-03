@@ -500,8 +500,10 @@ describe('git/clone', () => {
           await getAssistedCommitProtectedPaths(active.path)
         )
         t.onTestFinished(() => lease.release())
-        const result = await lease.run(async () =>
-          single(active, await request(active))
+        const result = await lease.run(async scope =>
+          single(active, await request(active, undefined, {}, scope), {
+            scope,
+          })
         )
         assert.notStrictEqual(await tip(active), original)
         const entered = deferred<void>()
