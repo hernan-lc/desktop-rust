@@ -1320,7 +1320,29 @@ machinery, test fixtures, and release infrastructure remain migration work.
       nearly intact. The legacy crate merge is irreducibly structural:
       the remaining path is model/error/io type relocation (small) and
       the DesktopApp state machine design question (large). Do not
-      re-run this audit expecting more deletion yield. The `native`
+      re-run this audit expecting more deletion yield. DESIGN
+      RESOLUTION (later session): the merge target is desktop-app,
+      NOT core. Cargo.toml evidence: desktop-app already depends on
+      BOTH crates side by side — `desktop_core` (workspace alias for
+      the legacy crate) and `desktop_backend` (alias for the NEW core
+      at crates/core) — and nothing else in the workspace consumes the
+      legacy crate (bridge/cli use only the new core). The DesktopApp
+      state machine is pure shell application logic: an IPC router +
+      state holder (app.rs is only 511 lines; the weight is in
+      state/commands.rs 757 and dispatcher.rs 363) with no affinity to
+      core's operation-scoped git/process architecture. Absorbing it
+      into core would contaminate core's headless-usable design;
+      absorbing it into desktop-app simply eliminates a crate boundary
+      that has no remaining consumers to justify it. The execution is
+      module-by-module moves from crates/desktop-core/src into
+      crates/desktop-app/src with crate:: path fixes — order flexible
+      since the consumer is the same crate, but leaf-first still
+      minimizes diff size per commit. KNOWN COLLISION to resolve
+      first: both crates already have a menu.rs (desktop-app's is the
+      muda native-menu shell; legacy's is the menu MODEL builder) —
+      the merge must reconcile them as model vs shell halves, e.g.
+      desktop-app/src/menu_model.rs + menu.rs. The `native` crate
+      retirement question is unaffected and stays platform-gated. The `native`
       retirement half is gated on platform validation (it is the
       optional shell for the loopback application, 285 lines).
 - [x] Remove duplicated TypeScript persistence/domain projections once Rust is
