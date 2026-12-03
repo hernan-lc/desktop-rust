@@ -98,6 +98,15 @@ machinery, test fixtures, and release infrastructure remain migration work.
           credential-helper handlers, trampoline token issuance, and
           the `net` shim; migrate Node-realm tests that still exercise
           the trampoline path to host-native credential assertions.
+          Measured deletion surface: the ONLY production consumer of
+          trampoline-server is app/src/ui/index.tsx (registers askpass +
+          credential-helper handlers at startup); nothing outside
+          lib/trampoline imports the handlers or tokens modules;
+          trampoline-environment is consumed by clone.ts (already
+          native-fallback-safe) and lib/ssh/ssh.ts. OPEN TEST question:
+          do Node-realm harness tests perform authenticated HTTPS git
+          operations through the trampoline server (real net in Node),
+          or are all test repos local/anonymous? Answer before deleting.
 - [x] Resolve exact remote-configuration versus typed transport admission and
       finish the cross-Git destination guard. Resolution: remote discovery and
       `ManageRemote` preserve configured URLs exactly (pinned by
