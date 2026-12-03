@@ -68,11 +68,14 @@ machinery, test fixtures, and release infrastructure remain migration work.
       declining replies empty so ssh fails exactly as before the broker.
       Verified: 8/8 Rust tests (pin parsing, exact-match acceptance,
       wrong-host/wrong-fingerprint/wrong-key-type refusal), 9/9 renderer
-      tests (accept and decline round trips). Deferred with exact
-      semantics: (1) password-auth prompts refused — password-based ssh
-      still fails; (2) Windows wrapper semantics need real Windows
-      verification; (3) full e2e ssh-clone automation needs key-in-HOME
-      orchestration.
+      tests (accept and decline round trips). PASSWORD-AUTH IMPLEMENTED:
+      password-auth prompts follow the same stored-or-asked flow through
+      the existing SSHUserPassword dialog with wrong-secret
+      self-correction and remember opt-in, completing SSH interactive-auth
+      parity with the trampoline-era renderer (14/14 renderer tests).
+      Deferred with exact semantics: (1) Windows wrapper semantics need
+      real Windows verification; (2) full e2e ssh-clone automation needs
+      key-in-HOME orchestration.
       Historical decomposition below kept for the credential-helper part.
       Measured decomposition of the trampoline slice: the renderer supplies
       `RendererCloneTrampoline` (ssh_askpass path, desktop_port, token,
