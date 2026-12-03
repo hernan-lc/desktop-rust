@@ -1444,6 +1444,18 @@ machinery, test fixtures, and release infrastructure remain migration work.
       Validated under Xvfb: push (incl. hook decisions/cancel), pull, selected
       HTTPS clone recovery, ordinary `file://` clone, assisted-commit hook
       prompts, branch/stash/rebase-abort workflows, packaged relocation.
+      BYTE-EXACT/UNICODE WIRE CONTRACT PINNED (Linux-first session): the
+      workflows integration suite now proves both directions end-to-end —
+      the snapshot surface returns invalid-UTF8 (`invalid-\xff`),
+      control-character (`line\\nbreak`), glob-magic (`:(glob)*.txt`),
+      dash-leading, astral-plane emoji and the NFC/NFD normalization pair
+      in representations that round-trip byte-exactly back through the
+      wire (echoed path values reselect exactly the same files in the git
+      index), plus the pre-existing write-direction pin with
+      hand-constructed byte representations. What remains open in this
+      item is the browser-rendered display of such names (exploratory
+      sign-off) and large-repository performance — the wire/index
+      correctness half is closed.
 - [x] Validate cancellation, reconnects, and state consistency under load. COMPLETE (Linux-first session): the three pinning suites re-verified green this session (3/3) — NOTE the invocation requirement: bridge transport tests need DESKTOP_TEST_BRIDGE=1 (as CI exercises them in rust.yml); without it vitest-setup takes the non-bridge path and standalone runs fail with a spurious runner error. They are outside the default npm test discovery (app/test/unit) and run in CI's bare vitest invocation.
       Transport death pinned in `rust/tests/bridge-disconnect.test.ts`: an
       in-flight clone rejects promptly with the unconfirmed-side-effect

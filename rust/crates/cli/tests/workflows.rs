@@ -1218,10 +1218,58 @@ fn typed_mutations_and_recovery_with_real_git() {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        let names: &[&[u8]] = &[b":(glob)*.txt", b"line\nbreak", b"invalid-\xff", b"-flag"];
+        let names: &[&[u8]] = &[
+            b":(glob)*.txt",
+            b"line\nbreak",
+            b"invalid-\xff",
+            b"-flag",
+            // Valid-UTF8 Unicode surface: CJK, astral-plane emoji, and the
+            // NFC/NFD normalization pair that must remain two distinct
+            // paths even on case/normalization-insensitive tooling.
+            "-🦀.txt".as_bytes(),
+            "e\u{301}-composing.txt".as_bytes(),
+            "\u{e9}-precomposed.txt".as_bytes(),
+        ];
         for name in names {
             fs::write(f.repo.join(OsStr::from_bytes(name)), b"unusual\n").unwrap();
         }
+        // Read-direction pin: the snapshot surface must return every
+        // unusual path in a representation that round-trips byte-exactly
+        // back through the wire — feeding the echoed path values into
+        // stage must select exactly the same files git sees. Without this
+        // the renderer could not even display (let alone operate on)
+        // invalid-UTF8 or control-character names.
+        let unusual_snapshot = f.rpc(json!({"method":"snapshot"}));
+        let echoed: Vec<Value> = unusual_snapshot["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|file| {
+                let path = file["path"].clone();
+                let bytes = path
+                    .get("bytes")
+                    .and_then(Value::as_array)
+                    .map(|v| v.iter().filter_map(Value::as_u64).map(|b| b as u8).collect::<Vec<_>>());
+                let text = path.as_str().map(|s| s.as_bytes().to_vec());
+                let raw = bytes.or(text)?;
+                names.iter().any(|name| raw == name.to_vec()).then_some(path)
+            })
+            .collect();
+        assert_eq!(
+            echoed.len(),
+            names.len(),
+            "snapshot did not surface every unusual path byte-exactly: {}",
+            unusual_snapshot["files"]
+        );
+        f.rpc(json!({"method":"stage", "paths": echoed}));
+        let round_tripped = f.git(&["diff", "--cached", "--name-only", "-z"]).stdout;
+        let round_tripped: Vec<_> = round_tripped.split(|byte| *byte == 0).collect();
+        assert!(
+            names.iter().all(|name| round_tripped.contains(name)),
+            "echoed wire paths did not reselect the same files"
+        );
+        f.rpc(json!({"method":"unstage", "paths": echoed.clone()}));
+        // Write-direction pin with hand-constructed byte representations.
         for name in names {
             f.rpc(json!({"method":"stage", "paths":[{"bytes":name}]}));
         }
