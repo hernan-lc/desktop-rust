@@ -659,7 +659,20 @@ machinery, test fixtures, and release infrastructure remain migration work.
       propagation-dependent inventory: push-boundary x12 +
       reader-publication x1 only.
 
-- [ ] Move Copilot model/quota/session ownership into scoped Rust operations.
+- [~] Move Copilot model/quota/session ownership into scoped Rust operations.
+      PARTIALLY DONE host-side (verified this session): rust/crates/core/src/
+      copilot.rs (547) + copilot_app.rs (260) + copilot_bridge.rs (1237) +
+      copilot/native_turn.rs implement runtime discovery, the JSON-RPC
+      handshake ($(INTERNAL) + $/sdkDrain), in-memory sessions, and
+      capability reporting. Per the module header, remaining: durable
+      session recovery, account changes, streaming, and the full assisted
+      commit workflow. The renderer still drives sessions through the
+      pinned @github/copilot-sdk (5 files: copilot-assisted-commit,
+      copilot-in-memory-session-fs-provider, copilot-operation,
+      copilot/types, copilot-store) — which is why the vite aliases for
+      child_process/path/stream/fs still resolve in the bundle (see the
+      shim deletion probe). Completing this migration is the gate for the
+      final shim deletions.
 
       Blast radius outside the assisted-commit family: zero. Probe-mode
       passes include git-store 9/9, ahead-behind-store 4/4,
