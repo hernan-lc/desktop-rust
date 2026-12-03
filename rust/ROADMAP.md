@@ -193,6 +193,28 @@ machinery, test fixtures, and release infrastructure remain migration work.
 - [x] Stream live progress for rebase and cherry-pick.
 - [ ] Remove compatibility shims only after their consumers are gone.
 
+      NEXT-SLICE RECON SEED (scoped this session): the renderer
+      `process.env` passthrough cluster is vestigial production-dead
+      code. clone.ts:322-327 spreads process.env.GIT_ALLOW_PROTOCOL /
+      GIT_CONFIG_PARAMETERS into the clone wire payload, but the
+      webview's nodePolyfills shim provides an empty env — the
+      passthrough never fires in production, and the host already
+      reads its own ambient GIT_ALLOW_PROTOCOL with ext-protocol
+      filtering in process.rs (host-side coverage pinned in
+      cli/tests/management.rs, repositories.rs, workflows.rs). The
+      renderer passthrough is doubly dead. Same class:
+      assisted-commit/snapshot.ts:360 GIT_ATTR_SOURCE and
+      assisted-commit/git.ts:421-424 GIT_AUTHOR/COMMITTER env
+      forwarding. The test-realm divergence is the classic harness
+      pattern: clone-test.ts:217-276 and clone-fallback-account-test.ts
+      set process.env in Node-realm and pin behavior production never
+      exhibits — including protocol-rejection security tests whose
+      real defense is now host-side. Cleanup shape: delete the
+      passthroughs, retire or re-point the divergent renderer tests
+      after verifying the host-side protocol coverage matches
+      semantics, then sweep remaining process.env reads in app/src
+      for the same class.
+
 ### R3 — Assisted commit and Copilot
 
       Session update (commit cdb6491ccb): three propagation-realm production
