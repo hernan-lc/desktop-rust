@@ -1226,7 +1226,40 @@ machinery, test fixtures, and release infrastructure remain migration work.
           Node dependencies; moving them into the Rust broker is
           renderer-slimming cleanup, NOT migration-critical — the
           methods already run correctly in the webview over the
-          host-mediated transport. Priority REVISED DOWNWARD: verify
+          host-mediated transport. ENTERPRISE RECON (Linux-first session,
+          static analysis — empirical fixtures pending): three transport
+          realms exist today with divergent enterprise postures. (1) HOST
+          API client (desktop-app/api/client.rs, reqwest blocking):
+          system-proxy is a reqwest DEFAULT feature and the workspace
+          uses default-features=false without re-enabling it — verified
+          in reqwest-0.12.28 Cargo.toml — so the host client ignores
+          HTTP_PROXY/HTTPS_PROXY entirely; every host-side API operation
+          fails in mandatory-proxy enterprises. TLS roots are ambiguous
+          by construction: desktop-app enables plain rustls-tls
+          (webpki/ Mozilla bundle) while core enables
+          rustls-tls-native-roots; cargo feature unification merges them
+          in the final binary but precedence between webpki and native
+          roots in reqwest 0.12.28's builder is version-specific and
+          fragile — enterprise custom CAs may or may not be trusted
+          depending on feature resolution luck. (2) GIT CLI transport:
+          honors user git config (http.proxy, http.sslCAInfo) — the one
+          realm that already works in enterprise setups because users
+          configure git itself. (3) RENDERER webview fetch: delegates to
+          WebKitGTK/libsoup networking whose proxy behavior follows
+          GNOME system settings opaquely. VERIFICATION PLAN (next
+          sessions, all Linux-executable): (a) fixture with a local
+          self-signed-CA HTTPS server + host client probe asserts
+          whether system-store-installed CA is trusted (answers the
+          native-roots question empirically); (b) fixture with a local
+          HTTP proxy asserting whether host traffic routes through it
+          (expected FAIL per static analysis — pinning the gap);
+          (c) same probes against the git transport as positive control.
+          The verdict then decides the broker migration ordering: if the
+          host client cannot traverse enterprise networks, migrating
+          renderer API traffic INTO the broker without first fixing
+          proxy/TLS would be a regression — so proxy+CA support is a
+          prerequisite slice, not optional hardening.
+Priority REVISED DOWNWARD: verify
           enterprise TLS/proxy first, then decide whether shape
           migration is worth doing at all versus keeping shape logic in
           TypeScript where it is testable with the existing suite.
