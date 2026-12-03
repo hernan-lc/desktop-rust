@@ -13,9 +13,9 @@ remaining worklist.
 | Headless bridge | Authenticated loopback WebSocket bridge serves typed operations. | Security review, reconnect/load validation, and request-budget review. |
 | Git operations | Measured renderer-driven Git command sites are zero. | Hook environment, trampoline ownership, and final shim removal. |
 | Assisted commit | Typed host operations perform Git object/index/commit work. | Transaction ownership still depends on the browser-incomplete async-context design. |
-| Copilot | Rust owns runtime discovery/probing and sessionless model/quota metadata operations; renderer still owns parts of the SDK session client lifecycle. | Live Rust-client turn validation, session ownership, and packaged runtime layout. |
+| Copilot | Rust owns runtime discovery/probing, model/quota metadata, and session execution end to end; every renderer SDK reference is type-only and erased at compile time. | Live Rust-client turn validation, durable session recovery, and packaged runtime layout. |
 | GitHub/API | Some typed operations exist. | Broad PR/issue/check/enterprise/pagination/cancellation migration. |
-| Credentials | Rust credential broker exists for scoped Git operations. | Account/keychain and remaining `keytar` shim flows. |
+| Credentials | Rust credential broker serves scoped Git operations; SSH interactive authentication (passphrases, binary-pinned GitHub host keys, user-confirmed unknown hosts, password auth) is host-brokered with renderer dialogs answering through the owning operation's channel. | Account/keychain and remaining `keytar` shim flows; Windows askpass verification. |
 | Packaging | Rust/Vite development package exists. | Relocated smoke, signing, notarization, update channel, license inventory. |
 | Tests | Vitest is the only TypeScript runner and uses the Rust backend; per-file backend lifetime is the decided policy. | Full-suite interference isolation. |
 
