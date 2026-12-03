@@ -48,6 +48,22 @@ machinery, test fixtures, and release infrastructure remain migration work.
       Done: native explicit-account scopes cover selected clone, ordinary
       HTTPS clone, push for unassigned repositories, and the tutorial push.
       Remaining: SSH askpass and the generic renderer credential helper.
+      Measured decomposition of the trampoline slice: the renderer supplies
+      `RendererCloneTrampoline` (ssh_askpass path, desktop_port, token,
+      display, user agent, config parameters) and Rust merely forwards them
+      into the git child's environment (`process.rs` trampoline branch). The
+      askpass program itself still connects back over TCP to the renderer's
+      `net` server (`trampoline-server.ts`, 195 lines; handlers:
+      askpass 171, credential-helper 365 of the 1428-line trampoline surface).
+      Rust-native replacement requires: (1) a Rust-owned askpass endpoint
+      binary or in-host socket replacing `trampoline.ssh_askpass`, (2) the
+      credential helper protocol (`credential.helper=desktop`) reimplemented
+      in the host, (3) token issuance/validation moved into the host, and
+      (4) the renderer trampoline server deleted, eliminating the last `net`
+      import. Credential flows already native for explicit-account scopes
+      (selected clone, HTTPS clone, unassigned push, tutorial push) prove the
+      pattern; the generic helper is the residual because it must resolve
+      credentials for arbitrary hosts through the accounts store.
 - [x] Resolve exact remote-configuration versus typed transport admission and
       finish the cross-Git destination guard. Resolution: remote discovery and
       `ManageRemote` preserve configured URLs exactly (pinned by
