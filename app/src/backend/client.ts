@@ -83,6 +83,7 @@ import {
   validateRemoteProxy,
   registerAskpassPromptHandler,
   invalidResponse,
+  backendFailure,
 } from './client-support'
 export * from './client-support'
 export class BackendClient {
@@ -182,11 +183,7 @@ export class BackendClient {
       return this.wry!.request(method, params, opts) as Promise<T>
     if (this.transport === 'ws')
       return this.ws!.request(method, params, opts) as Promise<T>
-    throw new BackendError({
-      code: 'no_transport',
-      message: 'no backend transport attached',
-      retryable: false,
-    })
+    throw backendFailure('no_transport', 'no backend transport attached')
   }
 
   cancel(requestId: string): void {
@@ -243,11 +240,7 @@ export class BackendClient {
       if (typeof health?.health === 'function') return health.health()
       return { version: 3, capabilities: this.wry!.capabilities() }
     }
-    throw new BackendError({
-      code: 'no_transport',
-      message: 'no backend transport attached',
-      retryable: false,
-    })
+    throw backendFailure('no_transport', 'no backend transport attached')
   }
 
   /** Read a specific repository through the native shell's Rust core. */
@@ -256,11 +249,7 @@ export class BackendClient {
     method: 'snapshot' | 'status'
   ): Promise<unknown> {
     if (this.transport !== 'wry') {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'repository-scoped Wry reads require the desktop shell',
-        retryable: false,
-      })
+      throw backendFailure('unsupported', 'repository-scoped Wry reads require the desktop shell')
     }
     return this.wry!.request(
       'read',
@@ -289,11 +278,7 @@ export class BackendClient {
         repositoryPath,
       })
     } else {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'repository-scoped reads require a backend transport',
-        retryable: false,
-      })
+      throw backendFailure('unsupported', 'repository-scoped reads require a backend transport')
     }
   }
 
@@ -473,11 +458,7 @@ export class BackendClient {
       limit !== undefined &&
       (!Number.isInteger(limit) || limit < 0 || limit > 250)
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid changelog limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid changelog limit')
     }
 
     let value: unknown
@@ -516,11 +497,7 @@ export class BackendClient {
         }
       }
     } else {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'Changelog requires a Rust backend transport',
-        retryable: false,
-      })
+      throw backendFailure('unsupported', 'Changelog requires a Rust backend transport')
     }
     if (
       !Array.isArray(value) ||
@@ -798,21 +775,13 @@ export class BackendClient {
       }
   > {
     if (cwd !== undefined && (cwd.length === 0 || cwd.includes('\0'))) {
-      throw new BackendError({
-        code: 'invalid_input',
-        message: 'Invalid hooks shell directory',
-        retryable: false,
-      })
+      throw backendFailure('invalid_input', 'Invalid hooks shell directory')
     }
     if (
       shellKind !== undefined &&
       !['git-bash', 'pwsh', 'powershell', 'cmd'].includes(shellKind)
     ) {
-      throw new BackendError({
-        code: 'invalid_input',
-        message: 'Invalid hooks shell kind',
-        retryable: false,
-      })
+      throw backendFailure('invalid_input', 'Invalid hooks shell kind')
     }
     const params: Record<string, string> = {}
     if (cwd !== undefined) params.cwd = cwd
@@ -864,11 +833,7 @@ export class BackendClient {
       command.includes('\0') ||
       (path !== undefined && (path.length > 1024 * 1024 || path.includes('\0')))
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid executable resolution request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid executable resolution request')
     }
     const value =
       this.transport === 'wry'
@@ -966,11 +931,7 @@ export class BackendClient {
   }> {
     for (const value of [executable, repositoryPath]) {
       if (value.length === 0 || value.length > 4096 || value.includes('\0')) {
-        throw new BackendError({
-          code: 'invalid_request',
-          message: 'Invalid Copilot app handoff path',
-          retryable: false,
-        })
+        throw backendFailure('invalid_request', 'Invalid Copilot app handoff path')
       }
     }
     const operation = {
@@ -1289,11 +1250,7 @@ export class BackendClient {
         })
       ).length > 65536
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Ignore file update exceeds the bridge request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Ignore file update exceeds the bridge request limit')
     }
     const value =
       this.transport === 'wry'
@@ -1331,11 +1288,7 @@ export class BackendClient {
         })
       ).length > 65536
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Creation file exceeds the bridge request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Creation file exceeds the bridge request limit')
     }
     const value =
       this.transport === 'wry'
@@ -1369,11 +1322,7 @@ export class BackendClient {
         })
       ).length > 65536
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Initial commit paths exceed the bridge request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Initial commit paths exceed the bridge request limit')
     }
     const value =
       this.transport === 'wry'
@@ -1398,11 +1347,7 @@ export class BackendClient {
       })
     }
     if (value.code !== 0) {
-      throw new BackendError({
-        code: 'initial_commit_failed',
-        message: `${value.stderr || 'Initial commit failed'}; inspect staged files before retrying`,
-        retryable: false,
-      })
+      throw backendFailure('initial_commit_failed', `${value.stderr || 'Initial commit failed'}; inspect staged files before retrying`)
     }
   }
 
@@ -1540,11 +1485,7 @@ export class BackendClient {
                 new Uint8Array(entry.path.bytes)
               )
       } catch {
-        throw new BackendError({
-          code: 'unsupported_path',
-          message: 'A working tree path cannot be represented safely',
-          retryable: false,
-        })
+        throw backendFailure('unsupported_path', 'A working tree path cannot be represented safely')
       }
       if (!path || path.includes('\0') || seen.has(path)) throw invalid()
       seen.add(path)
@@ -1615,11 +1556,7 @@ export class BackendClient {
         })
       ).length > 65536
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Remote update exceeds the bridge request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Remote update exceeds the bridge request limit')
     }
     const value =
       this.transport === 'wry'
@@ -1721,11 +1658,7 @@ export class BackendClient {
     environment?: Record<string, string | undefined>
   ): Promise<ReadonlyArray<string>> {
     if (key.length === 0 || key.length > 4096 || key.includes('\0'))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid configuration key',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid configuration key')
     const value = await this.repositoryRead(
       repositoryPath,
       'assisted_commit_config_values',
@@ -1750,11 +1683,7 @@ export class BackendClient {
     environment?: Record<string, string | undefined>
   ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     if (remote.length === 0 || remote.length > 4096 || remote.includes('\0'))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid remote name',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid remote name')
     const value = await this.repositoryRead(
       repositoryPath,
       'assisted_commit_remote_push_urls',
@@ -1837,11 +1766,7 @@ export class BackendClient {
       reference.length > 4096 ||
       reference.includes('\0')
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid reference name',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid reference name')
     const value = await this.repositoryRead(
       repositoryPath,
       'assisted_commit_ref_format',
@@ -1860,17 +1785,9 @@ export class BackendClient {
     environment?: Record<string, string | undefined>
   ): Promise<ReadonlyArray<string>> {
     if (key.length === 0 || key.length > 4096 || key.includes('\0'))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid configuration key',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid configuration key')
     if (input.length > 64 * 1024 * 1024)
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Configuration contents exceed the supported size',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Configuration contents exceed the supported size')
     const upload = await this.repositoryRendererRequest(
       repositoryPath,
       'renderer_resolution_begin',
@@ -2639,11 +2556,7 @@ export class BackendClient {
       path.length > 65536 ||
       path.includes('\0')
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted tree entry request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted tree entry request')
     }
     const value = await this.repositoryRead(
       repositoryPath,
@@ -2683,11 +2596,7 @@ export class BackendClient {
       revision.length > 4096 ||
       revision.includes('\0')
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted tree revision request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted tree revision request')
     }
     const value = await this.repositoryRead(
       repositoryPath,
@@ -2769,11 +2678,7 @@ export class BackendClient {
               !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(entry.entry.sha))
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted index tree request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted index tree request')
     }
     const value = await this.repositoryRead(
       repositoryPath,
@@ -2821,11 +2726,7 @@ export class BackendClient {
     | { readonly kind: 'fallback-textconv' }
   > {
     if (path.length === 0 || path.length > 65536 || path.includes('\0')) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted diff driver request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted diff driver request')
     }
     const value = await this.repositoryRead(
       repositoryPath,
@@ -2850,11 +2751,7 @@ export class BackendClient {
     environment?: Record<string, string | undefined>
   ): Promise<Buffer> {
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted blob request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted blob request')
     }
     return this.serializedComparison(async () => {
       const value = await this.repositoryRead(
@@ -2884,11 +2781,7 @@ export class BackendClient {
       path !== undefined &&
       (path.length === 0 || path.length > 65536 || path.includes('\0'))
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted hash blob request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted hash blob request')
     }
     return this.withUploadedSessionBytes(
       repositoryPath,
@@ -2932,11 +2825,7 @@ export class BackendClient {
       (parent !== null && !isLowercaseGitObjectId(parent)) ||
       !isLowercaseGitObjectId(tree)
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted commit verification request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted commit verification request')
     }
     const value = await this.repositoryRead(
       repositoryPath,
@@ -2984,11 +2873,7 @@ export class BackendClient {
       messages.reduce((sum, message) => sum + message.length, 0) >
         16 * 1024 * 1024
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted message validation request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted message validation request')
     }
     const value = await this.repositoryRead(
       repositoryPath,
@@ -3052,11 +2937,7 @@ export class BackendClient {
         path => path.length === 0 || path.length > 65536 || path.includes('\0')
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted frozen diff request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted frozen diff request')
     }
     return this.serializedComparison(async () => {
       const value = await this.repositoryRead(
@@ -3095,11 +2976,7 @@ export class BackendClient {
       path.length > 65536 ||
       path.includes('\0')
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted certification diff request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted certification diff request')
     }
     return this.serializedComparison(async () => {
       const value = await this.repositoryRead(
@@ -3144,11 +3021,7 @@ export class BackendClient {
       !['100644', '100755'].includes(mode) ||
       filterOutput.length > 2 * 1024 * 1024
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted native conversion request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted native conversion request')
     }
     return this.withUploadedSessionBytes(
       repositoryPath,
@@ -3188,11 +3061,7 @@ export class BackendClient {
     softwareRendering: boolean
   ): Promise<Buffer> {
     if (input.length > 256 * 1024) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid renderer credential request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid renderer credential request')
     }
     const value = await this.repositoryRead(
       repositoryPath,
@@ -3245,11 +3114,7 @@ export class BackendClient {
     readonly stderr: Buffer
   }> {
     if (message.length === 0 || message.length > 1024 * 1024) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted commit message',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted commit message')
     }
     const decisions = new Set<string>()
     let active = true
@@ -3424,11 +3289,7 @@ export class BackendClient {
       branchRef.length > 4096 ||
       branchRef.includes('\0')
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted-commit branch ref',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted-commit branch ref')
     }
     const value = await this.repositoryRead(
       repositoryPath,
@@ -4099,11 +3960,7 @@ export class BackendClient {
         !Number.isSafeInteger(input.account.id) ||
         input.account.id <= 0)
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid clone account',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid clone account')
     }
     if (
       input.allow_protocol !== undefined &&
@@ -4120,11 +3977,7 @@ export class BackendClient {
       (input.config_parameters.length > 256 * 1024 ||
         input.config_parameters.includes('\0'))
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid clone config parameters',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid clone config parameters')
     }
     const request = {
       ...input,
@@ -4381,42 +4234,26 @@ export class BackendClient {
     try {
       preview = await call('renderer_worktree_preview')
     } catch (error) {
-      throw new BackendError({
-        code: 'worktree_review_failed',
-        message: `Unable to review worktree; refresh before retrying: ${toBackendError(error).message}`,
-        retryable: false,
-      })
+      throw backendFailure('worktree_review_failed', `Unable to review worktree; refresh before retrying: ${toBackendError(error).message}`)
     }
     if (
       !isRecord(preview) ||
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'worktree_review_failed',
-        message: 'Invalid worktree review; refresh before retrying',
-        retryable: false,
-      })
+      throw backendFailure('worktree_review_failed', 'Invalid worktree review; refresh before retrying')
     let result: unknown
     try {
       result = await call('renderer_worktree_apply', { basis: preview.basis })
     } catch (error) {
-      throw new BackendError({
-        code: 'worktree_outcome_uncertain',
-        message: `Worktree outcome is uncertain; inspect its location before retrying: ${toBackendError(error).message}`,
-        retryable: false,
-      })
+      throw backendFailure('worktree_outcome_uncertain', `Worktree outcome is uncertain; inspect its location before retrying: ${toBackendError(error).message}`)
     }
     if (
       isRecord(result) &&
       result.kind === 'refused' &&
       typeof result.message === 'string'
     )
-      throw new BackendError({
-        code: 'git_error',
-        message: result.message,
-        retryable: false,
-      })
+      throw backendFailure('git_error', result.message)
     if (
       !isRecord(result) ||
       !Number.isSafeInteger(result.code) ||
@@ -4429,11 +4266,7 @@ export class BackendClient {
         retryable: false,
       })
     if (result.code !== 0)
-      throw new BackendError({
-        code: 'worktree_outcome_uncertain',
-        message: `Worktree operation failed; inspect its location before retrying: ${result.stderr || 'Git reported an error'}`,
-        retryable: false,
-      })
+      throw backendFailure('worktree_outcome_uncertain', `Worktree operation failed; inspect its location before retrying: ${result.stderr || 'Git reported an error'}`)
   }
 
   /** Read staged paths without losing Git's filename boundaries. */
@@ -4563,11 +4396,7 @@ export class BackendClient {
           value !== undefined && (!Number.isSafeInteger(value) || value < 0)
       )
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid history pagination',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid history pagination')
     const params = {
       ...(this.transport === 'wry' ? { commitish: revision } : { revision }),
       limit,
@@ -4771,11 +4600,7 @@ export class BackendClient {
   ): Promise<void> {
     const content = new TextEncoder().encode(contents)
     if (content.length > 70_000_000)
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Working file contents exceed the supported size',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Working file contents exceed the supported size')
     const upload = await this.repositoryRendererRequest(
       repositoryPath,
       'renderer_resolution_begin',
@@ -4845,11 +4670,7 @@ export class BackendClient {
         maxWorkingBytes < 0 ||
         maxWorkingBytes > 70_000_000)
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid conflict file size limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid conflict file size limit')
     }
     const value = await this.repositoryRendererRequest(
       repositoryPath,
@@ -4865,11 +4686,7 @@ export class BackendClient {
     const invalid = () =>
       invalidResponse('Invalid conflict review')
     if (isRecord(value) && value.kind === 'too_large') {
-      throw new BackendError({
-        code: 'file_too_large',
-        message: 'Conflict file exceeds the supported size',
-        retryable: false,
-      })
+      throw backendFailure('file_too_large', 'Conflict file exceeds the supported size')
     }
     if (
       !isRecord(value) ||
@@ -4909,11 +4726,7 @@ export class BackendClient {
         working.kind !== 'absent' &&
         !(allowNonRegular && working.kind === 'symlink'))
     ) {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'Conflict file type cannot be reviewed',
-        retryable: false,
-      })
+      throw backendFailure('unsupported', 'Conflict file type cannot be reviewed')
     }
     const hashed = working.kind === 'regular' || working.kind === 'symlink'
     if (
@@ -4967,11 +4780,7 @@ export class BackendClient {
       stages.add(stage.stage)
     }
     if (stages.has(2) !== expected.ours || stages.has(3) !== expected.theirs)
-      throw new BackendError({
-        code: 'conflict_changed',
-        message: 'Conflict sides changed; refresh and review the resolution',
-        retryable: false,
-      })
+      throw backendFailure('conflict_changed', 'Conflict sides changed; refresh and review the resolution')
     let result: unknown
     try {
       result =
@@ -5186,11 +4995,7 @@ export class BackendClient {
       (method !== 'renderer_working_file' ||
         !/^[a-f0-9]{64}$/.test(expectedSha256))
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid working file certificate',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid working file certificate')
     }
     const requestedLimit = params.max_bytes
     if (
@@ -5201,11 +5006,7 @@ export class BackendClient {
         requestedLimit < 0 ||
         requestedLimit > 70_000_000)
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid working file size limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid working file size limit')
     }
     const maxBytes =
       typeof requestedLimit === 'number'
@@ -5231,11 +5032,7 @@ export class BackendClient {
         isRecord(value) &&
         value.kind === 'too_large'
       )
-        throw new BackendError({
-          code: 'file_too_large',
-          message: 'Working file exceeds the supported size',
-          retryable: false,
-        })
+        throw backendFailure('file_too_large', 'Working file exceeds the supported size')
       const result = await this.decodeComparisonSnapshot(
         repositoryPath,
         value,
@@ -5248,11 +5045,7 @@ export class BackendClient {
         expectedSha256 !== undefined &&
         (!isRecord(value) || value.sha256 !== expectedSha256)
       ) {
-        throw new BackendError({
-          code: 'conflict_changed',
-          message: 'Conflict file changed while reading',
-          retryable: false,
-        })
+        throw backendFailure('conflict_changed', 'Conflict file changed while reading')
       }
       return result
     } finally {
@@ -5278,11 +5071,7 @@ export class BackendClient {
         'content' in options ? options.content : ''
       )
       if (content.length > 70_000_000)
-        throw new BackendError({
-          code: 'invalid_request',
-          message: 'Resolution content exceeds the supported size',
-          retryable: false,
-        })
+        throw backendFailure('invalid_request', 'Resolution content exceeds the supported size')
       const upload = await this.repositoryRendererRequest(
         repositoryPath,
         'renderer_resolution_begin',
@@ -5404,11 +5193,7 @@ export class BackendClient {
     operation: (input: Record<string, unknown>) => Promise<T>
   ): Promise<T> {
     if (bytes.length > 70_000_000) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: `${label} input exceeds the supported size`,
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', `${label} input exceeds the supported size`)
     }
     if (bytes.length <= 24 * 1024) {
       return operation({ bytes_base64: Buffer.from(bytes).toString('base64') })
@@ -5552,11 +5337,7 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Selected commit review exceeds the request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Selected commit review exceeds the request limit')
     const value =
       this.transport === 'wry'
         ? await this.request('git_info', {
@@ -5694,11 +5475,7 @@ export class BackendClient {
     options: Pick<BackendRequestOptions, 'signal' | 'deadlineMs'> = {}
   ): Promise<string> {
     if (!/^[a-f0-9]{64}$/.test(basis))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid commit review basis',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid commit review basis')
     const operation = {
       method: 'prepare_selected_commit',
       paths: selection.paths ?? [],
@@ -5717,11 +5494,7 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Selected commit preparation exceeds the transport limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Selected commit preparation exceeds the transport limit')
     let value: unknown
     try {
       value = await this.commitCheckpointRequest(
@@ -5775,11 +5548,7 @@ export class BackendClient {
       message.trim().length === 0 ||
       message.includes('\0')
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid commit checkpoint or message',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid commit checkpoint or message')
     if (
       this.transport === 'wry' &&
       (window as any).__desktop?.supportsCommitRequestProgress !== true
@@ -5806,11 +5575,7 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Commit message exceeds the transport limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Commit message exceeds the transport limit')
     const onCommitEvent =
       this.transport !== 'wry' &&
       options.onHookProgress === undefined &&
@@ -5940,11 +5705,7 @@ export class BackendClient {
     if (
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid commit checkpoint ID',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid commit checkpoint ID')
     let value: unknown
     try {
       value = await this.commitCheckpointRequest(repositoryPath, {
@@ -5975,11 +5736,7 @@ export class BackendClient {
     if (
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid commit checkpoint ID',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid commit checkpoint ID')
     const value = await this.commitCheckpointRequest(repositoryPath, {
       method: 'inspect_commit_checkpoint',
       checkpoint_id: id,
@@ -6026,11 +5783,7 @@ export class BackendClient {
     if (
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid commit checkpoint ID',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid commit checkpoint ID')
     let value: unknown
     try {
       value = await this.commitCheckpointRequest(repositoryPath, {
@@ -6063,11 +5816,7 @@ export class BackendClient {
     if (
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid commit checkpoint ID',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid commit checkpoint ID')
     let value: unknown
     try {
       value = await this.commitCheckpointRequest(repositoryPath, {
@@ -6093,11 +5842,7 @@ export class BackendClient {
     if (
       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid commit checkpoint ID',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid commit checkpoint ID')
     const value = await this.commitCheckpointRequest(repositoryPath, {
       method: 'revalidate_commit_checkpoint',
       checkpoint_id: id,
@@ -6137,11 +5882,7 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Commit trailer request exceeds the transport limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Commit trailer request exceeds the transport limit')
     const value =
       this.transport === 'wry'
         ? await this.request('git_info', {
@@ -6177,11 +5918,7 @@ export class BackendClient {
     forceRemove: boolean
   ): Promise<void> {
     if (paths.length === 0 || paths.length > 4096)
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid index selection',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid index selection')
     const operation = {
       method: 'renderer_update_index',
       paths,
@@ -6195,11 +5932,7 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Index selection exceeds the request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Index selection exceeds the request limit')
     let value: unknown
     try {
       value =
@@ -6232,11 +5965,7 @@ export class BackendClient {
     )
       throw invalidResponse('Index update outcome is uncertain; inspect the index')
     if (value.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${value.stderr || 'Unable to update the index'}; inspect the index`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${value.stderr || 'Unable to update the index'}; inspect the index`)
   }
 
   async repositoryCheckoutHeadPaths(
@@ -6299,11 +6028,7 @@ export class BackendClient {
               character.charCodeAt(0) < 0x20 || character.charCodeAt(0) === 0x7f
           )))
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid guarded ref transaction',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid guarded ref transaction')
     }
 
     let verification: Promise<void> | undefined
@@ -6404,11 +6129,7 @@ export class BackendClient {
     expectedOid: string
   ): Promise<void> {
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expectedOid))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid expected commit ID',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid expected commit ID')
     const operation = {
       method: 'renderer_delete_initial_head',
       expected_oid: expectedOid,
@@ -6450,11 +6171,7 @@ export class BackendClient {
         retryable: false,
       })
     if (value.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${value.stderr || 'Unable to delete HEAD'}; inspect HEAD and the index`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${value.stderr || 'Unable to delete HEAD'}; inspect HEAD and the index`)
   }
 
   private async repositoryClearIndex(
@@ -6496,11 +6213,7 @@ export class BackendClient {
     )
       throw invalidResponse('Unstage outcome is uncertain; inspect the index')
     if (value.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${value.stderr || 'Unable to unstage files'}; inspect the index`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${value.stderr || 'Unable to unstage files'}; inspect the index`)
   }
 
   private async repositoryMutateIndex(
@@ -6509,11 +6222,7 @@ export class BackendClient {
     action: 'checkout' | 'reset' | 'head'
   ): Promise<void> {
     if ((paths.length === 0 && action !== 'head') || paths.length > 4096)
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid index selection',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid index selection')
     const operation = {
       method:
         action === 'checkout'
@@ -6531,11 +6240,7 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Index selection exceeds the request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Index selection exceeds the request limit')
     let value: unknown
     try {
       value =
@@ -6573,11 +6278,7 @@ export class BackendClient {
         retryable: false,
       })
     if (value.code !== 0 && (action !== 'checkout' || value.code !== 1))
-      throw new BackendError({
-        code: 'git_error',
-        message: `${value.stderr || 'Index operation failed'}; inspect the selected files`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${value.stderr || 'Index operation failed'}; inspect the selected files`)
   }
 
   async repositorySubmoduleStatus(repositoryPath: string): Promise<string> {
@@ -6606,11 +6307,7 @@ export class BackendClient {
       paths.length > 4096 ||
       new Set(paths).size !== paths.length
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Select distinct submodule paths',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Select distinct submodule paths')
     const operation = { method: 'renderer_reset_submodules', paths }
     const size = new TextEncoder().encode(
       JSON.stringify({
@@ -6620,11 +6317,7 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Submodule selection exceeds the request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Submodule selection exceeds the request limit')
     let value: unknown
     try {
       value =
@@ -6662,11 +6355,7 @@ export class BackendClient {
         retryable: false,
       })
     if (value.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${value.stderr || 'Submodule reset failed'}; inspect the selected submodules`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${value.stderr || 'Submodule reset failed'}; inspect the selected submodules`)
   }
 
   async repositoryUpdateSubmodules(
@@ -6709,11 +6398,7 @@ export class BackendClient {
     )
       throw invalidResponse('Submodule update outcome is uncertain; inspect submodules')
     if (value.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${value.stderr || 'Submodule update failed'}; inspect submodules`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${value.stderr || 'Submodule update failed'}; inspect submodules`)
   }
 
   async repositoryMergeBase(
@@ -6729,11 +6414,7 @@ export class BackendClient {
           revision.includes('\0')
       )
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid merge-base revision',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid merge-base revision')
     const operation = { method: 'merge_base', first, second }
     const value =
       this.transport === 'wry'
@@ -6764,11 +6445,7 @@ export class BackendClient {
   > {
     const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
     if (!oid.test(ours) || !oid.test(theirs) || ours.length !== theirs.length)
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid merge commit IDs',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid merge commit IDs')
     const operation = { method: 'merge_tree_preview', ours, theirs }
     const value =
       this.transport === 'wry'
@@ -6813,11 +6490,7 @@ export class BackendClient {
           operation.target.length > 4096 ||
           operation.target.includes('\0')))
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid tag request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid tag request')
     let value: unknown
     try {
       value =
@@ -6855,11 +6528,7 @@ export class BackendClient {
         retryable: false,
       })
     if (value.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: value.stderr || 'Git tag operation failed',
-        retryable: false,
-      })
+      throw backendFailure('git_error', value.stderr || 'Git tag operation failed')
   }
 
   async createRepositoryBranch(
@@ -7004,11 +6673,7 @@ export class BackendClient {
     branch: string
   ): Promise<IRemoteBranchDeletionReview> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'A reviewed branch tip is required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'A reviewed branch tip is required')
     const value = await this.branchDeletionRequest(
       repositoryPath,
       false,
@@ -7027,11 +6692,7 @@ export class BackendClient {
       typeof value.basis !== 'string' ||
       !isRecord(value.upstream)
     )
-      throw new BackendError({
-        code: 'branch_changed',
-        message: 'Branch changed; refresh before deleting',
-        retryable: false,
-      })
+      throw backendFailure('branch_changed', 'Branch changed; refresh before deleting')
     const upstream = this.parseRemoteDeletionReview(
       value.upstream,
       remote,
@@ -7051,11 +6712,7 @@ export class BackendClient {
       !review.reference.startsWith('refs/heads/') ||
       review.endpoints.some(endpoint => !endpoint.displaySafe)
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Each push destination must be visible before deletion',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Each push destination must be visible before deletion')
     const upstream = { expected: null, fetch_backup: false }
     const params =
       review.local === undefined
@@ -7218,11 +6875,7 @@ export class BackendClient {
       name.length > 4096 ||
       /[\0\r\n]/.test(name)
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid recovery request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid recovery request')
     let value: unknown
     try {
       value = await this.branchDeletionRequest(
@@ -7254,11 +6907,7 @@ export class BackendClient {
     expectedTip: string
   ): Promise<void> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedTip))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'A reviewed branch tip is required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'A reviewed branch tip is required')
     const ref = `refs/heads/${name}`
     const params = { name: ref, to_checkout: null, upstream: null }
     const call = (
@@ -7281,11 +6930,7 @@ export class BackendClient {
       preview.checkout !== null ||
       preview.in_use_worktree !== null
     )
-      throw new BackendError({
-        code: 'branch_changed',
-        message: 'Branch or checkout changed; refresh before deleting',
-        retryable: false,
-      })
+      throw backendFailure('branch_changed', 'Branch or checkout changed; refresh before deleting')
     let result: unknown
     try {
       result = await call('delete_branch', {
@@ -7323,11 +6968,7 @@ export class BackendClient {
     expectedTip: string
   ): Promise<void> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedTip))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'A reviewed branch tip is required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'A reviewed branch tip is required')
     const params = { name: `refs/heads/${name}`, new_name: newName }
     const call = (
       method: 'rename_branch_preview' | 'rename_branch',
@@ -7351,11 +6992,7 @@ export class BackendClient {
       preview.new_name !== newName ||
       preview.oid !== expectedTip
     )
-      throw new BackendError({
-        code: 'branch_changed',
-        message: 'Branch changed; refresh before renaming',
-        retryable: false,
-      })
+      throw backendFailure('branch_changed', 'Branch changed; refresh before renaming')
     let result: unknown
     try {
       result = await call('rename_branch', { basis: preview.basis })
@@ -7419,11 +7056,7 @@ export class BackendClient {
     oid: string
   ): Promise<string> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid stash object ID',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid stash object ID')
     const value = await this.desktopStashRequest(
       repositoryPath,
       'renderer_stash_changes',
@@ -7466,11 +7099,7 @@ export class BackendClient {
         retryable: false,
       })
     if (value.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${value.stderr || 'Stash save failed'}; inspect saved changes and the index`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${value.stderr || 'Stash save failed'}; inspect saved changes and the index`)
     return value.created
   }
 
@@ -7480,11 +7109,7 @@ export class BackendClient {
     action: 'pop' | 'drop'
   ): Promise<void> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid stash object ID',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid stash object ID')
     const listing = await this.desktopStashRequest(
       repositoryPath,
       'stash_list',
@@ -7569,11 +7194,7 @@ export class BackendClient {
           retryable: false,
         })
     } else if (value.code === 0) return
-    throw new BackendError({
-      code: 'git_error',
-      message: `${value.stderr || 'Stash operation failed'}; inspect the working tree and saved changes`,
-      retryable: false,
-    })
+    throw backendFailure('git_error', `${value.stderr || 'Stash operation failed'}; inspect the working tree and saved changes`)
   }
 
   async reviewBranchCheckout(
@@ -7591,11 +7212,7 @@ export class BackendClient {
       !/^(?:refs\/heads\/|refs\/remotes\/)/.test(reference) ||
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedTip)
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid branch checkout target',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid branch checkout target')
     const params = { branch: reference }
     const value =
       this.transport === 'wry'
@@ -7630,11 +7247,7 @@ export class BackendClient {
           /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.source_stash.oid))
       )
     )
-      throw new BackendError({
-        code: 'branch_changed',
-        message: 'Branch checkout state changed; refresh and review it again',
-        retryable: false,
-      })
+      throw backendFailure('branch_changed', 'Branch checkout state changed; refresh and review it again')
     if (value.occupied_worktree !== null)
       throw new BackendError({
         code: 'branch_in_use',
@@ -7663,11 +7276,7 @@ export class BackendClient {
     replaceStash: boolean
   ): Promise<void> {
     if (!/^[a-f0-9]{64}$/.test(basis))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid checkout review',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid checkout review')
     const operation = {
       method: 'checkout',
       branch: reference,
@@ -7775,11 +7384,7 @@ export class BackendClient {
     allowFileProtocol: boolean
   ): Promise<void> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'A complete commit object ID is required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'A complete commit object ID is required')
     const call = (
       method: 'renderer_detach_preview' | 'renderer_detach',
       extra: Record<string, unknown> = {}
@@ -7848,11 +7453,7 @@ export class BackendClient {
       !oid.test(expected.head) ||
       (expected.branch !== null && !expected.branch.startsWith('refs/heads/'))
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'A reviewed commit and current branch are required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'A reviewed commit and current branch are required')
     const call = (
       method: 'renderer_revert_preview' | 'renderer_revert',
       extra: Record<string, unknown> = {}
@@ -7922,11 +7523,7 @@ export class BackendClient {
           'Revert has conflicts; resolve them or abort the revert before continuing',
         retryable: false,
       })
-    throw new BackendError({
-      code: 'revert_failed',
-      message: `${value.stderr || 'Revert did not complete'}; inspect HEAD and revert state before retrying`,
-      retryable: false,
-    })
+    throw backendFailure('revert_failed', `${value.stderr || 'Revert did not complete'}; inspect HEAD and revert state before retrying`)
   }
 
   async repositoryBlobSnapshot(
@@ -7980,11 +7577,7 @@ export class BackendClient {
     length: number
   ): Promise<string | null> {
     if (!Number.isSafeInteger(length) || length < 0 || length > 1024 * 1024)
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid blob preview length',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid blob preview length')
     const value = await this.repositoryRendererRequest(
       repositoryPath,
       'renderer_blob_prefix',
@@ -8025,11 +7618,7 @@ export class BackendClient {
       (expectedOid !== null &&
         !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedOid))
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid blob chunk request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid blob chunk request')
     const value = await this.repositoryRendererRequest(
       repositoryPath,
       'renderer_blob_chunk',
@@ -8090,11 +7679,7 @@ export class BackendClient {
       paths.length > 4096 ||
       new Set(paths).size !== paths.length
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Select distinct files to discard',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Select distinct files to discard')
     if (
       this.transport === 'ws' &&
       new TextEncoder().encode(
@@ -8107,11 +7692,7 @@ export class BackendClient {
         })
       ).length > 65536
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'The selected files exceed the bridge request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'The selected files exceed the bridge request limit')
     const value = await this.repositoryRendererRequest(
       repositoryPath,
       'discard_batch_preview',
@@ -8316,11 +7897,7 @@ export class BackendClient {
       lines.some(line => !Number.isSafeInteger(line) || line < 0) ||
       new Set(lines).size !== lines.length
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid line selection',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid line selection')
     const method =
       originalPath === undefined ? 'select_diff' : 'select_renamed_diff'
     const params =
@@ -8342,11 +7919,7 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Line selection exceeds the request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Line selection exceeds the request limit')
     let result: unknown
     try {
       result = await this.repositoryRendererRequest(
@@ -8389,11 +7962,7 @@ export class BackendClient {
         })
       ).length > 65536
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'The selected lines exceed the bridge request limit',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'The selected lines exceed the bridge request limit')
     }
     const preview = await this.repositoryRendererRequest(
       repositoryPath,
@@ -8537,11 +8106,7 @@ export class BackendClient {
         retryable: false,
       })
     if (result.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${result.stderr || 'Unable to complete the merge'}; inspect HEAD and the index`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${result.stderr || 'Unable to complete the merge'}; inspect HEAD and the index`)
     return result.stdout
   }
 
@@ -8556,11 +8121,7 @@ export class BackendClient {
       !expectedBranch.startsWith('refs/heads/') ||
       /[\0\r\n]/.test(expectedBranch)
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid squash abort basis',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid squash abort basis')
     const operation = {
       method: 'renderer_abort_squash',
       expected_head: expectedHead,
@@ -8598,11 +8159,7 @@ export class BackendClient {
     )
       throw invalidResponse('Squash abort outcome is uncertain; inspect the repository')
     if (result.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${result.stderr || 'Unable to abort the squash'}; inspect the repository`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${result.stderr || 'Unable to abort the squash'}; inspect the repository`)
   }
 
   /** Refresh a named remote's HEAD after reviewing its configuration and refs. */
@@ -8643,11 +8200,7 @@ export class BackendClient {
     const preview = await call('renderer_remote_head_preview')
     if (isRecord(preview) && preview.kind === 'unsupported') {
       if (this.transport === 'wry') return 'unsupported'
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'Remote HEAD cannot be reviewed by this backend',
-        retryable: false,
-      })
+      throw backendFailure('unsupported', 'Remote HEAD cannot be reviewed by this backend')
     }
     if (
       !isRecord(preview) ||
@@ -8825,11 +8378,7 @@ export class BackendClient {
       this.transport === 'wry' &&
       typeof (window as any).__desktop?.invokeWithProgress !== 'function'
     ) {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'Native fetch progress is unavailable',
-        retryable: false,
-      })
+      throw backendFailure('unsupported', 'Native fetch progress is unavailable')
     }
     validateRemoteProxy(proxy, 'fetch')
     const request = {
@@ -8963,11 +8512,7 @@ export class BackendClient {
       this.transport === 'wry' &&
       typeof (window as any).__desktop?.invokeWithProgress !== 'function'
     ) {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'Native push progress is unavailable',
-        retryable: false,
-      })
+      throw backendFailure('unsupported', 'Native push progress is unavailable')
     }
     validateRemoteProxy(request.proxy, 'push')
     if (
@@ -8984,11 +8529,7 @@ export class BackendClient {
         !Number.isSafeInteger(request.account.id) ||
         request.account.id <= 0)
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid push account',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid push account')
     }
     if (request.account !== undefined && request.assisted !== undefined) {
       throw new BackendError({
@@ -9012,11 +8553,7 @@ export class BackendClient {
         request.assisted.config_parameters.length > 256 * 1024 ||
         request.assisted.config_parameters.includes('\0'))
     ) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid assisted push request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid assisted push request')
     }
     let spawnVerificationSeen = false
     let spawnVerificationError: unknown
@@ -9199,18 +8736,10 @@ export class BackendClient {
             pushErrorKinds.includes(result.error_kind as PushErrorKind))
         ))
     )
-      throw new BackendError({
-        code: 'push_outcome_uncertain',
-        message: 'Push outcome is uncertain; inspect the remote',
-        retryable: false,
-      })
+      throw backendFailure('push_outcome_uncertain', 'Push outcome is uncertain; inspect the remote')
     if (result.code === 0) {
       if (result.error_kind !== null || result.hook_failed === true)
-        throw new BackendError({
-          code: 'push_outcome_uncertain',
-          message: 'Invalid push result; inspect the remote',
-          retryable: false,
-        })
+        throw backendFailure('push_outcome_uncertain', 'Invalid push result; inspect the remote')
       return
     }
     return {
@@ -9244,11 +8773,7 @@ export class BackendClient {
           branch.sha.length !== branch.upstreamSha.length
       )
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Reviewed tracking branches are required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Reviewed tracking branches are required')
     const request = {
       branches: branches.map(branch => ({
         ref: branch.ref,
@@ -9319,11 +8844,7 @@ export class BackendClient {
       target.includes('\0') ||
       (mode !== 'hard' && mode !== 'soft')
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'A valid reset target and mode are required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'A valid reset target and mode are required')
     const call = (
       method: 'renderer_reset_preview' | 'renderer_reset',
       extra: Record<string, unknown> = {}
@@ -9374,11 +8895,7 @@ export class BackendClient {
     )
       throw invalidResponse('Reset outcome is uncertain; inspect the repository')
     if (result.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`)
   }
 
   /** Reset HEAD and the index after reviewing the exact current repository state. */
@@ -9398,11 +8915,7 @@ export class BackendClient {
       request.target.length !== request.head.length ||
       (request.branch !== null && !request.branch.startsWith('refs/heads/'))
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Reviewed current and target commits are required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Reviewed current and target commits are required')
     const call = (
       method: 'renderer_mixed_reset_preview' | 'renderer_mixed_reset',
       extra: Record<string, unknown> = {}
@@ -9447,11 +8960,7 @@ export class BackendClient {
     )
       throw invalidResponse('Reset outcome is uncertain; inspect the repository')
     if (result.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`)
   }
 
   /** Start a reviewed merge without replaying an uncertain result. */
@@ -9477,11 +8986,7 @@ export class BackendClient {
       ) ||
       !request.current_ref.startsWith('refs/heads/')
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Reviewed source and current branches are required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Reviewed source and current branches are required')
     const call = (
       method: 'renderer_merge_start_preview' | 'renderer_merge_start',
       extra: Record<string, unknown> = {}
@@ -9565,11 +9070,7 @@ export class BackendClient {
         (request.commit_message.length > 1024 * 1024 ||
           request.commit_message.includes('\0')))
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Invalid interactive rebase request',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Invalid interactive rebase request')
     const value =
       this.transport === 'wry'
         ? await this.request(
@@ -9649,11 +9150,7 @@ export class BackendClient {
       (request.current_branch !== null &&
         !request.current_branch.startsWith('refs/heads/'))
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Reviewed branches and current HEAD are required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Reviewed branches and current HEAD are required')
     const call = (
       method: 'renderer_rebase_start_preview' | 'renderer_rebase_start',
       extra: Record<string, unknown> = {}
@@ -9711,11 +9208,7 @@ export class BackendClient {
     if (result.code === 0 && result.outcome === 'up_to_date')
       return 'up_to_date'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({
-      code: 'git_error',
-      message: `${result.stderr || 'Unable to start rebase'}; inspect the repository`,
-      retryable: false,
-    })
+    throw backendFailure('git_error', `${result.stderr || 'Unable to start rebase'}; inspect the repository`)
   }
 
   /** Continue a reviewed rebase without replaying an uncertain result. */
@@ -9727,11 +9220,7 @@ export class BackendClient {
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict'> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'A reviewed rebase is required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'A reviewed rebase is required')
     const call = (
       method: 'renderer_rebase_continue_preview' | 'renderer_rebase_continue',
       extra: Record<string, unknown> = {}
@@ -9789,11 +9278,7 @@ export class BackendClient {
       throw invalidResponse('Rebase outcome is uncertain; inspect the repository')
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({
-      code: 'git_error',
-      message: `${result.stderr || 'Unable to continue rebase'}; inspect the repository`,
-      retryable: false,
-    })
+    throw backendFailure('git_error', `${result.stderr || 'Unable to continue rebase'}; inspect the repository`)
   }
 
   /** Start a reviewed cherry-pick without replaying an uncertain result. */
@@ -9811,11 +9296,7 @@ export class BackendClient {
       commits.some(id => !oid.test(id) || id.length !== expected.head.length) ||
       (expected.branch !== null && !expected.branch.startsWith('refs/heads/'))
     )
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'Reviewed commit IDs and current branch are required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'Reviewed commit IDs and current branch are required')
     const call = (
       method:
         | 'renderer_cherry_pick_start_preview'
@@ -9888,11 +9369,7 @@ export class BackendClient {
       throw invalidResponse('Cherry-pick outcome is uncertain; inspect the repository')
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({
-      code: 'git_error',
-      message: `${result.stderr || 'Unable to start cherry-pick'}; inspect the repository`,
-      retryable: false,
-    })
+    throw backendFailure('git_error', `${result.stderr || 'Unable to start cherry-pick'}; inspect the repository`)
   }
 
   /** Continue a reviewed cherry-pick without replaying an uncertain result. */
@@ -9903,11 +9380,7 @@ export class BackendClient {
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict'> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
-      throw new BackendError({
-        code: 'invalid_request',
-        message: 'A reviewed cherry-pick is required',
-        retryable: false,
-      })
+      throw backendFailure('invalid_request', 'A reviewed cherry-pick is required')
     const call = (
       method:
         | 'renderer_cherry_pick_continue_preview'
@@ -9966,11 +9439,7 @@ export class BackendClient {
       throw invalidResponse('Cherry-pick outcome is uncertain; inspect the repository')
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({
-      code: 'git_error',
-      message: `${result.stderr || 'Unable to continue cherry-pick'}; inspect the repository`,
-      retryable: false,
-    })
+    throw backendFailure('git_error', `${result.stderr || 'Unable to continue cherry-pick'}; inspect the repository`)
   }
 
   /** Abort only the named in-progress Git operation; never replay an uncertain result. */
@@ -10011,11 +9480,7 @@ export class BackendClient {
     )
       throw invalidResponse('Abort outcome is uncertain; inspect the repository')
     if (result.code !== 0)
-      throw new BackendError({
-        code: 'git_error',
-        message: `${result.stderr || 'Unable to abort the Git operation'}; inspect the repository`,
-        retryable: false,
-      })
+      throw backendFailure('git_error', `${result.stderr || 'Unable to abort the Git operation'}; inspect the repository`)
   }
 
   /** Read the active rebase and its fixed progress files from the Rust host. */
@@ -10296,11 +9761,7 @@ export class BackendClient {
       !Number.isSafeInteger(account.id) ||
       account.id < 1
     ) {
-      throw new BackendError({
-        code: 'invalid_input',
-        message: 'Invalid Copilot account',
-        retryable: false,
-      })
+      throw backendFailure('invalid_input', 'Invalid Copilot account')
     }
   }
 
