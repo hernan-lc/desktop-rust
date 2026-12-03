@@ -1,10 +1,8 @@
 import assert from 'node:assert'
 import { afterEach, beforeAll, beforeEach, describe, it, vi } from 'vitest'
 import * as FileSystem from 'fs/promises'
-import type { CopyOptions } from 'fs'
 import * as Dugite from '../../helpers/host-git-exec'
-import { basename, join } from 'path'
-import { getProxyCommandPath } from 'process-proxy'
+import { join } from 'path'
 import { backend } from '../../../src/backend/client'
 import type { HookProgress } from '../../../src/lib/git/core'
 import { DiffSelection, DiffSelectionType } from '../../../src/models/diff'
@@ -28,21 +26,8 @@ let nativeExec: typeof Dugite.exec
 beforeAll(async () => {
   // Unit tests do not have the packaged binary assets. Resolve only those
   // assets and the login-shell environment; all Git, hooks and proxy IPC are real.
-  const copy = FileSystem.cp
   const originalExec = Dugite.exec
   nativeExec = originalExec
-  vi.doMock('fs/promises', async () => ({
-    ...(await vi.importActual('fs/promises')),
-    ...FileSystem,
-    cp: (source: string, destination: string, options?: CopyOptions) =>
-      copy(
-        ['process-proxy', 'process-proxy.exe'].includes(basename(source))
-          ? getProxyCommandPath()
-          : source,
-        destination,
-        options
-      ),
-  }))
   vi.doMock('../../helpers/host-git-exec.ts', async () => {
     const actual = await vi.importActual<
       typeof import('../../helpers/host-git-exec')

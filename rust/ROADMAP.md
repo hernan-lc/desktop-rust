@@ -42,8 +42,10 @@ machinery, test fixtures, and release infrastructure remain migration work.
 ### R2 — Remaining runtime ownership
 
 - [x] Route Unix login-shell environment capture through a typed Rust operation.
-- [ ] Move Windows hook-environment capture and the remaining process-proxy
-      ownership into Rust.
+- [ ] Move Windows hook-environment capture into Rust. (The process-proxy
+      half is obsolete: the dependency was fully removed from
+      package.json/pnpm-lock.yaml after the hook harness retirement left
+      zero consumers anywhere in the tree.)
 - [x] Move remaining trampoline credential/environment ownership into Rust.
       COMPLETE: the desktop-trampoline package is fully removed from
       package.json/yarn.lock, no trampoline branch remains in process.rs,

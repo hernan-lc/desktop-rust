@@ -1,4 +1,3 @@
-import { vi } from 'vitest'
 import assert from 'node:assert'
 import {
   afterEach,
@@ -8,9 +7,7 @@ import {
   it,
 } from 'vitest'
 import * as FileSystem from 'fs/promises'
-import type { CopyOptions } from 'fs'
-import { basename, join } from 'path'
-import { getProxyCommandPath } from 'process-proxy'
+import { join } from 'path'
 import type { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-run'
 import {
   installNodeHostBridge,
@@ -25,18 +22,6 @@ let hooks: typeof import('../../../src/lib/hooks/config')
 let popupTypes: typeof import('../../../src/models/popup')
 
 before(async () => {
-  const copy = FileSystem.cp
-  vi.doMock('fs/promises', async () => ({
-    ...(await vi.importActual('fs/promises')),
-    cp: (source: string, destination: string, options?: CopyOptions) =>
-      copy(
-        ['process-proxy', 'process-proxy.exe'].includes(basename(source))
-          ? getProxyCommandPath()
-          : source,
-        destination,
-        options
-      ),
-  }))
   ;[harness, fixtures, remotes, models, hooks, popupTypes] = await Promise.all([
     import('../../helpers/assisted-commit-run'),
     import('../../helpers/assisted-commit'),
