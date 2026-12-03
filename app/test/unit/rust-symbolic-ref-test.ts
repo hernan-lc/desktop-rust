@@ -53,7 +53,9 @@ describe('symbolic refs', () => {
           '/repo',
           'read',
           expect.any(Function),
-          true
+          true,
+          undefined,
+          undefined
         )
     }
   )

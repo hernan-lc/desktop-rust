@@ -197,6 +197,38 @@ machinery, test fixtures, and release infrastructure remain migration work.
       This makes the async_hooks deletion a test-fidelity IMPROVEMENT,
       not just a shim removal — the suite stops validating unreachable
       behavior.
+
+      FULL-SUITE PROBE SWEEP MEASURED (430 files, 4438 tests): 411 files
+      pass, 27 tests fail in 9 files — the async_hooks deletion is close.
+      Triage of the 27:
+        ALREADY FIXED post-sweep (6): the four scope-arity regressions
+          (rust-fetch-routing, rust-ahead-behind range, rust-status-routing
+          x2 — expectations missing trailing threaded undefineds) and the
+          two clone-test shared-peer variants (scope threading through
+          lease.run callbacks).
+        REALM-DEPENDENT MACHINERY TESTS (~19): repository-operation-test
+          and clone-test cases asserting wait/drain/defer behavior that
+          only exists in propagation realms — decodes-the-native-file-source,
+          keeps-the-destination-reserved, allows-resource-owner-reentry,
+          defers-index-refreshing-readers, drains-in-flight-operation,
+          keeps-deferred-readers, preserves-associated-reader-failure,
+          retains-every-outer-negative-spawn-fence, and the 9 remaining
+          waits-for-local-source-recovery variants. Post-deletion these
+          need rewrite to probe semantics (busy assertions) or removal —
+          they validate behavior production never exhibits.
+        PROPAGATION-SELF-TESTS (1): rust-canonical-path-test's
+          'retains assisted ownership support when native async hooks are
+          available' asserts requireRepositoryGitAsyncOwnership() does not
+          throw — the direct embodiment of the propagation requirement.
+          Post-deletion the test AND the legacy-transaction guard it
+          covers become obsolete together (the guard gates only the
+          legacy ambient-transaction path; the threaded machinery does
+          not use it).
+        RESIDUALS already documented (2): push-boundary deferred-history
+          replay and the credential-rotation timeout.
+      Deletion spike shape confirmed: remove the createHook apparatus,
+      rewrite/remove the realm-dependent machinery tests in the same
+      series, verify the two residuals' status, run the full suite.
       Production-safety note: the committed fixes assume the nested
       admission failure is a test-realm artifact; if it reproduces in
       production the activated refresh could surface error states where
