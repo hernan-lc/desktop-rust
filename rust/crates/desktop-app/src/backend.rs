@@ -6334,11 +6334,11 @@ esac
         // selected-line discard and undo, rather than a custom test thread.
         let executor = crate::bridge::repository_executor(1, 1, 1024).unwrap();
         let (sender, receiver) = std::sync::mpsc::channel();
-        let task = desktop_core::io::executor::Task::new(
+        let task = crate::io::executor::Task::new(
             0,
             std::time::Instant::now() + std::time::Duration::from_secs(120),
             move |outcome| {
-                assert_eq!(outcome, desktop_core::io::executor::Outcome::Run);
+                assert_eq!(outcome, crate::io::executor::Outcome::Run);
                 reads_the_requested_repository_and_rejects_mutations_inner();
                 sender.send(()).unwrap();
             },

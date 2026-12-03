@@ -203,7 +203,7 @@ impl Host for TaoHost {
             // Snapshots replace the one before them when nothing sits between
             // the two, so the renderer applies the latest state without
             // reordering any other event.
-            let replaceable = channel == desktop_core::app::STATE_CHANGED
+            let replaceable = channel == crate::app::STATE_CHANGED
                 && outbox.last().is_some_and(|(last, _)| last == channel);
             if replaceable {
                 if let Some(last) = outbox.last_mut() {

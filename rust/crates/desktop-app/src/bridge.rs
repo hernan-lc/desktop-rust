@@ -23,10 +23,10 @@ use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
 use wry::RequestAsyncResponder;
 
-use desktop_core::app::DesktopApp;
-use desktop_core::io::Lane;
-use desktop_core::io::executor::{Executor, ExecutorStats, Outcome, Task};
-use desktop_core::io::limits::MIB;
+use crate::app::DesktopApp;
+use crate::io::Lane;
+use crate::io::executor::{Executor, ExecutorStats, Outcome, Task};
+use crate::io::limits::MIB;
 use desktop_core::ipc::channels::{event, send as tx};
 use desktop_core::ipc::protocol::{IpcMessage, RpcResult};
 
@@ -200,10 +200,10 @@ impl Bridge {
         ) {
             return &self.long;
         }
-        if !desktop_core::io::handles(channel) {
+        if !crate::io::handles(channel) {
             return &self.state;
         }
-        match desktop_core::io::lane(channel) {
+        match crate::io::lane(channel) {
             Lane::Control => &self.control,
             Lane::Short => &self.short,
             Lane::Long => &self.long,
@@ -369,8 +369,8 @@ impl Bridge {
             Instant::now() + SEND_DEADLINE,
             move |outcome| match outcome {
                 Outcome::Run => {
-                    let sent = if desktop_core::io::handles(&channel) {
-                        desktop_core::io::invoke(&app, &channel, &args).map(|_| ())
+                    let sent = if crate::io::handles(&channel) {
+                        crate::io::invoke(&app, &channel, &args).map(|_| ())
                     } else {
                         app.send(&channel, args)
                     };
@@ -420,7 +420,7 @@ impl Bridge {
                 "long": lane_json(self.long.stats()),
                 "sync": lane_json(self.sync.stats()),
             },
-            "io": desktop_core::io::diagnostics(&self.app),
+            "io": crate::io::diagnostics(&self.app),
         })
     }
 
@@ -513,7 +513,7 @@ impl Bridge {
                 ));
                 return;
             }
-            if sync && !desktop_core::io::allowed_synchronously(&channel, &message.args) {
+            if sync && !crate::io::allowed_synchronously(&channel, &message.args) {
                 let error = desktop_core::error::AppError::Coded {
                     code: "EINVAL".into(),
                     message: format!("EINVAL: {channel} is long work; use the asynchronous API"),

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tao::window::{Theme, Window};
 use wry::WebView;
 
-use desktop_core::app::DesktopApp;
+use crate::app::DesktopApp;
 use desktop_core::error::{AppError, Result};
 use desktop_core::ipc::protocol::{
     MessageOptions, OpenDialogOptions, SaveDialogOptions, WindowAction, WindowQuery,

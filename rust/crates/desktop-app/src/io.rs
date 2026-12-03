@@ -9,7 +9,7 @@
 //! runs them on their own threads. A long clone or HTTP request must not
 //! block the IPC worker or the state lock.
 //!
-//! [`AppState`]: crate::models::app_state::AppState
+//! [`AppState`]: desktop_core::models::app_state::AppState
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -22,9 +22,9 @@ use std::time::{Duration, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::app::DesktopApp;
-use crate::error::{AppError, Result};
+use desktop_core::error::{AppError, Result};
 use crate::io::limits::{Resources, STREAM_BLOCK};
-use crate::storage::{base64_decode, base64_encode};
+use desktop_core::storage::{base64_decode, base64_encode};
 use sha2::Digest;
 
 pub const PREFIX: &str = "desktop.io.";
@@ -32,8 +32,6 @@ pub const PREFIX: &str = "desktop.io.";
 pub mod executor;
 pub mod limits;
 mod process;
-
-pub use process::EVENT as PROCESS_EVENT;
 
 /// The renderer's `__dirname` in the web build (`BundleRoot` in
 /// `app/src/web/bundle.ts`). Not a real directory: the shims map paths under
@@ -105,7 +103,7 @@ pub fn invoke(app: &DesktopApp, channel: &str, args: &[Value]) -> Result<Value> 
         "http-fetch" => http_fetch(&app.resources, o),
         "fs-read-range" => read_range(o),
         "fs-hash" => file_hash(o),
-        "open-path" => Ok(json!(crate::platform::open_path(&string(o, "path")?))),
+        "open-path" => Ok(json!(desktop_core::platform::open_path(&string(o, "path")?))),
         "cancel" => cancel(o),
         "keychain-get" => Ok(app
             .secure
@@ -1094,7 +1092,7 @@ mod tests {
 
     #[test]
     fn generic_git_exec_is_not_available_to_the_renderer() {
-        let app = DesktopApp::new(Arc::new(crate::ipc::protocol::NullHost)).unwrap();
+        let app = DesktopApp::new(Arc::new(desktop_core::ipc::protocol::NullHost)).unwrap();
         let channel = "desktop.io.git-exec";
         assert!(matches!(
             invoke(&app, channel, &[json!({"args": ["--version"]})]),

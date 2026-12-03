@@ -5,17 +5,17 @@
 use serde_json::{Value, json};
 
 use crate::app::DesktopApp;
-use crate::error::{AppError, Result};
-use crate::ipc::channels::{event, invoke as ch, send as tx};
-use crate::ipc::protocol::{
+use desktop_core::error::{AppError, Result};
+use desktop_core::ipc::channels::{event, invoke as ch, send as tx};
+use desktop_core::ipc::protocol::{
     IpcMessage, MenuStateUpdate, OpenDialogOptions, SaveDialogOptions, SerializableMenuItem,
     WindowAction, WindowQuery,
 };
-use crate::models::app_state::AppState;
-use crate::models::misc::{
+use desktop_core::models::app_state::AppState;
+use desktop_core::models::misc::{
     AppleActionOnDoubleClick, Architecture, DesktopNotificationPermission, ThemeSource,
 };
-use crate::platform;
+use desktop_core::platform;
 
 use super::commands;
 
@@ -220,13 +220,13 @@ pub fn send(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Result<
             // `MenuLabelsEvent`: renderer state (selected editor, force-push,
             // ...) that changes the wording of some items. Rebuild the menu
             // and keep which items the renderer had disabled.
-            let labels: crate::menu::MenuLabels =
+            let labels: desktop_core::menu::MenuLabels =
                 serde_json::from_value(msg.arg(0).cloned().unwrap_or(json!({})))?;
             if labels == app.menu_labels() {
                 return Ok(false);
             }
-            let mut rebuilt = crate::menu::build(&labels);
-            crate::menu::merge_state(&mut rebuilt, &state.app_menu.items);
+            let mut rebuilt = desktop_core::menu::build(&labels);
+            desktop_core::menu::merge_state(&mut rebuilt, &state.app_menu.items);
             state.app_menu.items = rebuilt;
             app.set_menu_labels(labels);
             app.emit(
@@ -241,7 +241,7 @@ pub fn send(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Result<
         tx::LOG => {
             let level = msg.optional_string(0).unwrap_or_else(|| "info".into());
             let message = msg.optional_string(1).unwrap_or_default();
-            crate::log_renderer(&level, &message);
+            desktop_core::log_renderer(&level, &message);
         }
         tx::WILL_QUIT => {
             state.quit_flags.quitting = true;
@@ -257,7 +257,7 @@ pub fn send(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Result<
             return Ok(true);
         }
         tx::UPDATE_ACCOUNTS => {
-            if let Ok(tokens) = serde_json::from_value::<Vec<crate::models::account::EndpointToken>>(
+            if let Ok(tokens) = serde_json::from_value::<Vec<desktop_core::models::account::EndpointToken>>(
                 msg.arg(0).cloned().unwrap_or(json!([])),
             ) {
                 state.endpoint_tokens = tokens;
@@ -285,7 +285,7 @@ pub fn send(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Result<
         // Push-only channels should never be sent by the renderer. Accept them
         // as no-ops so a stale renderer cannot break startup.
         other if event::ALL.contains(&other) => {}
-        other if crate::ipc::channels::is_menu_event(other) => {
+        other if desktop_core::ipc::channels::is_menu_event(other) => {
             app.emit(event::MENU_EVENT, vec![json!(other)]);
         }
         other => return Err(AppError::UnknownChannel(other.to_string())),

@@ -6,13 +6,13 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::api::ApiClient;
-use crate::error::{AppError, Result};
-use crate::git::GitEngine;
-use crate::ipc::protocol::{Host, IpcMessage};
-use crate::models::app_state::AppState;
+use desktop_core::api::ApiClient;
+use desktop_core::error::{AppError, Result};
+use desktop_core::git::GitEngine;
+use desktop_core::ipc::protocol::{Host, IpcMessage};
+use desktop_core::models::app_state::AppState;
 use crate::state::dispatcher;
-use crate::storage::{AppPaths, SecureStore, Storage};
+use desktop_core::storage::{AppPaths, SecureStore, Storage};
 
 /// A new channel introduced by the Rust port. The legacy shell's renderer read
 /// `AppStore` state in-process; wry has no shared memory, so Rust pushes a
@@ -30,7 +30,7 @@ pub struct DesktopApp {
     state: Mutex<AppState>,
     /// Serialize snapshots through disk publication and renderer notification.
     state_publication: Mutex<()>,
-    menu_labels: Mutex<crate::menu::MenuLabels>,
+    menu_labels: Mutex<desktop_core::menu::MenuLabels>,
     host: Arc<dyn Host>,
     started: Instant,
 }
@@ -52,7 +52,7 @@ impl DesktopApp {
         state.accounts = state.accounts.iter().map(|a| a.without_token()).collect();
         state.endpoint_tokens.clear();
         // The menu is rebuilt on every start; a persisted copy may predate it.
-        state.app_menu.items = crate::menu::build(&crate::menu::MenuLabels::default());
+        state.app_menu.items = desktop_core::menu::build(&desktop_core::menu::MenuLabels::default());
 
         tracing::info!(
             git = %git.binary.to_string_lossy(),
@@ -70,7 +70,7 @@ impl DesktopApp {
             resources: crate::io::limits::Resources::from_env(),
             state: Mutex::new(state),
             state_publication: Mutex::new(()),
-            menu_labels: Mutex::new(crate::menu::MenuLabels::default()),
+            menu_labels: Mutex::new(desktop_core::menu::MenuLabels::default()),
             host,
             started: Instant::now(),
         }))
@@ -92,20 +92,20 @@ impl DesktopApp {
     }
 
     /// The renderer state the menu wording currently reflects.
-    pub fn menu_labels(&self) -> crate::menu::MenuLabels {
+    pub fn menu_labels(&self) -> desktop_core::menu::MenuLabels {
         self.menu_labels
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
 
-    pub fn set_menu_labels(&self, labels: crate::menu::MenuLabels) {
+    pub fn set_menu_labels(&self, labels: desktop_core::menu::MenuLabels) {
         *self.menu_labels.lock().unwrap_or_else(|e| e.into_inner()) = labels;
     }
 
     /// What clicking the menu item `id` does.
-    pub fn menu_action(&self, id: &str) -> Option<crate::menu::MenuAction> {
-        crate::menu::action(id, &self.menu_labels())
+    pub fn menu_action(&self, id: &str) -> Option<desktop_core::menu::MenuAction> {
+        desktop_core::menu::action(id, &self.menu_labels())
     }
 
     /// Duplex IPC (`ipcRenderer.invoke`). Returns the value that resolves the
@@ -157,7 +157,7 @@ impl DesktopApp {
         self.emit(channel, vec![value]);
     }
 
-    pub fn window(&self, action: crate::ipc::protocol::WindowAction) -> Result<Value> {
+    pub fn window(&self, action: desktop_core::ipc::protocol::WindowAction) -> Result<Value> {
         self.host.window(action)
     }
 
@@ -195,9 +195,9 @@ impl DesktopApp {
             Ok(state) => {
                 let menu = state.get("appMenu").cloned().unwrap_or(json!({}));
                 self.emit_value(STATE_CHANGED, state);
-                self.emit(crate::ipc::channels::event::APP_MENU, vec![menu]);
+                self.emit(desktop_core::ipc::channels::event::APP_MENU, vec![menu]);
                 self.emit(
-                    crate::ipc::channels::event::LAUNCH_TIMING_STATS,
+                    desktop_core::ipc::channels::event::LAUNCH_TIMING_STATS,
                     vec![json!({
                         "mainReadyTime": self.started.elapsed().as_millis() as f64,
                         "loadTime": 0.0,
@@ -215,17 +215,17 @@ impl DesktopApp {
         for arg in args {
             if let Some(path) = arg.strip_prefix("--cli-open=") {
                 self.emit(
-                    crate::ipc::channels::event::CLI_ACTION,
+                    desktop_core::ipc::channels::event::CLI_ACTION,
                     vec![json!({ "kind": "open-repository", "path": path })],
                 );
             } else if let Some(url) = arg.strip_prefix("--cli-clone=") {
                 self.emit(
-                    crate::ipc::channels::event::CLI_ACTION,
+                    desktop_core::ipc::channels::event::CLI_ACTION,
                     vec![json!({ "kind": "clone-url", "url": url })],
                 );
             } else if is_app_url(arg) {
                 self.emit(
-                    crate::ipc::channels::event::URL_ACTION,
+                    desktop_core::ipc::channels::event::URL_ACTION,
                     vec![parse_app_url(arg)],
                 );
             }
@@ -358,6 +358,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unknown_channel_is_rejected() {
+        let app = DesktopApp::new(Arc::new(desktop_core::ipc::protocol::NullHost)).unwrap();
+        let error = app.invoke("does-not-exist", vec![]).unwrap_err();
+        assert!(matches!(error, desktop_core::error::AppError::UnknownChannel(_)));
+    }
+
+    #[test]
+    fn state_snapshot_never_contains_tokens() {
+        let app = DesktopApp::new(Arc::new(desktop_core::ipc::protocol::NullHost)).unwrap();
+        let snapshot = app.snapshot().unwrap();
+        assert!(
+            snapshot
+                .get("endpointTokens")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn get_state_and_app_info_work_without_a_window() {
+        let app = DesktopApp::new(Arc::new(desktop_core::ipc::protocol::NullHost)).unwrap();
+        let info = app.invoke("desktop.get-app-info", vec![]).unwrap();
+        assert_eq!(info["runtime"], "tao + wry");
+        let state = app.invoke("desktop.get-state", vec![]).unwrap();
+        assert!(state.get("repositories").is_some());
+    }
+
+    #[test]
     fn concurrent_state_publications_keep_disk_and_renderer_ordered() {
         use std::sync::{
             atomic::{AtomicUsize, Ordering},
@@ -385,7 +415,7 @@ mod tests {
                     .unwrap()
                     .push(args[0]["preferences"]["sidebarWidth"].as_u64().unwrap());
             }
-            fn window(&self, _: crate::ipc::protocol::WindowAction) -> Result<Value> {
+            fn window(&self, _: desktop_core::ipc::protocol::WindowAction) -> Result<Value> {
                 Ok(Value::Null)
             }
         }
@@ -419,7 +449,7 @@ mod tests {
             resources: crate::io::limits::Resources::from_env(),
             state: Mutex::new(AppState::default()),
             state_publication: Mutex::new(()),
-            menu_labels: Mutex::new(crate::menu::MenuLabels::default()),
+            menu_labels: Mutex::new(desktop_core::menu::MenuLabels::default()),
             host: host.clone(),
             started: Instant::now(),
         });

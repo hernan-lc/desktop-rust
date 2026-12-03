@@ -3,5 +3,3 @@
 
 pub mod commands;
 pub mod dispatcher;
-
-pub use dispatcher::{Outcome, invoke, send};

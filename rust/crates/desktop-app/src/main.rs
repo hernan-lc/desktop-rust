@@ -18,16 +18,19 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod app;
 mod backend;
 mod bridge;
 mod host;
 mod instance;
+mod io;
 mod menu;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_file_drop;
 mod navigation;
 mod protocol;
 mod shutdown;
+mod state;
 
 use std::sync::{Arc, Mutex};
 
@@ -39,7 +42,7 @@ use tao::{
 };
 use wry::WebViewBuilder;
 
-use desktop_core::app::DesktopApp;
+use crate::app::DesktopApp;
 use desktop_core::ipc::channels::event;
 
 use crate::actions::ActionEffect;

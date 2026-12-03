@@ -5,6 +5,10 @@
 //! talks to its host through the [`Host`] trait, implemented by the `tao` +
 //! `wry` binary in `desktop-app`.
 //!
+//! Being absorbed into `desktop-app` module by module: the application core
+//! (`app`, `state`, `io`) already lives there; this crate retains the leaf
+//! services until their last consumers move.
+//!
 //! ## Layout
 //!
 //! | Module | TypeScript origin |
@@ -13,7 +17,6 @@
 //! | [`git`] | `app/src/lib/git/**` (71 files) |
 //! | [`storage`] | `app/src/lib/databases`, `local-storage`, `token-store` |
 //! | [`api`] | `app/src/lib/api.ts`, `http.ts` |
-//! | [`state`] | `app-store.ts`, `dispatcher.ts`, sub-stores |
 //! | [`ipc`] | `ipc-shared.ts`, `ipc-renderer.ts`, `ipc-main.ts` |
 //! | [`platform`] | `main-process/*`, `shell.ts`, `notifications.ts` |
 //!
@@ -26,18 +29,14 @@
 //! protocol and talks to Rust through a small `ipcRenderer`-compatible shim.
 
 pub mod api;
-pub mod app;
 pub mod error;
 pub mod git;
-pub mod io;
 pub mod ipc;
 pub mod menu;
 pub mod models;
 pub mod platform;
-pub mod state;
 pub mod storage;
 
-pub use app::{DesktopApp, STATE_CHANGED};
 pub use error::{AppError, GitError, GitErrorKind, Result, RpcError};
 pub use ipc::protocol::Host;
 pub use models::app_state::AppState;
@@ -62,43 +61,13 @@ mod tests {
 
     #[test]
     fn ipc_contract_covers_all_electron_channels() {
-        assert_eq!(ipc::channels::invoke::ALL.len(), 26);
+        assert_eq!(ipc::channels::invoke::ALL.len(), 25);
         assert_eq!(ipc::channels::send::ALL.len(), 30);
         assert_eq!(ipc::channels::event::ALL.len(), 20);
-        assert_eq!(26 + 30 + 20, 76);
+        assert_eq!(25 + 30 + 20, 75);
         for channel in ipc::channels::invoke::ALL {
             assert!(ipc::channels::is_known(channel), "{channel}");
         }
-    }
-
-    #[test]
-    fn unknown_channel_is_rejected() {
-        let app = DesktopApp::new(Arc::new(ipc::protocol::NullHost)).unwrap();
-        let error = app.invoke("does-not-exist", vec![]).unwrap_err();
-        assert!(matches!(error, AppError::UnknownChannel(_)));
-    }
-
-    #[test]
-    fn state_snapshot_never_contains_tokens() {
-        let app = DesktopApp::new(Arc::new(ipc::protocol::NullHost)).unwrap();
-        let snapshot = app.snapshot().unwrap();
-        assert!(
-            snapshot
-                .get("endpointTokens")
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn get_state_and_app_info_work_without_a_window() {
-        let app = DesktopApp::new(Arc::new(ipc::protocol::NullHost)).unwrap();
-        let info = app.invoke("desktop.get-app-info", vec![]).unwrap();
-        assert_eq!(info["runtime"], "tao + wry");
-        let state = app.invoke("desktop.get-state", vec![]).unwrap();
-        assert!(state.get("repositories").is_some());
     }
 
     #[test]
