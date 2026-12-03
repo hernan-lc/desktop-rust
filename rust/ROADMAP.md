@@ -397,12 +397,12 @@ machinery, test fixtures, and release infrastructure remain migration work.
       with a static import; require() is unavailable in the ESM transform
       and vitest swallows process.stderr.write inconsistently).
 
-- [~] Replace the assisted-commit transaction's Node async-hooks ownership
-      with explicit scoped ownership (done: `IRepositoryGitScope` threaded
-      through the lease and pipeline, verified in a real Chromium runtime and
-      a shimmed coordinator run). Still open: a fully Rust-owned transaction
-      that absorbs the renderer file fences/snapshots and deletes the
-      async-hooks shim.
+- [x] Replace the assisted-commit transaction's Node async-hooks ownership
+      with explicit scoped ownership (`IRepositoryGitScope` threaded
+      through the lease and pipeline; the async_hooks apparatus and the web
+      shim deleted — repository operation context is sync-visible in every
+      realm, matching production webview semantics). Still open: a fully
+      Rust-owned transaction that absorbs the renderer file fences/snapshots.
       Measured decomposition (propagation-disabled probe: `createHook({})`
       plus forced `supportsAsyncPropagation = false` in the Node test realm,
       which exactly reproduces the production webview shim semantics — the
@@ -994,11 +994,13 @@ machinery, test fixtures, and release infrastructure remain migration work.
 
 - [x] Reach zero measured renderer imports for `dugite`, `os`, `crypto`, and
       `keytar`.
-- [ ] Reach zero measured renderer imports for `fs`, `child_process`,
-      `async_hooks`, `net`, `path`, and `registry-js`. Current: `fs`,
-      `child_process`, `path`, and `registry-js` are zero; `async_hooks` 1
-      (ambient Node fallback for repository operation ownership) and `net` 1
-      (trampoline server) remain.
+- [x] Reach zero measured renderer imports for `fs`, `child_process`,
+      `async_hooks`, `net`, `path`, and `registry-js` — measured zero across
+      every tracked module (`npm run migration:status`) after the async_hooks
+      apparatus deletion and the trampoline/net deletion. Note this metric
+      counts renderer-source imports; bundled dependencies still resolve
+      `child_process`/`path`/`stream`/`fs` through the vite aliases (see the
+      shim deletion probe above).
 - [ ] Delete each `app/src/web/*` shim after production consumers and dependent
       tests no longer use it.
 
@@ -1095,6 +1097,24 @@ zero. Three dead-machinery test files were deleted
 (`trampoline-credential-helper-test`, `refreshable-credentials-test`,
 `refresh-token-consumers-test` — the latter two's credential-refresh coverage
 should be re-established against the native broker as follow-up).
+
+### Web-shim deletion probe (measured, this session)
+
+A build-level probe (pointing each vite alias at a nonexistent path) measured
+exactly which web shims the production bundle still resolves:
+
+- **Still imported by bundled dependencies** (deletion blocked on dependency
+  migration, not renderer code): `child_process` and `path` and `stream` —
+  imported by `@github/copilot-sdk` / vscode-jsonrpc chain — and `fs`.
+  Their endgame is the Copilot/SDK ownership migration (roadmap line ~650),
+  not shim work.
+- **Orphaned in production**: `fs-promises` resolves nowhere in the bundle.
+  Deletion is still blocked by the test realm: `web-fs-*` tests exercise the
+  shim by path and `legacy-hooks/with-hooks-env.ts` imports mkdtemp/cp/rm
+  from it. Correct deletion sequence: repoint with-hooks-env at
+  `node:fs/promises` (tests run in the node realm), re-express the web-fs-*
+  coverage against the typed host fs operations if still valuable, then
+  delete the shim and its two vite aliases.
 
 ### Follow-up: host clone config_parameters channel
 
