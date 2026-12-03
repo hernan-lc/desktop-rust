@@ -450,6 +450,15 @@ export class BackendError extends Error implements IBackendError {
 }
 
 /** Fetch review refused the URL before any network or ref mutation occurred. */
+/** Construct the standardized invalid-response wire error. */
+export function invalidResponse(message: string): BackendError {
+  return new BackendError({
+    code: 'invalid_response',
+    message,
+    retryable: false,
+  })
+}
+
 export class FetchPreviewUnsupported extends Error {}
 export class NativePushHooksUnsupported extends Error {}
 

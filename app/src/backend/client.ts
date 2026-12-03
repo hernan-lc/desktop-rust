@@ -82,6 +82,7 @@ import {
   toBackendError,
   validateRemoteProxy,
   registerAskpassPromptHandler,
+  invalidResponse,
 } from './client-support'
 export * from './client-support'
 export class BackendClient {
@@ -128,21 +129,13 @@ export class BackendClient {
         : await this.request('open_repository', { path })
     if (path === null) {
       if (result !== null)
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid repository clear response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid repository clear response')
     } else if (
       !isRecord(result) ||
       typeof result.root_id !== 'string' ||
       !/^[a-f0-9]{64}$/.test(result.root_id)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository selection response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository selection response')
     }
   }
 
@@ -319,11 +312,7 @@ export class BackendClient {
       !Array.isArray(value.terminals) ||
       value.terminals.length > 64
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid terminal discovery response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid terminal discovery response')
     }
     return value.terminals.map(terminal => {
       if (
@@ -339,11 +328,7 @@ export class BackendClient {
             !terminal.bundle_id ||
             terminal.bundle_id.length > 256))
       ) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid terminal discovery response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid terminal discovery response')
       }
       return {
         name: terminal.name,
@@ -549,11 +534,7 @@ export class BackendClient {
           entry.notes.every((note: unknown) => typeof note === 'string')
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid changelog response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid changelog response')
     }
     return value
   }
@@ -573,11 +554,7 @@ export class BackendClient {
       !Array.isArray(value.editors) ||
       value.editors.length > 128
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid editor discovery response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid editor discovery response')
     }
     return value.editors
       .map(editor => {
@@ -592,11 +569,7 @@ export class BackendClient {
           typeof editor.terminal !== 'boolean' ||
           typeof editor.directories !== 'boolean'
         ) {
-          throw new BackendError({
-            code: 'invalid_response',
-            message: 'Invalid editor discovery response',
-            retryable: false,
-          })
+          throw invalidResponse('Invalid editor discovery response')
         }
         return editor
       })
@@ -663,11 +636,7 @@ export class BackendClient {
         value.bundle_id !== null &&
         typeof value.bundle_id !== 'string')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid custom integration validation response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid custom integration validation response')
     }
     return {
       isValid: value.is_valid,
@@ -694,11 +663,7 @@ export class BackendClient {
       !value.endsWith('.app') ||
       value.includes('\0')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid macOS application path response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid macOS application path response')
     }
     return value
   }
@@ -723,11 +688,7 @@ export class BackendClient {
       value.length > 64 ||
       !value.every(item => typeof item === 'string')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid custom integration arguments',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid custom integration arguments')
     }
     return value
   }
@@ -866,21 +827,13 @@ export class BackendClient {
       !isRecord(value) ||
       (value.kind !== 'success' && value.kind !== 'failure')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid hooks shell environment response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid hooks shell environment response')
     }
     if (value.kind === 'failure') {
       return { kind: 'failure', shellKind }
     }
     if (!isRecord(value.env) || Object.keys(value.env).length > 1024) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid hooks shell environment entries',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid hooks shell environment entries')
     }
     const env: Record<string, string> = Object.create(null)
     for (const [name, entry] of Object.entries(value.env)) {
@@ -893,11 +846,7 @@ export class BackendClient {
         entry.length > 256 * 1024 ||
         entry.includes('\0')
       ) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid hooks shell environment entry',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid hooks shell environment entry')
       }
       env[name] = entry
     }
@@ -941,11 +890,7 @@ export class BackendClient {
         value.length > 65536 ||
         value.includes('\0'))
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid executable resolution response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid executable resolution response')
     }
     return value
   }
@@ -965,11 +910,7 @@ export class BackendClient {
         value.length > 4096 ||
         value.includes('\0'))
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Git install path response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Git install path response')
     }
     return value
   }
@@ -1003,11 +944,7 @@ export class BackendClient {
       !validString((value as Record<string, unknown>).main_binary_name) ||
       !validString((value as Record<string, unknown>).display_icon)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Copilot install metadata response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Copilot install metadata response')
     }
     const record = value as Record<string, unknown>
     return {
@@ -1056,11 +993,7 @@ export class BackendClient {
       typeof value.message !== 'string' ||
       value.message.length > 1024 * 1024
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Copilot app handoff response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Copilot app handoff response')
     }
     return { kind: value.kind, message: value.message }
   }
@@ -1072,11 +1005,7 @@ export class BackendClient {
         ? await this.request('git_info', { operation: { type: 'version' } })
         : await this.request('git_version', {})
     if (typeof value !== 'string' || value.length === 0 || value.length > 256) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Git version response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Git version response')
     }
     return value
   }
@@ -1094,19 +1023,11 @@ export class BackendClient {
       result.scope !== 'global' ||
       !isRecord(result.values)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid global Git settings response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid global Git settings response')
     }
     const value = result.values[key]
     if (value !== null && typeof value !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid global Git setting value',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid global Git setting value')
     }
     return value
   }
@@ -1139,11 +1060,7 @@ export class BackendClient {
       value.length > 65536 ||
       value.includes('\0')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid global Git configuration path',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid global Git configuration path')
     }
     return value
   }
@@ -1155,11 +1072,7 @@ export class BackendClient {
         ? await this.request('git_info', { operation: { type: 'lfs_status' } })
         : await this.request('lfs_tool_status', {})
     if (!isRecord(value) || typeof value.available !== 'boolean') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Git LFS status response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Git LFS status response')
     }
     return value.available
   }
@@ -1208,11 +1121,7 @@ export class BackendClient {
       typeof value.stdout !== 'string' ||
       typeof value.stderr !== 'string'
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Git LFS setup response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Git LFS setup response')
     }
     if (value.code !== 0) {
       throw new BackendError({
@@ -1240,11 +1149,7 @@ export class BackendClient {
         ? typeof value.using_lfs !== 'boolean'
         : value.using_lfs !== null)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository Git LFS status response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository Git LFS status response')
     }
     return value.using_lfs === true
   }
@@ -1268,11 +1173,7 @@ export class BackendClient {
       value.length !== paths.length ||
       !value.every(item => typeof item === 'boolean')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Git LFS attribute response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Git LFS attribute response')
     }
     return value
   }
@@ -1302,11 +1203,7 @@ export class BackendClient {
       (typeof value !== 'string' ||
         (canonicalBool && value !== 'true' && value !== 'false'))
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Git setting response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Git setting response')
     }
     return value
   }
@@ -1319,11 +1216,7 @@ export class BackendClient {
       {}
     )
     if (typeof value !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository description response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository description response')
     }
     return value
   }
@@ -1352,11 +1245,7 @@ export class BackendClient {
           return value
       } catch {}
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid submodule link response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid submodule link response')
   }
 
   /** Write the description of the explicitly requested repository. */
@@ -1378,11 +1267,7 @@ export class BackendClient {
             description,
           })
     if (value !== null) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository description update response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository description update response')
     }
   }
 
@@ -1424,11 +1309,7 @@ export class BackendClient {
       value !== null &&
       (action.type !== 'read' || typeof value !== 'string')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid ignore file response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid ignore file response')
     }
     return value as string | null
   }
@@ -1468,11 +1349,7 @@ export class BackendClient {
           })
         : await this.request('write_repository_creation_file', params)
     if (value !== null) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid creation file update response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid creation file update response')
     }
   }
 
@@ -1548,11 +1425,7 @@ export class BackendClient {
             default_branch: defaultBranch,
           })
     if (value !== null) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository initialization response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository initialization response')
     }
   }
 
@@ -1578,11 +1451,7 @@ export class BackendClient {
             environment: serializedEnvironment,
           })
     if (value !== null && (typeof value !== 'string' || value.length > 65536)) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid effective Git identity response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid effective Git identity response')
     }
     return value
   }
@@ -1613,11 +1482,7 @@ export class BackendClient {
           remote.url.length > 0
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid remote discovery response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid remote discovery response')
     }
     return value as Array<{ name: string; url: string }>
   }
@@ -1650,11 +1515,7 @@ export class BackendClient {
             { path: repositoryPath }
           )
     const invalid = () =>
-      new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid working tree list',
-        retryable: false,
-      })
+      invalidResponse('Invalid working tree list')
     if (!Array.isArray(value)) throw invalid()
     const seen = new Set<string>()
     return value.map((entry, index) => {
@@ -1729,11 +1590,7 @@ export class BackendClient {
       value.url.length <= 16384
     )
       return { kind: 'resolved', url: value.url }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid remote URL response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid remote URL response')
   }
 
   /** Apply a supported remote configuration change without echoing its URL. */
@@ -1821,11 +1678,7 @@ export class BackendClient {
         value: entry.value as string | null,
       }))
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted-commit configuration response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted-commit configuration response')
   }
 
   async repositoryAssistedCommitPushConfiguration(
@@ -1859,11 +1712,7 @@ export class BackendClient {
         value: entry.value as string,
       }))
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted push configuration response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted push configuration response')
   }
 
   async repositoryAssistedCommitConfigValues(
@@ -1891,11 +1740,7 @@ export class BackendClient {
     ) {
       return value.values as string[]
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted configuration values response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted configuration values response')
   }
 
   async repositoryAssistedCommitRemotePushUrls(
@@ -1929,11 +1774,7 @@ export class BackendClient {
         stderr: value.stderr,
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid remote push URL response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid remote push URL response')
   }
 
   async repositoryAssistedCommitAttributeSource(
@@ -1964,11 +1805,7 @@ export class BackendClient {
         stderr: value.stderr,
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid attribute source response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid attribute source response')
   }
 
   async repositoryAssistedCommitConfigPath(
@@ -1988,11 +1825,7 @@ export class BackendClient {
     ) {
       return value.stdout
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid configuration path response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid configuration path response')
   }
 
   async repositoryAssistedCommitRefFormat(
@@ -2017,11 +1850,7 @@ export class BackendClient {
     if (isRecord(value) && typeof value.valid === 'boolean') {
       return value.valid
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid reference format response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid reference format response')
   }
 
   async repositoryAssistedCommitStagedConfigValues(
@@ -2054,11 +1883,7 @@ export class BackendClient {
       typeof upload.id !== 'string' ||
       !/^[0-9a-f-]{36}$/.test(upload.id)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid configuration upload',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid configuration upload')
     const uploadId = upload.id
     try {
       for (let offset = 0; offset < input.length; ) {
@@ -2071,11 +1896,7 @@ export class BackendClient {
         )
         offset += chunk.length
         if (!isRecord(result) || result.size !== offset)
-          throw new BackendError({
-            code: 'invalid_response',
-            message: 'Invalid configuration upload progress',
-            retryable: false,
-          })
+          throw invalidResponse('Invalid configuration upload progress')
       }
       const value = await this.repositoryRead(
         repositoryPath,
@@ -2096,11 +1917,7 @@ export class BackendClient {
       ) {
         return value.values as string[]
       }
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid staged configuration values response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid staged configuration values response')
     } catch (error) {
       try {
         await this.repositoryRendererRequest(
@@ -2144,11 +1961,7 @@ export class BackendClient {
         target: reference.target as string | null,
       }))
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted-commit refs response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted-commit refs response')
   }
 
   async repositoryAssistedCommitIndexEntries(
@@ -2166,11 +1979,7 @@ export class BackendClient {
     ) {
       return Buffer.from(value.entries_base64, 'base64')
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted-commit index entries response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted-commit index entries response')
   }
 
   /**
@@ -2198,11 +2007,7 @@ export class BackendClient {
       { path }
     )
     if (!isRecord(value) || typeof value.kind !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit index state response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit index state response')
     }
     if (
       value.kind === 'invalid' &&
@@ -2212,11 +2017,7 @@ export class BackendClient {
       return { kind: 'invalid', message: value.message }
     }
     if (value.kind !== 'ok') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit index state response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit index state response')
     }
     if (value.state === null) {
       return { kind: 'ok', state: null }
@@ -2234,11 +2035,7 @@ export class BackendClient {
       typeof state.mtime_ms !== 'number' ||
       !Number.isFinite(state.mtime_ms)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit index state response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit index state response')
     }
     return {
       kind: 'ok',
@@ -2264,11 +2061,7 @@ export class BackendClient {
     what: string
   ): { kind: string; [key: string]: unknown } {
     if (!isRecord(value) || typeof value.kind !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: `Invalid ${what} response`,
-        retryable: false,
-      })
+      throw invalidResponse(`Invalid ${what} response`)
     }
     return value as { kind: string; [key: string]: unknown }
   }
@@ -2297,11 +2090,7 @@ export class BackendClient {
     if (value.kind === 'invalid' && typeof value.message === 'string') {
       throw new AssistedCommitPathLayoutError(value.message)
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid realpath response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid realpath response')
   }
 
   /** lstat an absolute host path; `null` means the entry is missing. */
@@ -2355,11 +2144,7 @@ export class BackendClient {
     if (value.kind === 'invalid' && typeof value.message === 'string') {
       throw new AssistedCommitPathLayoutError(value.message)
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid stat response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid stat response')
   }
 
   /** Read a bounded regular file; `null` means the entry is missing. */
@@ -2389,11 +2174,7 @@ export class BackendClient {
     if (value.kind === 'invalid' && typeof value.message === 'string') {
       throw new AssistedCommitPathLayoutError(value.message)
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid read response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid read response')
   }
 
   /** Read a symlink's target; `null` means the entry is missing. */
@@ -2422,11 +2203,7 @@ export class BackendClient {
     if (value.kind === 'invalid' && typeof value.message === 'string') {
       throw new AssistedCommitPathLayoutError(value.message)
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid readlink response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid readlink response')
   }
 
   /**
@@ -2472,11 +2249,7 @@ export class BackendClient {
     if (value.kind === 'invalid' && typeof value.message === 'string') {
       throw new AssistedCommitPathLayoutError(value.message)
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid verified read response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid verified read response')
   }
 
   /** Verified-read several absolute host paths in one call, order preserved. */
@@ -2500,19 +2273,11 @@ export class BackendClient {
       !Array.isArray(value.results) ||
       value.results.length !== paths.length
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid verified read-many response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid verified read-many response')
     }
     return value.results.map(entry => {
       if (!isRecord(entry)) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid verified read-many entry',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid verified read-many entry')
       }
       if (
         entry.kind === 'missing_parent' ||
@@ -2536,11 +2301,7 @@ export class BackendClient {
       if (entry.kind === 'invalid' && typeof entry.message === 'string') {
         throw new AssistedCommitPathLayoutError(entry.message)
       }
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid verified read-many entry',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid verified read-many entry')
     })
   }
 
@@ -2569,11 +2330,7 @@ export class BackendClient {
         stat: stat as unknown as IHostFileStat,
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid workspace create response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid workspace create response')
   }
 
   /** Remove an owned workspace directory after identity proof. */
@@ -2597,11 +2354,7 @@ export class BackendClient {
     if (value.kind === 'invalid' && typeof value.message === 'string') {
       throw new AssistedCommitPathLayoutError(value.message)
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid workspace remove response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid workspace remove response')
   }
 
   /** Rename an absolute host path onto another. */
@@ -2698,11 +2451,7 @@ export class BackendClient {
     ) {
       return { kind: value.kind, message: value.message }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid selected file state response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid selected file state response')
   }
 
   /** List directory entry names; `null` means the directory is missing. */
@@ -2736,11 +2485,7 @@ export class BackendClient {
     if (value.kind === 'invalid' && typeof value.message === 'string') {
       throw new AssistedCommitPathLayoutError(value.message)
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid readdir response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid readdir response')
   }
 
   /** Verify absolute parent paths are real directories. */
@@ -2768,11 +2513,7 @@ export class BackendClient {
     ) {
       return { kind: 'unsafe', path: value.path }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid parents verify response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid parents verify response')
   }
 
   /** Re-verify selected files against snapshot expectations. */
@@ -2824,11 +2565,7 @@ export class BackendClient {
     ) {
       return { kind: value.kind, path: value.path }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid selected files verify response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid selected files verify response')
   }
 
   /** Verify every entry under a path is a real directory. */
@@ -2857,11 +2594,7 @@ export class BackendClient {
     ) {
       return { kind: 'mismatch', path: value.path }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid directory scan response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid directory scan response')
   }
 
   async repositoryRendererHooks(
@@ -2887,11 +2620,7 @@ export class BackendClient {
     ) {
       return { path: value.path, hooks: value.hooks }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid renderer hooks response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid renderer hooks response')
   }
 
   async repositoryAssistedCommitTreeEntry(
@@ -2941,11 +2670,7 @@ export class BackendClient {
     ) {
       return { kind: 'entry', mode: value.mode, sha: value.sha }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted tree entry response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted tree entry response')
   }
 
   async repositoryAssistedCommitTreeRevision(
@@ -2976,11 +2701,7 @@ export class BackendClient {
     ) {
       return value.tree
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted tree revision response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted tree revision response')
   }
 
   async repositoryAssistedCommitCaptureConfig(
@@ -3009,11 +2730,7 @@ export class BackendClient {
         filterOutput: value.filter_output,
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted capture configuration response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted capture configuration response')
   }
 
   async repositoryAssistedCommitIndexTree(
@@ -3090,11 +2807,7 @@ export class BackendClient {
             : Buffer.from(value.index_base64 as string, 'base64'),
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted index tree response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted index tree response')
   }
 
   async repositoryAssistedCommitDiffDriver(
@@ -3128,11 +2841,7 @@ export class BackendClient {
     ) {
       return { kind: value.kind }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted diff driver response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted diff driver response')
   }
 
   async repositoryAssistedCommitBlob(
@@ -3161,11 +2870,7 @@ export class BackendClient {
       if (decoded instanceof Uint8Array) {
         return Buffer.from(decoded)
       }
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted blob response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted blob response')
     })
   }
 
@@ -3206,11 +2911,7 @@ export class BackendClient {
         ) {
           return value.sha
         }
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid assisted hash blob response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid assisted hash blob response')
       }
     )
   }
@@ -3258,11 +2959,7 @@ export class BackendClient {
         }
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted commit verification response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted commit verification response')
   }
 
   async repositoryAssistedCommitValidateMessages(
@@ -3315,11 +3012,7 @@ export class BackendClient {
     ) {
       return value.objects_base64.map(object => Buffer.from(object, 'base64'))
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted message validation response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted message validation response')
   }
 
   async repositoryAssistedCommitPrivateTip(
@@ -3339,11 +3032,7 @@ export class BackendClient {
     ) {
       return value.sha
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted private tip response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted private tip response')
   }
 
   async repositoryAssistedCommitFrozenDiff(
@@ -3389,11 +3078,7 @@ export class BackendClient {
       if (decoded instanceof Uint8Array) {
         return Buffer.from(decoded)
       }
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted frozen diff response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted frozen diff response')
     })
   }
 
@@ -3435,11 +3120,7 @@ export class BackendClient {
       if (decoded instanceof Uint8Array) {
         return Buffer.from(decoded)
       }
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted certification diff response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted certification diff response')
     })
   }
 
@@ -3494,11 +3175,7 @@ export class BackendClient {
         ) {
           return value.sha
         }
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid assisted native conversion response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid assisted native conversion response')
       }
     )
   }
@@ -3537,11 +3214,7 @@ export class BackendClient {
         return bytes
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid renderer credential response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid renderer credential response')
   }
 
   async repositoryAssistedCommitCreate(
@@ -3709,11 +3382,7 @@ export class BackendClient {
         stderr: Buffer.from(value.stderr_base64, 'base64'),
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted commit creation response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted commit creation response')
   }
 
   async repositoryAssistedCommitGitPath(
@@ -3733,11 +3402,7 @@ export class BackendClient {
     ) {
       return value.path
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted-commit Git path response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted-commit Git path response')
   }
 
   async repositoryAssistedCommitPushPaths(
@@ -3797,11 +3462,7 @@ export class BackendClient {
         replace: value.replace,
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted-commit push paths response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted-commit push paths response')
   }
 
   async repositoryAssistedCommitSafety(
@@ -3824,11 +3485,7 @@ export class BackendClient {
     ) {
       return value as { kind: 'ok' } | { kind: 'invalid'; message: string }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted-commit safety response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted-commit safety response')
   }
 
   /** Read the assisted-commit HEAD identity and Git directory through Rust. */
@@ -3842,11 +3499,7 @@ export class BackendClient {
       { environment: serializeGitEnvironment(environment) }
     )
     if (!isRecord(value) || typeof value.kind !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit HEAD response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit HEAD response')
     }
     if (
       value.kind === 'invalid' &&
@@ -3885,11 +3538,7 @@ export class BackendClient {
         sha: value.sha,
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid assisted-commit HEAD response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid assisted-commit HEAD response')
   }
 
   /** Read the validated paths and expected value for a parent-owned ref lock. */
@@ -3920,11 +3569,7 @@ export class BackendClient {
       ) ||
       typeof value.matches !== 'boolean'
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid ref lock context response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid ref lock context response')
     }
     return { paths: value.paths, matches: value.matches }
   }
@@ -3997,11 +3642,7 @@ export class BackendClient {
       typeof value.fence_id !== 'string' ||
       !/^[0-9a-f-]{36}$/.test(value.fence_id)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit fence capture response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit fence capture response')
     }
     return value.fence_id
   }
@@ -4020,11 +3661,7 @@ export class BackendClient {
       (value.mismatched_path !== null &&
         typeof value.mismatched_path !== 'string')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit fence verify response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit fence verify response')
     }
     return value.mismatched_path
   }
@@ -4043,11 +3680,7 @@ export class BackendClient {
       (value.mismatched_path !== null &&
         typeof value.mismatched_path !== 'string')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit fence verify-many response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit fence verify-many response')
     }
     return value.mismatched_path
   }
@@ -4062,11 +3695,7 @@ export class BackendClient {
       fence_id: fenceId,
     })
     if (!isRecord(value) || Object.keys(value).length !== 0) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit fence release response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit fence release response')
     }
   }
 
@@ -4099,11 +3728,7 @@ export class BackendClient {
       !Number.isSafeInteger(Number(value.ino)) ||
       !Number.isSafeInteger(value.mode)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit lock acquire response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit lock acquire response')
     }
     return {
       lockId: value.lock_id as number,
@@ -4224,11 +3849,7 @@ export class BackendClient {
           }),
     })
     if (!isRecord(value) || typeof value.kind !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit private directory response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit private directory response')
     }
     if (
       value.kind === 'invalid' &&
@@ -4238,19 +3859,11 @@ export class BackendClient {
       return { kind: 'invalid', message: value.message }
     }
     if (value.kind !== 'ok' || !isRecord(value.environment)) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit private directory response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit private directory response')
     }
     const entries = Object.entries(value.environment)
     if (entries.length > 64) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid assisted-commit private directory response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid assisted-commit private directory response')
     }
     const environment: Record<string, string | undefined> = {}
     for (const [key, entry] of entries) {
@@ -4259,11 +3872,7 @@ export class BackendClient {
         key.length > 256 ||
         (entry !== null && (typeof entry !== 'string' || entry.length > 65536))
       ) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid assisted-commit private directory response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid assisted-commit private directory response')
       }
       environment[key] = entry === null ? undefined : entry
     }
@@ -4285,11 +3894,7 @@ export class BackendClient {
             reference,
           })
     if (value !== null && (typeof value !== 'string' || value.length > 65536)) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid symbolic ref response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid symbolic ref response')
     }
     return value
   }
@@ -4309,11 +3914,7 @@ export class BackendClient {
       }
     )
     if (value !== null && typeof value !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository Git identity response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository Git identity response')
     }
     return value
   }
@@ -4373,11 +3974,7 @@ export class BackendClient {
         }
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid repository type response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid repository type response')
   }
 
   /** Check a directory independently of the currently selected repository. */
@@ -4387,11 +3984,7 @@ export class BackendClient {
         ? await this.repositoryRead(path, 'directory_exists', {})
         : await this.request('directory_exists', { path })
     if (typeof value !== 'boolean') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid directory check response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid directory check response')
     }
     return value
   }
@@ -4403,11 +3996,7 @@ export class BackendClient {
         ? await this.repositoryRead(path, 'path_exists', {})
         : await this.request('path_exists', { path })
     if (typeof value !== 'boolean') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid path check response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid path check response')
     }
     return value
   }
@@ -4437,11 +4026,7 @@ export class BackendClient {
       value !== 'dangling_symlink' &&
       value !== 'unreadable'
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid clone destination response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid clone destination response')
     }
     return value
   }
@@ -4459,11 +4044,7 @@ export class BackendClient {
             report_recovery_status: true,
           })
     if (!Array.isArray(value) || value.length > 1024) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid clone recovery response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid clone recovery response')
     }
     return value.map(record => {
       if (
@@ -4474,11 +4055,7 @@ export class BackendClient {
         !isBackendGitPath(record.stage) ||
         typeof record.recoverable !== 'boolean'
       ) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid clone recovery response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid clone recovery response')
       }
       return {
         id: record.id,
@@ -4594,11 +4171,7 @@ export class BackendClient {
       !isBackendGitPath(value.record.path) ||
       !isBackendGitPath(value.retained_staging)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid clone completion response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid clone completion response')
     }
     return {
       kind: 'clone_completed_unselected',
@@ -4629,11 +4202,7 @@ export class BackendClient {
       !isBackendGitPath(value.path) ||
       !isBackendGitPath(value.retained_staging)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid clone recovery completion response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid clone recovery completion response')
     }
     return { path: value.path, retained_staging: value.retained_staging }
   }
@@ -4645,11 +4214,7 @@ export class BackendClient {
         ? await this.repositoryRead(path, 'canonical_mutation_path', {})
         : await this.request('canonical_mutation_path', { path })
     if (typeof value !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid canonical path response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid canonical path response')
     }
     return value
   }
@@ -4661,11 +4226,7 @@ export class BackendClient {
         ? await this.repositoryRead(path, 'trust_repository', {})
         : await this.request('trust_repository', { path })
     if (!isRecord(value) || value.trusted !== true) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository trust response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository trust response')
     }
   }
 
@@ -4694,11 +4255,7 @@ export class BackendClient {
           typeof branch.oid === 'string'
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid branch enumeration response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid branch enumeration response')
     }
     return value
   }
@@ -4721,11 +4278,7 @@ export class BackendClient {
           typeof item.oid === 'string'
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid merged branches response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid merged branches response')
     }
     return value
   }
@@ -4743,11 +4296,7 @@ export class BackendClient {
       value !== null &&
       (!Array.isArray(value) || !value.every(item => typeof item === 'string'))
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid branches pointing at response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid branches pointing at response')
     }
     return value
   }
@@ -4769,11 +4318,7 @@ export class BackendClient {
       value.ahead < 0 ||
       value.behind < 0
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid ahead/behind response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid ahead/behind response')
     }
     return { ahead: value.ahead, behind: value.behind }
   }
@@ -4787,11 +4332,7 @@ export class BackendClient {
       range,
     })
     if (value !== null && typeof value !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid revision list response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid revision list response')
     }
     return value
   }
@@ -4806,11 +4347,7 @@ export class BackendClient {
       { range }
     )
     if (typeof value !== 'boolean') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid merge commit response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid merge commit response')
     }
     return value
   }
@@ -4908,11 +4445,7 @@ export class BackendClient {
   > {
     const value = await this.repositoryRead(repositoryPath, 'index_changes', {})
     if (!Array.isArray(value)) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid index changes response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid index changes response')
     }
     const seen = new Set<string>()
     return value.map(entry => {
@@ -4922,11 +4455,7 @@ export class BackendClient {
         typeof entry.status !== 'string' ||
         !['A', 'D', 'M', 'T', 'U', 'X'].includes(entry.status)
       ) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid index changes response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid index changes response')
       }
       let path: string
       try {
@@ -4945,11 +4474,7 @@ export class BackendClient {
         })
       }
       if (path.length === 0 || path.includes('\0') || seen.has(path)) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid or duplicate staged path',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid or duplicate staged path')
       }
       seen.add(path)
       return { path, status: entry.status as 'A' | 'D' | 'M' | 'T' | 'U' | 'X' }
@@ -4968,11 +4493,7 @@ export class BackendClient {
       { revisions }
     )
     const invalid = () =>
-      new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid author response',
-        retryable: false,
-      })
+      invalidResponse('Invalid author response')
     const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
     if (
       !isRecord(value) ||
@@ -5023,11 +4544,7 @@ export class BackendClient {
         value.length % 4 !== 0 ||
         !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid commit metadata response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid commit metadata response')
     }
     return value as string | null
   }
@@ -5070,11 +4587,7 @@ export class BackendClient {
         value.length % 4 !== 0 ||
         !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid history response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid history response')
     return value as string | null
   }
 
@@ -5091,11 +4604,7 @@ export class BackendClient {
       value !== null &&
       (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid reflog response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid reflog response')
     return value as string | null
   }
 
@@ -5124,11 +4633,7 @@ export class BackendClient {
           typeof path === 'string' && path.length > 0 && !path.includes('\0')
       )
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository resource paths',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository resource paths')
     const paths = value.paths as string[]
     const objectDirectories = value.object_directories as string[]
     if (
@@ -5136,11 +4641,7 @@ export class BackendClient {
       paths[0] !== repositoryPath ||
       !objectDirectories.every((path, index) => paths[3 + index] === path)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Incomplete repository resource paths',
-        retryable: false,
-      })
+      throw invalidResponse('Incomplete repository resource paths')
     return {
       paths,
       objectDirectories,
@@ -5161,11 +4662,7 @@ export class BackendClient {
       value !== null &&
       (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid checkout history response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid checkout history response')
     return value as string | null
   }
 
@@ -5176,11 +4673,7 @@ export class BackendClient {
       {}
     )
     if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid tag refs response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid tag refs response')
     return value
   }
 
@@ -5194,11 +4687,7 @@ export class BackendClient {
       this.transport === 'wry' ? { commitish: revision } : { revision }
     )
     if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid changed files response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid changed files response')
     return value
   }
 
@@ -5270,11 +4759,7 @@ export class BackendClient {
             [...version].some(character => character.charCodeAt(0) < 0x20))
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid working file metadata response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid working file metadata response')
     }
     return value.versions as ReadonlyArray<string | null>
   }
@@ -5303,11 +4788,7 @@ export class BackendClient {
       typeof upload.id !== 'string' ||
       !/^[0-9a-f-]{36}$/.test(upload.id)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid working file upload',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid working file upload')
     const uploadId = upload.id
     try {
       for (let offset = 0; offset < content.length; ) {
@@ -5320,11 +4801,7 @@ export class BackendClient {
         )
         offset += chunk.length
         if (!isRecord(result) || result.size !== offset)
-          throw new BackendError({
-            code: 'invalid_response',
-            message: 'Invalid working file upload progress',
-            retryable: false,
-          })
+          throw invalidResponse('Invalid working file upload progress')
       }
       const value = await this.repositoryRendererRequest(
         repositoryPath,
@@ -5332,11 +4809,7 @@ export class BackendClient {
         { path, snapshot_id: uploadId, size: content.length }
       )
       if (!isRecord(value) || value.written !== true)
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Working file write outcome is uncertain',
-          retryable: false,
-        })
+        throw invalidResponse('Working file write outcome is uncertain')
     } catch (error) {
       try {
         await this.repositoryRendererRequest(
@@ -5390,11 +4863,7 @@ export class BackendClient {
       }
     )
     const invalid = () =>
-      new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid conflict review',
-        retryable: false,
-      })
+      invalidResponse('Invalid conflict review')
     if (isRecord(value) && value.kind === 'too_large') {
       throw new BackendError({
         code: 'file_too_large',
@@ -5484,17 +4953,9 @@ export class BackendClient {
       typeof detail.basis !== 'string' ||
       !/^[0-9a-f]{64}$/.test(detail.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid conflict review; refresh the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid conflict review; refresh the repository')
     if (!Array.isArray(detail.stages))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid conflict stages',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid conflict stages')
     const stages = new Set<number>()
     for (const stage of detail.stages) {
       if (
@@ -5502,11 +4963,7 @@ export class BackendClient {
         (stage.stage !== 1 && stage.stage !== 2 && stage.stage !== 3) ||
         stages.has(stage.stage)
       )
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid conflict stages',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid conflict stages')
       stages.add(stage.stage)
     }
     if (stages.has(2) !== expected.ours || stages.has(3) !== expected.theirs)
@@ -5601,11 +5058,7 @@ export class BackendClient {
         false
       )
       if (result === null)
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid commit diff response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid commit diff response')
       return result
     } finally {
       releaseTurn()
@@ -5668,11 +5121,7 @@ export class BackendClient {
         true
       )
       if (result !== null && !(result instanceof Uint8Array))
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Changed files output exceeds the supported size',
-          retryable: false,
-        })
+        throw invalidResponse('Changed files output exceeds the supported size')
       return result
     } finally {
       releaseTurn()
@@ -5794,11 +5243,7 @@ export class BackendClient {
         maxBytes
       )
       if (result !== null && !(result instanceof Uint8Array))
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid comparison snapshot',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid comparison snapshot')
       if (
         expectedSha256 !== undefined &&
         (!isRecord(value) || value.sha256 !== expectedSha256)
@@ -5850,11 +5295,7 @@ export class BackendClient {
         typeof upload.id !== 'string' ||
         !/^[0-9a-f-]{36}$/.test(upload.id)
       )
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid resolution upload',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid resolution upload')
       uploadId = upload.id
       for (let offset = 0; offset < content.length; ) {
         const chunk = content.subarray(offset, offset + 24 * 1024)
@@ -5866,11 +5307,7 @@ export class BackendClient {
         )
         offset += chunk.length
         if (!isRecord(result) || result.size !== offset)
-          throw new BackendError({
-            code: 'invalid_response',
-            message: 'Invalid resolution upload progress',
-            retryable: false,
-          })
+          throw invalidResponse('Invalid resolution upload progress')
       }
       const value = await this.repositoryRendererRequest(
         repositoryPath,
@@ -5889,21 +5326,13 @@ export class BackendClient {
         false
       )
       if (!(result instanceof Uint8Array) || result.length < 8)
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid resolution preview',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid resolution preview')
       const lengths = new DataView(result.buffer, result.byteOffset, 8)
       const oldLength = lengths.getUint32(0)
       const newLength = lengths.getUint32(4)
       const end = 8 + oldLength + newLength
       if (end > result.length)
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid resolution preview lengths',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid resolution preview lengths')
       const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
       return {
         oldContents: decoder.decode(result.subarray(8, 8 + oldLength)),
@@ -5949,11 +5378,7 @@ export class BackendClient {
       typeof upload.id !== 'string' ||
       !/^[0-9a-f-]{36}$/.test(upload.id)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: `Invalid ${label} upload`,
-        retryable: false,
-      })
+      throw invalidResponse(`Invalid ${label} upload`)
     }
     const uploadId = upload.id
     for (let offset = 0; offset < bytes.length; ) {
@@ -5966,11 +5391,7 @@ export class BackendClient {
       )
       offset += chunk.length
       if (!isRecord(result) || result.size !== offset) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: `Invalid ${label} upload progress`,
-          retryable: false,
-        })
+        throw invalidResponse(`Invalid ${label} upload progress`)
       }
     }
     return uploadId
@@ -6042,11 +5463,7 @@ export class BackendClient {
     ) {
       const decoded = atob(value.data)
       if (decoded.length > Math.min(2 * 1024 * 1024, maxBytes))
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid legacy comparison size',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid legacy comparison size')
       return Uint8Array.from(decoded, character => character.charCodeAt(0))
     }
     if (
@@ -6070,11 +5487,7 @@ export class BackendClient {
       typeof value.id !== 'string' ||
       !/^[0-9a-f-]{36}$/.test(value.id)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid comparison snapshot',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid comparison snapshot')
     const id = value.id
     try {
       if (
@@ -6082,11 +5495,7 @@ export class BackendClient {
         (value.size as number) < 0 ||
         (value.size as number) > maxBytes
       )
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid comparison size',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid comparison size')
       const size = value.size as number
       const bytes = new Uint8Array(size)
       for (let offset = 0; offset < size; ) {
@@ -6106,18 +5515,10 @@ export class BackendClient {
             chunk.data
           )
         )
-          throw new BackendError({
-            code: 'invalid_response',
-            message: 'Invalid comparison chunk',
-            retryable: false,
-          })
+          throw invalidResponse('Invalid comparison chunk')
         const decoded = atob(chunk.data)
         if (decoded.length !== length)
-          throw new BackendError({
-            code: 'invalid_response',
-            message: 'Incomplete comparison chunk',
-            retryable: false,
-          })
+          throw invalidResponse('Incomplete comparison chunk')
         for (let index = 0; index < decoded.length; index++)
           bytes[offset + index] = decoded.charCodeAt(index)
         offset += length
@@ -6184,18 +5585,10 @@ export class BackendClient {
           !value.branch.includes('\0'))
       )
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid selected commit review response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid selected commit review response')
     const review = value.review
     const invalid = () =>
-      new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid selected index review',
-        retryable: false,
-      })
+      invalidResponse('Invalid selected index review')
     if (
       !isRecord(review) ||
       typeof review.threshold_bytes !== 'number' ||
@@ -6262,11 +5655,7 @@ export class BackendClient {
           })
         : await this.repositoryRead(repositoryPath, operation.method, operation)
     if (!isRecord(value) || typeof value.matches !== 'boolean')
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid staged tree verification',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid staged tree verification')
     return value.matches
   }
 
@@ -6357,11 +5746,7 @@ export class BackendClient {
         value.id
       )
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Preparation outcome is uncertain; inspect commit checkpoints',
-        retryable: false,
-      })
+      throw invalidResponse('Preparation outcome is uncertain; inspect commit checkpoints')
     return value.id
   }
 
@@ -6497,11 +5882,7 @@ export class BackendClient {
       value.stderr.length > 131_072 ||
       typeof value.output_truncated !== 'boolean'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Commit outcome is uncertain; inspect commit checkpoints',
-        retryable: false,
-      })
+      throw invalidResponse('Commit outcome is uncertain; inspect commit checkpoints')
     return {
       oid: value.oid,
       stdout: value.stdout,
@@ -6521,11 +5902,7 @@ export class BackendClient {
       !Array.isArray(value.checkpoints) ||
       value.checkpoints.length > 1000
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid commit checkpoint history',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid commit checkpoint history')
     const ids = new Set<string>()
     for (const item of value.checkpoints) {
       if (
@@ -6548,17 +5925,9 @@ export class BackendClient {
                 !item.branch.includes('\0'))
             )))
       )
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid commit checkpoint history',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid commit checkpoint history')
       if (ids.has(item.id))
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Duplicate commit checkpoint ID',
-          retryable: false,
-        })
+        throw invalidResponse('Duplicate commit checkpoint ID')
       ids.add(item.id)
     }
     return value.checkpoints as CommitCheckpoint[]
@@ -6646,11 +6015,7 @@ export class BackendClient {
         value.operation_matches,
       ].every(flag => typeof flag === 'boolean')
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid commit checkpoint inspection',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid commit checkpoint inspection')
     return value as unknown as CommitCheckpointInspection
   }
 
@@ -6687,11 +6052,7 @@ export class BackendClient {
       typeof value.oid !== 'string' ||
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.oid)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Recovery outcome is uncertain; inspect commit checkpoints',
-        retryable: false,
-      })
+      throw invalidResponse('Recovery outcome is uncertain; inspect commit checkpoints')
     return value.oid
   }
 
@@ -6722,11 +6083,7 @@ export class BackendClient {
       })
     }
     if (!isRecord(value) || value.id !== id || value.state !== 'closed')
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Checkpoint outcome is uncertain; inspect commit checkpoints',
-        retryable: false,
-      })
+      throw invalidResponse('Checkpoint outcome is uncertain; inspect commit checkpoints')
   }
 
   async revalidateCommitCheckpoint(
@@ -6752,11 +6109,7 @@ export class BackendClient {
       !/^[a-f0-9]{64}$/.test(value.basis) ||
       typeof value.matches !== 'boolean'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid commit checkpoint revalidation',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid commit checkpoint revalidation')
     return { basis: value.basis, matches: value.matches }
   }
 
@@ -6800,11 +6153,7 @@ export class BackendClient {
           })
         : await this.repositoryRead(repositoryPath, operation.method, operation)
     if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Git trailer response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Git trailer response')
     return value
   }
 
@@ -6881,11 +6230,7 @@ export class BackendClient {
       typeof value.stdout !== 'string' ||
       typeof value.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Index update outcome is uncertain; inspect the index',
-        retryable: false,
-      })
+      throw invalidResponse('Index update outcome is uncertain; inspect the index')
     if (value.code !== 0)
       throw new BackendError({
         code: 'git_error',
@@ -7050,11 +6395,7 @@ export class BackendClient {
       throw verificationError
     }
     if (verification === undefined) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Git ref transaction did not prepare',
-        retryable: false,
-      })
+      throw invalidResponse('Git ref transaction did not prepare')
     }
   }
 
@@ -7153,11 +6494,7 @@ export class BackendClient {
       typeof value.stdout !== 'string' ||
       typeof value.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Unstage outcome is uncertain; inspect the index',
-        retryable: false,
-      })
+      throw invalidResponse('Unstage outcome is uncertain; inspect the index')
     if (value.code !== 0)
       throw new BackendError({
         code: 'git_error',
@@ -7256,11 +6593,7 @@ export class BackendClient {
           })
         : await this.repositoryRead(repositoryPath, operation.method, operation)
     if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid submodule status response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid submodule status response')
     return value
   }
 
@@ -7374,11 +6707,7 @@ export class BackendClient {
       typeof value.stdout !== 'string' ||
       typeof value.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Submodule update outcome is uncertain; inspect submodules',
-        retryable: false,
-      })
+      throw invalidResponse('Submodule update outcome is uncertain; inspect submodules')
     if (value.code !== 0)
       throw new BackendError({
         code: 'git_error',
@@ -7421,11 +6750,7 @@ export class BackendClient {
       (typeof value !== 'string' ||
         !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value))
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid merge-base result',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid merge-base result')
     return value as string | null
   }
 
@@ -7466,11 +6791,7 @@ export class BackendClient {
       value.conflicted_files <= 1_000_000
     )
       return { kind: 'conflicts', conflictedFiles: value.conflicted_files }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid merge preview response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid merge preview response')
   }
 
   async mutateRepositoryTag(
@@ -7572,11 +6893,7 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid branch creation review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid branch creation review')
     let result: unknown
     try {
       result = await call('create_branch', { basis: preview.basis })
@@ -7636,11 +6953,7 @@ export class BackendClient {
       value.endpoints.length < 1 ||
       value.endpoints.length > 32
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid remote deletion review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid remote deletion review')
     const endpoints = value.endpoints.map((entry, index) => {
       if (
         !isRecord(entry) ||
@@ -7655,11 +6968,7 @@ export class BackendClient {
         ) ||
         typeof entry.available_locally !== 'boolean'
       )
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid remote deletion destination',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid remote deletion destination')
       return {
         index,
         destination: entry.destination,
@@ -7729,11 +7038,7 @@ export class BackendClient {
       `refs/heads/${branch}`
     )
     if (!/^[a-f0-9]{64}$/.test(value.basis))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid branch deletion review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid branch deletion review')
     return { ...upstream, basis: value.basis, local: { name, tip, checkout } }
   }
 
@@ -7845,22 +7150,14 @@ export class BackendClient {
       {}
     )
     if (!Array.isArray(value) || value.length > 1000)
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid remote deletion history',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid remote deletion history')
     return value.map(record => {
       if (
         !isRecord(record) ||
         typeof record.id !== 'string' ||
         !/^[a-f0-9-]{36}$/.test(record.id)
       )
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid remote deletion record',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid remote deletion record')
       if (typeof record.error === 'string' && !Array.isArray(record.endpoints))
         return {
           id: record.id,
@@ -7874,11 +7171,7 @@ export class BackendClient {
         !Array.isArray(record.endpoints) ||
         record.endpoints.length > 32
       )
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid remote deletion record',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid remote deletion record')
       return {
         id: record.id,
         reference: record.reference,
@@ -7897,11 +7190,7 @@ export class BackendClient {
                 /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.backup_oid))
             )
           )
-            throw new BackendError({
-              code: 'invalid_response',
-              message: 'Invalid remote deletion recovery',
-              retryable: false,
-            })
+            throw invalidResponse('Invalid remote deletion recovery')
           return {
             index,
             destination: entry.destination,
@@ -8141,11 +7430,7 @@ export class BackendClient {
       { oid }
     )
     if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid stash changes response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid stash changes response')
     return value
   }
 
@@ -8213,11 +7498,7 @@ export class BackendClient {
       !Array.isArray(listing.entries) ||
       listing.entries.length > 1000
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid stash list',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid stash list')
     let selected: number | undefined
     for (const [position, entry] of listing.entries.entries()) {
       if (
@@ -8227,11 +7508,7 @@ export class BackendClient {
         !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.oid) ||
         !(entry.branch === null || typeof entry.branch === 'string')
       )
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid stash entry',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid stash entry')
       if (
         selected === undefined &&
         entry.oid === oid &&
@@ -8525,11 +7802,7 @@ export class BackendClient {
       preview.target.detached !== true ||
       preview.target.oid !== commit
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid commit checkout review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid commit checkout review')
     let value: unknown
     try {
       value = await call('renderer_detach', {
@@ -8631,11 +7904,7 @@ export class BackendClient {
       typeof value.stdout !== 'string' ||
       !['complete', 'conflict', 'failed'].includes(String(value.outcome))
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Revert outcome is uncertain; inspect HEAD and revert state',
-        retryable: false,
-      })
+      throw invalidResponse('Revert outcome is uncertain; inspect HEAD and revert state')
     if (
       value.outcome === 'complete' &&
       value.code === 0 &&
@@ -8697,11 +7966,7 @@ export class BackendClient {
         false
       )
       if (!(result instanceof Uint8Array))
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid blob snapshot',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid blob snapshot')
       return result
     } finally {
       releaseTurn()
@@ -8732,22 +7997,14 @@ export class BackendClient {
         value.length % 4 !== 0 ||
         !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid blob preview response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid blob preview response')
     if (
       typeof value === 'string' &&
       (value.length / 4) * 3 -
         (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0) >
         length
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Oversized blob preview response',
-        retryable: false,
-      })
+      throw invalidResponse('Oversized blob preview response')
     return value as string | null
   }
 
@@ -8790,20 +8047,12 @@ export class BackendClient {
       value.data.length % 4 !== 0 ||
       !/^[A-Za-z0-9+/]*={0,2}$/.test(value.data)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid blob chunk response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid blob chunk response')
     const bytes =
       (value.data.length / 4) * 3 -
       (value.data.endsWith('==') ? 2 : value.data.endsWith('=') ? 1 : 0)
     if (bytes !== Math.min(length, (value.size as number) - offset))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Incomplete blob chunk response',
-        retryable: false,
-      })
+      throw invalidResponse('Incomplete blob chunk response')
     return { oid: value.oid, size: value.size as number, data: value.data }
   }
 
@@ -8825,11 +8074,7 @@ export class BackendClient {
       v.length % 4 === 0 &&
       /^[A-Za-z0-9+/]*={0,2}$/.test(v)
     if (!isRecord(value) || !valid(value.stdout) || !valid(value.stderr))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid working diff response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid working diff response')
     return { stdout: value.stdout, stderr: value.stderr }
   }
 
@@ -8880,19 +8125,11 @@ export class BackendClient {
       value.files.length === 0 ||
       value.files.length > 8192
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid discard review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid discard review')
     const seen = new Set<string>()
     const files = value.files.map(entry => {
       if (!isRecord(entry) || !isBackendGitPath(entry.path))
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid discard review path',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid discard review path')
       let path: string
       try {
         path =
@@ -8910,20 +8147,12 @@ export class BackendClient {
         })
       }
       if (!path || path.includes('\0') || seen.has(path))
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid discard review path',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid discard review path')
       seen.add(path)
       return path
     })
     if (paths.some(path => !seen.has(path)))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Discard review omitted a selected path',
-        retryable: false,
-      })
+      throw invalidResponse('Discard review omitted a selected path')
     return { basis: value.basis, files }
   }
 
@@ -8972,11 +8201,7 @@ export class BackendClient {
       {}
     )
     const invalid = () =>
-      new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid discard recovery history',
-        retryable: false,
-      })
+      invalidResponse('Invalid discard recovery history')
     if (!Array.isArray(value) || value.length > 1000) throw invalid()
     const ids = new Set<string>()
     return value.map(entry => {
@@ -9040,11 +8265,7 @@ export class BackendClient {
       { path, staged: false }
     )
     if (!isCopilotCommitDiff(result))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid working diff response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid working diff response')
     return result
   }
 
@@ -9147,11 +8368,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Line staging outcome is uncertain; inspect the index',
-        retryable: false,
-      })
+      throw invalidResponse('Line staging outcome is uncertain; inspect the index')
   }
 
   async repositoryDiscardSelection(
@@ -9188,11 +8405,7 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid discard preview',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid discard preview')
     }
     let result: unknown
     try {
@@ -9383,11 +8596,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Squash abort outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Squash abort outcome is uncertain; inspect the repository')
     if (result.code !== 0)
       throw new BackendError({
         code: 'git_error',
@@ -9446,11 +8655,7 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid remote HEAD review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid remote HEAD review')
     let result: unknown
     try {
       result = await call('renderer_remote_head', { basis: preview.basis })
@@ -9554,11 +8759,7 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid pull review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid pull review')
     }
     onReviewed?.()
     let result: unknown
@@ -9594,19 +8795,11 @@ export class BackendClient {
             ].includes(result.error_kind))
         ))
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Pull outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Pull outcome is uncertain; inspect the repository')
     }
     if (result.code === 0) {
       if (result.error_kind !== null)
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid pull result; inspect the repository',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid pull result; inspect the repository')
       return
     }
     return {
@@ -9687,11 +8880,7 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid fetch review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid fetch review')
     let result: unknown
     try {
       result = await call('renderer_fetch', { basis: preview.basis })
@@ -9721,11 +8910,7 @@ export class BackendClient {
       })
     if (result.code === 0) {
       if (result.error_kind !== null)
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid fetch result',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid fetch result')
       return
     }
     return {
@@ -9958,11 +9143,7 @@ export class BackendClient {
       preview.destinations.length > 32 ||
       preview.destinations.some(value => typeof value !== 'string')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid push review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid push review')
     }
     const reviewedRequest = preview.request
     const normalize = (value: unknown): unknown => {
@@ -9984,11 +9165,7 @@ export class BackendClient {
           JSON.stringify(normalize(value))
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid push review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid push review')
     }
     await checkDestinations?.(preview.destinations)
     let result: unknown
@@ -10104,11 +9281,7 @@ export class BackendClient {
       !Array.isArray(preview.request.branches) ||
       preview.request.branches.length !== request.branches.length
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid fast-forward review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid fast-forward review')
     if (
       preview.request.branches.some(
         (branch, index) =>
@@ -10118,11 +9291,7 @@ export class BackendClient {
           )
       )
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid fast-forward review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid fast-forward review')
     let result: unknown
     try {
       result = await call('renderer_fast_forward', { basis: preview.basis })
@@ -10135,11 +9304,7 @@ export class BackendClient {
       })
     }
     if (!isRecord(result) || (result.code !== 0 && result.code !== 1))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Fast-forward outcome is uncertain; inspect tracking branches',
-        retryable: false,
-      })
+      throw invalidResponse('Fast-forward outcome is uncertain; inspect tracking branches')
   }
 
   /** Reset HEAD to a reviewed commit using a destructive mode owned by Rust. */
@@ -10186,11 +9351,7 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid reset review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid reset review')
     let result: unknown
     try {
       result = await call('renderer_reset', { basis: preview.basis })
@@ -10211,11 +9372,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Reset outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Reset outcome is uncertain; inspect the repository')
     if (result.code !== 0)
       throw new BackendError({
         code: 'git_error',
@@ -10266,18 +9423,10 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid reset review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid reset review')
     const reviewed = preview.request
     if (Object.entries(request).some(([key, value]) => reviewed[key] !== value))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid reset review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid reset review')
     let result: unknown
     try {
       result = await call('renderer_mixed_reset', { basis: preview.basis })
@@ -10296,11 +9445,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Reset outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Reset outcome is uncertain; inspect the repository')
     if (result.code !== 0)
       throw new BackendError({
         code: 'git_error',
@@ -10357,18 +9502,10 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid merge review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid merge review')
     const reviewed = preview.request
     if (Object.entries(request).some(([key, value]) => reviewed[key] !== value))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid merge review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid merge review')
     let result: unknown
     try {
       result = await call('renderer_merge_start', { basis: preview.basis })
@@ -10386,11 +9523,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Merge outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Merge outcome is uncertain; inspect the repository')
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code === 0 && result.outcome === 'up_to_date')
       return 'up_to_date'
@@ -10552,18 +9685,10 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid rebase review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid rebase review')
     const reviewed = preview.request
     if (Object.entries(request).some(([key, value]) => reviewed[key] !== value))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid rebase review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid rebase review')
     let result: unknown
     try {
       result = await call('renderer_rebase_start', { basis: preview.basis })
@@ -10581,11 +9706,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Rebase outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Rebase outcome is uncertain; inspect the repository')
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code === 0 && result.outcome === 'up_to_date')
       return 'up_to_date'
@@ -10643,11 +9764,7 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid rebase review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid rebase review')
     let result: unknown
     try {
       result = await call('renderer_rebase_continue', {
@@ -10669,11 +9786,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Rebase outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Rebase outcome is uncertain; inspect the repository')
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
     throw new BackendError({
@@ -10752,11 +9865,7 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid cherry-pick review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid cherry-pick review')
     let result: unknown
     try {
       result = await call('renderer_cherry_pick_start', {
@@ -10776,11 +9885,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Cherry-pick outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Cherry-pick outcome is uncertain; inspect the repository')
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
     throw new BackendError({
@@ -10837,11 +9942,7 @@ export class BackendClient {
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid cherry-pick review',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid cherry-pick review')
     let result: unknown
     try {
       result = await call('renderer_cherry_pick_continue', {
@@ -10862,11 +9963,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Cherry-pick outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Cherry-pick outcome is uncertain; inspect the repository')
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
     throw new BackendError({
@@ -10912,11 +10009,7 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Abort outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
+      throw invalidResponse('Abort outcome is uncertain; inspect the repository')
     if (result.code !== 0)
       throw new BackendError({
         code: 'git_error',
@@ -10949,29 +10042,17 @@ export class BackendClient {
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.head) ||
       (value.backend !== 'merge' && value.backend !== 'apply')
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid rebase state',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid rebase state')
     if (value.progress === null)
       return { head: value.head, backend: value.backend, progress: null }
     if (!isRecord(value.progress))
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid rebase progress',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid rebase progress')
     const progress = value.progress
     const read = (key: string): string | null => {
       const field = progress[key]
       if (field === null || (typeof field === 'string' && field.length <= 8192))
         return field
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid rebase progress field',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid rebase progress field')
     }
     return {
       head: value.head,
@@ -11006,11 +10087,7 @@ export class BackendClient {
       typeof value.head !== 'string' ||
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.head)
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid cherry-pick state',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid cherry-pick state')
     if (value.sequence === null) return { head: value.head, sequence: null }
     if (
       !isRecord(value.sequence) ||
@@ -11021,11 +10098,7 @@ export class BackendClient {
       typeof value.sequence.todo !== 'string' ||
       value.sequence.todo.length > 1_048_576
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid cherry-pick sequence',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid cherry-pick sequence')
     return {
       head: value.head,
       sequence: {
@@ -11059,11 +10132,7 @@ export class BackendClient {
       Math.abs(value.time as number) <= 8_640_000_000_000_000
     )
       return { kind: 'fetched', time: value.time as number }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid last fetch time',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid last fetch time')
   }
 
   async repositoryStatusContext(
@@ -11092,11 +10161,7 @@ export class BackendClient {
       typeof value.squashMsgFound !== 'boolean' ||
       typeof value.isCherryPickingHeadFound !== 'boolean'
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository status context response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository status context response')
     }
     const rebase = value.rebaseInternalState
     let rebaseInternalState = null
@@ -11107,11 +10172,7 @@ export class BackendClient {
         typeof rebase.targetBranch !== 'string' ||
         typeof rebase.baseBranchTip !== 'string'
       ) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid repository rebase context response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid repository rebase context response')
       }
       rebaseInternalState = {
         originalBranchTip: rebase.originalBranchTip,
@@ -11151,11 +10212,7 @@ export class BackendClient {
       typeof value.numstat !== 'string' ||
       typeof value.attributes !== 'string'
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid conflict details response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid conflict details response')
     }
     return {
       check: value.check,
@@ -11219,11 +10276,7 @@ export class BackendClient {
       typeof value.min_protocol_version !== 'number' ||
       (value.runtime_path !== null && typeof value.runtime_path !== 'string')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Copilot runtime probe response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Copilot runtime probe response')
     }
     return value as {
       available: boolean
@@ -11266,11 +10319,7 @@ export class BackendClient {
       !Array.isArray(value.models) ||
       value.models.length > 256
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Copilot model catalog response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Copilot model catalog response')
     }
     for (const model of value.models) {
       if (
@@ -11279,11 +10328,7 @@ export class BackendClient {
         model.id.length === 0 ||
         model.id.length > 256
       ) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid Copilot model catalog entry',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid Copilot model catalog entry')
       }
     }
     return value.models as ReadonlyArray<Record<string, unknown>>
@@ -11305,11 +10350,7 @@ export class BackendClient {
       Object.keys(value.quotaSnapshots).length > 64 ||
       !Object.values(value.quotaSnapshots).every(isRecord)
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Copilot quota response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Copilot quota response')
     }
     return value.quotaSnapshots as Record<string, Record<string, unknown>>
   }
@@ -11400,11 +10441,7 @@ export class BackendClient {
       options
     )
     if (!isCopilotCommitDiff(result)) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Copilot diff response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Copilot diff response')
     }
     return result
   }
@@ -11427,11 +10464,7 @@ export class BackendClient {
       typeof result.description !== 'string' ||
       (result.basis !== 'staged_diff' && result.basis !== 'working_tree_diff')
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Copilot commit message response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid Copilot commit message response')
     }
     return {
       summary: result.summary,
