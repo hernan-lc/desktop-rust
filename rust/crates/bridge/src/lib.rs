@@ -530,8 +530,6 @@ enum ManagementOperation {
         #[serde(default)]
         allow_protocol: Option<String>,
         #[serde(default)]
-        trampoline: Option<Box<desktop_core::RendererCloneTrampoline>>,
-        #[serde(default)]
         config_parameters: Option<String>,
         #[serde(default)]
         account: Option<desktop_core::CloneAccount>,
@@ -1244,7 +1242,6 @@ async fn execute(
             report_retained_staging,
             proxy,
             allow_protocol,
-            trampoline,
             config_parameters: _,
             account: Some(account),
         }) if report_retained_staging => {
@@ -1253,7 +1250,7 @@ async fn execute(
                 "Clone cannot use a selected-repository binding"
             );
             anyhow::ensure!(
-                proxy.is_none() && allow_protocol.is_none() && trampoline.is_none(),
+                proxy.is_none() && allow_protocol.is_none(),
                 "Selected-account clone inspects transport configuration itself"
             );
             let destination = desktop_core::directory_path(path)?;
@@ -1273,7 +1270,6 @@ async fn execute(
                     report_progress,
                     proxy: None,
                     allow_protocol: None,
-                    trampoline: None,
                     config_parameters: None,
                     account: None,
                 },
@@ -1324,7 +1320,6 @@ async fn execute(
                     report_retained_staging,
                     proxy,
                     allow_protocol,
-                    trampoline,
                     config_parameters,
                     account,
                 } => {
@@ -1340,7 +1335,6 @@ async fn execute(
                         report_progress,
                         proxy,
                         allow_protocol,
-                        trampoline: trampoline.map(|value| *value),
                         config_parameters,
                         account,
                     };

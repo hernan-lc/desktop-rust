@@ -105,56 +105,6 @@ export type RemoteProxy = {
   readonly https?: string
 }
 
-/** Renderer trampoline state required for one ordinary clone operation. */
-export interface ICloneTrampolineEnvironment {
-  readonly desktop_port: number
-  readonly trampoline_token: string
-  readonly user_agent: string
-  readonly ssh_askpass: string
-  readonly display: string
-  readonly git_ssh_command?: string
-  readonly config_parameters: string
-}
-
-function validateCloneTrampoline(
-  trampoline: ICloneTrampolineEnvironment | undefined
-): void {
-  if (trampoline === undefined) {
-    return
-  }
-  const credentialSuffix = `'credential.helper=' 'credential.helper=desktop'`
-  const controlled = [
-    trampoline.trampoline_token,
-    trampoline.user_agent,
-    trampoline.ssh_askpass,
-    trampoline.display,
-    trampoline.git_ssh_command,
-  ]
-  if (
-    !Number.isInteger(trampoline.desktop_port) ||
-    trampoline.desktop_port < 1 ||
-    trampoline.desktop_port > 65535 ||
-    controlled.some(
-      value =>
-        value !== undefined &&
-        (value.length === 0 ||
-          value.length > 4096 ||
-          [...value].some(character => {
-            const code = character.codePointAt(0) ?? 0
-            return code === 0 || code <= 31 || (code >= 127 && code <= 159)
-          }))
-    ) ||
-    trampoline.config_parameters.length > 256 * 1024 ||
-    trampoline.config_parameters.includes('\0') ||
-    !(
-      trampoline.config_parameters === credentialSuffix ||
-      trampoline.config_parameters.endsWith(` ${credentialSuffix}`)
-    )
-  ) {
-    throw new TypeError('Invalid clone trampoline environment')
-  }
-}
-
 function validateRemoteProxy(
   proxy: RemoteProxy | undefined,
   operation: 'fetch' | 'pull' | 'push' | 'clone'
@@ -6160,7 +6110,6 @@ export class BackendClient {
       readonly proxy?: { readonly http?: string; readonly https?: string }
       readonly allow_protocol?: string
       readonly config_parameters?: string
-      readonly trampoline?: ICloneTrampolineEnvironment
       readonly account?: {
         readonly host: string
         readonly login: string
@@ -6170,7 +6119,6 @@ export class BackendClient {
     options: BackendRequestOptions = {}
   ): Promise<void> {
     validateRemoteProxy(input.proxy, 'clone')
-    validateCloneTrampoline(input.trampoline)
     if (
       input.account !== undefined &&
       (!isRecord(input.account) ||
@@ -6188,14 +6136,6 @@ export class BackendClient {
       throw new BackendError({
         code: 'invalid_request',
         message: 'Invalid clone account',
-        retryable: false,
-      })
-    }
-    if (input.account !== undefined && input.trampoline !== undefined) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message:
-          'Clone account credentials cannot be combined with trampoline credentials',
         retryable: false,
       })
     }
@@ -11421,7 +11361,6 @@ export class BackendClient {
       readonly require_hook_callbacks: boolean
       readonly interactive_hook_decision?: boolean
       readonly proxy?: RemoteProxy
-      readonly trampoline?: ICloneTrampolineEnvironment
       readonly account?: {
         readonly host: string
         readonly login: string
@@ -11457,7 +11396,6 @@ export class BackendClient {
       })
     }
     validateRemoteProxy(request.proxy, 'push')
-    validateCloneTrampoline(request.trampoline)
     if (
       request.account !== undefined &&
       (!isRecord(request.account) ||
@@ -11478,22 +11416,11 @@ export class BackendClient {
         retryable: false,
       })
     }
-    if (
-      request.account !== undefined &&
-      (request.trampoline !== undefined || request.assisted !== undefined)
-    ) {
+    if (request.account !== undefined && request.assisted !== undefined) {
       throw new BackendError({
         code: 'invalid_request',
         message:
-          'Push account credentials cannot be combined with trampoline credentials or assisted publication',
-        retryable: false,
-      })
-    }
-    if (request.trampoline !== undefined && request.assisted !== undefined) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message:
-          'Push trampoline credentials cannot be combined with hooks or assisted publication',
+          'Push account credentials cannot be combined with assisted publication',
         retryable: false,
       })
     }

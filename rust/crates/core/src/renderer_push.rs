@@ -325,13 +325,6 @@ impl Repository {
         if let Some(proxy) = &request.proxy {
             proxy.validate()?;
         }
-        if let Some(trampoline) = &request.trampoline {
-            trampoline.validate()?;
-            ensure!(
-                request.assisted.is_none(),
-                "Push trampoline credentials cannot be combined with hooks or assisted publication"
-            );
-        }
         if let Some(account) = &request.account {
             crate::StoredAccount {
                 revision: 0,
@@ -345,8 +338,8 @@ impl Repository {
             }
             .validate()?;
             ensure!(
-                request.trampoline.is_none() && request.assisted.is_none(),
-                "Push account credentials cannot be combined with trampoline credentials or assisted publication"
+                request.assisted.is_none(),
+                "Push account credentials cannot be combined with assisted publication"
             );
         }
         if let Some(assisted) = &request.assisted {
@@ -630,7 +623,6 @@ impl Repository {
                 observe_hooks: trace_hooks,
                 hook_proxy: proxy,
                 proxy: request.proxy.as_ref(),
-                trampoline: request.trampoline.as_ref(),
                 operation_config_parameters: request
                     .assisted
                     .as_ref()
@@ -697,7 +689,6 @@ mod tests {
                 require_hook_callbacks: false,
                 interactive_hook_decision: false,
                 proxy: None,
-                trampoline: None,
                 account: None,
                 assisted: None,
             };
@@ -1165,33 +1156,12 @@ mod tests {
         }
     }
 
-    fn valid_trampoline() -> crate::RendererCloneTrampoline {
-        crate::RendererCloneTrampoline {
-            desktop_port: 1,
-            trampoline_token: "token".into(),
-            user_agent: "agent".into(),
-            ssh_askpass: "askpass".into(),
-            display: ":0".into(),
-            git_ssh_command: None,
-            config_parameters: "'credential.helper=' 'credential.helper=desktop'".into(),
-        }
-    }
-
     #[tokio::test]
-    async fn explicit_account_rejects_trampoline_and_assisted_combinations() {
+    async fn explicit_account_rejects_assisted_combination() {
         let (fixture, mut request) = Fixture::new();
         let src = fixture.0.join("source");
         request.account = Some(explicit_account());
-        request.trampoline = Some(valid_trampoline());
         let repo = Repository::open(&src).await.unwrap();
-        assert_eq!(
-            repo.renderer_push_review(&request)
-                .await
-                .unwrap_err()
-                .to_string(),
-            "Push account credentials cannot be combined with trampoline credentials or assisted publication"
-        );
-        request.trampoline = None;
         request.assisted = Some(crate::RendererAssistedPush {
             expected_tip: "0".repeat(40),
             remote_ref: "refs/heads/main".into(),
@@ -1205,7 +1175,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string(),
-            "Push account credentials cannot be combined with trampoline credentials or assisted publication"
+            "Push account credentials cannot be combined with assisted publication"
         );
     }
 

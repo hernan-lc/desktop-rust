@@ -1753,7 +1753,6 @@ pub struct CloneOptions {
     pub report_progress: bool,
     pub proxy: Option<crate::RendererProxy>,
     pub allow_protocol: Option<String>,
-    pub trampoline: Option<crate::RendererCloneTrampoline>,
     /// Renderer-supplied `GIT_CONFIG_PARAMETERS` applied after the environment
     /// scrub in every credential arrangement.
     pub config_parameters: Option<String>,
@@ -2286,9 +2285,6 @@ pub async fn clone_repository_with_options(
             "invalid Git protocol allowlist"
         );
     }
-    if let Some(trampoline) = &options.trampoline {
-        trampoline.validate()?;
-    }
     if let Some(config_parameters) = &options.config_parameters {
         anyhow::ensure!(
             config_parameters.len() <= 256 * 1024
@@ -2308,10 +2304,6 @@ pub async fn clone_repository_with_options(
             source_remote: None,
         }
         .validate()?;
-        anyhow::ensure!(
-            options.trampoline.is_none(),
-            "Clone account credentials cannot be combined with trampoline credentials"
-        );
     }
     if url.is_empty()
         || url.starts_with('-')
@@ -2400,7 +2392,6 @@ pub async fn clone_repository_with_options(
                 options.report_progress,
                 options.proxy.as_ref(),
                 options.allow_protocol.as_deref(),
-                options.trampoline.as_ref(),
                 options.config_parameters.as_deref(),
             )
             .await?

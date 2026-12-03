@@ -236,7 +236,6 @@ enum GitInfoOperation {
         report_progress: bool,
         proxy: Option<desktop_backend::RendererProxy>,
         allow_protocol: Option<String>,
-        trampoline: Option<desktop_backend::RendererCloneTrampoline>,
         config_parameters: Option<String>,
         #[serde(default)]
         account: Option<desktop_backend::CloneAccount>,
@@ -659,7 +658,6 @@ impl Backend {
                 report_progress: true,
                 proxy: None,
                 allow_protocol: None,
-                trampoline: None,
                 config_parameters: None,
                 account: None,
             },
@@ -3078,7 +3076,7 @@ impl Backend {
                                 let repo = self.open_exact_repository(&repository_path).await?;
                                 repo.open_desktop_custom_editor(path, editor).await
                             }
-                            GitInfoOperation::Clone { url, path, branch, default_branch, recursive, report_progress, proxy, allow_protocol, trampoline, config_parameters, account } => {
+                            GitInfoOperation::Clone { url, path, branch, default_branch, recursive, report_progress, proxy, allow_protocol, config_parameters, account } => {
                                 let destination = desktop_backend::directory_path(path).map_err(|error| AppError::msg(error.to_string()))?;
                                 desktop_backend::clone_repository_with_options(&url, &destination, desktop_backend::CloneOptions {
                                     branch,
@@ -3087,7 +3085,6 @@ impl Backend {
                                     report_progress,
                                     proxy,
                                     allow_protocol,
-                                    trampoline,
                                     config_parameters,
                                     account,
                                 }).await.map_err(|error| AppError::msg(error.to_string()))?;

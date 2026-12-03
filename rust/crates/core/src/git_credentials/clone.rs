@@ -419,7 +419,7 @@ pub(crate) async fn clone_with_account(
     };
     let output = CURRENT
         .scope(lease.clone(), async {
-            crate::process::run_clone_with_transport(path, command, progress, proxy, None, None, None)
+            crate::process::run_clone_with_transport(path, command, progress, proxy, None, None)
                 .await
         })
         .await;

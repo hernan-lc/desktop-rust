@@ -60,7 +60,7 @@ pub(crate) async fn run_clone(
     args: &[OsString],
     report_progress: bool,
 ) -> Result<RawOutput> {
-    run_clone_inner(path, args, report_progress, &[], None, None, None, None).await
+    run_clone_inner(path, args, report_progress, &[], None, None, None).await
 }
 
 /// Run clone with explicitly reviewed proxy and protocol environment values.
@@ -70,7 +70,6 @@ pub(crate) async fn run_clone_with_transport(
     report_progress: bool,
     proxy: Option<&crate::RendererProxy>,
     allow_protocol: Option<&str>,
-    trampoline: Option<&crate::RendererCloneTrampoline>,
     config_parameters: Option<&str>,
 ) -> Result<RawOutput> {
     run_clone_inner(
@@ -80,7 +79,6 @@ pub(crate) async fn run_clone_with_transport(
         &[],
         proxy,
         allow_protocol,
-        trampoline,
         config_parameters,
     )
     .await
@@ -103,7 +101,7 @@ pub(crate) async fn run_clone_with_inherited_fd(
         descriptors.iter().all(|fd| *fd >= 3),
         "Clone directory descriptor overlaps a standard stream"
     );
-    run_clone_inner(path, args, report_progress, &descriptors, None, None, None, None).await
+    run_clone_inner(path, args, report_progress, &descriptors, None, None, None).await
 }
 
 async fn run_clone_inner(
@@ -113,7 +111,6 @@ async fn run_clone_inner(
     inherited_fds: &[i32],
     proxy: Option<&crate::RendererProxy>,
     allow_protocol: Option<&str>,
-    trampoline: Option<&crate::RendererCloneTrampoline>,
     config_parameters: Option<&str>,
 ) -> Result<RawOutput> {
     let mut command = git_native_paths(None);
@@ -178,21 +175,6 @@ async fn run_clone_inner(
         .env("GIT_CLONE_PROTECTION_ACTIVE", "false");
     if crate::git_credentials::clone::active() {
         command.env("GIT_ALLOW_PROTOCOL", "https");
-    } else if let Some(trampoline) = trampoline {
-        command
-            .env("DESKTOP_PORT", trampoline.desktop_port.to_string())
-            .env("DESKTOP_TRAMPOLINE_TOKEN", &trampoline.trampoline_token)
-            .env("GIT_ASKPASS", "")
-            .env("GIT_USER_AGENT", &trampoline.user_agent)
-            .env("SSH_ASKPASS", &trampoline.ssh_askpass)
-            .env("DISPLAY", &trampoline.display)
-            .env("GIT_CONFIG_PARAMETERS", &trampoline.config_parameters)
-            .env("GIT_CONFIG_COUNT", "0");
-        if let Some(command_line) = &trampoline.git_ssh_command {
-            command.env("GIT_SSH_COMMAND", command_line);
-        } else {
-            command.env_remove("GIT_SSH_COMMAND");
-        }
     } else {
         for variable in [
             "DESKTOP_PORT",
@@ -212,7 +194,7 @@ async fn run_clone_inner(
     // Renderer-supplied configuration applies after the scrub so it survives
     // in every credential arrangement. The renderer is input-validated and
     // the values merge additively with any broker configuration.
-    if trampoline.is_none() {
+    {
         if let Some(parameters) = config_parameters {
             if parameters.is_empty() {
                 command.env_remove("GIT_CONFIG_PARAMETERS");
@@ -842,7 +824,6 @@ pub(crate) async fn run_bound_remote_fetch_with_proxy(
         None,
         proxy,
         None,
-        None,
     )
     .await
     .map(|(output, _)| output)
@@ -864,7 +845,6 @@ pub(crate) async fn run_bound_remote_pull(
         None,
         proxy,
         None,
-        None,
     )
     .await
     .map(|(output, _)| output)
@@ -875,7 +855,6 @@ pub(crate) struct BoundRemotePushOptions<'a> {
     pub(crate) observe_hooks: bool,
     pub(crate) hook_proxy: Option<crate::hook_proxy::HookProxy>,
     pub(crate) proxy: Option<&'a crate::RendererProxy>,
-    pub(crate) trampoline: Option<&'a crate::RendererCloneTrampoline>,
     pub(crate) operation_config_parameters: Option<&'a str>,
 }
 
@@ -891,7 +870,6 @@ pub(crate) async fn run_bound_remote_push(
         observe_hooks,
         hook_proxy,
         proxy,
-        trampoline,
         operation_config_parameters,
     } = options;
     run_bound_remote_operation(
@@ -902,7 +880,6 @@ pub(crate) async fn run_bound_remote_push(
         observe_hooks,
         hook_proxy,
         proxy,
-        trampoline,
         operation_config_parameters,
     )
     .await
@@ -917,7 +894,6 @@ async fn run_bound_remote_operation(
     observe_hooks: bool,
     mut hook_proxy: Option<crate::hook_proxy::HookProxy>,
     proxy: Option<&crate::RendererProxy>,
-    trampoline: Option<&crate::RendererCloneTrampoline>,
     operation_config_parameters: Option<&str>,
 ) -> Result<(RawOutput, bool)> {
     let proxy_redactions = proxy_redactions(proxy);
@@ -933,21 +909,7 @@ async fn run_bound_remote_operation(
     // A renderer process-proxy token must never be inherited across requests.
     command.env_remove("PROCESS_PROXY_PORT");
     command.env_remove("PROCESS_PROXY_TOKEN");
-    if let Some(trampoline) = trampoline {
-        trampoline.validate()?;
-        command
-            .env("DESKTOP_PORT", trampoline.desktop_port.to_string())
-            .env("DESKTOP_TRAMPOLINE_TOKEN", &trampoline.trampoline_token)
-            .env("GIT_ASKPASS", "")
-            .env("GIT_USER_AGENT", &trampoline.user_agent)
-            .env("SSH_ASKPASS", &trampoline.ssh_askpass)
-            .env("DISPLAY", &trampoline.display);
-        if let Some(command_line) = &trampoline.git_ssh_command {
-            command.env("GIT_SSH_COMMAND", command_line);
-        } else {
-            command.env_remove("GIT_SSH_COMMAND");
-        }
-    } else {
+    {
         for variable in [
             "DESKTOP_PORT",
             "DESKTOP_TRAMPOLINE_TOKEN",
@@ -960,12 +922,7 @@ async fn run_bound_remote_operation(
             command.env_remove(variable);
         }
     }
-    if let Some(trampoline) = trampoline {
-        let parameters = crate::git_credentials::parameters_with_operation_configuration(
-            std::ffi::OsString::from(&trampoline.config_parameters),
-        );
-        command.env("GIT_CONFIG_PARAMETERS", parameters);
-    } else if let Some(parameters) = operation_config_parameters {
+    if let Some(parameters) = operation_config_parameters {
         anyhow::ensure!(
             parameters.len() <= 256 * 1024 && !parameters.contains('\0'),
             "Invalid operation Git configuration"
