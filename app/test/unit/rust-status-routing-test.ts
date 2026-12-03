@@ -175,7 +175,9 @@ describe('Rust status integration', () => {
       '/repo-a',
       'read',
       expect.any(Function),
-      true
+      true,
+      undefined,
+      undefined
     )
     expect(mocks.git).not.toHaveBeenCalled()
   })
@@ -214,7 +216,9 @@ describe('Rust status integration', () => {
       '/repo-a',
       'read',
       expect.any(Function),
-      true
+      true,
+      undefined,
+      undefined
     )
     expect(mocks.git).not.toHaveBeenCalled()
     expect(status?.currentBranch).toBe('main')

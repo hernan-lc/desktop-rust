@@ -73,7 +73,9 @@ describe('Rust ahead/behind lookup', () => {
       '/repo-a',
       'read',
       expect.any(Function),
-      true
+      true,
+      undefined,
+      undefined
     )
     expect(mocks.git).not.toHaveBeenCalled()
   })

@@ -66,7 +66,9 @@ describe('Rust fetch routing', () => {
       '/repo',
       'mutation',
       expect.any(Function),
-      true
+      true,
+      undefined,
+      undefined
     )
     expect(mocks.fetch).toHaveBeenCalledWith(
       '/repo',
