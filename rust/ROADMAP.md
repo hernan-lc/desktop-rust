@@ -788,6 +788,41 @@ machinery, test fixtures, and release infrastructure remain migration work.
       api.ts behavior. The 77 consumer files make this the largest
       remaining migration block; budget multiple dedicated sessions.
 
+      Transport architecture measured (follow-up session, CORRECTED after
+      deeper recon): app/src/lib/http.ts `request()` calls the global
+      `fetch` — but that global is PATCHED by the injected ipc-shim
+      (rust/crates/desktop-app/web/ipc-shim.ts, window.fetch at line ~474).
+      Every cross-origin request is already performed by the Rust host
+      through the `desktop.io.http-fetch` action (rust/crates/
+      desktop-core/src/io.rs): reqwest with rustls, 30s connect / 300s
+      total timeouts, redirect policy control, forbidden-header
+      restoration (User-Agent), base64 bodies, response size ceiling with
+      EBUSY queue credits, and AbortSignal mediation. The comment in
+      ipc-shim explains why this is load-bearing: the webview origin is
+      desktop:// so the browser network stack applies CORS to every
+      GitHub request, and GitHub's OAuth token endpoint sends no CORS
+      headers at all — the renderer CANNOT perform these requests
+      itself. R4a transport mediation is therefore ALREADY COMPLETE;
+      cancellation/timeout/redirect behavior is host-owned today.
+      What genuinely remains in R4:
+        R4-remainder-1 — enterprise TLS/proxy validation: reqwest
+          rustls behavior with enterprise self-signed certs and system
+          proxies is unverified; upstream Electron honored
+          Node-style proxy env and enterprise certificate injection.
+        R4-remainder-2 — token custody hardening (optional security
+          improvement, not a migration blocker): Authorization headers
+          are still composed in renderer memory with the account token;
+          host-side token injection would shrink webview token exposure.
+        R4-remainder-3 — endpoint-shape migration (R4b): api.ts's ~39
+          public methods are pure TypeScript JSON-shape logic with no
+          Node dependencies; moving them into the Rust broker is
+          renderer-slimming cleanup, NOT migration-critical — the
+          methods already run correctly in the webview over the
+          host-mediated transport. Priority REVISED DOWNWARD: verify
+          enterprise TLS/proxy first, then decide whether shape
+          migration is worth doing at all versus keeping shape logic in
+          TypeScript where it is testable with the existing suite.
+
 - [ ] Complete PR, issue, check, workflow-run, enterprise, pagination, and
       network-failure behavior through the Rust broker or a reviewed `gh` path.
 - [x] Replace remaining `keytar` shim credential flows with Rust credential
