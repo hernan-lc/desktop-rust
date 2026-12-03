@@ -193,9 +193,26 @@ machinery, test fixtures, and release infrastructure remain migration work.
 - [x] Stream live progress for rebase and cherry-pick.
 - [ ] Remove compatibility shims only after their consumers are gone.
 
-      NEXT-SLICE RECON SEED (scoped this session): the renderer
-      `process.env` passthrough cluster is vestigial production-dead
-      code. clone.ts:322-327 spreads process.env.GIT_ALLOW_PROTOCOL /
+      NEXT-SLICE RECON SEED — PARTIALLY REFUTED on deeper analysis
+      (same session): the renderer `process.env` passthrough cluster
+      initially looked vestigial production-dead, but the security
+      tests reveal its real function: it is the test realm's
+      injection mechanism for hostile-config delivery. The proof:
+      clone-test.ts:248 pins rejection with GIT_ALLOW_PROTOCOL
+      undefined (wire sends nothing, host rejects structurally —
+      the ext-filter in process.rs is unconditional), while the
+      rewrite-injection variants only pin meaningful coverage BECAUSE
+      the passthrough carries the malicious protocol.allow=always
+      config to the host. Removing the passthrough would make those
+      tests vacuous exactly like loginGitParameters was. Correct
+      verdict: the enforcement is host-side and structural (right),
+      production behavior is correct (user ambient env reaches the
+      host at launch), and the passthrough is harness-shaped test
+      injection living in production code — a smell, but not dead
+      weight. Any cleanup must FIRST re-express the hostile-config
+      injection through an explicit test-realm wire channel, not
+      delete the production path. Original scouting notes retained
+      below for the remaining analysis value: clone.ts:322-327 spreads process.env.GIT_ALLOW_PROTOCOL /
       GIT_CONFIG_PARAMETERS into the clone wire payload, but the
       webview's nodePolyfills shim provides an empty env — the
       passthrough never fires in production, and the host already
