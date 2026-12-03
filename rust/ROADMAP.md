@@ -77,6 +77,34 @@ machinery, test fixtures, and release infrastructure remain migration work.
 
 ### R3 — Assisted commit and Copilot
 
+      Session update (commit cdb6491ccb): three propagation-realm production
+      bugs fixed and verified in normal mode — isRepositoryGitPaused now
+      accepts an explicit scope (its ambient hasAccess read made the lease's
+      own finalization refresh re-defer forever in the webview realm), the
+      recovery finish refresh forwards the strict child scope instead of
+      capturing the outer alias scope (the explicit scope shadowed the
+      propagating context WITHOUT propagateErrors, so strictness never
+      reached loadStatusCore), and loadRemotes/loadBranches/getBranches/
+      getRecentBranches thread scopes (their unscoped nested operations
+      busy-rejected in propagation-free realms). CAUTION FOR NEXT SESSION:
+      after these fixes the probe suite regressed 10→111 failures — this is
+      the ACTIVATION CASCADE: the deferred refresh now executes in probe mode
+      (previously re-deferred silently), so its strict errors and the
+      remaining unthreaded nested operations now change outcomes across the
+      whole suite. The tests passing before partly relied on the refresh
+      never running in probe mode. Open question blocking completion: the
+      nested getRecentBranches admission still fails INSIDE the lease-owned
+      refresh even with the admitted scope threaded — hasAccess returns
+      false; owner should be the copied lease reference and repository
+      object identity should match, so the failure mechanism is unresolved.
+      DIAGNOSTIC TRICK: vitest capture swallowed process.stderr.write in
+      some runs — use fs.appendFileSync to a tmp file for reliable tracing.
+      Production-safety note: the committed fixes assume the nested
+      admission failure is a test-realm artifact; if it reproduces in
+      production the activated refresh could surface error states where
+      deferral previously hid them — verify the hasAccess failure mechanism
+      before treating this path as production-settled.
+
 - [~] Replace the assisted-commit transaction's Node async-hooks ownership
       with explicit scoped ownership (done: `IRepositoryGitScope` threaded
       through the lease and pipeline, verified in a real Chromium runtime and
