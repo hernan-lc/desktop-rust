@@ -16,6 +16,20 @@ function snapshotTransport(client: BackendClient) {
   }
 }
 
+function rendererBackendOf(client: BackendClient) {
+  return (
+    client as unknown as {
+      rendererBackend: {
+        repositoryRendererRequest: (
+          path: string,
+          method: string,
+          params: Record<string, unknown>
+        ) => Promise<unknown>
+      }
+    }
+  ).rendererBackend
+}
+
 function comparisonSessionOf(client: BackendClient) {
   return (
     client as unknown as {
@@ -896,7 +910,7 @@ describe('backend Copilot session cleanup', () => {
   it('validates host-owned working-file metadata versions', async () => {
     const client = new BackendClient()
     const request = vi
-      .spyOn(snapshotTransport(client), 'repositoryRendererRequest')
+      .spyOn(rendererBackendOf(client), 'repositoryRendererRequest')
       .mockResolvedValueOnce({ versions: ['1:2:3:4:5:6', null] })
     await expect(
       client.repositoryWorkingFileMetadataVersions('/repo', [
@@ -929,7 +943,7 @@ describe('backend Copilot session cleanup', () => {
     const client = new BackendClient()
     const id = '12345678-1234-4234-8234-123456789abc'
     const request = vi
-      .spyOn(snapshotTransport(client), 'repositoryRendererRequest')
+      .spyOn(rendererBackendOf(client), 'repositoryRendererRequest')
       .mockResolvedValue({ kind: 'snapshot', id, size: 11 })
     const release = vi
       .spyOn(comparisonSessionOf(client), 'releaseComparisonSnapshot')
@@ -964,7 +978,7 @@ describe('backend Copilot session cleanup', () => {
     const expected = 'a'.repeat(64)
     let actual = expected
     const request = vi
-      .spyOn(snapshotTransport(client), 'repositoryRendererRequest')
+      .spyOn(rendererBackendOf(client), 'repositoryRendererRequest')
       .mockImplementation(async (_path, method, _params) => {
         if (method === 'renderer_working_file')
           return { kind: 'snapshot', id, size: 5, sha256: actual }
@@ -1152,7 +1166,7 @@ describe('backend Copilot session cleanup', () => {
     const client = new BackendClient()
     const id = '12345678-1234-4234-8234-123456789abc'
     const request = vi
-      .spyOn(snapshotTransport(client), 'repositoryRendererRequest')
+      .spyOn(rendererBackendOf(client), 'repositoryRendererRequest')
       .mockImplementation(async (_path, method, params) => {
         if (method === 'renderer_resolution_begin')
           return { kind: 'snapshot', id, size: 0 }
@@ -1311,7 +1325,7 @@ describe('backend Copilot session cleanup', () => {
   it('falls back to an older host for commit diffs without retrying Git errors', async () => {
     const client = new BackendClient()
     const request = vi
-      .spyOn(snapshotTransport(client), 'repositoryRendererRequest')
+      .spyOn(rendererBackendOf(client), 'repositoryRendererRequest')
       .mockRejectedValueOnce(new Error('invalid typed repository request'))
       .mockResolvedValueOnce(btoa('legacy\0diff'))
     const result = await client.repositoryRendererCommitDiff(
@@ -1342,7 +1356,7 @@ describe('backend Copilot session cleanup', () => {
   it('uses the inline comparison when an older WS host rejects the typed request', async () => {
     const client = new BackendClient()
     const request = vi
-      .spyOn(snapshotTransport(client), 'repositoryRendererRequest')
+      .spyOn(rendererBackendOf(client), 'repositoryRendererRequest')
       .mockRejectedValueOnce(new Error('invalid typed repository request'))
       .mockResolvedValueOnce({ kind: 'diff', data: btoa('legacy') })
     const result = await client.repositoryRendererCompareDiff(
