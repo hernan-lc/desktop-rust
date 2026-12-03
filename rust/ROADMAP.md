@@ -47,7 +47,25 @@ machinery, test fixtures, and release infrastructure remain migration work.
 - [~] Move remaining trampoline credential/environment ownership into Rust.
       Done: native explicit-account scopes cover selected clone, ordinary
       HTTPS clone, push for unassigned repositories, and the tutorial push.
-      Remaining: SSH askpass and the generic renderer credential helper.
+      Remaining: SSH askpass HOST-KEY CONFIRMATION and password-auth prompts,
+      plus Windows support and e2e automation. IMPLEMENTED (e30a783082 +
+      1748224fe5): the passphrase vertical is complete — operation-scoped
+      broker on ephemeral authenticated loopback, __askpass subcommand,
+      wrapper-script env injection in clone/bound-remote operations (only
+      when a renderer channel owns the operation), AskpassPrompt events on
+      both transports, single-use reply capabilities, and the renderer
+      handler with stored-passphrase silent answers, the existing dialog,
+      remember-persistence, and wrong-secret self-correction via
+      same-operation retry detection. Verified: 6/6 Rust round-trip tests,
+      real OpenSSH 10.6 chain semantics, real-binary helper round trip,
+      8/8 renderer tests. Deferred with exact semantics: (1) host-key
+      confirmation prompts are REFUSED — first connections to new hosts
+      still fail unless the host is already in known_hosts; the pinned
+      GitHub fingerprint table plus the existing AddSSHHost popup are the
+      designed slice; (2) password-auth prompts refused likewise;
+      (3) Windows wrapper semantics need real Windows verification;
+      (4) full e2e ssh-clone automation needs key-in-HOME orchestration.
+      Historical decomposition below kept for the credential-helper part.
       Measured decomposition of the trampoline slice: the renderer supplies
       `RendererCloneTrampoline` (ssh_askpass path, desktop_port, token,
       display, user agent, config parameters) and Rust merely forwards them
