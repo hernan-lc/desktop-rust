@@ -1335,9 +1335,23 @@ machinery, test fixtures, and release infrastructure remain migration work.
       absorbing it into desktop-app simply eliminates a crate boundary
       that has no remaining consumers to justify it. The execution is
       module-by-module moves from crates/desktop-core/src into
-      crates/desktop-app/src with crate:: path fixes — order flexible
-      since the consumer is the same crate, but leaf-first still
-      minimizes diff size per commit. KNOWN COLLISION to resolve
+      crates/desktop-app/src with crate:: path fixes. ORDER CORRECTION
+      (same session, verified against internal use counts): the
+      absorption must be TRUNK-FIRST, not leaf-first — leaf modules
+      cannot move while legacy-internal consumers still need them,
+      because the dependency direction is one-way (desktop-app depends
+      on legacy, never vice versa: error.rs alone has 17 internal
+      consumers). Move order: (1) the trunk — app.rs + state/ +
+      dispatcher.rs — which nothing internal depends on; moved modules
+      import leaves from the still-existing legacy crate, valid
+      throughout; (2) intermediate layers (git/api/storage/io/ipc); (3)
+      leaf modules (error/models/menu/platform) move LAST, each only
+      when its last internal consumer has already moved. The
+      alternative one-shot move (copy everything into
+      desktop-app/src/legacy/, sed crate:: path fixes, delete the
+      crate) has no invalid intermediate states but a large blast
+      radius per commit — choose per session appetite. KNOWN COLLISION
+      to resolve
       first: both crates already have a menu.rs (desktop-app's is the
       muda native-menu shell; legacy's is the menu MODEL builder) —
       the merge must reconcile them as model vs shell halves, e.g.
