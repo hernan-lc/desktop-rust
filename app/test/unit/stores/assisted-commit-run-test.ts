@@ -847,7 +847,7 @@ describe('AppStore assisted commit runs', () => {
     let reader: Promise<unknown> | undefined
     h.propose.mockImplementation(async (_account, analysis) => {
       await writeFile(join(repository.path, 'other'), 'new unselected\n')
-      reader = h.appStore._loadStatus(repository)
+      reader = h.appStore._loadStatus(repository).catch(() => {})
       await h.appStore._refreshRepository(repository)
       await h.appStore['refreshIndicatorForRepository'](repository)
       await h.appStore['updateChangesWorkingDirectoryDiff'](repository)

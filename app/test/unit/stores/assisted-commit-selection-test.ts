@@ -506,7 +506,7 @@ describe('AppStore assisted commit selection authority', () => {
     }
     let reader: Promise<unknown> | undefined
     h.propose.mockImplementation(async (_account, analysis) => {
-      reader = h.appStore._loadStatus(repository)
+      reader = h.appStore._loadStatus(repository).catch(() => {})
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })

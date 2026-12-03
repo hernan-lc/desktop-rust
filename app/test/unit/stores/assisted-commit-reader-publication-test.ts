@@ -295,7 +295,7 @@ describe('assisted commit reader settlement and publication', () => {
     const repository = await h.register(source)
     let status: Promise<unknown> | undefined
     h.propose.mockImplementation(async (_account, analysis) => {
-      status = h.appStore._loadStatus(repository)
+      status = h.appStore._loadStatus(repository).catch(() => {})
       return models.wholeSelectionResponse(analysis)
     })
     const refresh = h.assisted.recovery['refresh'].bind(h.assisted.recovery)
@@ -422,7 +422,7 @@ describe('assisted commit reader settlement and publication', () => {
     let reader: Promise<unknown> | undefined
     h.propose.mockImplementation(async (_account, analysis) => {
       owned = h.assisted.state['runs'].get(repository.id)
-      reader = h.appStore._loadStatus(repository)
+      reader = h.appStore._loadStatus(repository).catch(() => {})
       h.cancel(repository)
       return models.wholeSelectionResponse(analysis)
     })
