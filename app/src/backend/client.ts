@@ -41,9 +41,7 @@ import {
   BackendRequestOptions,
   CommitCheckpoint,
   CommitCheckpointInspection,
-  FetchErrorKind,
   FetchFailure,
-  FetchPreviewUnsupported,
   FetchProgressChunk,
   ICommitHookProgress,
   ICopilotAccount,
@@ -60,9 +58,7 @@ import {
   IRemoteBranchDeletionResult,
   IRemoteBranchDeletionReview,
   ISelectedCommitReview,
-  NativePushHooksUnsupported,
   PullFailure,
-  PushErrorKind,
   PushFailure,
   RemoteProxy,
   SelectedCommitSelection,
@@ -70,16 +66,13 @@ import {
   WryBridge,
   WryTransport,
   bridgeToken,
-  fetchErrorKinds,
   isBackendGitPath,
   isCommitCheckpointState,
   isCopilotCommitDiff,
   isLowercaseGitObjectId,
-  pushErrorKinds,
   rewriteUncertainSideEffectError,
   serializeGitEnvironment,
   toBackendError,
-  validateRemoteProxy,
   registerAskpassPromptHandler,
   invalidResponse,
   backendFailure,
@@ -87,6 +80,9 @@ import {
 import { CopilotBackend } from './client-copilot'
 import { CloneBackend } from './client-clone'
 import { BranchBackend } from './client-branch'
+import { RemoteBackend } from './client-remote'
+import { RebaseBackend } from './client-rebase'
+import { MergeBackend } from './client-merge'
 import { CheckoutBackend } from './client-checkout'
 import { StashBackend } from './client-stash'
 export * from './client-support'
@@ -1406,34 +1402,137 @@ export class BackendClient {
   }
 
   /** Resolve ordinary fetch remotes, or return null for sensitive URL forms. */
+  // Remote domain — delegated to the extracted RemoteBackend module.
+  private readonly remoteBackend = new RemoteBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+    ,
+    (requestId, decisionId, ignoreFailure) =>
+      this.sendHookDecision(requestId,decisionId,ignoreFailure)
+    ,
+    (decisionId, ignore) => this.wry!.hookDecision(decisionId, ignore)
+  )
+
   async repositorySafeFetchRemotes(
     repositoryPath: string
   ): Promise<ReadonlyArray<{
     readonly name: string
     readonly url: string
   }> | null> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(repositoryPath, 'safe_fetch_remotes', {})
-        : await this.request('repository_safe_fetch_remotes', {
-            path: repositoryPath,
-          })
-    if (value === null) return null
-    if (
-      !Array.isArray(value) ||
-      value.length > 1000 ||
-      !value.every(
-        remote =>
-          isRecord(remote) &&
-          typeof remote.name === 'string' &&
-          remote.name.length > 0 &&
-          typeof remote.url === 'string' &&
-          remote.url.length > 0
-      )
-    ) {
-      throw invalidResponse('Invalid remote discovery response')
-    }
-    return value as Array<{ name: string; url: string }>
+    return this.remoteBackend.repositorySafeFetchRemotes(repositoryPath)
+  }
+
+  async repositorySafeRemoteUrl(
+    repositoryPath: string,
+    name: string
+  ): Promise<
+    | { readonly kind: 'resolved'; readonly url: string }
+    | { readonly kind: 'missing' | 'unsupported' }
+  > {
+    return this.remoteBackend.repositorySafeRemoteUrl(repositoryPath, name)
+  }
+
+  async manageRepositoryRemote(
+    repositoryPath: string,
+    action:
+      | {
+          readonly type: 'add' | 'set_url'
+          readonly name: string
+          readonly url: string
+        }
+      | { readonly type: 'remove'; readonly name: string }
+  ): Promise<'updated' | 'unsupported'> {
+    return this.remoteBackend.manageRepositoryRemote(repositoryPath, action)
+  }
+
+  async repositoryAssistedCommitRemotePushUrls(
+    repositoryPath: string,
+    remote: string,
+    all: boolean,
+    environment?: Record<string, string | undefined>
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    return this.remoteBackend.repositoryAssistedCommitRemotePushUrls(repositoryPath, remote, all, environment)
+  }
+
+  async refreshRepositoryRemoteHead(
+    repositoryPath: string,
+    remote: string,
+    expectedUrl: string,
+    isBackgroundTask: boolean
+  ): Promise<void | 'unsupported'> {
+    return this.remoteBackend.refreshRepositoryRemoteHead(repositoryPath, remote, expectedUrl, isBackgroundTask)
+  }
+
+  async pullRepositoryRemote(
+    repositoryPath: string,
+    request: {
+      readonly remote: string
+      readonly expected_url: string
+      readonly no_verify: boolean
+      readonly report_progress: boolean
+      readonly require_hook_callbacks: boolean
+      readonly expected_saml_owner?: string
+      readonly proxy?: RemoteProxy
+    },
+    onProgress?: (chunk: FetchProgressChunk) => void,
+    onReviewed?: () => void
+  ): Promise<PullFailure | undefined> {
+    return this.remoteBackend.pullRepositoryRemote(repositoryPath, request, onProgress, onReviewed)
+  }
+
+  async fetchRepositoryRemote(
+    repositoryPath: string,
+    remote: string,
+    expectedUrl: string,
+    recurseSubmodules: boolean,
+    isBackgroundTask = false,
+    expectedSamlOwner?: string,
+    onProgress?: (chunk: FetchProgressChunk) => void,
+    refspec?: string,
+    proxy?: RemoteProxy
+  ): Promise<FetchFailure | undefined> {
+    return this.remoteBackend.fetchRepositoryRemote(repositoryPath, remote, expectedUrl, recurseSubmodules, isBackgroundTask, expectedSamlOwner, onProgress, refspec, proxy)
+  }
+
+  async pushRepositoryRemote(
+    repositoryPath: string,
+    request: {
+      readonly fence_ids?: ReadonlyArray<string>
+      readonly remote: string
+      readonly expected_url: string
+      readonly local_branch: string
+      readonly remote_branch: string | null
+      readonly tags: ReadonlyArray<string>
+      readonly force_with_lease: boolean
+      readonly no_verify: boolean
+      readonly report_progress: boolean
+      readonly require_hook_callbacks: boolean
+      readonly interactive_hook_decision?: boolean
+      readonly proxy?: RemoteProxy
+      readonly account?: {
+        readonly host: string
+        readonly login: string
+        readonly id: number
+      }
+      readonly assisted?: {
+        readonly expected_tip: string
+        readonly remote_ref: string
+        readonly raw_push_url: string
+        readonly push_url_source: 'push-url' | 'fetch-url'
+        readonly configured_url: string
+        readonly config_parameters: string
+      }
+    },
+    onProgress?: (chunk: FetchProgressChunk) => void,
+    checkDestinations?: (destinations: ReadonlyArray<string>) => Promise<void>,
+    onHookProgress?: (event: ICommitHookProgress) => void,
+    signal?: AbortSignal,
+    onHookFailure?: (output: Uint8Array) => Promise<'abort' | 'ignore'>,
+    onSpawnVerification?: () => Promise<void>
+  ): Promise<PushFailure | undefined> {
+    return this.remoteBackend.pushRepositoryRemote(repositoryPath, request, onProgress, checkDestinations, onHookProgress, signal, onHookFailure, onSpawnVerification)
   }
 
   async repositoryWorktrees(
@@ -1506,86 +1605,7 @@ export class BackendClient {
   }
 
   /** Resolve one remote, retaining a distinct fallback for sensitive URLs. */
-  async repositorySafeRemoteUrl(
-    repositoryPath: string,
-    name: string
-  ): Promise<
-    | { readonly kind: 'resolved'; readonly url: string }
-    | { readonly kind: 'missing' | 'unsupported' }
-  > {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(repositoryPath, 'safe_remote_url', {
-            remote_name: name,
-          })
-        : await this.request('repository_safe_remote_url', {
-            path: repositoryPath,
-            name,
-          })
-    if (
-      isRecord(value) &&
-      (value.kind === 'missing' || value.kind === 'unsupported')
-    )
-      return { kind: value.kind }
-    if (
-      isRecord(value) &&
-      value.kind === 'resolved' &&
-      typeof value.url === 'string' &&
-      value.url.length > 0 &&
-      value.url.length <= 16384
-    )
-      return { kind: 'resolved', url: value.url }
-    throw invalidResponse('Invalid remote URL response')
-  }
-
   /** Apply a supported remote configuration change without echoing its URL. */
-  async manageRepositoryRemote(
-    repositoryPath: string,
-    action:
-      | {
-          readonly type: 'add' | 'set_url'
-          readonly name: string
-          readonly url: string
-        }
-      | { readonly type: 'remove'; readonly name: string }
-  ): Promise<'updated' | 'unsupported'> {
-    const params = { path: repositoryPath, action }
-    if (
-      this.transport !== 'wry' &&
-      new TextEncoder().encode(
-        JSON.stringify({
-          ...params,
-          method: 'manage_repository_remote',
-          id: Number.MAX_SAFE_INTEGER,
-        })
-      ).length > 65536
-    ) {
-      throw backendFailure('invalid_request', 'Remote update exceeds the bridge request limit')
-    }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'manage_remote',
-              repository_path: repositoryPath,
-              action,
-            },
-          })
-        : await this.request('manage_repository_remote', params)
-    if (
-      !isRecord(value) ||
-      (value.kind !== 'updated' && value.kind !== 'unsupported')
-    ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Invalid remote update response; inspect Git configuration before retrying',
-        retryable: false,
-      })
-    }
-    return value.kind
-  }
-
   async repositoryAssistedCommitConfig(
     repositoryPath: string
   ): Promise<ReadonlyArray<AssistedCommitConfigEntry>> {
@@ -1678,36 +1698,6 @@ export class BackendClient {
       return value.values as string[]
     }
     throw invalidResponse('Invalid assisted configuration values response')
-  }
-
-  async repositoryAssistedCommitRemotePushUrls(
-    repositoryPath: string,
-    remote: string,
-    all: boolean,
-    environment?: Record<string, string | undefined>
-  ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    if (remote.length === 0 || remote.length > 4096 || remote.includes('\0'))
-      throw backendFailure('invalid_request', 'Invalid remote name')
-    const value = await this.repositoryRead(
-      repositoryPath,
-      'assisted_commit_remote_push_urls',
-      { remote, all, environment: serializeGitEnvironment(environment) }
-    )
-    if (
-      isRecord(value) &&
-      (value.exit_code === 0 || value.exit_code === 2) &&
-      typeof value.stdout === 'string' &&
-      value.stdout.length <= 16 * 1024 * 1024 &&
-      typeof value.stderr === 'string' &&
-      value.stderr.length <= 16 * 1024 * 1024
-    ) {
-      return {
-        exitCode: value.exit_code,
-        stdout: value.stdout,
-        stderr: value.stderr,
-      }
-    }
-    throw invalidResponse('Invalid remote push URL response')
   }
 
   async repositoryAssistedCommitAttributeSource(
@@ -6313,38 +6303,20 @@ export class BackendClient {
       throw backendFailure('git_error', `${value.stderr || 'Submodule update failed'}; inspect submodules`)
   }
 
+  // Merge domain — delegated to the extracted MergeBackend module.
+  private readonly mergeBackend = new MergeBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
   async repositoryMergeBase(
     repositoryPath: string,
     first: string,
     second: string
   ): Promise<string | null> {
-    if (
-      [first, second].some(
-        revision =>
-          revision.length === 0 ||
-          revision.length > 4096 ||
-          revision.includes('\0')
-      )
-    )
-      throw backendFailure('invalid_request', 'Invalid merge-base revision')
-    const operation = { method: 'merge_base', first, second }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'merge_base',
-              repository_path: repositoryPath,
-              operation,
-            },
-          })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (
-      value !== null &&
-      (typeof value !== 'string' ||
-        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value))
-    )
-      throw invalidResponse('Invalid merge-base result')
-    return value as string | null
+    return this.mergeBackend.repositoryMergeBase(repositoryPath, first, second)
   }
 
   async repositoryMergeTreePreview(
@@ -6355,32 +6327,46 @@ export class BackendClient {
     | { readonly kind: 'clean' | 'invalid' }
     | { readonly kind: 'conflicts'; readonly conflictedFiles: number }
   > {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
-    if (!oid.test(ours) || !oid.test(theirs) || ours.length !== theirs.length)
-      throw backendFailure('invalid_request', 'Invalid merge commit IDs')
-    const operation = { method: 'merge_tree_preview', ours, theirs }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'merge_tree_preview',
-              repository_path: repositoryPath,
-              operation,
-            },
-          })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (isRecord(value) && (value.kind === 'clean' || value.kind === 'invalid'))
-      return { kind: value.kind }
-    if (
-      isRecord(value) &&
-      value.kind === 'conflicts' &&
-      typeof value.conflicted_files === 'number' &&
-      Number.isSafeInteger(value.conflicted_files) &&
-      value.conflicted_files > 0 &&
-      value.conflicted_files <= 1_000_000
-    )
-      return { kind: 'conflicts', conflictedFiles: value.conflicted_files }
-    throw invalidResponse('Invalid merge preview response')
+    return this.mergeBackend.repositoryMergeTreePreview(repositoryPath, ours, theirs)
+  }
+
+  async finishRepositoryMergeCommit(repositoryPath: string): Promise<string> {
+    return this.mergeBackend.finishRepositoryMergeCommit(repositoryPath)
+  }
+
+  async abortRepositorySquashMerge(
+    repositoryPath: string,
+    expectedHead: string,
+    expectedBranch: string
+  ): Promise<void> {
+    return this.mergeBackend.abortRepositorySquashMerge(repositoryPath, expectedHead, expectedBranch)
+  }
+
+  async fastForwardRepositoryBranches(
+    repositoryPath: string,
+    branches: ReadonlyArray<{
+      readonly ref: string
+      readonly sha: string
+      readonly upstreamRef: string
+      readonly upstreamSha: string
+    }>,
+    recurseSubmodules: boolean
+  ): Promise<void> {
+    return this.mergeBackend.fastForwardRepositoryBranches(repositoryPath, branches, recurseSubmodules)
+  }
+
+  async startRepositoryMerge(
+    repositoryPath: string,
+    request: {
+      readonly source_ref: string
+      readonly source_head: string
+      readonly current_ref: string
+      readonly current_head: string
+      readonly squash: boolean
+      readonly no_verify: boolean
+    }
+  ): Promise<'complete' | 'conflict' | 'up_to_date'> {
+    return this.mergeBackend.startRepositoryMerge(repositoryPath, request)
   }
 
   async mutateRepositoryTag(
@@ -7188,771 +7174,12 @@ export class BackendClient {
   }
 
   /** Complete an existing merge or squash with Git's prepared message. */
-  async finishRepositoryMergeCommit(repositoryPath: string): Promise<string> {
-    const operation = { method: 'renderer_finish_merge_commit' }
-    let result: unknown
-    try {
-      result =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: 'finish_merge_commit',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect HEAD and the index before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Merge commit outcome is uncertain; inspect HEAD and the index',
-        retryable: false,
-      })
-    if (result.code !== 0)
-      throw backendFailure('git_error', `${result.stderr || 'Unable to complete the merge'}; inspect HEAD and the index`)
-    return result.stdout
-  }
-
   /** Abort a squash only if the reviewed branch and tip are still current. */
-  async abortRepositorySquashMerge(
-    repositoryPath: string,
-    expectedHead: string,
-    expectedBranch: string
-  ): Promise<void> {
-    if (
-      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedHead) ||
-      !expectedBranch.startsWith('refs/heads/') ||
-      /[\0\r\n]/.test(expectedBranch)
-    )
-      throw backendFailure('invalid_request', 'Invalid squash abort basis')
-    const operation = {
-      method: 'renderer_abort_squash',
-      expected_head: expectedHead,
-      expected_branch: expectedBranch,
-    }
-    let result: unknown
-    try {
-      result =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: 'abort_git_operation',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect the branch, index and working files before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse('Squash abort outcome is uncertain; inspect the repository')
-    if (result.code !== 0)
-      throw backendFailure('git_error', `${result.stderr || 'Unable to abort the squash'}; inspect the repository`)
-  }
-
   /** Refresh a named remote's HEAD after reviewing its configuration and refs. */
-  async refreshRepositoryRemoteHead(
-    repositoryPath: string,
-    remote: string,
-    expectedUrl: string,
-    isBackgroundTask: boolean
-  ): Promise<void | 'unsupported'> {
-    const request = {
-      remote,
-      expected_url: expectedUrl,
-      recurse_submodules: false,
-      is_background_task: isBackgroundTask,
-    }
-    const call = (
-      method: 'renderer_remote_head_preview' | 'renderer_remote_head',
-      extra: Record<string, unknown> = {}
-    ) =>
-      this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'fetch_remote',
-                repository_path: repositoryPath,
-                operation: { method, request, ...extra },
-              },
-            },
-            method === 'renderer_remote_head' ? { deadlineMs: 3_600_000 } : {}
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            { request, ...extra },
-            method === 'renderer_remote_head' ? { deadlineMs: 3_600_000 } : {}
-          )
-    const preview = await call('renderer_remote_head_preview')
-    if (isRecord(preview) && preview.kind === 'unsupported') {
-      if (this.transport === 'wry') return 'unsupported'
-      throw backendFailure('unsupported', 'Remote HEAD cannot be reviewed by this backend')
-    }
-    if (
-      !isRecord(preview) ||
-      preview.remote !== remote ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid remote HEAD review')
-    let result: unknown
-    try {
-      result = await call('renderer_remote_head', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message:
-          'Remote HEAD outcome is uncertain; inspect the remote reference before retrying',
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      ![0, 1, 128].includes(result.code as number)
-    )
-      throw new BackendError({
-        code: 'git_error',
-        message:
-          'Unable to update remote HEAD; inspect the remote reference before retrying',
-        retryable: false,
-      })
-  }
-
   /** Pull a reviewed remote once; a failed invocation must never be retried automatically. */
-  async pullRepositoryRemote(
-    repositoryPath: string,
-    request: {
-      readonly remote: string
-      readonly expected_url: string
-      readonly no_verify: boolean
-      readonly report_progress: boolean
-      readonly require_hook_callbacks: boolean
-      readonly expected_saml_owner?: string
-      readonly proxy?: RemoteProxy
-    },
-    onProgress?: (chunk: FetchProgressChunk) => void,
-    onReviewed?: () => void
-  ): Promise<PullFailure | undefined> {
-    if (
-      onProgress &&
-      this.transport === 'wry' &&
-      typeof (window as any).__desktop?.invokeWithProgress !== 'function'
-    ) {
-      throw new FetchPreviewUnsupported('Native pull progress is unavailable')
-    }
-    validateRemoteProxy(request.proxy, 'pull')
-    const call = (
-      method: 'renderer_pull_preview' | 'renderer_pull',
-      extra: Record<string, unknown> = {}
-    ) => {
-      const options =
-        method === 'renderer_pull' ? { onProgress, deadlineMs: 3_600_000 } : {}
-      return this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'fetch_remote',
-                repository_path: repositoryPath,
-                operation: { method, request, ...extra },
-              },
-            },
-            options
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            { request, ...extra },
-            options
-          )
-    }
-    let preview: unknown
-    try {
-      preview = await call('renderer_pull_preview')
-    } catch (error) {
-      // Older Wry hosts reject an unknown operation while decoding this
-      // read-only preview. No Git mutation has been admitted at this point.
-      if (
-        this.transport === 'wry' &&
-        toBackendError(error).message.endsWith('invalid Git identity request')
-      ) {
-        throw new FetchPreviewUnsupported(
-          'Native pull is unavailable in this host'
-        )
-      }
-      throw error
-    }
-    if (
-      isRecord(preview) &&
-      ['unsupported', 'unsupported_hooks'].includes(String(preview.kind))
-    ) {
-      throw new FetchPreviewUnsupported(
-        'Pull requires functionality not available in the native backend'
-      )
-    }
-    if (
-      !isRecord(preview) ||
-      preview.remote !== request.remote ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    ) {
-      throw invalidResponse('Invalid pull review')
-    }
-    onReviewed?.()
-    let result: unknown
-    try {
-      result = await call('renderer_pull', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message:
-          'Pull outcome is uncertain; inspect the repository before retrying',
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      (result.error_kind !== null &&
-        !(
-          typeof result.error_kind === 'string' &&
-          (fetchErrorKinds.includes(result.error_kind as FetchErrorKind) ||
-            [
-              'merge_conflicts',
-              'rebase_conflicts',
-              'merge_local_changes',
-              'rebase_local_changes',
-              'local_changes_overwritten',
-              'unrelated_histories',
-              'config_lock_exists',
-              'no_matching_remote_branch',
-              'no_existing_remote_branch',
-              'missing_upstream',
-            ].includes(result.error_kind))
-        ))
-    ) {
-      throw invalidResponse('Pull outcome is uncertain; inspect the repository')
-    }
-    if (result.code === 0) {
-      if (result.error_kind !== null)
-        throw invalidResponse('Invalid pull result; inspect the repository')
-      return
-    }
-    return {
-      exitCode: result.code as number,
-      errorKind: result.error_kind as PullFailure['errorKind'],
-    }
-  }
-
   /** Fetch a named remote after reviewing its configuration and repository state. */
-  async fetchRepositoryRemote(
-    repositoryPath: string,
-    remote: string,
-    expectedUrl: string,
-    recurseSubmodules: boolean,
-    isBackgroundTask = false,
-    expectedSamlOwner?: string,
-    onProgress?: (chunk: FetchProgressChunk) => void,
-    refspec?: string,
-    proxy?: RemoteProxy
-  ): Promise<FetchFailure | undefined> {
-    if (
-      onProgress &&
-      this.transport === 'wry' &&
-      typeof (window as any).__desktop?.invokeWithProgress !== 'function'
-    ) {
-      throw backendFailure('unsupported', 'Native fetch progress is unavailable')
-    }
-    validateRemoteProxy(proxy, 'fetch')
-    const request = {
-      remote,
-      expected_url: expectedUrl,
-      recurse_submodules: recurseSubmodules,
-      is_background_task: isBackgroundTask,
-      report_progress: onProgress !== undefined,
-      ...(expectedSamlOwner === undefined
-        ? {}
-        : { expected_saml_owner: expectedSamlOwner }),
-      ...(refspec === undefined ? {} : { refspec }),
-      ...(proxy === undefined ? {} : { proxy }),
-    }
-    const call = (
-      method: 'renderer_fetch_preview' | 'renderer_fetch',
-      extra: Record<string, unknown> = {}
-    ) => {
-      const options =
-        method === 'renderer_fetch' ? { onProgress, deadlineMs: 3_600_000 } : {}
-      return this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'fetch_remote',
-                repository_path: repositoryPath,
-                operation: { method, request, ...extra },
-              },
-            },
-            options
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            { request, ...extra },
-            options
-          )
-    }
-    const preview = await call('renderer_fetch_preview')
-    if (isRecord(preview) && preview.kind === 'unsupported')
-      throw new FetchPreviewUnsupported('Fetch URL cannot be safely reviewed')
-    if (
-      !isRecord(preview) ||
-      preview.remote !== remote ||
-      preview.recurse_submodules !== recurseSubmodules ||
-      (refspec !== undefined && preview.refspec !== refspec) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid fetch review')
-    let result: unknown
-    try {
-      result = await call('renderer_fetch', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message:
-          'Fetch outcome is uncertain; inspect remote refs and FETCH_HEAD before retrying',
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      (result.error_kind !== null &&
-        !(
-          typeof result.error_kind === 'string' &&
-          fetchErrorKinds.includes(result.error_kind as FetchErrorKind)
-        ))
-    )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Fetch outcome is uncertain; inspect remote refs and FETCH_HEAD',
-        retryable: false,
-      })
-    if (result.code === 0) {
-      if (result.error_kind !== null)
-        throw invalidResponse('Invalid fetch result')
-      return
-    }
-    return {
-      exitCode: result.code as number,
-      errorKind: result.error_kind as FetchErrorKind | null,
-    }
-  }
-
   /** Push a reviewed branch and selected tags using the repository's assigned account. */
-  async pushRepositoryRemote(
-    repositoryPath: string,
-    request: {
-      readonly fence_ids?: ReadonlyArray<string>
-      readonly remote: string
-      readonly expected_url: string
-      readonly local_branch: string
-      readonly remote_branch: string | null
-      readonly tags: ReadonlyArray<string>
-      readonly force_with_lease: boolean
-      readonly no_verify: boolean
-      readonly report_progress: boolean
-      readonly require_hook_callbacks: boolean
-      readonly interactive_hook_decision?: boolean
-      readonly proxy?: RemoteProxy
-      readonly account?: {
-        readonly host: string
-        readonly login: string
-        readonly id: number
-      }
-      readonly assisted?: {
-        readonly expected_tip: string
-        readonly remote_ref: string
-        readonly raw_push_url: string
-        readonly push_url_source: 'push-url' | 'fetch-url'
-        readonly configured_url: string
-        readonly config_parameters: string
-      }
-    },
-    onProgress?: (chunk: FetchProgressChunk) => void,
-    checkDestinations?: (destinations: ReadonlyArray<string>) => Promise<void>,
-    onHookProgress?: (event: ICommitHookProgress) => void,
-    signal?: AbortSignal,
-    onHookFailure?: (output: Uint8Array) => Promise<'abort' | 'ignore'>,
-    onSpawnVerification?: () => Promise<void>
-  ): Promise<PushFailure | undefined> {
-    if (
-      (onProgress ||
-        request.require_hook_callbacks ||
-        onSpawnVerification !== undefined) &&
-      this.transport === 'wry' &&
-      typeof (window as any).__desktop?.invokeWithProgress !== 'function'
-    ) {
-      throw backendFailure('unsupported', 'Native push progress is unavailable')
-    }
-    validateRemoteProxy(request.proxy, 'push')
-    if (
-      request.account !== undefined &&
-      (!isRecord(request.account) ||
-        typeof request.account.host !== 'string' ||
-        request.account.host.length === 0 ||
-        request.account.host.length > 4096 ||
-        /[\x00-\x1f\x7f-\x9f]/.test(request.account.host) ||
-        typeof request.account.login !== 'string' ||
-        request.account.login.length === 0 ||
-        request.account.login.length > 256 ||
-        /[\x00-\x1f\x7f-\x9f]/.test(request.account.login) ||
-        !Number.isSafeInteger(request.account.id) ||
-        request.account.id <= 0)
-    ) {
-      throw backendFailure('invalid_request', 'Invalid push account')
-    }
-    if (request.account !== undefined && request.assisted !== undefined) {
-      throw new BackendError({
-        code: 'invalid_request',
-        message:
-          'Push account credentials cannot be combined with assisted publication',
-        retryable: false,
-      })
-    }
-    if (
-      request.assisted !== undefined &&
-      (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(request.assisted.expected_tip) ||
-        !request.assisted.remote_ref.startsWith('refs/heads/') ||
-        request.assisted.remote_ref.length > 4096 ||
-        request.assisted.raw_push_url.length === 0 ||
-        request.assisted.raw_push_url.length > 16 * 1024 ||
-        request.assisted.raw_push_url.includes('\0') ||
-        request.assisted.configured_url.length === 0 ||
-        request.assisted.configured_url.length > 16 * 1024 ||
-        request.assisted.configured_url.includes('\0') ||
-        request.assisted.config_parameters.length > 256 * 1024 ||
-        request.assisted.config_parameters.includes('\0'))
-    ) {
-      throw backendFailure('invalid_request', 'Invalid assisted push request')
-    }
-    let spawnVerificationSeen = false
-    let spawnVerificationError: unknown
-    const call = (
-      method: 'renderer_push_preview' | 'renderer_push',
-      extra: Record<string, unknown> = {}
-    ) => {
-      const options =
-        method === 'renderer_push'
-          ? {
-              onProgress,
-              signal,
-              deadlineMs: 3_600_000,
-              onCommitEvent:
-                request.require_hook_callbacks ||
-                onSpawnVerification !== undefined
-                  ? (event: unknown) => {
-                      if (
-                        isRecord(event) &&
-                        event.event === 'commit_hook_progress' &&
-                        event.checkpoint_id === 'push' &&
-                        event.hook_name === 'pre-push' &&
-                        (event.status === 'started' ||
-                          event.status === 'finished' ||
-                          event.status === 'failed')
-                      ) {
-                        onHookProgress?.({
-                          hookName: event.hook_name,
-                          status: event.status,
-                        })
-                      } else if (
-                        isRecord(event) &&
-                        event.event === 'hook_decision' &&
-                        typeof event.decision_id === 'string' &&
-                        /^[0-9a-f-]{36}$/.test(event.decision_id)
-                      ) {
-                        const decisionId = event.decision_id
-                        const requestId = event.request_id
-                        const respond = (ignore: boolean) => {
-                          if (this.transport === 'wry') {
-                            this.wry!.hookDecision(decisionId, ignore)
-                          } else if (
-                            this.transport === 'ws' &&
-                            typeof requestId === 'number'
-                          ) {
-                            this.sendHookDecision(requestId, decisionId, ignore)
-                          }
-                        }
-                        try {
-                          if (
-                            onSpawnVerification !== undefined &&
-                            !spawnVerificationSeen
-                          ) {
-                            spawnVerificationSeen = true
-                            Promise.resolve()
-                              .then(onSpawnVerification)
-                              .then(
-                                () => respond(true),
-                                error => {
-                                  spawnVerificationError = error
-                                  respond(false)
-                                }
-                              )
-                            return
-                          }
-                          if (
-                            typeof event.output !== 'string' ||
-                            event.output.length > 32768
-                          ) {
-                            respond(false)
-                            return
-                          }
-                          const output = Uint8Array.from(
-                            atob(event.output),
-                            character => character.charCodeAt(0)
-                          )
-                          Promise.resolve(
-                            onHookFailure?.(output) ?? 'abort'
-                          ).then(
-                            value => respond(value === 'ignore'),
-                            () => respond(false)
-                          )
-                        } catch {
-                          respond(false)
-                        }
-                      }
-                    }
-                  : undefined,
-            }
-          : {}
-      return this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'fetch_remote',
-                repository_path: repositoryPath,
-                operation: { method, request, ...extra },
-              },
-            },
-            options
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            { request, ...extra },
-            options
-          )
-    }
-    const preview = await call('renderer_push_preview')
-    if (isRecord(preview) && preview.kind === 'unsupported')
-      throw new FetchPreviewUnsupported('Push URL cannot be safely reviewed')
-    if (isRecord(preview) && preview.kind === 'unsupported_hooks')
-      throw new NativePushHooksUnsupported(
-        'This push requires pre-push hook interaction, which is not yet supported in the Rust shell'
-      )
-    if (
-      !isRecord(preview) ||
-      !isRecord(preview.request) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis) ||
-      !Array.isArray(preview.destinations) ||
-      preview.destinations.length === 0 ||
-      preview.destinations.length > 32 ||
-      preview.destinations.some(value => typeof value !== 'string')
-    ) {
-      throw invalidResponse('Invalid push review')
-    }
-    const reviewedRequest = preview.request
-    const normalize = (value: unknown): unknown => {
-      if (value === undefined) return null
-      if (Array.isArray(value)) return value.map(normalize)
-      if (isRecord(value)) {
-        return Object.fromEntries(
-          Object.keys(value)
-            .sort()
-            .map(key => [key, normalize(value[key])])
-        )
-      }
-      return value
-    }
-    if (
-      Object.entries(request).some(
-        ([key, value]) =>
-          JSON.stringify(normalize(reviewedRequest[key])) !==
-          JSON.stringify(normalize(value))
-      )
-    ) {
-      throw invalidResponse('Invalid push review')
-    }
-    await checkDestinations?.(preview.destinations)
-    let result: unknown
-    try {
-      result = await call('renderer_push', { basis: preview.basis })
-    } catch (error) {
-      if (spawnVerificationError !== undefined) throw spawnVerificationError
-      if (
-        spawnVerificationSeen &&
-        error instanceof Error &&
-        error.message.includes('Push entry verification was rejected')
-      ) {
-        throw error
-      }
-      throw new BackendError({
-        code: 'push_outcome_uncertain',
-        message:
-          'Push outcome is uncertain; inspect the remote before retrying',
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      (result.hook_failed !== undefined &&
-        typeof result.hook_failed !== 'boolean') ||
-      (result.error_kind !== null &&
-        !(
-          typeof result.error_kind === 'string' &&
-          (fetchErrorKinds.includes(result.error_kind as FetchErrorKind) ||
-            pushErrorKinds.includes(result.error_kind as PushErrorKind))
-        ))
-    )
-      throw backendFailure('push_outcome_uncertain', 'Push outcome is uncertain; inspect the remote')
-    if (result.code === 0) {
-      if (result.error_kind !== null || result.hook_failed === true)
-        throw backendFailure('push_outcome_uncertain', 'Invalid push result; inspect the remote')
-      return
-    }
-    return {
-      exitCode: result.code as number,
-      errorKind: result.error_kind as FetchErrorKind | PushErrorKind | null,
-      hookFailed: result.hook_failed === true,
-    }
-  }
-
   /** Fast-forward reviewed local tracking branches without rewriting FETCH_HEAD. */
-  async fastForwardRepositoryBranches(
-    repositoryPath: string,
-    branches: ReadonlyArray<{
-      readonly ref: string
-      readonly sha: string
-      readonly upstreamRef: string
-      readonly upstreamSha: string
-    }>,
-    recurseSubmodules: boolean
-  ): Promise<void> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (
-      branches.length === 0 ||
-      branches.length > 4096 ||
-      branches.some(
-        branch =>
-          !branch.ref.startsWith('refs/heads/') ||
-          !branch.upstreamRef.startsWith('refs/remotes/') ||
-          !oid.test(branch.sha) ||
-          !oid.test(branch.upstreamSha) ||
-          branch.sha.length !== branch.upstreamSha.length
-      )
-    )
-      throw backendFailure('invalid_request', 'Reviewed tracking branches are required')
-    const request = {
-      branches: branches.map(branch => ({
-        ref: branch.ref,
-        sha: branch.sha,
-        upstream_ref: branch.upstreamRef,
-        upstream_sha: branch.upstreamSha,
-      })),
-      recurse_submodules: recurseSubmodules,
-    }
-    const call = (
-      method: 'renderer_fast_forward_preview' | 'renderer_fast_forward',
-      extra: Record<string, unknown> = {}
-    ) =>
-      this.transport === 'wry'
-        ? this.request('git_info', {
-            operation: {
-              type: 'fast_forward_branches',
-              repository_path: repositoryPath,
-              operation: { method, request, ...extra },
-            },
-          })
-        : this.repositoryRead(repositoryPath, method, { request, ...extra })
-    const preview = await call('renderer_fast_forward_preview')
-    if (
-      !isRecord(preview) ||
-      !isRecord(preview.request) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis) ||
-      preview.request.recurse_submodules !== recurseSubmodules ||
-      !Array.isArray(preview.request.branches) ||
-      preview.request.branches.length !== request.branches.length
-    )
-      throw invalidResponse('Invalid fast-forward review')
-    if (
-      preview.request.branches.some(
-        (branch, index) =>
-          !isRecord(branch) ||
-          Object.entries(request.branches[index]).some(
-            ([key, value]) => branch[key] !== value
-          )
-      )
-    )
-      throw invalidResponse('Invalid fast-forward review')
-    let result: unknown
-    try {
-      result = await call('renderer_fast_forward', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect tracking branches before retrying`,
-        retryable: false,
-      })
-    }
-    if (!isRecord(result) || (result.code !== 0 && result.code !== 1))
-      throw invalidResponse('Fast-forward outcome is uncertain; inspect tracking branches')
-  }
-
   /** Reset HEAD to a reviewed commit using a destructive mode owned by Rust. */
   async resetRepository(
     repositoryPath: string,
@@ -8085,83 +7312,15 @@ export class BackendClient {
   }
 
   /** Start a reviewed merge without replaying an uncertain result. */
-  async startRepositoryMerge(
-    repositoryPath: string,
-    request: {
-      readonly source_ref: string
-      readonly source_head: string
-      readonly current_ref: string
-      readonly current_head: string
-      readonly squash: boolean
-      readonly no_verify: boolean
-    }
-  ): Promise<'complete' | 'conflict' | 'up_to_date'> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (
-      !oid.test(request.current_head) ||
-      !oid.test(request.source_head) ||
-      request.source_head.length !== request.current_head.length ||
-      !(
-        request.source_ref.startsWith('refs/heads/') ||
-        request.source_ref.startsWith('refs/remotes/')
-      ) ||
-      !request.current_ref.startsWith('refs/heads/')
-    )
-      throw backendFailure('invalid_request', 'Reviewed source and current branches are required')
-    const call = (
-      method: 'renderer_merge_start_preview' | 'renderer_merge_start',
-      extra: Record<string, unknown> = {}
-    ) =>
-      this.transport === 'wry'
-        ? this.request('git_info', {
-            operation: {
-              type: 'start_merge',
-              repository_path: repositoryPath,
-              operation: { method, request, ...extra },
-            },
-          })
-        : this.repositoryRead(repositoryPath, method, { request, ...extra })
-    const preview = await call('renderer_merge_start_preview')
-    if (
-      !isRecord(preview) ||
-      !isRecord(preview.request) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid merge review')
-    const reviewed = preview.request
-    if (Object.entries(request).some(([key, value]) => reviewed[key] !== value))
-      throw invalidResponse('Invalid merge review')
-    let result: unknown
-    try {
-      result = await call('renderer_merge_start', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect merge state, branch and history before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse('Merge outcome is uncertain; inspect the repository')
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code === 0 && result.outcome === 'up_to_date')
-      return 'up_to_date'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({
-      code: 'git_error',
-      message: `${result.stderr || 'Unable to complete merge'}; inspect merge state, branch and history before retrying`,
-      retryable: false,
-    })
-  }
-
   /** Run a renderer-generated interactive rebase program on the host. */
+  // Rebase domain — delegated to the extracted RebaseBackend module.
+  private readonly rebaseBackend = new RebaseBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
   async repositoryRebaseInteractive(
     repositoryPath: string,
     request: {
@@ -8178,72 +7337,9 @@ export class BackendClient {
     readonly stdout: string
     readonly stderr: string
   }> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (
-      request.todo.length === 0 ||
-      request.todo.length > 1024 * 1024 ||
-      !request.todo.endsWith('\n') ||
-      !oid.test(request.expected_head) ||
-      (request.retained_commit !== null &&
-        (!oid.test(request.retained_commit) ||
-          request.retained_commit.length !== request.expected_head.length)) ||
-      (request.commit_message !== null &&
-        (request.commit_message.length > 1024 * 1024 ||
-          request.commit_message.includes('\0')))
-    )
-      throw backendFailure('invalid_request', 'Invalid interactive rebase request')
-    const value =
-      this.transport === 'wry'
-        ? await this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'start_rebase',
-                repository_path: repositoryPath,
-                operation: {
-                  method: 'renderer_rebase_interactive',
-                  request,
-                },
-              },
-            },
-            { onProgress }
-          )
-        : await this.repositoryRead(
-            repositoryPath,
-            'renderer_rebase_interactive',
-            {
-              request,
-            },
-            { onProgress }
-          )
-    if (
-      !isRecord(value) ||
-      !Number.isSafeInteger(value.code) ||
-      typeof value.stdout !== 'string' ||
-      typeof value.stderr !== 'string' ||
-      !['complete', 'conflict', 'up_to_date', 'failed'].includes(
-        String(value.outcome)
-      )
-    )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Interactive rebase outcome is uncertain; inspect the repository',
-        retryable: false,
-      })
-    return {
-      outcome: value.outcome as
-        | 'complete'
-        | 'conflict'
-        | 'up_to_date'
-        | 'failed',
-      code: value.code as number,
-      stdout: value.stdout,
-      stderr: value.stderr,
-    }
+    return this.rebaseBackend.repositoryRebaseInteractive(repositoryPath, request, onProgress)
   }
 
-  /** Start a reviewed rebase without replaying an uncertain result. */
   async startRepositoryRebase(
     repositoryPath: string,
     request: {
@@ -8256,83 +7352,9 @@ export class BackendClient {
     },
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict' | 'up_to_date'> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (
-      !oid.test(request.current_head) ||
-      !oid.test(request.base_head) ||
-      !oid.test(request.target_head) ||
-      request.base_head.length !== request.current_head.length ||
-      request.target_head.length !== request.current_head.length ||
-      !(
-        request.base_ref.startsWith('refs/heads/') ||
-        request.base_ref.startsWith('refs/remotes/')
-      ) ||
-      !request.target_ref.startsWith('refs/heads/') ||
-      (request.current_branch !== null &&
-        !request.current_branch.startsWith('refs/heads/'))
-    )
-      throw backendFailure('invalid_request', 'Reviewed branches and current HEAD are required')
-    const call = (
-      method: 'renderer_rebase_start_preview' | 'renderer_rebase_start',
-      extra: Record<string, unknown> = {}
-    ) => {
-      const options = method === 'renderer_rebase_start' ? { onProgress } : {}
-      return this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'start_rebase',
-                repository_path: repositoryPath,
-                operation: { method, request, ...extra },
-              },
-            },
-            options
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            { request, ...extra },
-            options
-          )
-    }
-    const preview = await call('renderer_rebase_start_preview')
-    if (
-      !isRecord(preview) ||
-      !isRecord(preview.request) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid rebase review')
-    const reviewed = preview.request
-    if (Object.entries(request).some(([key, value]) => reviewed[key] !== value))
-      throw invalidResponse('Invalid rebase review')
-    let result: unknown
-    try {
-      result = await call('renderer_rebase_start', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect rebase state, branch and history before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse('Rebase outcome is uncertain; inspect the repository')
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code === 0 && result.outcome === 'up_to_date')
-      return 'up_to_date'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure('git_error', `${result.stderr || 'Unable to start rebase'}; inspect the repository`)
+    return this.rebaseBackend.startRepositoryRebase(repositoryPath, request, onProgress)
   }
 
-  /** Continue a reviewed rebase without replaying an uncertain result. */
   async continueRepositoryRebase(
     repositoryPath: string,
     expected: string,
@@ -8340,68 +7362,25 @@ export class BackendClient {
     noVerify: boolean,
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict'> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
-      throw backendFailure('invalid_request', 'A reviewed rebase is required')
-    const call = (
-      method: 'renderer_rebase_continue_preview' | 'renderer_rebase_continue',
-      extra: Record<string, unknown> = {}
-    ) => {
-      const options =
-        method === 'renderer_rebase_continue' ? { onProgress } : {}
-      return this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'continue_rebase',
-                repository_path: repositoryPath,
-                operation: { method, expected, ...extra },
-              },
-            },
-            options
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            { expected, ...extra },
-            options
-          )
-    }
-    const preview = await call('renderer_rebase_continue_preview')
-    if (
-      !isRecord(preview) ||
-      preview.head !== expected ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid rebase review')
-    let result: unknown
-    try {
-      result = await call('renderer_rebase_continue', {
-        basis: preview.basis,
-        empty,
-        no_verify: noVerify,
-      })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect rebase state and history before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse('Rebase outcome is uncertain; inspect the repository')
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure('git_error', `${result.stderr || 'Unable to continue rebase'}; inspect the repository`)
+    return this.rebaseBackend.continueRepositoryRebase(repositoryPath, expected, empty, noVerify, onProgress)
   }
 
+  async repositoryRebaseState(repositoryPath: string): Promise<{
+    readonly head: string
+    readonly backend: 'merge' | 'apply'
+    readonly progress: {
+      readonly original: string | null
+      readonly branch: string | null
+      readonly onto: string | null
+      readonly current: string | null
+      readonly total: string | null
+    } | null
+  } | null> {
+    return this.rebaseBackend.repositoryRebaseState(repositoryPath)
+  }
+
+  /** Start a reviewed rebase without replaying an uncertain result. */
+  /** Continue a reviewed rebase without replaying an uncertain result. */
   /** Start a reviewed cherry-pick without replaying an uncertain result. */
   async startRepositoryCherryPick(
     repositoryPath: string,
@@ -8605,54 +7584,6 @@ export class BackendClient {
   }
 
   /** Read the active rebase and its fixed progress files from the Rust host. */
-  async repositoryRebaseState(repositoryPath: string): Promise<{
-    readonly head: string
-    readonly backend: 'merge' | 'apply'
-    readonly progress: {
-      readonly original: string | null
-      readonly branch: string | null
-      readonly onto: string | null
-      readonly current: string | null
-      readonly total: string | null
-    } | null
-  } | null> {
-    const value = await this.repositoryRead(
-      repositoryPath,
-      'renderer_rebase_state',
-      {}
-    )
-    if (value === null) return null
-    if (
-      !isRecord(value) ||
-      typeof value.head !== 'string' ||
-      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.head) ||
-      (value.backend !== 'merge' && value.backend !== 'apply')
-    )
-      throw invalidResponse('Invalid rebase state')
-    if (value.progress === null)
-      return { head: value.head, backend: value.backend, progress: null }
-    if (!isRecord(value.progress))
-      throw invalidResponse('Invalid rebase progress')
-    const progress = value.progress
-    const read = (key: string): string | null => {
-      const field = progress[key]
-      if (field === null || (typeof field === 'string' && field.length <= 8192))
-        return field
-      throw invalidResponse('Invalid rebase progress field')
-    }
-    return {
-      head: value.head,
-      backend: value.backend,
-      progress: {
-        original: read('original'),
-        branch: read('branch'),
-        onto: read('onto'),
-        current: read('current'),
-        total: read('total'),
-      },
-    }
-  }
-
   /** Read the active cherry-pick sequencer from its repository-owned Git directory. */
   async repositoryCherryPickState(repositoryPath: string): Promise<{
     readonly head: string
