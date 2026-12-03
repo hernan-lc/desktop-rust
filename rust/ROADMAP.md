@@ -64,6 +64,40 @@ machinery, test fixtures, and release infrastructure remain migration work.
       (selected clone, HTTPS clone, unassigned push, tutorial push) prove the
       pattern; the generic helper is the residual because it must resolve
       credentials for arbitrary hosts through the accounts store.
+
+      OBSOLESCENCE REDEFINITION (follow-up session, verified): the R2
+      trampoline-port plan is largely OBSOLETE. Three verified facts:
+      (1) the webview `net` shim (app/src/web/net.ts) is a no-op stub —
+      "A webview cannot open sockets" — so the renderer trampoline server
+      CANNOT listen in production and never serves a single askpass or
+      credential request there; (2) clone.ts already treats port zero as
+      "run with native credentials instead of failing the operation" —
+      the production fallback path is host-native by construction;
+      (3) rust/crates/core/src/git_credentials.rs (~800+ lines plus
+      auth_sources/clone/endpoint/intent/lfs_storage/protocol modules)
+      is a COMPLETE host-native credential broker: operation-scoped
+      HTTPS credentials for saved repository accounts, ephemeral
+      authenticated loopback, private helper pipe, shell-function
+      credential helper pointing at the binary's own __credential-helper
+      subcommand, LFS storage support — architecturally superior to the
+      upstream trampoline it replaces (secrets never cross the web UI).
+      Consequences: the renderer trampoline server, its handlers, token
+      issuance, and the `net` shim are DEAD CODE in production — the
+      remaining R2/R5 work is DELETION plus gap analysis, not a port:
+        R2-remainder-1 — SSH askpass: the one genuine feature gap.
+          Host-native credentials are HTTPS-only; passphrase-protected
+          SSH keys have no prompt path in the webview (upstream used the
+          trampoline askpass for this). Needs a host-side askpass
+          design (UI-mediated prompt through the host, not a TCP
+          trampoline) or a documented non-support decision.
+        R2-remainder-2 — unauthenticated/generic HTTPS credential
+          resolution for hosts without a verified account: verify what
+          production does today (git's own fail-closed behavior?) and
+          whether any user-facing flow regresses versus upstream.
+        R2-remainder-3 — delete trampoline-server.ts, the askpass and
+          credential-helper handlers, trampoline token issuance, and
+          the `net` shim; migrate Node-realm tests that still exercise
+          the trampoline path to host-native credential assertions.
 - [x] Resolve exact remote-configuration versus typed transport admission and
       finish the cross-Git destination guard. Resolution: remote discovery and
       `ManageRemote` preserve configured URLs exactly (pinned by
