@@ -1395,6 +1395,40 @@ coupled to the legacy-hooks harness machinery, which is itself vestigial
 (production webview has no hook interception). Correct sequence: decide the
 legacy-hooks harness endgame first, then printenvz removal is trivial.
 
+      HARNESS ENDGAME RECON (later session, measured — the decision space
+      is now fully scoped). Three layers must be distinguished:
+      (1) PRODUCTION RELEVANCE CONFIRMED ABSENT: spawnTraditionalHook and
+      get-shell-env have ZERO consumers in app/src — hook execution for
+      commit/push runs host-side in Rust; lib/hooks/ in production is only
+      preferences-UI shell config. The renderer-side hook interception the
+      harness tests is genuinely vestigial, as suspected.
+      (2) THE WEB SHIMS ARE TEST-ONLY BUT NOT SIMPLE TO DELETE: the
+      node-API shim stack (web/fs 1404 + web/child_process 753 + web/path
+      333 + web/crypto 55 + web/stream 16 + web/fs-promises 30 = 2591
+      lines) has ZERO production-source consumers — every consumer is
+      test-realm: the dedicated web-fs-*/web-path/web-crypto/
+      web-child-process test files (self-coverage), the legacy-hooks
+      harness, and host-git-exec. BUT host-git-exec is the suite's git
+      backbone (51 test-file consumers) and it spawns through
+      web/child_process backed by the node host FIXTURE — so the shims
+      are the test realm's host-mediation surface, not dead weight.
+      Deleting them is not a repoint-at-node:fs mechanical edit; it is a
+      decision about how the suite exercises git execution.
+      (3) THE KOFFI SHIM IS ALREADY DELETED (zero consumers anywhere —
+      it existed only for the since-eliminated renderer Copilot SDK
+      chain). random-uuid/install-random-uuid/bundle/host-bridge/
+      host-bridge-loader are LIVE production infrastructure, never
+      deletion candidates.
+      ENDGAME DECISION FRAME: the hook-behavior tests using the harness
+      (assisted-commit-hooks, push-hooks, run-hooks, pull-hook-callbacks,
+      traditional-hook) need per-suite classification — do they pin
+      production-relevant interaction contracts (hook output/cancellation
+      presentation, which host-side Rust execution must reproduce) or
+      renderer machinery that no longer exists? The former get rewritten
+      against the Rust hook routes; the latter die with the harness.
+      Only after that classification can printenvz, the shim stack, and
+      the harness itself be retired together.
+
 ### Full-suite verification gate (this session)
 
 Post-deletion full-suite result: **4353/4354 tests passing (416/427 files)**.
