@@ -228,6 +228,7 @@ export function getHostCopilotPlanningClient(
                 wireApi: provider.wireApi,
                 apiKey: provider.apiKey,
                 bearerToken: provider.bearerToken,
+                wireModel: provider.wireModel,
                 ...(provider.azure?.apiVersion === undefined
                   ? {}
                   : { azure: { apiVersion: provider.azure.apiVersion } }),

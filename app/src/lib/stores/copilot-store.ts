@@ -1091,6 +1091,7 @@ export class CopilotStore extends BaseStore {
                       wireApi: provider.wireApi,
                       apiKey: provider.apiKey,
                       bearerToken: provider.bearerToken,
+                      wireModel: provider.wireModel,
                       ...(provider.azure?.apiVersion === undefined
                         ? {}
                         : {
@@ -1477,6 +1478,7 @@ export class CopilotStore extends BaseStore {
                         wireApi: providerConfig.wireApi,
                         apiKey: providerConfig.apiKey,
                         bearerToken: providerConfig.bearerToken,
+                        wireModel: providerConfig.wireModel,
                         ...(providerConfig.azure?.apiVersion === undefined
                           ? {}
                           : {

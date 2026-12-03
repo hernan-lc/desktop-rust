@@ -78,6 +78,9 @@ pub struct CopilotProvider {
     pub bearer_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub azure: Option<CopilotProviderAzure>,
+    /// Explicit provider wire model; wins over the 'auto' alias default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wire_model: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

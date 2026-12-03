@@ -53,6 +53,13 @@ fn validate_provider(provider: &CopilotProvider) -> Result<()> {
         provider.base_url.len() <= 4096 && !provider.base_url.chars().any(char::is_control),
         "invalid Copilot provider endpoint"
     );
+    anyhow::ensure!(
+        provider
+            .wire_model
+            .as_deref()
+            .is_none_or(|model| !model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control)),
+        "invalid Copilot provider wire model"
+    );
     let endpoint = url::Url::parse(&provider.base_url)
         .map_err(|_| anyhow::anyhow!("invalid Copilot provider endpoint"))?;
     let local = match endpoint.host() {

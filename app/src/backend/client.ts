@@ -349,6 +349,7 @@ export interface ICopilotCommitOptions {
     readonly apiKey?: string
     readonly bearerToken?: string
     readonly azure?: { readonly apiVersion: string }
+    readonly wireModel?: string
   }
 }
 
