@@ -47,6 +47,7 @@ import {
   sendCopilotMessageRequest,
   sendCopilotPlanningRequest,
 } from '../copilot-operation'
+import { getHostCopilotPlanningClient } from '../copilot-host-session'
 import {
   assertAssistedCommitAnalysis,
   buildAssistedCommitSystemPrompt,
@@ -1121,23 +1122,21 @@ export class CopilotStore extends BaseStore {
     return (await backend().copilotProbe()).available
   }
 
-  /** Reuse current session-bound authentication with the planner's isolated runtime policy. */
+  /**
+   * Host-backed planner sessions: the Rust host owns the Copilot runtime,
+   * session lifecycle, and cancellation; no bundled SDK client is involved.
+   * The host's deny-all session policy matches the planner's isolation
+   * requirements (no tools, hooks, session store, or coauthoring).
+   */
   protected async createAssistedCommitClient(
     account: Account,
     repositoryPath: string
   ): Promise<ICopilotPlanningClient> {
-    const client = await this.createClient(
-      account,
-      repositoryPath,
-      this.createCredentialContext(account),
-      {
-        logLevel: 'none',
-        env: getAssistedCommitClientEnvironment(),
-      }
-    )
-    return getCopilotPlanningClient(client, config =>
-      this.createSession(client, config)
-    )
+    return getHostCopilotPlanningClient({
+      host: getCopilotGHHost(account) ?? 'github.com',
+      login: account.login,
+      id: account.id,
+    })
   }
 
   private async createCancellableSession(

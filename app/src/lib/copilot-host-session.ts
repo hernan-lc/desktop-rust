@@ -193,6 +193,17 @@ export function getHostCopilotPlanningClient(
   }
   return {
     createSession: async (config: SessionConfig) => {
+      const provider = config.provider as
+        | {
+            type?: string
+            baseUrl?: string
+            wireApi?: string
+            apiKey?: string
+            bearerToken?: string
+            azure?: { apiVersion?: string }
+            wireModel?: string
+          }
+        | undefined
       const handle = await backend().copilotCreateSession({
         model: config.model,
         reasoning_effort: config.reasoningEffort,
@@ -202,7 +213,22 @@ export function getHostCopilotPlanningClient(
             ? config.systemMessage.content
             : undefined,
         account,
-      })
+        provider:
+          provider === undefined
+            ? undefined
+            : {
+                type: provider.type ?? 'openai',
+                baseUrl: provider.baseUrl,
+                wireApi: provider.wireApi,
+                apiKey: provider.apiKey,
+                bearerToken: provider.bearerToken,
+                ...(provider.azure?.apiVersion === undefined
+                  ? {}
+                  : { azure: { apiVersion: provider.azure.apiVersion } }),
+              },
+        },
+        { signal }
+      )
       openSessions.add(handle.id)
       const session = getHostCopilotPlanningSession(handle.id, signal)
       const disconnect = session.disconnect
