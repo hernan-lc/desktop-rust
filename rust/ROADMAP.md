@@ -1110,12 +1110,12 @@ trampoline/net deletion, and the clone config_parameters channel with zero
 regressions. Additionally verified in the opt-in `DESKTOP_TEST_RUST_BACKEND=1`
 mode against the real Rust host: clone-test 90/90, push/fetch/status 22/22.
 
-Newly measured migration-relevant gap: the Rust pull route refuses
-`require_hook_callbacks` (`unsupported_hooks` in renderer_pull.rs) — hook
-environment capture (user shell env loading) is not yet implemented in the
-host pull path, though hook_proxy.rs/hook_progress.rs exist for other
-operations. Renderer commit/pull/push pass hook callbacks, so pull-with-
-hooks currently cannot use the Rust route.
+Checked and cleared: the Rust pull route refuses `require_hook_callbacks`
+(`unsupported_hooks` in renderer_pull.rs), but production pull passes
+`require_hook_callbacks: false` unconditionally (app/src/lib/git/pull.ts) —
+git pull hook interception was never a Desktop feature, so the refusal is
+dead-code defense, not a feature gap. Hook callbacks matter only for
+commit/push, which the Rust routes already support.
 
 ### Web-shim deletion probe (measured, this session)
 
