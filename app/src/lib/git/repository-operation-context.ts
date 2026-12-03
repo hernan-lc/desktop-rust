@@ -1,43 +1,13 @@
-import { createHook } from 'node:async_hooks'
-
 /**
- * Async operation context using public async-hooks callbacks.
+ * Synchronously visible operation context.
  *
- * Browser renderer realms cannot use Node's AsyncContextFrame-backed
- * AsyncLocalStorage: getStore can fatally crash V8 across the renderer realm.
- * Keep context in JavaScript and propagate it through tracked async resources.
+ * Async propagation is deliberately absent in every realm: a webview cannot
+ * track async resources, and ownership that survives awaits must be threaded
+ * explicitly through operation scopes. The store is visible only inside the
+ * synchronous portion of `run`, matching the webview shim exactly.
  */
 export function createRepositoryOperationContext<T>() {
-  const resources = new Map<number, T>()
-  const stack: Array<T | undefined> = []
   let current: T | undefined
-
-  const hook = createHook(
-    process.env.PROBE_NO_PROPAGATION === '1'
-      ? {}
-      : {
-          init: asyncId => {
-            if (current !== undefined) {
-              resources.set(asyncId, current)
-            }
-          },
-          before: asyncId => {
-            stack.push(current)
-            current = resources.get(asyncId)
-          },
-          after: () => {
-            current = stack.pop()
-          },
-          destroy: asyncId => {
-            resources.delete(asyncId)
-          },
-        }
-  )
-  const supportsAsyncPropagation =
-    process.env.PROBE_NO_PROPAGATION !== '1' &&
-    (hook as typeof hook & { readonly __desktopNoAsyncPropagation?: boolean })
-      .__desktopNoAsyncPropagation !== true
-  hook.enable()
 
   const run = <TResult>(
     value: T | undefined,
@@ -54,7 +24,7 @@ export function createRepositoryOperationContext<T>() {
 
   return {
     getStore: () => current,
-    supportsAsyncPropagation,
+    supportsAsyncPropagation: false,
     run,
     exit: <TResult>(operation: () => TResult) => run(undefined, operation),
   }

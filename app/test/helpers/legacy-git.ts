@@ -28,6 +28,7 @@ import {
   withRepositoryGitOperation,
   withoutRepositoryGitAccess,
   verifyRepositoryGitSpawnFence,
+  type IRepositoryGitScope,
 } from '../../src/lib/git/repository-operation'
 
 const maxStringLength = 536870888
@@ -92,6 +93,12 @@ export interface IGitExecutionOptions
    * Unlike observers, this callback retains the admitted operation context.
    */
   readonly prepareForSpawn?: () => Promise<() => void>
+
+  /**
+   * The repository operation scope admitting this command, required when
+   * executing inside lease-held operations in propagation-free realms.
+   */
+  readonly scope?: IRepositoryGitScope
 }
 
 export interface IGitStringExecutionOptions extends IGitExecutionOptions {
@@ -322,6 +329,8 @@ export async function git(
         operationPath,
         isReadOnlyGitCommand(args) ? 'read' : 'mutation',
         execute,
-        true
+        true,
+        undefined,
+        options?.scope
       )
 }

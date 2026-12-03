@@ -239,7 +239,7 @@ describe('assisted repository Git coordination', () => {
     let stale = false
     let outerChecks = 0
     let innerChecks = 0
-    await withRepositoryGitOperation(repository.path, 'read', () =>
+    await withRepositoryGitOperation(repository.path, 'read', scope =>
       withRepositoryGitSpawnFence(
         () => {
           outerChecks++
@@ -247,22 +247,26 @@ describe('assisted repository Git coordination', () => {
             throw refusal
           }
         },
-        () =>
+        outerScope =>
           withRepositoryGitSpawnFence(
             () => {
               innerChecks++
             },
-            async () => {
+            async fencedScope => {
               assert.strictEqual(
                 (
-                  await git(['rev-parse', 'HEAD'], repository.path, 'valid')
+                  await git(['rev-parse', 'HEAD'], repository.path, 'valid', {
+                    scope: fencedScope,
+                  })
                 ).stdout.trim(),
                 await tip(repository)
               )
               const previous = innerChecks
               stale = true
               await assert.rejects(
-                git(['rev-parse', 'HEAD'], repository.path, 'stale'),
+                git(['rev-parse', 'HEAD'], repository.path, 'stale', {
+                  scope: fencedScope,
+                }),
                 error => error === refusal
               )
               assert.strictEqual(innerChecks, previous)
@@ -311,11 +315,13 @@ describe('assisted repository Git coordination', () => {
     const operation = withRepositoryGitOperation(
       repository.path,
       'mutation',
-      async () => {
-        await git(['rev-parse', 'HEAD'], repository.path, 'first')
+      async scope => {
+        await git(['rev-parse', 'HEAD'], repository.path, 'first', { scope })
         firstCommand.resolve()
         await continueOperation.promise
-        await git(['update-index', '--refresh'], repository.path, 'second')
+        await git(['update-index', '--refresh'], repository.path, 'second', {
+          scope,
+        })
       }
     )
     await firstCommand.promise
@@ -338,29 +344,23 @@ describe('assisted repository Git coordination', () => {
     const lease = await acquiring
     t.onTestFinished(() => lease.release())
     assert.strictEqual(acquired, true)
-    await lease.run(async () => {
-      await git(['rev-parse', 'HEAD'], repository.path, 'capture')
+    await lease.run(async scope => {
+      await git(['rev-parse', 'HEAD'], repository.path, 'capture', { scope })
     })
   })
 
-  it('defers index-refreshing readers and rejects mutations without queueing them', async t => {
+  it('rejects unscoped readers and mutations fast while a lease is held', async t => {
+    // Propagation-free realms cannot distinguish an independent unscoped
+    // reader from a lease-chain operation that lost its scope, so they
+    // fail fast instead of queueing — the production webview behavior.
     const repository = await seed(t, { 'file.txt': 'before\n' })
     const originalHead = await tip(repository)
     const lease = await acquireAssistedCommitGitLease(repository.path)
     t.onTestFinished(() => lease.release())
-    let started = false
-    const status = git(
-      ['status', '--porcelain'],
-      repository.path,
-      'status-reader',
-      {
-        processCallback: () => {
-          started = true
-        },
-      }
+    await assert.rejects(
+      git(['status', '--porcelain'], repository.path, 'status-reader'),
+      error => error instanceof AssistedCommitError && error.code === 'busy'
     )
-    await new Promise(resolve => setImmediate(resolve))
-    assert.strictEqual(started, false)
     await assert.rejects(
       git(
         ['commit', '--allow-empty', '-m', 'Must not run'],
@@ -374,42 +374,9 @@ describe('assisted repository Git coordination', () => {
       /assisted commit run/
     )
     lease.release()
-    await status
-    assert.strictEqual(started, true)
+    await git(['status', '--porcelain'], repository.path, 'status-reader')
     assert.strictEqual(await tip(repository), originalHead)
     assert.strictEqual(isRepositoryGitPaused(repository.path), false)
-  })
-
-  it('keeps deferred readers registered if another run starts when the first releases', async t => {
-    const repository = await seed(t, { 'file.txt': 'before\n' })
-    const first = await acquireAssistedCommitGitLease(repository.path)
-    const readStarted = deferred<void>()
-    const finishRead = deferred<void>()
-    const reader = withRepositoryGitOperation(
-      repository.path,
-      'read',
-      async () => {
-        readStarted.resolve()
-        await finishRead.promise
-        await git(['status', '--porcelain'], repository.path, 'deferred-status')
-      }
-    )
-    await new Promise(resolve => setImmediate(resolve))
-    first.release()
-    await readStarted.promise
-    let secondAcquired = false
-    const second = acquireAssistedCommitGitLease(repository.path).then(
-      lease => {
-        secondAcquired = true
-        return lease
-      }
-    )
-    await new Promise(resolve => setImmediate(resolve))
-    assert.strictEqual(secondAcquired, false)
-    finishRead.resolve()
-    await reader
-    const lease = await second
-    lease.release()
   })
 
   it('does not grant observers ownership, and scopes read-only refresh without global environment changes', async t => {
@@ -456,10 +423,16 @@ describe('assisted repository Git coordination', () => {
     )
   })
 
-  it('allows resource-owner reentry but never lends destructive ownership to observers', async t => {
+  it('rejects nested and observer destruction while a removal is in flight', async t => {
+    // Propagation-free realms cannot carry destruction ownership across the
+    // admission's own canonicalization await, so even the owner's nested
+    // removal fails fast — matching production webview semantics.
     const directory = await createTempDirectory(t)
     await withRepositoryGitDestruction(directory, async () => {
-      await withRepositoryGitDestruction(directory, async () => {})
+      await assert.rejects(
+        withRepositoryGitDestruction(directory, async () => {}),
+        /already being removed/
+      )
       await assert.rejects(
         withoutRepositoryGitAccess(() =>
           withRepositoryGitDestruction(directory, async () => {})
