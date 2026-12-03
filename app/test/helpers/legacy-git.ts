@@ -15,7 +15,6 @@ import {
 } from './host-git-exec'
 import * as GitPerf from '../../src/ui/lib/git-perf'
 import { isErrnoException } from '../../src/lib/errno-exception'
-import { withTrampolineEnv } from '../../src/lib/trampoline/trampoline-environment'
 import { withHooksEnv } from './legacy-hooks/with-hooks-env'
 import { coerceToString } from '../../src/lib/git/coerce-to-string'
 import { GitErrorKind as DugiteError } from '../../src/lib/git/error-kind'
@@ -194,10 +193,7 @@ export async function git(
   }
 
   const execute = () =>
-    withHooksEnv(
-      hooksEnv =>
-        withTrampolineEnv(
-          async env => {
+    withHooksEnv(async hooksEnv => {
             const commandName = `${name}: git ${args.join(' ')}`
             const enter =
               opts.prepareForSpawn === undefined
@@ -218,7 +214,6 @@ export async function git(
                   ...opts.env,
                   ...getRepositoryGitReadEnvironment(),
                   ...hooksEnv,
-                  ...env,
                 },
               })
             }).catch(err => {
@@ -313,15 +308,10 @@ export async function git(
             log.error(errorMessage.join('\n'))
 
             throw new GitError(gitResult, args, terminalOutput)
-          },
-          path,
-          options?.isBackgroundTask ?? false,
-          hooksEnv,
-          options?.fallbackAccount
-        ),
-      path,
-      options
-    )
+  },
+  path,
+  options
+)
   const operationPath = getRepositoryGitOperationPath(args, path)
   return operationPath === undefined
     ? execute()

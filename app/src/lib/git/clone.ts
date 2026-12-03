@@ -3,11 +3,10 @@ import { CloneOptions } from '../../models/clone-options'
 import { CloneProgressParser } from '../progress'
 import type { IGitOutput, IGitProgress } from '../progress/git'
 import { FetchStreamProgressParser } from '../progress/fetch-stream'
-import { backend, type ICloneTrampolineEnvironment } from '../../backend/client'
+import { backend } from '../../backend/client'
 import { getDefaultBranch } from '../helpers/default-branch'
 import { getHTMLURL } from '../api'
 import { backendRemoteProxy, envForProxy } from './environment'
-import { withTrampolineEnv } from '../trampoline/trampoline-environment'
 import { normalizePosixPath } from '../path-basename'
 import { Repository } from '../../models/repository'
 import { getRepositoryType } from './rev-parse'
@@ -276,43 +275,6 @@ export async function clone(
   })
 }
 
-export function cloneTrampolineEnvironment(
-  environment: object
-): ICloneTrampolineEnvironment | undefined {
-  const values = environment as Record<string, unknown>
-  // The webview `net` stub reports port zero when no socket can be opened.
-  // Without a listening trampoline server there is nothing to hand to Git;
-  // run with native credentials instead of failing the operation.
-  const port = values.DESKTOP_PORT
-  if (
-    !Number.isInteger(port) ||
-    (port as number) < 1 ||
-    (port as number) > 65535
-  ) {
-    return undefined
-  }
-  const gitSshCommand = values.GIT_SSH_COMMAND
-  if (
-    typeof values.DESKTOP_TRAMPOLINE_TOKEN !== 'string' ||
-    typeof values.GIT_USER_AGENT !== 'string' ||
-    typeof values.SSH_ASKPASS !== 'string' ||
-    typeof values.DISPLAY !== 'string' ||
-    typeof values.GIT_CONFIG_PARAMETERS !== 'string' ||
-    (gitSshCommand !== undefined && typeof gitSshCommand !== 'string')
-  ) {
-    throw new TypeError('Invalid clone trampoline environment')
-  }
-  return {
-    desktop_port: port as number,
-    trampoline_token: values.DESKTOP_TRAMPOLINE_TOKEN,
-    user_agent: values.GIT_USER_AGENT,
-    ssh_askpass: values.SSH_ASKPASS,
-    display: values.DISPLAY,
-    ...(gitSshCommand === undefined ? {} : { git_ssh_command: gitSshCommand }),
-    config_parameters: values.GIT_CONFIG_PARAMETERS,
-  }
-}
-
 async function cloneCore(
   url: string,
   path: string,
@@ -338,10 +300,9 @@ async function cloneCore(
     progressCallback?.({ kind, title, value: 0 })
   )
   const proxy = backendRemoteProxy(await envForProxy(url))
-  // A verified account scopes host-native HTTPS credentials to the clone URL;
-  // without one the renderer trampoline remains the credential path. The host
-  // only accepts account credentials for HTTPS endpoints, so SSH, file, and
-  // plain HTTP transports keep their existing credential path.
+  // A verified account scopes host-native HTTPS credentials to the clone URL.
+  // The host only accepts account credentials for HTTPS endpoints, so SSH,
+  // file, and plain HTTP transports use the host's native credential path.
   const account =
     options.account !== undefined && url.startsWith('https://')
       ? {
@@ -351,51 +312,33 @@ async function cloneCore(
         }
       : undefined
   try {
-    const execute = async (trampolineEnvironment?: object): Promise<void> =>
-      backend().cloneRepository(
-        {
-          url,
-          path,
-          default_branch: defaultBranch,
-          ...(options.branch === undefined ? {} : { branch: options.branch }),
-          ...(proxy === undefined ? {} : { proxy }),
-          ...(process.env.GIT_ALLOW_PROTOCOL === undefined
-            ? {}
-            : { allow_protocol: process.env.GIT_ALLOW_PROTOCOL }),
-          ...(account === undefined
-            ? {
-                trampoline: cloneTrampolineEnvironment(
-                  trampolineEnvironment ?? {}
-                ),
-              }
-            : { account }),
-        },
-        {
-          deadlineMs: 3_600_000,
-          ...(progressCallback === undefined
-            ? {}
-            : {
-                onProgress: chunk => {
-                  try {
-                    parser?.push(chunk)
-                  } catch {
-                    // Progress observers cannot terminate a clone.
-                  }
-                },
-              }),
-        }
-      )
-    if (account !== undefined) {
-      await execute()
-    } else {
-      await withTrampolineEnv(
-        trampolineEnvironment => execute(trampolineEnvironment),
-        __dirname,
-        false,
-        undefined,
-        options.fallbackAccount
-      )
-    }
+    await backend().cloneRepository(
+      {
+        url,
+        path,
+        default_branch: defaultBranch,
+        ...(options.branch === undefined ? {} : { branch: options.branch }),
+        ...(proxy === undefined ? {} : { proxy }),
+        ...(process.env.GIT_ALLOW_PROTOCOL === undefined
+          ? {}
+          : { allow_protocol: process.env.GIT_ALLOW_PROTOCOL }),
+        ...(account === undefined ? {} : { account }),
+      },
+      {
+        deadlineMs: 3_600_000,
+        ...(progressCallback === undefined
+          ? {}
+          : {
+              onProgress: chunk => {
+                try {
+                  parser?.push(chunk)
+                } catch {
+                  // Progress observers cannot terminate a clone.
+                }
+              },
+            }),
+      }
+    )
   } finally {
     try {
       parser?.finish()

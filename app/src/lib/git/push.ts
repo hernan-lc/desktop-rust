@@ -10,7 +10,6 @@ import {
   BackendError,
   FetchErrorKind,
   PushErrorKind,
-  type ICloneTrampolineEnvironment,
 } from '../../backend/client'
 import {
   type IRepositoryGitScope,
@@ -75,9 +74,6 @@ export type PushOptions = {
   readonly branch?: Branch
 
   readonly noVerify?: boolean
-
-  /** Renderer trampoline credential routing for repositories without an assigned account. */
-  readonly trampoline?: ICloneTrampolineEnvironment
 
   /**
    * An explicitly chosen stored GitHub account for a repository that cannot
@@ -260,9 +256,6 @@ export async function push(
                   options?.onTerminalOutputAvailable !== undefined,
                 interactive_hook_decision: options?.onHookFailure !== undefined,
                 ...(proxy === undefined ? {} : { proxy }),
-                ...(options?.trampoline === undefined
-                  ? {}
-                  : { trampoline: options.trampoline }),
                 ...(options?.account === undefined
                   ? {}
                   : {

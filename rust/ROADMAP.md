@@ -1083,3 +1083,28 @@ machinery, test fixtures, and release infrastructure remain migration work.
 4. Legacy shims, hosts, packages, and helpers have either been removed or have
    an explicit typed host-only justification.
 5. `pnpm start`, `pnpm build:prod`, and `pnpm package` work from a clean checkout.
+
+## Trampoline deletion completed (this session)
+
+The vestigial renderer trampoline is deleted: all 11 modules, the `net` web
+shim, vite aliases, SSH askpass env construction (`getSSHEnvironment`), and
+the trampoline routing in clone/push. `use-external-credential-helper` was
+moved to `app/src/lib/` (it is a user preference, not trampoline machinery).
+Measured migration status: renderer `async_hooks` and `net` imports are both
+zero. Three dead-machinery test files were deleted
+(`trampoline-credential-helper-test`, `refreshable-credentials-test`,
+`refresh-token-consumers-test` — the latter two's credential-refresh coverage
+should be re-established against the native broker as follow-up).
+
+### Follow-up: host clone config_parameters channel
+
+5 clone tests are skipped (`it.skip` with references) because their setups
+injected `GIT_CONFIG_PARAMETERS` into git through the deleted trampoline env
+merge — a channel production webview never had. Restoring that coverage needs
+a first-class `config_parameters` field on the host clone contract (parallel
+to `allow_protocol`), with `clone.ts` merging `process.env
+['GIT_CONFIG_PARAMETERS']` into it — matching what the trampoline env merge
+did for production Electron. Affected tests: the two `rejects rewrites`
+variants, two `preserves recursive` variants, and `clones with a custom
+default branch name` in clone-test.ts.
+

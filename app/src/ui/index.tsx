@@ -62,7 +62,6 @@ import {
   ApplicationTheme,
   supportsSystemThemeChanges,
 } from './lib/application-theme'
-import { trampolineUIHelper } from '../lib/trampoline/trampoline-ui-helper'
 import { AliveStore } from '../lib/stores/alive-store'
 import { NotificationsStore } from '../lib/stores/notifications-store'
 import * as ipcRenderer from '../lib/ipc-renderer'
@@ -70,10 +69,6 @@ import { migrateRendererGUID } from '../lib/get-renderer-guid'
 import { initializeRendererNotificationHandler } from '../lib/notifications/notification-handler'
 import { Grid } from 'react-virtualized'
 import { NotificationsDebugStore } from '../lib/stores/notifications-debug-store'
-import { trampolineServer } from '../lib/trampoline/trampoline-server'
-import { TrampolineCommandIdentifier } from '../lib/trampoline/trampoline-command'
-import { createAskpassTrampolineHandler } from '../lib/trampoline/trampoline-askpass-handler'
-import { createCredentialHelperTrampolineHandler } from '../lib/trampoline/trampoline-credential-helper'
 
 if (__DEV__) {
   installDevGlobals()
@@ -237,18 +232,8 @@ installAuthenticatedImageTokenHandler(accountsStore.resolveToken)
 
 const signInStore = new SignInStore(accountsStore)
 
-trampolineServer.registerCommandHandler(
-  TrampolineCommandIdentifier.AskPass,
-  createAskpassTrampolineHandler(accountsStore)
-)
-
 const repositoriesStore = new RepositoriesStore(
   new RepositoriesDatabase('Database')
-)
-
-trampolineServer.registerCommandHandler(
-  TrampolineCommandIdentifier.CredentialHelper,
-  createCredentialHelperTrampolineHandler(accountsStore, repositoriesStore)
 )
 
 const pullRequestStore = new PullRequestStore(
@@ -334,8 +319,6 @@ dispatcher.initializeAppFocusState()
 
 initializeRendererNotificationHandler(notificationsStore)
 
-// The trampoline UI helper needs a reference to the dispatcher before it's used
-trampolineUIHelper.setDispatcher(dispatcher)
 
 ipcRenderer.on('focus', () => {
   const { selectedState } = appStore.getState()

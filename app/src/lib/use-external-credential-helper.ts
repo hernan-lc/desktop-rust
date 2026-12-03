@@ -1,4 +1,4 @@
-import { getBoolean, setBoolean } from '../local-storage'
+import { getBoolean, setBoolean } from './local-storage'
 
 export const useExternalCredentialHelperDefault = false
 export const useExternalCredentialHelperKey: string =

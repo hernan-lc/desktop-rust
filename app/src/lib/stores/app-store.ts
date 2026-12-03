@@ -460,7 +460,7 @@ import {
   setUseExternalCredentialHelper,
   useExternalCredentialHelper,
   useExternalCredentialHelperDefault,
-} from '../trampoline/use-external-credential-helper'
+} from '../use-external-credential-helper'
 import { IOAuthAction } from '../parse-app-url'
 import {
   ICustomIntegration,

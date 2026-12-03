@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import type { IGitStringExecutionOptions } from '../../helpers/legacy-git'
 import { clone } from '../../../src/lib/git/clone'
-import { trampolineServer } from '../../../src/lib/trampoline/trampoline-server'
 
 const observed = vi.hoisted(() => ({
   executionOptions: undefined as IGitStringExecutionOptions | undefined,
@@ -69,16 +68,8 @@ describe('clone fallback account', () => {
     assert.strictEqual(input.url, 'https://github.com/owner/repo')
     assert.strictEqual(input.path, '/tmp/clone-test')
     assert.strictEqual(input.default_branch, 'main')
-    const trampoline = input.trampoline
-    assert.ok(trampoline !== undefined)
-    assert.ok(Number.isInteger(trampoline.desktop_port))
-    assert.notStrictEqual(trampoline.trampoline_token, '')
-    assert.match(trampoline.user_agent, /^git\//)
-    assert.ok(
-      trampoline.config_parameters.endsWith(
-        `'credential.helper=' 'credential.helper=desktop'`
-      )
-    )
+    assert.strictEqual(input.trampoline, undefined)
+    assert.strictEqual(input.account, undefined)
   }
 
   it('uses the typed host operation with a fallback account', async () => {
@@ -98,7 +89,6 @@ describe('clone fallback account', () => {
   })
 
   it('sends verified account credentials instead of a trampoline', async () => {
-    const getPort = vi.spyOn(trampolineServer, 'getPort')
     await clone('https://github.com/owner/repo', '/tmp/clone-test', {
       defaultBranch: 'main',
       account: {
@@ -116,7 +106,6 @@ describe('clone fallback account', () => {
       id: 7,
     })
     assert.strictEqual(input.trampoline, undefined)
-    assert.strictEqual(getPort.mock.calls.length, 0)
   })
 
   it('keeps the existing credential path for non-HTTPS clones with an account', async () => {
@@ -140,16 +129,5 @@ describe('clone fallback account', () => {
     for (const call of observed.native.mock.calls) {
       assert.strictEqual(call[0].account, undefined)
     }
-  })
-
-  it('falls back to native credentials when no trampoline socket exists', async () => {
-    // The webview `net` stub cannot open a socket and reports port zero.
-    vi.spyOn(trampolineServer, 'getPort').mockResolvedValue(null)
-    await clone('https://github.com/owner/repo', '/tmp/clone-test', {
-      defaultBranch: 'main',
-    })
-    assert.strictEqual(observed.calls, 0)
-    assert.strictEqual(observed.native.mock.calls.length, 1)
-    assert.strictEqual(observed.native.mock.calls[0][0].trampoline, undefined)
   })
 })
