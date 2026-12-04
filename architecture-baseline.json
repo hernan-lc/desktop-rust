@@ -65,7 +65,6 @@
     "rust/crates/core/src/stash/remote_deletion.rs": 1156,
     "rust/crates/core/src/terminals.rs": 1154,
     "rust/crates/desktop-app/src/backend.rs": 3401,
-    "rust/crates/desktop-app/src/backend/tests.rs": 3761,
     "rust/crates/desktop-app/src/bridge.rs": 1111,
     "rust/crates/desktop-app/src/io.rs": 1386,
     "rust/crates/desktop-app/src/io/process.rs": 1332
