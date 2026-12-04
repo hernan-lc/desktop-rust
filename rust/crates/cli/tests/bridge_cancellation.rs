@@ -207,27 +207,8 @@ impl Client {
     }
 }
 
-fn copilot_prebuild_dir() -> String {
-    let os = match std::env::consts::OS {
-        "macos" => "darwin",
-        "windows" => "win32",
-        os => os,
-    };
-    let arch = if std::env::consts::ARCH == "x86_64" {
-        "x64"
-    } else {
-        std::env::consts::ARCH
-    };
-    format!("{os}-{arch}")
-}
-
-fn raw_editor_name() -> std::ffi::OsString {
-    if cfg!(target_os = "macos") {
-        std::ffi::OsString::from("raw- \" $(touch must-not-exist)\n.txt")
-    } else {
-        std::ffi::OsString::from_vec(b"raw-\xff \" $(touch must-not-exist)\n.txt".to_vec())
-    }
-}
+mod support;
+use support::{copilot_prebuild_dir, raw_editor_name};
 
 // The test executable doubles as a deterministic, offline Copilot runtime.
 // The wrapper preserves its protocol stdout on fd 3, away from libtest output.
