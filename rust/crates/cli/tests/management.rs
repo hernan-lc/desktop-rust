@@ -682,10 +682,15 @@ async fn settings_worktrees_submodules_byte_paths_and_bridge_events() {
 
     let mut roots = Vec::new();
     let mut native = PathBuf::new();
-    for suffix in [0xff, 0xfe] {
+    let suffixes: &[u8] = if cfg!(target_os = "macos") {
+        b"\n\t"
+    } else {
+        &[0xff, 0xfe]
+    };
+    for suffix in suffixes {
         let mut bytes = f.root.as_os_str().as_bytes().to_vec();
         bytes.extend_from_slice(b"/raw-");
-        bytes.push(suffix);
+        bytes.push(*suffix);
         native = PathBuf::from(OsString::from_vec(bytes.clone()));
         let saved: Value = serde_json::from_slice(
             &f.cli_raw([OsStr::new("init"), native.as_os_str()], false)

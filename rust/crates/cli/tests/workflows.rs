@@ -10,6 +10,10 @@ use support::Fixture;
 
 mod support;
 
+fn path_text(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
 fn checkout_fixture(diverge: bool) -> Fixture {
     checkout_fixture_with_options(diverge, &[])
 }
@@ -539,10 +543,7 @@ fn checkout_rejects_stale_reviews_and_selects_occupied_worktrees() {
     f.git(&["worktree", "add", "-q", held.to_str().unwrap(), "other"]);
     f.write("file", "keep source");
     let plan = f.rpc(json!({"method":"checkout_preview", "branch":"other"}));
-    assert_eq!(
-        plan["occupied_worktree"]["display_path"],
-        held.to_str().unwrap()
-    );
+    assert_eq!(plan["occupied_worktree"]["display_path"], path_text(&held));
     let blocked = f.request(
         json!({"method":"checkout", "branch":"other", "strategy":"StashOnCurrentBranch"}),
         false,
@@ -569,9 +570,16 @@ fn checkout_rejects_stale_reviews_and_selects_occupied_worktrees() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(String::from_utf8_lossy(&result.stdout).contains(held.to_str().unwrap()));
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .replace('\\', "/")
+            .contains(&path_text(&held))
+    );
     let saved: Value = serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
-    assert_eq!(saved["selected"], held.to_str().unwrap());
+    assert_eq!(
+        saved["selected"].as_str().unwrap().replace('\\', "/"),
+        path_text(&held)
+    );
     assert_eq!(fs::read(f.repo.join("file")).unwrap(), b"keep source");
 }
 
@@ -1297,7 +1305,10 @@ fn typed_mutations_and_recovery_with_real_git() {
         String::from_utf8_lossy(&output.stderr)
     );
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["root"], json!(f.repo));
+    assert_eq!(
+        value["root"].as_str().unwrap().replace('\\', "/"),
+        path_text(&f.repo)
+    );
 }
 
 /// Correctness-at-scale probe: the snapshot/history pipeline must stay

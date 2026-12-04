@@ -767,7 +767,11 @@ fn lfs_discard_undo_preserves_payloads_and_cache_boundaries() {
         "noncanonical",
         "raw-repository",
     ] {
-        let raw_repo = OsString::from_vec(b"\xfe-repository".to_vec());
+        let raw_repo = if cfg!(target_os = "macos") {
+            OsString::from("\n-repository")
+        } else {
+            OsString::from_vec(b"\xfe-repository".to_vec())
+        };
         let repo_name = if label == "raw-repository" {
             raw_repo.as_os_str()
         } else {
@@ -789,7 +793,11 @@ fn lfs_discard_undo_preserves_payloads_and_cache_boundaries() {
         }
         f.git(&["lfs", "track", "*.bin"]);
         let name = if label == "raw-path" {
-            OsStr::from_bytes(b"\xff.bin")
+            if cfg!(target_os = "macos") {
+                OsStr::new("\n.bin")
+            } else {
+                OsStr::from_bytes(b"\xff.bin")
+            }
         } else {
             OsStr::new("large.bin")
         };

@@ -377,11 +377,20 @@ fn staged_blob_review_preserves_consent_and_native_git_behavior() {
     f.stage(repo, "120000", &large, OsStr::new("link"));
     assert_eq!(f.preview(repo)["large_files"], json!([]));
     f.git(repo, ["reset", "-q", "HEAD", "--"]);
-    let raw = OsString::from_vec(b"raw-\xff\n.bin".to_vec());
+    let raw_bytes: &[u8] = if cfg!(target_os = "macos") {
+        b"raw-\n.bin"
+    } else {
+        b"raw-\xff\n.bin"
+    };
+    let raw = if cfg!(target_os = "macos") {
+        OsString::from(std::str::from_utf8(raw_bytes).unwrap())
+    } else {
+        OsString::from_vec(raw_bytes.to_vec())
+    };
     f.stage(repo, "100644", &large, &raw);
     assert_eq!(
         f.preview(repo)["large_files"][0]["path"]["bytes"],
-        json!(b"raw-\xff\n.bin".to_vec())
+        json!(raw_bytes)
     );
     f.git(repo, ["reset", "-q", "HEAD", "--"]);
     f.git(
