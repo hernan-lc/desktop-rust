@@ -68,7 +68,6 @@ import {
   isBackendGitPath,
   isCopilotCommitDiff,
   rewriteUncertainSideEffectError,
-  serializeGitEnvironment,
   toBackendError,
   registerAskpassPromptHandler,
   invalidResponse,
@@ -84,6 +83,8 @@ import { HostIntegrationBackend } from './client-host-integration'
 import { RepositoryInfoBackend } from './client-repository-info'
 import { RepositoryMutationBackend } from './client-repository-mutations'
 import { OperationStateBackend } from './client-operation-state'
+import { ConflictResolutionBackend } from './client-conflict-resolution'
+import { RepositoryLifecycleBackend } from './client-repository-lifecycle'
 import { ComparisonSession } from './client-comparison-session'
 import { RemoteBackend } from './client-remote'
 import { RebaseBackend } from './client-rebase'
@@ -1669,27 +1670,23 @@ export class BackendClient {
     )
   }
 
+  // Repository initialization and effective-identity domain.
+  private readonly repositoryLifecycleBackend = new RepositoryLifecycleBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
   /** Initialize the requested directory without changing the selected repository. */
   async initializeDesktopRepository(
     path: string,
     defaultBranch: string
   ): Promise<void> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'initialize_repository',
-              repository_path: path,
-              default_branch: defaultBranch,
-            },
-          })
-        : await this.request('initialize_desktop_repository', {
-            path,
-            default_branch: defaultBranch,
-          })
-    if (value !== null) {
-      throw invalidResponse('Invalid repository initialization response')
-    }
+    return this.repositoryLifecycleBackend.initializeDesktopRepository(
+      path,
+      defaultBranch
+    )
   }
 
   /** Resolve the author or committer identity Git would use. */
@@ -1698,25 +1695,11 @@ export class BackendClient {
     role: 'author' | 'committer',
     environment?: Record<string, string | undefined>
   ): Promise<string | null> {
-    const serializedEnvironment = serializeGitEnvironment(environment)
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(
-            repositoryPath,
-            role === 'author'
-              ? 'git_author_identity'
-              : 'git_committer_identity',
-            { environment: serializedEnvironment }
-          )
-        : await this.request('git_repository_effective_identity', {
-            path: repositoryPath,
-            role,
-            environment: serializedEnvironment,
-          })
-    if (value !== null && (typeof value !== 'string' || value.length > 65536)) {
-      throw invalidResponse('Invalid effective Git identity response')
-    }
-    return value
+    return this.repositoryLifecycleBackend.repositoryEffectiveGitIdentity(
+      repositoryPath,
+      role,
+      environment
+    )
   }
 
   /** Resolve ordinary fetch remotes, or return null for sensitive URL forms. */
@@ -1899,61 +1882,10 @@ export class BackendClient {
       readonly isPrunable: boolean
     }>
   > {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(
-            repositoryPath,
-            fromGitDir ? 'worktrees_from_git_dir' : 'worktrees',
-            {}
-          )
-        : await this.request(
-            fromGitDir
-              ? 'repository_worktrees_from_git_dir'
-              : 'repository_worktrees',
-            { path: repositoryPath }
-          )
-    const invalid = () => invalidResponse('Invalid working tree list')
-    if (!Array.isArray(value)) throw invalid()
-    const seen = new Set<string>()
-    return value.map((entry, index) => {
-      if (
-        !isRecord(entry) ||
-        !isBackendGitPath(entry.path) ||
-        typeof entry.head !== 'string' ||
-        !(entry.branch === null || typeof entry.branch === 'string') ||
-        typeof entry.detached !== 'boolean' ||
-        !(entry.locked === null || typeof entry.locked === 'string') ||
-        !(entry.prunable === null || typeof entry.prunable === 'string') ||
-        entry.main !== (index === 0) ||
-        typeof entry.bare !== 'boolean'
-      )
-        throw invalid()
-      let path: string
-      try {
-        path =
-          typeof entry.path === 'string'
-            ? entry.path
-            : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-                new Uint8Array(entry.path.bytes)
-              )
-      } catch {
-        throw backendFailure(
-          'unsupported_path',
-          'A working tree path cannot be represented safely'
-        )
-      }
-      if (!path || path.includes('\0') || seen.has(path)) throw invalid()
-      seen.add(path)
-      return {
-        path,
-        head: entry.head,
-        branch: entry.branch,
-        isDetached: entry.detached,
-        type: entry.main ? 'main' : 'linked',
-        isLocked: entry.locked !== null,
-        isPrunable: entry.prunable !== null,
-      }
-    })
+    return this.repositoryLifecycleBackend.repositoryWorktrees(
+      repositoryPath,
+      fromGitDir
+    )
   }
 
   /** Resolve one remote, retaining a distinct fallback for sensitive URLs. */
@@ -2809,31 +2741,29 @@ export class BackendClient {
     )
   }
 
+  // Working-file, conflict-resolution snapshot and index-verification domain.
+  private readonly conflictResolutionBackend = new ConflictResolutionBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options),
+    (repositoryPath, method, params) =>
+      this.repositoryRendererRequest(
+        repositoryPath,
+        method as 'renderer_resolution_begin',
+        params
+      ),
+    this.comparisonSession
+  )
+
   async repositoryWorkingFileMetadataVersions(
     repositoryPath: string,
     paths: ReadonlyArray<string>
   ): Promise<ReadonlyArray<string | null>> {
-    const value = await this.repositoryRendererRequest(
+    return this.conflictResolutionBackend.repositoryWorkingFileMetadataVersions(
       repositoryPath,
-      'renderer_working_file_metadata',
-      { paths }
+      paths
     )
-    if (
-      !isRecord(value) ||
-      !Array.isArray(value.versions) ||
-      value.versions.length !== paths.length ||
-      value.versions.some(
-        version =>
-          version !== null &&
-          (typeof version !== 'string' ||
-            version.length === 0 ||
-            version.length > 512 ||
-            [...version].some(character => character.charCodeAt(0) < 0x20))
-      )
-    ) {
-      throw invalidResponse('Invalid working file metadata response')
-    }
-    return value.versions as ReadonlyArray<string | null>
   }
 
   async repositoryWriteWorkingFile(
@@ -2841,63 +2771,13 @@ export class BackendClient {
     path: string,
     contents: string
   ): Promise<void> {
-    const content = new TextEncoder().encode(contents)
-    if (content.length > 70_000_000)
-      throw backendFailure(
-        'invalid_request',
-        'Working file contents exceed the supported size'
-      )
-    const upload = await this.repositoryRendererRequest(
+    return this.conflictResolutionBackend.repositoryWriteWorkingFile(
       repositoryPath,
-      'renderer_resolution_begin',
-      {}
+      path,
+      contents
     )
-    if (
-      !isRecord(upload) ||
-      upload.kind !== 'snapshot' ||
-      upload.size !== 0 ||
-      typeof upload.id !== 'string' ||
-      !/^[0-9a-f-]{36}$/.test(upload.id)
-    )
-      throw invalidResponse('Invalid working file upload')
-    const uploadId = upload.id
-    try {
-      for (let offset = 0; offset < content.length; ) {
-        const chunk = content.subarray(offset, offset + 24 * 1024)
-        const data = btoa(String.fromCharCode(...chunk))
-        const result = await this.repositoryRendererRequest(
-          repositoryPath,
-          'renderer_resolution_append',
-          { snapshot_id: uploadId, offset, data }
-        )
-        offset += chunk.length
-        if (!isRecord(result) || result.size !== offset)
-          throw invalidResponse('Invalid working file upload progress')
-      }
-      const value = await this.repositoryRendererRequest(
-        repositoryPath,
-        'renderer_write_working_file',
-        { path, snapshot_id: uploadId, size: content.length }
-      )
-      if (!isRecord(value) || value.written !== true)
-        throw invalidResponse('Working file write outcome is uncertain')
-    } catch (error) {
-      try {
-        await this.repositoryRendererRequest(
-          repositoryPath,
-          'renderer_compare_diff_release',
-          { snapshot_id: uploadId }
-        )
-      } catch {}
-      throw error
-    }
   }
 
-  /**
-   * Capture the conflict certificate used for a suggestion. Delete-vs-modify
-   * actions pass `null, true` to include large files, symlinks and gitlinks
-   * without loading their contents into the renderer.
-   */
   async repositoryCopilotConflictBasis(
     repositoryPath: string,
     path: string,
@@ -2910,169 +2790,26 @@ export class BackendClient {
     readonly ours: boolean
     readonly theirs: boolean
   }> {
-    if (
-      maxWorkingBytes !== null &&
-      (!Number.isSafeInteger(maxWorkingBytes) ||
-        maxWorkingBytes < 0 ||
-        maxWorkingBytes > 70_000_000)
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid conflict file size limit'
-      )
-    }
-    const value = await this.repositoryRendererRequest(
+    return this.conflictResolutionBackend.repositoryCopilotConflictBasis(
       repositoryPath,
-      'conflict_detail',
-      {
-        path,
-        ...(maxWorkingBytes === null
-          ? {}
-          : { max_working_bytes: maxWorkingBytes }),
-        certificate_only: true,
-      }
+      path,
+      maxWorkingBytes,
+      allowNonRegular
     )
-    const invalid = () => invalidResponse('Invalid conflict review')
-    if (isRecord(value) && value.kind === 'too_large') {
-      throw backendFailure(
-        'file_too_large',
-        'Conflict file exceeds the supported size'
-      )
-    }
-    if (
-      !isRecord(value) ||
-      typeof value.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(value.basis) ||
-      !Array.isArray(value.stages)
-    ) {
-      throw invalid()
-    }
-    const stages = new Set<number>()
-    for (const item of value.stages) {
-      if (
-        !isRecord(item) ||
-        (item.stage !== 1 && item.stage !== 2 && item.stage !== 3) ||
-        stages.has(item.stage)
-      ) {
-        throw invalid()
-      }
-      stages.add(item.stage)
-    }
-    if (!stages.has(2) && !stages.has(3)) {
-      throw invalid()
-    }
-    const working = value.working
-    if (working === null && allowNonRegular) {
-      return {
-        basis: value.basis,
-        sha256: null,
-        size: null,
-        ours: stages.has(2),
-        theirs: stages.has(3),
-      }
-    }
-    if (
-      !isRecord(working) ||
-      (working.kind !== 'regular' &&
-        working.kind !== 'absent' &&
-        !(allowNonRegular && working.kind === 'symlink'))
-    ) {
-      throw backendFailure(
-        'unsupported',
-        'Conflict file type cannot be reviewed'
-      )
-    }
-    const hashed = working.kind === 'regular' || working.kind === 'symlink'
-    if (
-      hashed &&
-      (typeof working.sha256 !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(working.sha256) ||
-        typeof working.size !== 'number' ||
-        !Number.isSafeInteger(working.size) ||
-        working.size < 0)
-    ) {
-      throw invalid()
-    }
-    return {
-      basis: value.basis,
-      sha256:
-        hashed && typeof working.sha256 === 'string' ? working.sha256 : null,
-      size: hashed && typeof working.size === 'number' ? working.size : null,
-      ours: stages.has(2),
-      theirs: stages.has(3),
-    }
   }
 
-  /** Recheck a conflicted path and resolve it with a journaled Rust operation. */
   async repositoryResolveManualConflict(
     repositoryPath: string,
     path: string,
     choice: 'ours' | 'theirs' | 'delete' | 'edited',
     expected: { readonly ours: boolean; readonly theirs: boolean }
   ): Promise<void> {
-    const detail = await this.repositoryRendererRequest(
+    return this.conflictResolutionBackend.repositoryResolveManualConflict(
       repositoryPath,
-      'conflict_detail',
-      { path }
+      path,
+      choice,
+      expected
     )
-    if (
-      !isRecord(detail) ||
-      typeof detail.basis !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(detail.basis)
-    )
-      throw invalidResponse('Invalid conflict review; refresh the repository')
-    if (!Array.isArray(detail.stages))
-      throw invalidResponse('Invalid conflict stages')
-    const stages = new Set<number>()
-    for (const stage of detail.stages) {
-      if (
-        !isRecord(stage) ||
-        (stage.stage !== 1 && stage.stage !== 2 && stage.stage !== 3) ||
-        stages.has(stage.stage)
-      )
-        throw invalidResponse('Invalid conflict stages')
-      stages.add(stage.stage)
-    }
-    if (stages.has(2) !== expected.ours || stages.has(3) !== expected.theirs)
-      throw backendFailure(
-        'conflict_changed',
-        'Conflict sides changed; refresh and review the resolution'
-      )
-    let result: unknown
-    try {
-      result =
-        choice === 'edited'
-          ? await this.repositoryRendererRequest(
-              repositoryPath,
-              'stage_conflict',
-              { path, basis: detail.basis, allow_markers: true }
-            )
-          : await this.repositoryRendererRequest(
-              repositoryPath,
-              'resolve_conflict',
-              { path, basis: detail.basis, choice }
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect the conflict and recovery history before retrying`,
-        retryable: false,
-        recoveryId: cause.recoveryId,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      result.code !== 0 ||
-      typeof result.undo_id !== 'string' ||
-      !/^[a-f0-9-]{36}$/.test(result.undo_id)
-    )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Conflict resolution outcome is uncertain; inspect the conflict and recovery history',
-        retryable: false,
-      })
   }
 
   async repositoryReadSnapshot(
@@ -3081,71 +2818,12 @@ export class BackendClient {
     params: Record<string, unknown>,
     expectedSha256?: string
   ): Promise<Uint8Array | null> {
-    if (
-      expectedSha256 !== undefined &&
-      (method !== 'renderer_working_file' ||
-        !/^[a-f0-9]{64}$/.test(expectedSha256))
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid working file certificate'
-      )
-    }
-    const requestedLimit = params.max_bytes
-    if (
-      requestedLimit !== undefined &&
-      (method !== 'renderer_working_file' ||
-        typeof requestedLimit !== 'number' ||
-        !Number.isSafeInteger(requestedLimit) ||
-        requestedLimit < 0 ||
-        requestedLimit > 70_000_000)
-    ) {
-      throw backendFailure('invalid_request', 'Invalid working file size limit')
-    }
-    const maxBytes =
-      typeof requestedLimit === 'number'
-        ? requestedLimit
-        : method === 'renderer_staged_diff'
-          ? 10 * 1024 * 1024
-          : 70_000_000
-    const releaseTurn = await this.comparisonSession.acquireTurn()
-    try {
-      const value = await this.repositoryRendererRequest(
-        repositoryPath,
-        method,
-        expectedSha256 === undefined ? params : { ...params, sha256: true }
-      )
-      if (
-        method === 'renderer_working_file' &&
-        requestedLimit !== undefined &&
-        isRecord(value) &&
-        value.kind === 'too_large'
-      )
-        throw backendFailure(
-          'file_too_large',
-          'Working file exceeds the supported size'
-        )
-      const result = await this.comparisonSession.decodeComparisonSnapshot(
-        repositoryPath,
-        value,
-        method === 'renderer_staged_diff',
-        maxBytes
-      )
-      if (result !== null && !(result instanceof Uint8Array))
-        throw invalidResponse('Invalid comparison snapshot')
-      if (
-        expectedSha256 !== undefined &&
-        (!isRecord(value) || value.sha256 !== expectedSha256)
-      ) {
-        throw backendFailure(
-          'conflict_changed',
-          'Conflict file changed while reading'
-        )
-      }
-      return result
-    } finally {
-      releaseTurn()
-    }
+    return this.conflictResolutionBackend.repositoryReadSnapshot(
+      repositoryPath,
+      method,
+      params,
+      expectedSha256
+    )
   }
 
   async repositoryResolutionDiff(
@@ -3154,107 +2832,24 @@ export class BackendClient {
     options: { content: string } | { stage: 'ours' | 'theirs' },
     hideWhitespace: boolean
   ): Promise<{ oldContents: string; newContents: string; raw: Uint8Array }> {
-    const releaseTurn = await this.comparisonSession.acquireTurn()
-    let uploadId: string | undefined
-    try {
-      const content = new TextEncoder().encode(
-        'content' in options ? options.content : ''
-      )
-      if (content.length > 70_000_000)
-        throw backendFailure(
-          'invalid_request',
-          'Resolution content exceeds the supported size'
-        )
-      const upload = await this.repositoryRendererRequest(
-        repositoryPath,
-        'renderer_resolution_begin',
-        {}
-      )
-      if (
-        !isRecord(upload) ||
-        upload.kind !== 'snapshot' ||
-        upload.size !== 0 ||
-        typeof upload.id !== 'string' ||
-        !/^[0-9a-f-]{36}$/.test(upload.id)
-      )
-        throw invalidResponse('Invalid resolution upload')
-      uploadId = upload.id
-      for (let offset = 0; offset < content.length; ) {
-        const chunk = content.subarray(offset, offset + 24 * 1024)
-        const data = btoa(String.fromCharCode(...chunk))
-        const result = await this.repositoryRendererRequest(
-          repositoryPath,
-          'renderer_resolution_append',
-          { snapshot_id: uploadId, offset, data }
-        )
-        offset += chunk.length
-        if (!isRecord(result) || result.size !== offset)
-          throw invalidResponse('Invalid resolution upload progress')
-      }
-      const value = await this.repositoryRendererRequest(
-        repositoryPath,
-        'renderer_resolution_diff',
-        {
-          snapshot_id: uploadId,
-          size: content.length,
-          path,
-          stage: 'stage' in options ? (options.stage === 'ours' ? 2 : 3) : null,
-          hide_whitespace: hideWhitespace,
-        }
-      )
-      const result = await this.comparisonSession.decodeComparisonSnapshot(
-        repositoryPath,
-        value,
-        false
-      )
-      if (!(result instanceof Uint8Array) || result.length < 8)
-        throw invalidResponse('Invalid resolution preview')
-      const lengths = new DataView(result.buffer, result.byteOffset, 8)
-      const oldLength = lengths.getUint32(0)
-      const newLength = lengths.getUint32(4)
-      const end = 8 + oldLength + newLength
-      if (end > result.length)
-        throw invalidResponse('Invalid resolution preview lengths')
-      const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
-      return {
-        oldContents: decoder.decode(result.subarray(8, 8 + oldLength)),
-        newContents: decoder.decode(result.subarray(8 + oldLength, end)),
-        raw: result.subarray(end),
-      }
-    } finally {
-      if (uploadId !== undefined)
-        await this.comparisonSession.releaseComparisonSnapshot(uploadId)
-      releaseTurn()
-    }
+    return this.conflictResolutionBackend.repositoryResolutionDiff(
+      repositoryPath,
+      path,
+      options,
+      hideWhitespace
+    )
   }
 
-  /** Capture a review basis without publishing the selected index or committing. */
   async verifySelectedIndex(
     repositoryPath: string,
     review: Pick<ISelectedCommitReview, 'tree' | 'head' | 'branch'>
   ): Promise<boolean> {
-    const operation = {
-      method: 'verify_selected_index',
-      tree: review.tree,
-      head: review.head,
-      branch: review.branch,
-    }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'selected_commit_preview',
-              repository_path: repositoryPath,
-              operation,
-            },
-          })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (!isRecord(value) || typeof value.matches !== 'boolean')
-      throw invalidResponse('Invalid staged tree verification')
-    return value.matches
+    return this.conflictResolutionBackend.verifySelectedIndex(
+      repositoryPath,
+      review
+    )
   }
 
-  /** Live output is best-effort and bounded; the result contains the final output tails. */
   async repositoryInterpretTrailers(
     repositoryPath: string,
     message: string,
@@ -3263,39 +2858,14 @@ export class BackendClient {
     unfold: boolean,
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    const operation = {
-      method: 'interpret_trailers',
+    return this.conflictResolutionBackend.repositoryInterpretTrailers(
+      repositoryPath,
       message,
       trailers,
       parse,
       unfold,
-      environment: serializeGitEnvironment(environment),
-    }
-    const size = new TextEncoder().encode(
-      JSON.stringify({
-        ...operation,
-        id: Number.MAX_SAFE_INTEGER,
-        repository_id: 'f'.repeat(64),
-      })
-    ).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure(
-        'invalid_request',
-        'Commit trailer request exceeds the transport limit'
-      )
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'interpret_trailers',
-              repository_path: repositoryPath,
-              operation,
-            },
-          })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
-      throw invalidResponse('Invalid Git trailer response')
-    return value
+      environment
+    )
   }
 
   // index domain — delegated to the extracted IndexBackend module.
