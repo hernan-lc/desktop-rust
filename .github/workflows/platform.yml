@@ -8,6 +8,8 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/platform.yml'
+      - '.github/workflows/triage-prs.yml'
+      - '.github/workflows/triage-issues.yml'
   pull_request:
     branches: [development]
     paths:
@@ -15,6 +17,8 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - '.github/workflows/platform.yml'
+      - '.github/workflows/triage-prs.yml'
+      - '.github/workflows/triage-issues.yml'
   workflow_dispatch:
 
 concurrency:
