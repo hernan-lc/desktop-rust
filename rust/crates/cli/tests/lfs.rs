@@ -1235,7 +1235,11 @@ fn lfs_diff_transactions_and_cache_safety() {
             b":(glob)*.lfs",
             b"-dash.lfs",
             b"line\nbreak.lfs",
-            b"\xff.lfs",
+            if cfg!(target_os = "macos") {
+                b"\n.lfs".as_slice()
+            } else {
+                b"\xff.lfs".as_slice()
+            },
         ] {
             let target = f.repo.join(OsStr::from_bytes(name));
             fs::write(&target, b"one\r\ntwo\r\nlast").unwrap();

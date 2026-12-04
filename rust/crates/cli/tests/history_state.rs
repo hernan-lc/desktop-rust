@@ -185,7 +185,11 @@ fn pinned_history_tracking_and_recovery() {
     #[cfg(unix)]
     {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-        let raw = b"raw-\xff";
+        let raw: &[u8] = if cfg!(target_os = "macos") {
+            b"raw-\n"
+        } else {
+            b"raw-\xff"
+        };
         f.write("normal", "normal");
         fs::write(f.repo.join(OsStr::from_bytes(raw)), b"raw content\n").unwrap();
         f.commit("Raw filename");

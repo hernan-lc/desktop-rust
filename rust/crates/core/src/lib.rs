@@ -323,7 +323,7 @@ impl Repository {
         };
         let target = Self::open(&requested).await?;
         anyhow::ensure!(
-            crate::display_canonical(requested.canonicalize()?) == target.path,
+            repository_discovery::canonical_display(&requested)? == target.path,
             "Worktree path must name its working tree root"
         );
         // A stale registered path may now contain a different repository.
@@ -339,7 +339,8 @@ impl Repository {
             .context("Invalid native working tree list")?
         {
             let path = directory_path(serde_json::from_value(worktree["path"].clone())?)?;
-            if path.canonicalize().is_ok_and(|path| path == target.path) {
+            if repository_discovery::canonical_display(&path).is_ok_and(|path| path == target.path)
+            {
                 known = worktree["bare"] == false && worktree["prunable"].is_null();
                 break;
             }

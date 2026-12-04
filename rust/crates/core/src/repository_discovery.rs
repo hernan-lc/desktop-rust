@@ -34,6 +34,10 @@ pub fn display_canonical(path: PathBuf) -> PathBuf {
     path
 }
 
+pub fn canonical_display(path: &Path) -> Result<PathBuf> {
+    Ok(display_canonical(path.canonicalize()?))
+}
+
 /// Classify an absolute directory without selecting it or changing its Git state.
 pub async fn repository_type(path: &Path) -> Result<Value> {
     ensure!(path.is_absolute(), "repository path must be absolute");

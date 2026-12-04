@@ -146,9 +146,14 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stash_changes_match_native_utf8_decoding_for_non_unicode_paths() {
-        use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         let fixture = Fixture::new();
-        let path = fixture.0.join(OsString::from_vec(b"invalid-\xff".to_vec()));
+        let raw: &[u8] = if cfg!(target_os = "macos") {
+            b"invalid-\n"
+        } else {
+            b"invalid-\xff"
+        };
+        let path = fixture.0.join(OsStr::from_bytes(raw));
         fs::write(&path, "before\n").unwrap();
         fixture.git(&["add", "--all"]);
         fixture.git(&["commit", "-qm", "base"]);

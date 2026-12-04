@@ -2300,14 +2300,15 @@ fn malformed_present_account_records_never_default_to_effective() {
 #[cfg(unix)]
 #[test]
 fn record_paths_preserve_distinct_native_bytes() {
-    use std::os::unix::ffi::OsStringExt;
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let fixture = RegistryFixture::new();
-    let first = fixture
-        .directory
-        .join(std::ffi::OsString::from_vec(b"repo-\xff".to_vec()));
-    let second = fixture
-        .directory
-        .join(std::ffi::OsString::from_vec(b"repo-\xfe".to_vec()));
+    let (first_raw, second_raw): (&[u8], &[u8]) = if cfg!(target_os = "macos") {
+        (b"repo-\n", b"repo-\t")
+    } else {
+        (b"repo-\xff", b"repo-\xfe")
+    };
+    let first = fixture.directory.join(OsStr::from_bytes(first_raw));
+    let second = fixture.directory.join(OsStr::from_bytes(second_raw));
     fixture.registry.add(first.clone(), true).unwrap();
     fixture.registry.add(second.clone(), false).unwrap();
     let left = fixture.registry.record_for_path(&first).unwrap().unwrap();

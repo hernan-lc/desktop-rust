@@ -57,7 +57,10 @@ jobs:
         run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
       - name: Run headless crate tests
         working-directory: rust
-        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --locked
+        run: |
+          cargo test -p desktop-core --locked
+          cargo test -p desktop-bridge --locked
+          cargo test -p desktop-cli --locked
 
   shell-compile:
     name: ${{ matrix.os }} shell compile
@@ -137,7 +140,10 @@ jobs:
           echo "$RUNNER_TEMP/unix-test-tools" >> "$GITHUB_PATH"
       - name: Run headless crate tests
         working-directory: rust
-        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --locked
+        run: |
+          cargo test -p desktop-core --locked
+          cargo test -p desktop-bridge --locked
+          cargo test -p desktop-cli --locked
       - name: Build renderer assets
         shell: bash
         run: pnpm vite:build
