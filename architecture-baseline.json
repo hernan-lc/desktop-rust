@@ -35,7 +35,7 @@
     "app/test/unit/stores/assisted-commit-run-test.ts": 1726,
     "app/test/unit/ui/commit-message-test.tsx": 2544,
     "app/test/unit/ui/copilot-preferences-test.tsx": 1359,
-    "rust/crates/bridge/src/lib.rs": 2142,
+    "rust/crates/bridge/src/lib.rs": 1760,
     "rust/crates/cli/src/main.rs": 1371,
     "rust/crates/cli/tests/bridge_cancellation.rs": 1523,
     "rust/crates/cli/tests/lfs.rs": 2007,
