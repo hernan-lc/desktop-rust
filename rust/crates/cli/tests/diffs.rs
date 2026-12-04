@@ -16,7 +16,8 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("desktop-diff-{}", uuid::Uuid::new_v4()));
+        let root = desktop_core::display_canonical(std::env::temp_dir().canonicalize().unwrap())
+            .join(format!("desktop-diff-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let f = Self {
             repo: root.join("repo"),
