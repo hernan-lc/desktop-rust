@@ -613,7 +613,13 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         const lines = createInterface({ input: server.stderr! })
         const line = await bounded(
           new Promise<string>((resolve, reject) => {
-            lines.once('line', resolve)
+            const onLine = (candidate: string) => {
+              if (candidate.startsWith('Open ')) {
+                lines.off('line', onLine)
+                resolve(candidate)
+              }
+            }
+            lines.on('line', onLine)
             server!.once('error', reject)
             server!.once('exit', code =>
               reject(new Error(`bridge exited before startup: ${code}`))
@@ -621,7 +627,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           })
         )
         dom = new JSDOM('', {
-          url: line.startsWith('Open ') ? line.slice(5) : '',
+          url: line.slice(5),
         })
         vi.stubGlobal('window', dom.window)
         vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
