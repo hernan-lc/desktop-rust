@@ -129,6 +129,12 @@ jobs:
       - name: Check headless crates compile
         working-directory: rust
         run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
+      - name: Install Unix test process tools
+        run: |
+          brew install flock coreutils
+          mkdir -p "$RUNNER_TEMP/unix-test-tools"
+          ln -sf "$(brew --prefix)/bin/gtimeout" "$RUNNER_TEMP/unix-test-tools/timeout"
+          echo "$RUNNER_TEMP/unix-test-tools" >> "$GITHUB_PATH"
       - name: Run headless crate tests
         working-directory: rust
         run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --locked
