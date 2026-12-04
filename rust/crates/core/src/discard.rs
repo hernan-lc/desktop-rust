@@ -1793,7 +1793,8 @@ mod operation_certificate_tests {
         let root = Fixture::new();
         let apply = root.0.join("rebase-apply");
         fs::create_dir(&apply).unwrap();
-        let raw = apply.join(OsString::from_vec(vec![b'p', 0xff]));
+        let bytes = crate::test_platform::raw_bytes(b"p\xff");
+        let raw = apply.join(OsString::from_vec(bytes));
         fs::write(&raw, b"one").unwrap();
         let first = operation_certificate(&root.0).unwrap();
         fs::write(raw, b"two").unwrap();

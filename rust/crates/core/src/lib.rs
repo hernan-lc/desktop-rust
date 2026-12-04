@@ -108,6 +108,8 @@ pub mod renderer_worktree;
 mod resolution_diff;
 pub use refs::symbolic_ref;
 mod repository_discovery;
+#[cfg(test)]
+mod test_platform;
 pub use repository_discovery::{display_canonical, repository_type, trust_repository};
 mod creation;
 mod gitignore;
@@ -2353,7 +2355,6 @@ fn validate_path(path: GitPath) -> Result<OsString> {
     }
     Ok(value)
 }
-
 fn os_from_bytes(bytes: &[u8]) -> Result<OsString> {
     #[cfg(unix)]
     {
@@ -2365,7 +2366,6 @@ fn os_from_bytes(bytes: &[u8]) -> Result<OsString> {
         Ok(OsString::from(std::str::from_utf8(bytes)?))
     }
 }
-
 #[cfg(test)]
 mod future_size_tests {
     use super::*;

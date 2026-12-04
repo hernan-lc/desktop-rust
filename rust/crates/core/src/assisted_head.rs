@@ -849,7 +849,7 @@ mod tests {
             let root = std::env::temp_dir()
                 .join(format!("desktop-assisted-head-{}", uuid::Uuid::new_v4()));
             fs::create_dir(&root).unwrap();
-            let fixture = Self(root);
+            let fixture = Self(root.canonicalize().unwrap());
             fixture.git(&["init", "-q", "-b", "main"]);
             fixture.git(&["config", "user.name", "Test"]);
             fixture.git(&["config", "user.email", "test@example.invalid"]);

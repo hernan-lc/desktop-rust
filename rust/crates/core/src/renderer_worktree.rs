@@ -556,6 +556,8 @@ mod tests {
             std::env::temp_dir().join(format!("desktop-worktrees-review-{}", uuid::Uuid::new_v4()));
         let main = root.join("main");
         fs::create_dir_all(&main).unwrap();
+        let root = root.canonicalize().unwrap();
+        let main = root.join("main");
         let git = |arguments: &[&str]| {
             let output = Command::new("git")
                 .current_dir(&main)
