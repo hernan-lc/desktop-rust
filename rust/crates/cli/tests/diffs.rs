@@ -256,11 +256,16 @@ fn captured_diffs_and_selective_index_transactions() {
             ffi::OsString,
             os::unix::ffi::{OsStrExt, OsStringExt},
         };
+        let raw_name: &[u8] = if cfg!(target_os = "macos") {
+            b"raw-\n"
+        } else {
+            b"raw-\xff"
+        };
         for name in [
             b":(glob)*.txt".as_slice(),
             b"-flag",
             b"line\nbreak",
-            b"raw-\xff",
+            raw_name,
         ] {
             let path = json!({"bytes":name});
             fs::write(f.repo.join(OsStr::from_bytes(name)), b"first\nlast").unwrap();

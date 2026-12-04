@@ -323,7 +323,7 @@ impl Repository {
         };
         let target = Self::open(&requested).await?;
         anyhow::ensure!(
-            requested.canonicalize()? == target.path,
+            crate::display_canonical(requested.canonicalize()?) == target.path,
             "Worktree path must name its working tree root"
         );
         // A stale registered path may now contain a different repository.

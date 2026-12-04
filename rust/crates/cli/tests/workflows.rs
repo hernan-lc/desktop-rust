@@ -329,7 +329,11 @@ fn structured_stashes_preserve_raw_paths_and_pin_mutations() {
     f.write("file", "index\ntwo\n");
     f.git(&["add", "--", "file"]);
     f.write("file", "index\nworking\n");
-    let raw_bytes = b"-untracked-\xff\n";
+    let raw_bytes: &[u8] = if cfg!(target_os = "macos") {
+        b"-untracked-\n"
+    } else {
+        b"-untracked-\xff\n"
+    };
     let raw = f.repo.join(OsStr::from_bytes(raw_bytes));
     fs::write(&raw, b"raw saved\n").unwrap();
     f.write(".gitignore", "ignored\n");
@@ -605,7 +609,11 @@ fn checkout_leave_requires_consent_and_restores_index_and_raw_paths() {
     f.write("file", "new index\n");
     f.git(&["add", "--", "file"]);
     f.write("file", "new working\n");
-    let raw = f.repo.join(OsStr::from_bytes(b"-raw-\xff\n"));
+    let raw = f.repo.join(OsStr::from_bytes(if cfg!(target_os = "macos") {
+        b"-raw-\n".as_slice()
+    } else {
+        b"-raw-\xff\n".as_slice()
+    }));
     fs::write(&raw, b"untracked\n").unwrap();
     let plan = f.rpc(json!({"method":"checkout_preview", "branch":"other"}));
     assert_eq!(plan["dirty"], true);
@@ -1095,7 +1103,11 @@ fn typed_mutations_and_recovery_with_real_git() {
         let names: &[&[u8]] = &[
             b":(glob)*.txt",
             b"line\nbreak",
-            b"invalid-\xff",
+            if cfg!(target_os = "macos") {
+                b"invalid-\n".as_slice()
+            } else {
+                b"invalid-\xff".as_slice()
+            },
             b"-flag",
             // Valid-UTF8 Unicode surface: CJK, astral-plane emoji, and the
             // NFC/NFD normalization pair that must remain two distinct
