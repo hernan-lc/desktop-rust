@@ -30,7 +30,7 @@ env:
 
 jobs:
   headless:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -46,6 +46,12 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           rustup component add rustfmt clippy
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          workspaces: . -> rust/target
+          shared-key: linux
+          cache-on-failure: true
       - name: Install the renderer and build its bundle
         # The renderer is the React app built by Vite. The root package.json
         # dependency install scripts are not run here.
@@ -118,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -133,6 +139,12 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           rustup component add clippy
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          workspaces: . -> rust/target
+          shared-key: linux
+          cache-on-failure: true
       - name: Build renderer before shell embedding
         run: |
           git submodule update --init --recursive
@@ -186,7 +198,7 @@ jobs:
     if: github.event_name != 'pull_request'
     # Packaging uses its own Cargo target; isolate its disk usage from the
     # native matrix and run this check concurrently with the other jobs.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -199,6 +211,12 @@ jobs:
         run: |
           rustup update stable --no-self-update
           rustup default stable
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          workspaces: . -> rust/target
+          shared-key: linux
+          cache-on-failure: true
       - name: Install renderer dependencies
         run: |
           npm install --global pnpm@11.17.0
