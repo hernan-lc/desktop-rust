@@ -58,3 +58,41 @@ jobs:
       - name: Compile headless tests without running platform-specific suites
         working-directory: rust
         run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --no-run --locked
+
+  shell-compile:
+    name: ${{ matrix.os }} shell compile
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          workspaces: . -> rust/target
+          shared-key: ${{ matrix.os }}-shell
+          cache-on-failure: true
+      - name: Install renderer dependencies
+        shell: bash
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build renderer assets
+        shell: bash
+        run: pnpm vite:build
+      - name: Check desktop shell compiles
+        working-directory: rust
+        run: cargo check -p desktop-app --locked
