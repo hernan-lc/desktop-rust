@@ -707,11 +707,12 @@ fn git_path(path: PathBuf) -> GitPath {
 fn main() -> Result<std::process::ExitCode> {
     // Repository recovery operations compose several asynchronous Git workflows.
     // Reserve enough worker stack for their nested polling and cancellation paths.
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(8 * 1024 * 1024)
-        .build()?
-        .block_on(async_main())
+        .build()?;
+    let handle = runtime.handle().clone();
+    runtime.block_on(async move { handle.spawn(async_main()).await? })
 }
 
 async fn async_main() -> Result<std::process::ExitCode> {
