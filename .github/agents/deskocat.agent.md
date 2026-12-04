@@ -58,9 +58,9 @@ Write the code. Follow all conventions in `.github/copilot-instructions.md`. Key
 Before opening a PR, run and confirm:
 
 ```bash
-npm run lint       # All linting passes
-npm test           # All unit tests pass
-npm run build:dev  # Development build succeeds
+pnpm lint       # All linting passes
+pnpm test           # All unit tests pass
+pnpm build:dev  # Development build succeeds
 ```
 
 If any of these fail due to your changes, fix them before proceeding.
@@ -124,7 +124,7 @@ Classify every change by the highest-risk area it touches.
 Changes here can **trap users on a broken version** with no way to update. Require extensive manual QA on both macOS and Windows.
 
 | File | What It Does |
-|------|-------------|
+| ------ | ------------- |
 | `app/src/main-process/squirrel-updater.ts` | Windows installer/updater (modifies PATH, creates shortcuts) |
 | `app/src/ui/lib/update-store.ts` | Update state machine (check, download, apply) |
 | `app/src/main-process/app-window.ts` | Auto-updater event handlers |
@@ -133,7 +133,7 @@ Changes here can **trap users on a broken version** with no way to update. Requi
 Bugs here can leak credentials or lock users out.
 
 | File | What It Does |
-|------|-------------|
+| ------ | ------------- |
 | `app/src/lib/trampoline/trampoline-credential-helper.ts` | Main credential helper |
 | `app/src/lib/trampoline/trampoline-tokens.ts` | Token handling |
 | `app/src/lib/git/authentication.ts` | Auth environment setup for git operations |
@@ -144,7 +144,7 @@ Bugs here can leak credentials or lock users out.
 Bugs here can cause **data loss** (lost commits, overwritten remote branches).
 
 | File | What It Does |
-|------|-------------|
+| ------ | ------------- |
 | `app/src/lib/git/push.ts` | Push with `--force-with-lease` option |
 | `app/src/lib/git/reset.ts` | Hard/soft/mixed reset (hard discards work) |
 | `app/src/lib/git/rebase.ts` | Rebase operations |
@@ -156,7 +156,7 @@ Bugs here can cause **data loss** (lost commits, overwritten remote branches).
 The host/renderer IPC boundary is a security surface.
 
 | File | What It Does |
-|------|-------------|
+| ------ | ------------- |
 | `app/src/main-process/ipc-main.ts` | Main process IPC handler with sender validation |
 | `app/src/lib/ipc-renderer.ts` | Renderer IPC calls (typed wrapper) |
 | `app/src/lib/ipc-shared.ts` | IPC channel type definitions |
@@ -164,11 +164,11 @@ The host/renderer IPC boundary is a security surface.
 ### Medium — UI, State, API
 Most feature work falls here. Normal review.
 
-| Area | Key Files |
-|------|-----------|
-| State management | `app/src/lib/stores/app-store.ts`, `app/src/lib/stores/*.ts` |
-| React components | `app/src/ui/**/*.tsx` |
-| API communication | `app/src/lib/api.ts`, `app/src/lib/http.ts` |
+| Area              | Key Files                                                              |
+| ----------------- | ---------------------------------------------------------------------- |
+| State management  | `app/src/lib/stores/app-store.ts`, `app/src/lib/stores/*.ts`           |
+| React components  | `app/src/ui/**/*.tsx`                                                  |
+| API communication | `app/src/lib/api.ts`, `app/src/lib/http.ts`                            |
 
 ### Low — Tests, Docs, Tooling, Typos
 Auto-merge eligible if CI passes.
@@ -222,7 +222,7 @@ User Action → React Component
 
 ### Framework
 
-Tests use **Node.js built-in test runner** (`node:test`) with `node:assert`. Not Jest, not Mocha.
+Tests use **Vitest** with `node:assert`. Not Jest, not Mocha.
 
 ### Test Quality Philosophy
 
@@ -235,7 +235,7 @@ Write **pragmatic, highly targeted tests**. Every test should verify real behavi
 - **If a test needs extensive setup, question the design** — complex test setup often signals that the code under test is doing too much. Consider whether the code should be refactored to be more testable.
 
 ```typescript
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 
 describe('myFeature', () => {

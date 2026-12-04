@@ -183,7 +183,11 @@ describe('git/branch', () => {
 
       const name = 'test-branch'
       await createBranch(repository, name, null)
-      const [branch] = await getBranches(repository, undefined, `refs/heads/${name}`)
+      const [branch] = await getBranches(
+        repository,
+        undefined,
+        `refs/heads/${name}`
+      )
       assertNonNullable(branch, `Could not create branch ${name}`)
 
       const ref = `refs/heads/${name}`

@@ -66,10 +66,7 @@ export function setMostRecentSSHUserPassword(
  * prompt for the same user within one operation means the stored password
  * failed, so it is deleted and the user is asked again.
  */
-export async function storeSSHUserPassword(
-  username: string,
-  password: string
-) {
+export async function storeSSHUserPassword(username: string, password: string) {
   try {
     await TokenStore.setItem(SSHUserPasswordTokenStoreKey, username, password)
   } catch (e) {

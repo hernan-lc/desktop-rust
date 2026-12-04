@@ -1,9 +1,7 @@
 /**
  * Host-integration domain endpoints for the backend client: terminal
  * and editor discovery/launch, shell environment, executable
- * resolution and git version/config — including validation. Extracted
- * from client.ts per docs/refactor-plan-large-files.md; behavior
- * unchanged.
+ * resolution and git version/config — including validation. Extracted from client.ts; behavior unchanged.
  */
 
 import {
@@ -11,12 +9,8 @@ import {
   invalidResponse,
   rewriteUncertainSideEffectError,
   toBackendError,
-
 } from './client-support'
-import type {
-  ICustomEditorCommand,
-
-} from './client-support'
+import type { ICustomEditorCommand } from './client-support'
 import { isRecord } from '../lib/is-record'
 import type { CopilotTransportKind, CopilotRequestFn } from './client-copilot'
 import type { RepositoryReadFn } from './client-branch'
@@ -458,7 +452,10 @@ export class HostIntegrationBackend {
       command.includes('\0') ||
       (path !== undefined && (path.length > 1024 * 1024 || path.includes('\0')))
     ) {
-      throw backendFailure('invalid_request', 'Invalid executable resolution request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid executable resolution request'
+      )
     }
     const value =
       this.transportKind() === 'wry'
@@ -553,7 +550,10 @@ export class HostIntegrationBackend {
   }> {
     for (const value of [executable, repositoryPath]) {
       if (value.length === 0 || value.length > 4096 || value.includes('\0')) {
-        throw backendFailure('invalid_request', 'Invalid Copilot app handoff path')
+        throw backendFailure(
+          'invalid_request',
+          'Invalid Copilot app handoff path'
+        )
       }
     }
     const operation = {

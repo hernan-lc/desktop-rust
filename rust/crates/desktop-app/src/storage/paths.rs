@@ -13,7 +13,6 @@ const APP_DATA_DIR: &str = "GitHub Desktop Rust";
 #[derive(Debug, Clone)]
 pub struct AppPaths {
     pub user_data: PathBuf,
-    pub app_path: PathBuf,
     pub exec_path: PathBuf,
     /// The Copilot SDK platform package (`copilot-sdk-<os>-<arch>`), which holds
     /// the standalone runtime under `prebuilds/`. `None` when it is not installed.
@@ -53,16 +52,10 @@ impl AppPaths {
 
         let exec_path =
             std::env::current_exe().unwrap_or_else(|_| PathBuf::from("github-desktop-rs"));
-        let app_path = exec_path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-
         let copilot_dir = find_copilot_dir(&exec_path);
 
         Ok(Self {
             user_data,
-            app_path,
             exec_path,
             copilot_dir,
         })

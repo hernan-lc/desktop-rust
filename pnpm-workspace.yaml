@@ -18,8 +18,5 @@ minimumReleaseAgeExclude:
 overrides:
   '@types/react': 16.14.70
 
-# Optional peers (esbuild, tsx, terser...) must not be installed implicitly.
+# Optional peers must not be installed implicitly.
 autoInstallPeers: false
-
-allowBuilds:
-  desktop-trampoline@file:vendor/desktop-trampoline: set this to true or false

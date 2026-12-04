@@ -86,7 +86,6 @@ pub struct ExecutorStats {
 }
 
 pub struct Executor {
-    name: &'static str,
     workers: usize,
     capacity: usize,
     byte_capacity: usize,
@@ -145,17 +144,12 @@ impl Executor {
             builder.spawn(move || worker(&queue, &counters))?;
         }
         Ok(Self {
-            name,
             workers,
             capacity,
             byte_capacity,
             queue,
             counters,
         })
-    }
-
-    pub fn name(&self) -> &'static str {
-        self.name
     }
 
     /// Queue `task` without waiting. A rejected task comes back to the caller.

@@ -72,7 +72,7 @@ function run(command: string, commandArgs: readonly string[]): Promise<number> {
 }
 
 // The Vitest suites run against the real Rust backend by default (see
-// rust/ROADMAP.md, R1/R2): build the server they start, unless the caller opted
+// rust/MIGRATION.md): build the server they start, unless the caller opted
 // out with DESKTOP_TEST_RUST_BACKEND=0 or this platform is not validated yet.
 if (files.length > 0 && process.env.DESKTOP_TEST_RUST_BACKEND !== '0') {
   if (process.platform === 'linux') {

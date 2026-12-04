@@ -1,4 +1,4 @@
-#  Development Environment Setup
+# Development Environment Setup
 
 ## Setup
 
@@ -15,7 +15,10 @@ Experimental support for building Desktop is also available for these platforms:
 
 Node.js 22.12.0 or newer, pnpm, and a Rust toolchain are required for the Rust
 development build. Use the recommended Node.js version in `.nvmrc` and the
-pnpm version pinned in `package.json`.
+pnpm version pinned in `package.json`. Full LFS integration coverage needs a
+current Git LFS release; older distribution builds can lack transfer flags used
+by the tests. GitHub CLI contract tests similarly need `gh auth token
+--no-refresh` support and skip when the installed CLI is absent or too old.
 
 Verify you have these commands available in your shell and that the found
 versions look similar to the below output:

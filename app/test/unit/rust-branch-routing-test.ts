@@ -100,9 +100,9 @@ describe('Rust branch enumeration', () => {
   it('passes an explicit prefix and propagates Rust read errors', async () => {
     const failure = new Error('unavailable')
     mocks.branches.mockRejectedValue(failure)
-    await expect(getBranches(repository, undefined, 'refs/remotes/origin/')).rejects.toBe(
-      failure
-    )
+    await expect(
+      getBranches(repository, undefined, 'refs/remotes/origin/')
+    ).rejects.toBe(failure)
     expect(mocks.branches).toHaveBeenCalledWith('/repo-a', [
       'refs/remotes/origin/',
     ])

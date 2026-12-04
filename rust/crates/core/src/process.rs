@@ -849,18 +849,9 @@ pub(crate) async fn run_bound_remote_pull(
     report_progress: bool,
     proxy: Option<&crate::RendererProxy>,
 ) -> Result<RawOutput> {
-    run_bound_remote_operation(
-        path,
-        args,
-        false,
-        report_progress,
-        false,
-        None,
-        proxy,
-        None,
-    )
-    .await
-    .map(|(output, _)| output)
+    run_bound_remote_operation(path, args, false, report_progress, false, None, proxy, None)
+        .await
+        .map(|(output, _)| output)
 }
 
 pub(crate) struct BoundRemotePushOptions<'a> {

@@ -8,14 +8,14 @@ a repository, and has evolved over time to support different workflows.
 As the implementation details of this may change over time, this section will
 instead describe the high-level flow of the implementation.
 
-You can view a reference of this function [here](https://github.com/desktop/desktop/blob/2b111155914cb44824b39ee197deed23bb825a1a/app/src/lib/stores/git-store.ts#L1066).
+You can view the historical [`GitStore` implementation reference](https://github.com/desktop/desktop/blob/2b111155914cb44824b39ee197deed23bb825a1a/app/src/lib/stores/git-store.ts#L1066).
 
 The `Discard Changes` flow is composed of multiple steps.
 
 ### Moving Files to Trash
 
-The host provides the [`shell.trashItem(fullPath)`](https://www.electronjs.org/docs/api/shell#shelltrashitempath)
-API to manage moving files into the OS-specific trash.
+The host shell abstraction provides `shell.trashItem(fullPath)` to move files
+into the OS-specific trash.
 
 Desktop uses this API to move _all new or modified files_ out from the
 repository as a way to preserve changes, in case the user wishes to recover

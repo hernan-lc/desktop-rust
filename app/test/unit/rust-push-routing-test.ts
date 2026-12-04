@@ -208,7 +208,6 @@ describe('Rust push routing', () => {
     )
   })
 
-
   it.each(['ws', 'wry'])(
     'forwards an explicit account through the native %s push contract',
     async transport => {

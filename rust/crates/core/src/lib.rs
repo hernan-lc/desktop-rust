@@ -36,9 +36,9 @@ pub(crate) mod host_fs;
 mod release_notes;
 pub use file_manager::reveal_registered_repository;
 pub use release_notes::{ReleaseNotesChannel, release_changelog};
+pub mod askpass;
 pub mod cancellation;
 pub mod comparison_snapshots;
-pub mod askpass;
 pub mod hook_decision;
 pub mod hook_progress;
 #[cfg(unix)]

@@ -1246,13 +1246,18 @@ fn typed_mutations_and_recovery_with_real_git() {
             .iter()
             .filter_map(|file| {
                 let path = file["path"].clone();
-                let bytes = path
-                    .get("bytes")
-                    .and_then(Value::as_array)
-                    .map(|v| v.iter().filter_map(Value::as_u64).map(|b| b as u8).collect::<Vec<_>>());
+                let bytes = path.get("bytes").and_then(Value::as_array).map(|v| {
+                    v.iter()
+                        .filter_map(Value::as_u64)
+                        .map(|b| b as u8)
+                        .collect::<Vec<_>>()
+                });
                 let text = path.as_str().map(|s| s.as_bytes().to_vec());
                 let raw = bytes.or(text)?;
-                names.iter().any(|name| raw == name.to_vec()).then_some(path)
+                names
+                    .iter()
+                    .any(|name| raw == name.to_vec())
+                    .then_some(path)
             })
             .collect();
         assert_eq!(
@@ -1429,7 +1434,6 @@ fn typed_mutations_and_recovery_with_real_git() {
     assert_eq!(value["root"], json!(f.repo));
 }
 
-
 /// Correctness-at-scale probe: the snapshot/history pipeline must stay
 /// correct when the working tree and the commit graph grow well past
 /// the sizes the other fixtures exercise. Assertions are semantic only —
@@ -1445,7 +1449,11 @@ fn scale_status_and_history_across_many_files_and_commits() {
     for index in 0..FILES {
         let dir = f.repo.join(format!("dir{:02}", index % 20));
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(format!("file{index}.txt")), format!("base {index}\n")).unwrap();
+        fs::write(
+            dir.join(format!("file{index}.txt")),
+            format!("base {index}\n"),
+        )
+        .unwrap();
     }
     let all: Vec<String> = (0..FILES)
         .map(|index| format!("dir{:02}/file{index}.txt", index % 20))
@@ -1458,9 +1466,7 @@ fn scale_status_and_history_across_many_files_and_commits() {
     // scale at which chunked/streamed parsing bugs would drop or corrupt
     // entries.
     for index in 0..FILES {
-        let path = f
-            .repo
-            .join(format!("dir{:02}/file{index}.txt", index % 20));
+        let path = f.repo.join(format!("dir{:02}/file{index}.txt", index % 20));
         fs::write(&path, format!("base {index}\nmodified\n")).unwrap();
     }
     let snapshot = f.rpc(json!({"method":"snapshot"}));
@@ -1502,11 +1508,7 @@ fn scale_status_and_history_across_many_files_and_commits() {
     // Grow the commit graph, then verify history-driven operations stay
     // correct: log length, checkout of an early commit, and branch state.
     for round in 0..COMMITS {
-        fs::write(
-            f.repo.join("dir00/file0.txt"),
-            format!("round {round}\n"),
-        )
-        .unwrap();
+        fs::write(f.repo.join("dir00/file0.txt"), format!("round {round}\n")).unwrap();
         f.rpc(json!({"method":"stage", "paths":["dir00/file0.txt"]}));
         f.commit(&format!("round {round}"));
     }

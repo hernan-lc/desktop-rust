@@ -1,6 +1,6 @@
 # GitHub Desktop - Copilot Instructions
 
-This repository contains GitHub Desktop, with a TypeScript/React application and an in-progress Rust backend and native shell migration.
+This repository contains GitHub Desktop, with a TypeScript/React renderer and a Rust backend/native shell. Linux is the validated migration target.
 
 ## Agent workflow
 
@@ -15,7 +15,7 @@ PR-preparation skill.
 - **Build Tools**: Vite for the renderer and highlighter; Cargo builds the Rust workspace
 - **Package Manager**: pnpm (see `packageManager` in `package.json`); existing scripts also use npm
 - **Node Version**: >= 22.12.0 (see `.nvmrc` for the recommended version)
-- **Testing**: Vitest for TypeScript suites (including legacy `node:test` API imports through the compatibility alias) and Cargo for Rust tests.
+- **Testing**: Vitest for TypeScript suites and Cargo for Rust tests.
 
 ## Code Style & Conventions
 
@@ -104,7 +104,6 @@ pnpm install --frozen-lockfile --ignore-scripts
 pnpm start
 ```
 
-
 ### Testing
 
 ```bash
@@ -125,7 +124,7 @@ pnpm test:oxlint
 ```
 
 **Test Conventions**:
-- Use Vitest for all TypeScript tests. Older files may still use the `node:test` API surface through the compatibility alias, but Vitest is the only runner.
+- Use Vitest for all TypeScript tests.
 - Test files should be in `app/test/unit/` directory
 - Use `.ts` or `.tsx` extensions
 - Avoid synchronous tests; use async/await.
@@ -174,6 +173,7 @@ pnpm format
   - `app/static/`: Static assets
   - `app/styles/`: SASS stylesheets
 - **`script/`**: Build and utility scripts
+- **`rust/`**: Rust host, domain logic, CLI, bridge, and desktop shell
 - **`docs/`**: Documentation
   - `docs/contributing/`: Contributor guides
   - `docs/process/`: Process documentation

@@ -1,33 +1,32 @@
 # Rust migration overview
 
-This is the concise architectural reference for the migration. Use
-[`ROADMAP.md`](ROADMAP.md) for remaining work,
-[`../docs/migration/status.md`](../docs/migration/status.md) for capability
-status, and [`../docs/migration/removals.md`](../docs/migration/removals.md)
-for removal gates. Run `pnpm migration:status` for live metrics rather than
-copying stale numbers into pull requests.
+Linux is the validated target for the migration. Electron, Webpack, esbuild,
+the root npm lockfile, and the old ESLint/Prettier toolchain are out of the
+active build. Use [`../docs/migration/status.md`](../docs/migration/status.md)
+for current capability notes and [`../docs/migration/removals.md`](../docs/migration/removals.md)
+for the remaining compatibility gates. Run `pnpm migration:status` for live
+metrics rather than copying numbers into documents or pull requests.
 
 ## Architecture
 
 - `app/` contains the React renderer, built by Vite into `out/vite-dist`.
 - `rust/crates/desktop-app` is the active Tao/Wry desktop shell.
-- `rust/crates/core` is the intended headless domain crate.
+- `rust/crates/core` owns headless repository, Git, GitHub, credential, and
+  update domain logic.
 - `rust/crates/bridge` exposes authenticated loopback WebSocket/HTTP access.
 - `rust/crates/cli` provides `desktop-rs` and the test backend.
-- `rust/crates/desktop-shell-core-legacy` and `rust/crates/native` are legacy
-  migration artifacts, not the target architecture.
+- `rust/crates/native` is a legacy host retained only where compatibility or
+  platform evidence still requires it.
 
-Electron, Webpack, esbuild, the root npm lockfile, and the old ESLint/Prettier
-toolchain are out of the active build. The Rust package path exists but still
-produces a development package, not a signed production installer.
+The Rust packaging path produces a relocatable development package. It is not
+yet a signed production installer and does not own a production update channel.
 
 ## Verification toolchain
 
 - pnpm with `pnpm-lock.yaml`; install using `--frozen-lockfile --ignore-scripts`.
 - TypeScript 7 through `pnpm check:types` and `pnpm compile:script`.
 - oxlint through `pnpm lint`; Biome formatting through `pnpm format:check`.
-- Vitest as the only TypeScript test runner. `node:test` imports are aliases
-  to the Vitest compatibility layer, not a separate runner.
+- Vitest as the only TypeScript test runner.
 - Cargo fmt, clippy, and tests for Rust crates.
 
 ## Removal rule
@@ -35,10 +34,9 @@ produces a development package, not a signed production installer.
 Do not remove legacy behavior merely because replacement source exists. A
 removal needs runtime evidence that the replacement preserves the workflow,
 including failure, cancellation, recovery, progress, and security behavior
-where applicable. Compatibility shims in `app/src/web/` are removed one at a
-time after all production consumers and shim-dependent tests are gone.
+where applicable.
 
-## Routine validation gate
+## Routine Linux validation gate
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
@@ -64,5 +62,5 @@ cargo test -p desktop-app --locked
 ```
 
 For release validation use `pnpm build:prod` and `pnpm package`, then relocate
-and run the package outside the checkout. Linux/Xvfb is the current primary
-GUI evidence; macOS and Windows remain release gates.
+and run the package outside the checkout. Linux/Xvfb is the current GUI
+evidence target; macOS and Windows are outside this branch's validation scope.

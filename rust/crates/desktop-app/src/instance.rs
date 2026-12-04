@@ -9,9 +9,7 @@ use std::path::Path;
 
 /// Arguments worth forwarding to a running instance.
 pub fn is_forwardable(arg: &str) -> bool {
-    crate::app::is_app_url(arg)
-        || arg.starts_with("--cli-open=")
-        || arg.starts_with("--cli-clone=")
+    crate::app::is_app_url(arg) || arg.starts_with("--cli-open=") || arg.starts_with("--cli-clone=")
 }
 
 #[cfg(target_os = "linux")]

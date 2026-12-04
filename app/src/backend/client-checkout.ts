@@ -1,8 +1,7 @@
 /**
  * Checkout domain endpoints for the backend client: reviewed branch
  * checkout flows, detached commits and index/head-path checkouts —
- * including validation. Extracted from client.ts per
- * docs/refactor-plan-large-files.md; behavior unchanged.
+ * including validation. Extracted from client.ts; behavior unchanged.
  */
 
 import {
@@ -10,7 +9,6 @@ import {
   backendFailure,
   invalidResponse,
   toBackendError,
-
 } from './client-support'
 import { isRecord } from '../lib/is-record'
 import type { CopilotTransportKind, CopilotRequestFn } from './client-copilot'
@@ -87,7 +85,11 @@ export class CheckoutBackend {
               operation: { method: 'checkout_preview', ...params },
             },
           })
-        : await this.repositoryReadFn(repositoryPath, 'checkout_preview', params)
+        : await this.repositoryReadFn(
+            repositoryPath,
+            'checkout_preview',
+            params
+          )
     if (
       !isRecord(value) ||
       typeof value.basis !== 'string' ||
@@ -111,7 +113,10 @@ export class CheckoutBackend {
           /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.source_stash.oid))
       )
     )
-      throw backendFailure('branch_changed', 'Branch checkout state changed; refresh and review it again')
+      throw backendFailure(
+        'branch_changed',
+        'Branch checkout state changed; refresh and review it again'
+      )
     if (value.occupied_worktree !== null)
       throw new BackendError({
         code: 'branch_in_use',
@@ -248,7 +253,10 @@ export class CheckoutBackend {
     allowFileProtocol: boolean
   ): Promise<void> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))
-      throw backendFailure('invalid_request', 'A complete commit object ID is required')
+      throw backendFailure(
+        'invalid_request',
+        'A complete commit object ID is required'
+      )
     const call = (
       method: 'renderer_detach_preview' | 'renderer_detach',
       extra: Record<string, unknown> = {}

@@ -2287,8 +2287,7 @@ pub async fn clone_repository_with_options(
     }
     if let Some(config_parameters) = &options.config_parameters {
         anyhow::ensure!(
-            config_parameters.len() <= 256 * 1024
-                && !config_parameters.contains(' '),
+            config_parameters.len() <= 256 * 1024 && !config_parameters.contains(' '),
             "invalid clone config parameters"
         );
     }

@@ -6,8 +6,7 @@ async fn empty_base_working_diff_supports_hide_whitespace() {
     // fails for non-seekable stdin. The empty-base diff spools the file
     // snapshot to a temporary file so hide-whitespace diffs of untracked
     // files succeed.
-    let root =
-        std::env::temp_dir().join(format!("desktop-empty-diff-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-empty-diff-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     assert!(
         std::process::Command::new("git")
@@ -50,8 +49,7 @@ second
 
 #[tokio::test]
 async fn staged_patch_snapshot_matches_git_and_preserves_index() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-staged-diff-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-staged-diff-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let git = |arguments: &[&str]| {
         std::process::Command::new("git")
@@ -114,8 +112,7 @@ async fn staged_patch_snapshot_matches_git_and_preserves_index() {
             let result = repo.renderer_staged_diff(amend).await.unwrap();
             let id = uuid::Uuid::parse_str(result["id"].as_str().unwrap()).unwrap();
             let size = result["size"].as_u64().unwrap();
-            let chunk =
-                crate::comparison_snapshots::chunk(&repo.id(), id, 0, size as u32).unwrap();
+            let chunk = crate::comparison_snapshots::chunk(&repo.id(), id, 0, size as u32).unwrap();
             let actual = STANDARD.decode(chunk["data"].as_str().unwrap()).unwrap();
             let mut args = vec![
                 "diff",
@@ -151,8 +148,7 @@ async fn staged_patch_snapshot_matches_git_and_preserves_index() {
 
 #[tokio::test]
 async fn selected_line_staging_preserves_other_entries_and_rejects_stale_content() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-stage-lines-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-stage-lines-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let git = |args: &[&str]| {
         let output = std::process::Command::new("git")
@@ -206,8 +202,7 @@ async fn selected_line_staging_preserves_other_entries_and_rejects_stale_content
 
 #[tokio::test]
 async fn selected_empty_commit_review_requires_explicit_permission() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-empty-commit-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-empty-commit-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let run = |args: &[&str]| {
         let output = std::process::Command::new("git")
@@ -272,8 +267,7 @@ async fn selected_empty_commit_review_requires_explicit_permission() {
 
 #[tokio::test]
 async fn selected_worktree_patch_handles_unborn_head_without_changing_index() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-selected-diff-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-selected-diff-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     assert!(
         std::process::Command::new("git")
@@ -351,15 +345,9 @@ async fn selected_worktree_patch_handles_unborn_head_without_changing_index() {
     assert_ne!(first_review["basis"], partial_review["basis"]);
     assert_eq!(
         partial_review,
-        repo.selected_commit_preview(
-            vec![],
-            vec![],
-            vec![partial_selection.clone()],
-            None,
-            None
-        )
-        .await
-        .unwrap()
+        repo.selected_commit_preview(vec![], vec![], vec![partial_selection.clone()], None, None)
+            .await
+            .unwrap()
     );
     assert!(
         repo.selected_commit_preview(
@@ -830,9 +818,7 @@ async fn partial_rename_uses_head_source_and_excludes_unselected_recreated_file(
     };
     let staged = String::from_utf8(show(":new")).unwrap();
     assert!(
-        staged.contains("new-first")
-            && staged.contains("old-last")
-            && !staged.contains("new-last")
+        staged.contains("new-first") && staged.contains("old-last") && !staged.contains("new-last")
     );
     assert!(
         !std::process::Command::new("git")

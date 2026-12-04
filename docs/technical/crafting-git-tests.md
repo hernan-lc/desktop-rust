@@ -142,9 +142,9 @@ describe('ahead and behind of tracking branch', () => {
 ## Additional Git operations
 
 Once you have a `Repository` initialized in a test, if you need to run
-additional Git commands on the repository it is recommended to use
-`GitProcess.exec` from `dugite`. We recommend this approach over reusing the Git
-APIs created for Desktop in `app/src/lib/git` for a few reasons:
+additional Git commands on the repository it is recommended to use the test-side
+`exec` helper in `app/test/helpers/host-git-exec.ts`. We recommend this approach
+over reusing the Git APIs created for Desktop in `app/src/lib/git` for a few reasons:
 
  - the Git command line has lots of detailed documentation and options, which we
    can use without needing to add this behaviour to Desktop's Git APIs
@@ -153,7 +153,7 @@ APIs created for Desktop in `app/src/lib/git` for a few reasons:
  - by making the Git test setup explicit, we can focus on what Git operation is
    being tested
 
-This is an example of how we use `GitProcess.exec` in our tests:
+This is an example of how we use the test `exec` helper:
 
 ```ts
 it('returns remotes sorted alphabetically', async () => {

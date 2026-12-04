@@ -81,7 +81,11 @@ export function migrateCopilotModelSelections(
   const legacySelections = loadLegacyCopilotModelSelections()
   const migrated =
     Object.keys(legacySelections).length > 0
-      ? migrateCopilotModelSelectionsToAccounts(legacySelections, current, accounts)
+      ? migrateCopilotModelSelectionsToAccounts(
+          legacySelections,
+          current,
+          accounts
+        )
       : undefined
 
   localStorage.removeItem(selectedCopilotModelsKey)
@@ -154,5 +158,7 @@ export function scrubMissingCopilotModelSelections(
       ([key, selections]) => selections !== selectedByAccount.get(key)
     )
 
-  return changed ? (selectionsByAccount as CopilotModelSelectionsByAccount) : undefined
+  return changed
+    ? (selectionsByAccount as CopilotModelSelectionsByAccount)
+    : undefined
 }

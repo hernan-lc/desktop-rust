@@ -59,7 +59,9 @@ export class CopilotSelectionsState {
   }
 
   public getSelected(account: Account): CopilotModelSelections {
-    return this.selectionsByAccount.get(getCopilotAccountCacheKey(account)) ?? {}
+    return (
+      this.selectionsByAccount.get(getCopilotAccountCacheKey(account)) ?? {}
+    )
   }
 
   /** Update one feature's selection for an account; no-op when unchanged. */

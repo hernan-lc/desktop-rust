@@ -57,7 +57,9 @@ fn validate_provider(provider: &CopilotProvider) -> Result<()> {
         provider
             .wire_model
             .as_deref()
-            .is_none_or(|model| !model.is_empty() && model.len() <= 256 && !model.chars().any(char::is_control)),
+            .is_none_or(|model| !model.is_empty()
+                && model.len() <= 256
+                && !model.chars().any(char::is_control)),
         "invalid Copilot provider wire model"
     );
     let endpoint = url::Url::parse(&provider.base_url)

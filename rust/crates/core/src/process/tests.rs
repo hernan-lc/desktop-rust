@@ -140,7 +140,9 @@ async fn clone_progress_filters_secrets_and_duplicate_bursts() {
     for percent in 0..100 {
         raw.extend_from_slice(format!("Receiving objects: {percent}% SECRET\r").as_bytes());
     }
-    raw.extend_from_slice(b"Receiving objects: 100% SECRET\rResolving deltas: 100% SECRET\rCounting objects: 101%\r");
+    raw.extend_from_slice(
+        b"Receiving objects: 100% SECRET\rResolving deltas: 100% SECRET\rCounting objects: 101%\r",
+    );
     raw.extend_from_slice(&vec![b'x'; 2048]);
     raw.extend_from_slice(b"Receiving objects: 90% secret\r");
     let captured = read_clone_output(raw.as_slice(), 2 * 1024 * 1024, &live, "stderr")
@@ -351,8 +353,7 @@ async fn assisted_commit_emits_request_owned_hook_progress() {
 #[cfg(unix)]
 #[tokio::test]
 async fn clone_runner_cancellation_stops_the_child_process_group() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-clone-cancel-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-clone-cancel-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&root).unwrap();
     let started = root.join("started");
     let after = root.join("after");
@@ -544,8 +545,7 @@ fn private_api_commands_pin_credentials_without_logging_or_repository_defaults()
     }
     assert_eq!(command.as_std().get_args().count(), 0);
     let acquisition = private_gh_command(None);
-    let environment: std::collections::BTreeMap<_, _> =
-        acquisition.as_std().get_envs().collect();
+    let environment: std::collections::BTreeMap<_, _> = acquisition.as_std().get_envs().collect();
     assert_eq!(
         environment.get(std::ffi::OsStr::new("GH_DEBUG")),
         Some(&None)
@@ -586,8 +586,7 @@ async fn installed_gh_named_user_never_falls_back_to_conflicting_environment_tok
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let directory =
-        std::env::temp_dir().join(format!("desktop-gh-named-{}", uuid::Uuid::new_v4()));
+    let directory = std::env::temp_dir().join(format!("desktop-gh-named-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&directory).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
     let _cleanup = Cleanup(directory.clone());
@@ -597,6 +596,18 @@ async fn installed_gh_named_user_never_falls_back_to_conflicting_environment_tok
         Ok(output) if output.status.success() => {}
         _ => {
             eprintln!("SKIP: installed gh named-user contract requires gh on PATH");
+            return;
+        }
+    }
+    let mut help = stored_gh_command();
+    help.args(["auth", "token", "--help"])
+        .env("GH_CONFIG_DIR", &directory);
+    match help.output().await {
+        Ok(output)
+            if output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("--no-refresh") => {}
+        _ => {
+            eprintln!("SKIP: installed gh named-user contract requires auth token --no-refresh");
             return;
         }
     }

@@ -61,8 +61,7 @@ fn commit_output_keeps_a_bounded_utf8_safe_tail() {
 }
 #[tokio::test]
 async fn publication_requires_explicit_consent_for_oversized_blob() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-commit-large-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-commit-large-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let git = |arguments: &[&str]| {
         let output = std::process::Command::new("git")
@@ -455,8 +454,7 @@ async fn private_publication_journals_failures_and_installs_reviewed_index() {
 
 #[tokio::test]
 async fn checkpoint_records_all_merge_parents_for_amend() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-commit-merge-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-commit-merge-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&root).unwrap();
     let git = |arguments: &[&str]| {
         let output = std::process::Command::new("git")
@@ -496,14 +494,7 @@ async fn checkpoint_records_all_merge_parents_for_amend() {
     let repo = Repository::open(&root).await.unwrap();
     let selection = || vec![GitPath::Text("file".into())];
     let preview = repo
-        .selected_commit_preview_with_empty(
-            selection(),
-            vec![],
-            vec![],
-            false,
-            Some(&merge),
-            None,
-        )
+        .selected_commit_preview_with_empty(selection(), vec![], vec![], false, Some(&merge), None)
         .await
         .unwrap();
     let prepared = repo
@@ -879,12 +870,7 @@ async fn checkpoint_retains_staged_lfs_payloads() {
     let target = media.join(&oid[..2]).join(&oid[2..4]).join(&oid);
     fs::create_dir_all(target.parent().unwrap()).unwrap();
     fs::write(&target, payload).unwrap();
-    let alias = format!(
-        "!f() {{ printf 'LocalMediaDir=%s\\nLfsStorageDir=%s\\n' '{}' '{}'; }}; f",
-        media.display(),
-        storage.display()
-    );
-    git(&["config", "alias.lfs", &alias]);
+    git(&["config", "lfs.storage", storage.to_str().unwrap()]);
     let pointer = format!(
         "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize {}\n",
         payload.len()

@@ -213,9 +213,8 @@ async fn child_fd_selected_clone_fixture() {
     let destination = PathBuf::from(
         std::env::var_os("DESKTOP_TEST_CLONE_DESTINATION").expect("fixture destination"),
     );
-    let registry_path = PathBuf::from(
-        std::env::var_os("DESKTOP_TEST_CLONE_REGISTRY").expect("fixture registry"),
-    );
+    let registry_path =
+        PathBuf::from(std::env::var_os("DESKTOP_TEST_CLONE_REGISTRY").expect("fixture registry"));
     let url = std::env::var("DESKTOP_TEST_CLONE_URL").expect("fixture URL");
     let host = std::env::var("DESKTOP_TEST_CLONE_HOST").expect("fixture host");
     let registry = Registry::new(registry_path);
@@ -272,12 +271,10 @@ async fn child_fd_selected_clone_recovery_fixture() {
     let destination = PathBuf::from(
         std::env::var_os("DESKTOP_TEST_CLONE_DESTINATION").expect("fixture destination"),
     );
-    let registry_path = PathBuf::from(
-        std::env::var_os("DESKTOP_TEST_CLONE_REGISTRY").expect("fixture registry"),
-    );
-    let started = PathBuf::from(
-        std::env::var_os("DESKTOP_TEST_CLONE_STARTED").expect("fixture start gate"),
-    );
+    let registry_path =
+        PathBuf::from(std::env::var_os("DESKTOP_TEST_CLONE_REGISTRY").expect("fixture registry"));
+    let started =
+        PathBuf::from(std::env::var_os("DESKTOP_TEST_CLONE_STARTED").expect("fixture start gate"));
     let release = PathBuf::from(
         std::env::var_os("DESKTOP_TEST_CLONE_RELEASE").expect("fixture release gate"),
     );
@@ -386,9 +383,8 @@ async fn child_fd_clone_admission_failure_fixture() {
     let destination = PathBuf::from(
         std::env::var_os("DESKTOP_TEST_CLONE_DESTINATION").expect("fixture destination"),
     );
-    let registry_path = PathBuf::from(
-        std::env::var_os("DESKTOP_TEST_CLONE_REGISTRY").expect("fixture registry"),
-    );
+    let registry_path =
+        PathBuf::from(std::env::var_os("DESKTOP_TEST_CLONE_REGISTRY").expect("fixture registry"));
     let url = std::env::var("DESKTOP_TEST_CLONE_URL").expect("fixture URL");
     let host = std::env::var("DESKTOP_TEST_CLONE_HOST").expect("fixture host");
     let error = clone_repository_selected_unavailable_implementation(
@@ -426,8 +422,7 @@ async fn child_fd_clone_admission_failure_fixture() {
         })
         .expect("retained staging container");
     assert!(
-        format!("{error:#}")
-            .contains(&retained.path().join("repository").display().to_string())
+        format!("{error:#}").contains(&retained.path().join("repository").display().to_string())
     );
     assert!(retained.path().join("repository").is_dir());
     assert!(!destination.exists());
@@ -749,14 +744,19 @@ async fn clone_and_initialize_report_open_failures_in_their_own_context() {
         path.push(":");
         path.push(std::env::var_os("PATH").unwrap_or_default());
         let result = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "registry::tests::clone_and_initialize_report_open_failures_in_their_own_context", "--nocapture"])
+            .args([
+                "--exact",
+                "registry::tests::clone_and_initialize_report_open_failures_in_their_own_context",
+                "--nocapture",
+            ])
             .env(CHILD, &root)
             .env("PATH", path)
             .env("HOME", &root)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS")
-            .output().unwrap();
+            .output()
+            .unwrap();
         assert!(
             result.status.success(),
             "{}",
@@ -1081,10 +1081,7 @@ impl Drop for RegistryFixture {
         let _ = fs::remove_dir_all(&self.directory);
     }
 }
-fn disable_account(
-    registry: &Registry,
-    record: &SavedRepositoryRecord,
-) -> SavedRepositoryRecord {
+fn disable_account(registry: &Registry, record: &SavedRepositoryRecord) -> SavedRepositoryRecord {
     registry
         .compare_and_replace_account(
             &record.id,
@@ -1509,9 +1506,7 @@ fn failed_clone_admission_preserves_empty_replacement_and_original_stage() {
 fn clone_descriptor_path_fails_closed_when_procfs_is_unavailable() {
     let fixture = RegistryFixture::new();
     let directory = fs::File::open(&fixture.directory).unwrap();
-    assert!(
-        pinned_clone_directory(&directory, &fixture.directory.join("missing-proc")).is_err()
-    );
+    assert!(pinned_clone_directory(&directory, &fixture.directory.join("missing-proc")).is_err());
     if Path::new("/proc").exists() {
         let pinned = pinned_clone_directory(&directory, Path::new("/proc")).unwrap();
         assert!(fs::metadata(pinned).unwrap().is_dir());
@@ -1591,12 +1586,10 @@ fn clone_sensitive_home_rejects_symlinked_credential_directory() {
     fs::create_dir(&credentials).unwrap();
     symlink(&credentials, home.join(".ssh")).unwrap();
     assert!(
-        ensure_clone_destination_outside_sensitive_home(&credentials.join("new"), &home)
-            .is_err()
+        ensure_clone_destination_outside_sensitive_home(&credentials.join("new"), &home).is_err()
     );
     assert!(
-        ensure_clone_destination_outside_sensitive_home(&home.join("projects/repo"), &home)
-            .is_ok()
+        ensure_clone_destination_outside_sensitive_home(&home.join("projects/repo"), &home).is_ok()
     );
     assert_eq!(fs::read_dir(credentials).unwrap().count(), 0);
 }
@@ -1611,9 +1604,7 @@ fn clone_recovery_sensitive_policy_uses_current_home() {
     fs::create_dir(&old_home).unwrap();
     let destination = current_home.join(".ssh").join("repo");
     assert!(ensure_clone_destination_outside_sensitive_home(&destination, &old_home).is_ok());
-    assert!(
-        ensure_clone_destination_outside_sensitive_home(&destination, &current_home).is_err()
-    );
+    assert!(ensure_clone_destination_outside_sensitive_home(&destination, &current_home).is_err());
     assert!(!destination.exists());
 }
 
@@ -2120,10 +2111,9 @@ fn publication_ledger_is_persistent_but_omitted_from_public_views() {
 fn legacy_record_lookup_is_read_only_and_account_upgrade_keeps_identity() {
     let fixture = RegistryFixture::new();
     let path = fixture.directory.join("repo");
-    let original = serde_json::to_vec(
-        &serde_json::json!({"version":1,"selected":path,"repositories":[path]}),
-    )
-    .unwrap();
+    let original =
+        serde_json::to_vec(&serde_json::json!({"version":1,"selected":path,"repositories":[path]}))
+            .unwrap();
     fs::write(&fixture.registry.path, &original).unwrap();
     let record = fixture.registry.record_for_path(&path).unwrap().unwrap();
     assert_eq!(record.id, legacy_id(&path));
@@ -2289,7 +2279,8 @@ fn malformed_present_account_records_never_default_to_effective() {
                 record["account"]["assignment"] = serde_json::json!({"mode":"unknown"});
             }
             3 => {
-                record["account"]["assignment"] = serde_json::json!({"mode":"assigned","host":"github.com","login":"account"});
+                record["account"]["assignment"] =
+                    serde_json::json!({"mode":"assigned","host":"github.com","login":"account"});
             }
             4 => {
                 record["account"]["assignment"] = serde_json::json!({"mode":"assigned","host":"github.com","login":"account","id":0});

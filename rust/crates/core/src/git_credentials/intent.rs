@@ -771,7 +771,7 @@ mod tests {
             "remote",
             "add",
             "origin",
-            "https://github.com/owner/repo.git",
+            "https://credential-fixture.invalid/owner/repo.git",
         ]);
         let repository = Repository::open(&root).await.unwrap();
         assert!(
@@ -780,7 +780,7 @@ mod tests {
                 &Operation::Fetch {
                     remote: "origin".into()
                 },
-                "github.com"
+                "credential-fixture.invalid"
             )
             .await
             .unwrap()
@@ -796,7 +796,7 @@ mod tests {
             },
         ] {
             assert!(
-                collect_operation(&repository, &operation, "github.com")
+                collect_operation(&repository, &operation, "credential-fixture.invalid")
                     .await
                     .unwrap()
                     .is_empty()

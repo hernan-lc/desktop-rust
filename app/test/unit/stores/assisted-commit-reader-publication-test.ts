@@ -512,7 +512,7 @@ describe('assisted commit reader settlement and publication', () => {
     )
     // Without an associated reader the cancellation settles as a plain
     // cancellation — scoped-reader failure association is a documented
-    // harness-redesign residual (see rust/ROADMAP.md R3 notes).
+    // harness-redesign residual.
     assert.strictEqual(outcome.kind, 'cancelled')
     assert.strictEqual(h.state(repository).isCommitting, false)
   })

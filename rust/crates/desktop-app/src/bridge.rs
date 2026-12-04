@@ -40,7 +40,7 @@ const DEV_VITE_DIST: &str = env!("DESKTOP_EMBEDDED_UI_DIR");
 
 /// Injected before any page script runs. It defines `window.__desktop`,
 /// `window.desktop` and an `ipcRenderer`-shaped object so the web frontend (or
-/// a browser build of the legacy React renderer) needs no the legacy shell globals.
+/// a browser build of the legacy React renderer) needs no legacy shell globals.
 pub const INIT_SCRIPT: &str =
     include_str!(concat!(env!("DESKTOP_EMBEDDED_UI_DIR"), "/ipc-shim.js"));
 
@@ -650,7 +650,10 @@ fn run_channel(
                         });
                     }
                 }
-                desktop_backend::hook_progress::CommitEvent::AskpassPrompt { prompt_id, prompt } => {
+                desktop_backend::hook_progress::CommitEvent::AskpassPrompt {
+                    prompt_id,
+                    prompt,
+                } => {
                     if let Some((proxy, id)) = &progress_target {
                         let _ = proxy.send_event(AppEvent::RpcProgress {
                             id: *id,

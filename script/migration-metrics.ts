@@ -1,7 +1,7 @@
 import { directoryOf, isMainModule } from './esm-utils'
 /**
  * Measures how much of the renderer still depends on the non-Rust code paths.
- * Run with `pnpm migration:status`; the numbers feed rust/ROADMAP.md.
+ * Run with `pnpm migration:status`; the enforced baseline lives in rust/migration-baseline.json.
  */
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'

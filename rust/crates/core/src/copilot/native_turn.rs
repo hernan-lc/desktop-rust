@@ -251,7 +251,11 @@ async fn open_session_rpc(
         let mut provider = serde_json::to_value(provider)?;
         // Match the SDK boundary: an explicit provider wireModel always wins;
         // only an unrouted 'auto' alias defaults the wire model to 'auto'.
-        if model == "auto" && provider.get("wireModel").is_none_or(serde_json::Value::is_null) {
+        if model == "auto"
+            && provider
+                .get("wireModel")
+                .is_none_or(serde_json::Value::is_null)
+        {
             provider["wireModel"] = json!(model);
         }
         params["provider"] = provider;

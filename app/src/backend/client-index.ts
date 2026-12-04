@@ -6,12 +6,8 @@ import {
   invalidResponse,
   isBackendGitPath,
   toBackendError,
-
 } from './client-support'
-import type {
-  IDiscardRecoveryRecord,
-
-} from './client-support'
+import type { IDiscardRecoveryRecord } from './client-support'
 import { isRecord } from '../lib/is-record'
 import type { CopilotTransportKind, CopilotRequestFn } from './client-copilot'
 import type { RepositoryReadFn } from './client-branch'
@@ -32,7 +28,11 @@ export class IndexBackend {
       method: string,
       params: Record<string, unknown>
     ) => Promise<unknown>,
-    private readonly repositoryMutateIndexFn: (repositoryPath: string, paths: ReadonlyArray<string>, action: 'checkout' | 'reset' | 'head') => Promise<void>
+    private readonly repositoryMutateIndexFn: (
+      repositoryPath: string,
+      paths: ReadonlyArray<string>,
+      action: 'checkout' | 'reset' | 'head'
+    ) => Promise<void>
   ) {}
 
   async repositoryResetIndex(
@@ -62,7 +62,10 @@ export class IndexBackend {
       })
     ).length
     if (size > (this.transportKind() === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure('invalid_request', 'Index selection exceeds the request limit')
+      throw backendFailure(
+        'invalid_request',
+        'Index selection exceeds the request limit'
+      )
     let value: unknown
     try {
       value =
@@ -93,9 +96,14 @@ export class IndexBackend {
       typeof value.stdout !== 'string' ||
       typeof value.stderr !== 'string'
     )
-      throw invalidResponse('Index update outcome is uncertain; inspect the index')
+      throw invalidResponse(
+        'Index update outcome is uncertain; inspect the index'
+      )
     if (value.code !== 0)
-      throw backendFailure('git_error', `${value.stderr || 'Unable to update the index'}; inspect the index`)
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Unable to update the index'}; inspect the index`
+      )
   }
 
   async repositoryUnstageAll(repositoryPath: string): Promise<void> {
@@ -141,7 +149,10 @@ export class IndexBackend {
     )
       throw invalidResponse('Unstage outcome is uncertain; inspect the index')
     if (value.code !== 0)
-      throw backendFailure('git_error', `${value.stderr || 'Unable to unstage files'}; inspect the index`)
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Unable to unstage files'}; inspect the index`
+      )
   }
 
   async repositoryResetSubmodules(
@@ -163,7 +174,10 @@ export class IndexBackend {
       })
     ).length
     if (size > (this.transportKind() === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure('invalid_request', 'Submodule selection exceeds the request limit')
+      throw backendFailure(
+        'invalid_request',
+        'Submodule selection exceeds the request limit'
+      )
     let value: unknown
     try {
       value =
@@ -201,7 +215,10 @@ export class IndexBackend {
         retryable: false,
       })
     if (value.code !== 0)
-      throw backendFailure('git_error', `${value.stderr || 'Submodule reset failed'}; inspect the selected submodules`)
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Submodule reset failed'}; inspect the selected submodules`
+      )
   }
 
   async repositoryDiscardBatchPreview(
@@ -216,7 +233,10 @@ export class IndexBackend {
       paths.length > 4096 ||
       new Set(paths).size !== paths.length
     )
-      throw backendFailure('invalid_request', 'Select distinct files to discard')
+      throw backendFailure(
+        'invalid_request',
+        'Select distinct files to discard'
+      )
     if (
       this.transportKind() === 'ws' &&
       new TextEncoder().encode(
@@ -229,7 +249,10 @@ export class IndexBackend {
         })
       ).length > 65536
     )
-      throw backendFailure('invalid_request', 'The selected files exceed the bridge request limit')
+      throw backendFailure(
+        'invalid_request',
+        'The selected files exceed the bridge request limit'
+      )
     const value = await this.rendererRequestFn(
       repositoryPath,
       'discard_batch_preview',
@@ -281,11 +304,10 @@ export class IndexBackend {
   ): Promise<string> {
     let result: unknown
     try {
-      result = await this.rendererRequestFn(
-        repositoryPath,
-        'discard_batch',
-        { paths, basis }
-      )
+      result = await this.rendererRequestFn(repositoryPath, 'discard_batch', {
+        paths,
+        basis,
+      })
     } catch (error) {
       const cause = toBackendError(error)
       throw new BackendError({
@@ -318,8 +340,7 @@ export class IndexBackend {
       'list_discards',
       {}
     )
-    const invalid = () =>
-      invalidResponse('Invalid discard recovery history')
+    const invalid = () => invalidResponse('Invalid discard recovery history')
     if (!Array.isArray(value) || value.length > 1000) throw invalid()
     const ids = new Set<string>()
     return value.map(entry => {
@@ -442,14 +463,13 @@ export class IndexBackend {
       })
     ).length
     if (size > (this.transportKind() === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure('invalid_request', 'Line selection exceeds the request limit')
+      throw backendFailure(
+        'invalid_request',
+        'Line selection exceeds the request limit'
+      )
     let result: unknown
     try {
-      result = await this.rendererRequestFn(
-        repositoryPath,
-        method,
-        params
-      )
+      result = await this.rendererRequestFn(repositoryPath, method, params)
     } catch (error) {
       const cause = toBackendError(error)
       throw new BackendError({
@@ -464,7 +484,9 @@ export class IndexBackend {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Line staging outcome is uncertain; inspect the index')
+      throw invalidResponse(
+        'Line staging outcome is uncertain; inspect the index'
+      )
   }
 
   async repositoryDiscardSelection(
@@ -485,7 +507,10 @@ export class IndexBackend {
         })
       ).length > 65536
     ) {
-      throw backendFailure('invalid_request', 'The selected lines exceed the bridge request limit')
+      throw backendFailure(
+        'invalid_request',
+        'The selected lines exceed the bridge request limit'
+      )
     }
     const preview = await this.rendererRequestFn(
       repositoryPath,

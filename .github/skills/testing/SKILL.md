@@ -17,9 +17,9 @@ existing ones as part of a feature or bugfix.
 ## Overview
 
 | Tier | Purpose | Location | Runner |
-|------|---------|----------|--------|
-| Unit / integration (non-UI) | Pure logic, stores, models, git operations | `app/test/unit/` | `node:test` via `npm test` |
-| UI component | React components rendered in JSDOM | `app/test/unit/ui/` | `node:test` + React Testing Library via `npm test` |
+| ------ | --------- | ---------- | -------- |
+| Unit / integration (non-UI) | Pure logic, stores, models, git operations | `app/test/unit/` | Vitest via `pnpm test` |
+| UI component | React components rendered in JSDOM | `app/test/unit/ui/` | Vitest + React Testing Library via `pnpm test` |
 | Browser / Wry integration | Real renderer in Chromium or the Wry shell | `rust/tests/` | Vitest |
 
 ### When to use each tier
@@ -34,13 +34,13 @@ existing ones as part of a feature or bugfix.
 
 ```bash
 # All unit and UI tests
-npm test
+pnpm test
 
 # A specific test file
-npm test -- app/test/unit/my-feature-test.ts
+pnpm test -- app/test/unit/my-feature-test.ts
 
 # All tests in a directory (recursive)
-npm test -- app/test/unit/ui
+pnpm test -- app/test/unit/ui
 
 ```
 
@@ -55,7 +55,7 @@ in the paths you pass.
 After implementing any change you **must** run the full unit test suite:
 
 ```bash
-npm test
+pnpm test
 ```
 
 If any tests fail:
@@ -71,17 +71,17 @@ If any tests fail:
 Then verify linting:
 
 ```bash
-npm run lint
+pnpm lint
 ```
 
 If lint errors are reported and you want to auto-fix them:
 
 ```bash
-npm run lint:fix
+pnpm lint:fix
 ```
 
-> **Note:** `npm run lint:fix` rewrites files across the repository (Prettier +
-> ESLint `--fix`). Only run it when you intend to apply those edits — do not
+> **Note:** `pnpm lint:fix` rewrites files across the repository (oxlint `--fix` +
+> Biome formatting). Only run it when you intend to apply those edits — do not
 > use it as a read-only check.
 
 ---
@@ -111,7 +111,7 @@ This proves the fix works and protects against regressions.
 ### Imports
 
 ```ts
-import { describe, it, beforeEach } from 'node:test'
+import { describe, it, beforeEach } from 'vitest'
 import assert from 'node:assert'
 ```
 
@@ -143,7 +143,7 @@ it('creates a repo', async t => {
 ### Assertion patterns
 
 | Pattern | Use |
-|---------|-----|
+| --------- | ----- |
 | `assert.equal(a, b)` | Abstract equality (`==`) — use when coercion is intentional |
 | `assert.strictEqual(a, b)` | Strict equality (`===`) — preferred; catches type mismatches |
 | `assert.deepEqual(a, b)` | Deep structural equality |
@@ -162,7 +162,7 @@ it('creates a repo', async t => {
 ### Existing helpers — reuse them
 
 | Helper file | Key exports | Purpose |
-|-------------|------------|---------|
+| ------------- | ------------ | --------- |
 | `app/test/helpers/repositories.ts` | `setupEmptyRepository(t)`, `setupFixtureRepository(t, name)`, `setupConflictedRepo(t)` | Create temporary git repos with automatic cleanup |
 | `app/test/helpers/repository-scaffolding.ts` | `makeCommit()`, `createBranch()`, `switchTo()`, `cloneRepository()` | Build git state (commits, branches) |
 | `app/test/helpers/temp.ts` | `createTempDirectory(t)` | Temporary directory with auto-cleanup via `t.after()` |
@@ -256,7 +256,7 @@ Skipping this import will cause test failures or leaks.
 
 ```tsx
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import * as React from 'react'
 import { render, screen, fireEvent } from '../../helpers/ui/render'
 
@@ -277,7 +277,7 @@ describe('MyComponent', () => {
 **Querying elements:**
 
 | Method | Use |
-|--------|-----|
+| -------- | ----- |
 | `screen.getByRole('button', { name: 'X' })` | Accessible role + name (preferred) |
 | `screen.getByText('Hello')` | Visible text content |
 | `screen.getByTestId('my-id')` | `data-testid` attribute |
@@ -316,7 +316,7 @@ assert.equal(dismissed, 1)
 For components with timeouts (banners, auto-dismiss, debounce):
 
 ```tsx
-import { afterEach, beforeEach, describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it } from 'vitest'
 import {
   advanceTimersBy,
   enableTestTimers,
@@ -343,7 +343,7 @@ Register `restore()` in `afterEach` so the mock is always torn down even when
 an assertion throws:
 
 ```tsx
-import { afterEach, it } from 'node:test'
+import { afterEach, it } from 'vitest'
 import { captureClipboardWrites } from '../../helpers/ui/host-ipc'
 
 describe('CopyButton', () => {
@@ -365,9 +365,9 @@ Calling `restore()` inline at the end of the test body is **not** safe — if
 any assertion before it throws, the global `clipboard.writeText` mock stays
 patched and will silently contaminate subsequent tests.
 
-### ESLint note
+### Lint note
 
-The `react/jsx-no-bind` rule is disabled for test files, so inline arrow
+The React JSX no-bind lint rule is not applied to test files, so inline arrow
 functions in JSX are fine in tests.
 
 ---
@@ -402,7 +402,7 @@ When you are done implementing a feature or bugfix, verify:
 - [ ] Wrote unit tests for new or changed logic.
 - [ ] Wrote UI component tests for new or changed React components.
 - [ ] Existing tests updated if behavior intentionally changed.
-- [ ] `npm test` passes with no failures.
-- [ ] `npm run lint` passes (run `npm run lint:fix` to auto-fix if needed).
+- [ ] `pnpm test` passes with no failures.
+- [ ] `pnpm lint` passes (run `pnpm lint:fix` to auto-fix if needed).
 - [ ] (If applicable) Ran ad-hoc E2E test and captured screenshots/video.
 - [ ] (If applicable) Attached screenshots and video to the PR.

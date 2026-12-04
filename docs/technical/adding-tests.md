@@ -26,9 +26,7 @@ Other important folders:
 ## Runner
 
 Vitest is the only TypeScript test runner. New tests should import `describe`
-and `it` from `vitest` and assertions from `node:assert/strict`. Older files
-may still use the `node:test` API surface through the compatibility alias in
-`vitest.config.ts`, but no suite is executed by `node --test`.
+and `it` from `vitest` and assertions from `node:assert/strict`.
 
 ## Adding Unit Tests
 

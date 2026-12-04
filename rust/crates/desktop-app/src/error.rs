@@ -259,15 +259,6 @@ impl GitError {
             exit_code,
         }
     }
-
-    pub fn is_auth_failure(&self) -> bool {
-        matches!(
-            self.kind,
-            GitErrorKind::SshAuthenticationFailed
-                | GitErrorKind::SshPermissionDenied
-                | GitErrorKind::HttpsAuthenticationFailed
-        )
-    }
 }
 
 impl std::fmt::Display for GitError {

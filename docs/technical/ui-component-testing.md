@@ -5,10 +5,8 @@ GitHub Desktop.
 
 ## Runner
 
-All TypeScript tests run under Vitest. Some older files still import the
-`node:test` surface, but `vitest.config.ts` aliases those imports to
-`app/test/helpers/node-test-compat.ts`; they are not executed by Node's test
-runner. Write new tests directly against Vitest.
+All TypeScript tests run under Vitest. Write new tests directly against
+Vitest.
 
 ## File locations
 

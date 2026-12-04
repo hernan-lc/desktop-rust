@@ -336,8 +336,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     // -- native menu --------------------------------------------------------
     let menu_model = app.snapshot()?.get("appMenu").cloned().unwrap_or_default();
-    let menu_model: crate::models::AppMenu =
-        serde_json::from_value(menu_model).unwrap_or_default();
+    let menu_model: crate::models::AppMenu = serde_json::from_value(menu_model).unwrap_or_default();
     let mut native_menu = menu::install(proxy.clone(), &menu_model.items);
     if let Some(menu) = &native_menu {
         menu.attach(&window);
@@ -508,10 +507,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         changed
                     };
                     if changed {
-                        app.emit(
-                            crate::ipc::channels::event::NATIVE_THEME_UPDATED,
-                            vec![],
-                        );
+                        app.emit(crate::ipc::channels::event::NATIVE_THEME_UPDATED, vec![]);
                     }
                 }
             })

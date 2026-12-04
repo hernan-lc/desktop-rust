@@ -1,25 +1,26 @@
 /**
  * Commit domain endpoints for the backend client: commit creation,
  * review, checkpoints and the assisted-commit pipeline — including
- * validation. Extracted from client.ts per
- * docs/refactor-plan-large-files.md; behavior unchanged.
+ * validation. Extracted from client.ts; behavior unchanged.
  */
 
 import {
-  CommitCheckpointInspection,  SelectedCommitSelection,  hostPathResult,
+  CommitCheckpointInspection,
+  SelectedCommitSelection,
+  hostPathResult,
   serializeGitEnvironment,
   AssistedCommitConfigEntry,
   AssistedCommitHeadResult,
   AssistedCommitPathLayoutError,
   AssistedCommitRef,
-  CommitCheckpoint,  BackendError,
+  CommitCheckpoint,
+  BackendError,
   backendFailure,
   invalidResponse,
   isBackendGitPath,
   isCommitCheckpointState,
   isLowercaseGitObjectId,
   toBackendError,
-
 } from './client-support'
 import type {
   BackendGitPath,
@@ -28,7 +29,6 @@ import type {
   IHostFileStat,
   IPublishedSelectedCommit,
   ISelectedCommitReview,
-
 } from './client-support'
 import { isRecord } from '../lib/is-record'
 import type { CopilotTransportKind, CopilotRequestFn } from './client-copilot'
@@ -51,7 +51,11 @@ export class CommitBackend {
       method: string,
       params: Record<string, unknown>
     ) => Promise<unknown>,
-    private readonly respondHookDecisionFn: (requestId: unknown, decisionId: string, ignore: boolean) => void,
+    private readonly respondHookDecisionFn: (
+      requestId: unknown,
+      decisionId: string,
+      ignore: boolean
+    ) => void,
     private readonly comparisonSession: ComparisonSession
   ) {}
 
@@ -70,7 +74,10 @@ export class CommitBackend {
         })
       ).length > 65536
     ) {
-      throw backendFailure('invalid_request', 'Initial commit paths exceed the bridge request limit')
+      throw backendFailure(
+        'invalid_request',
+        'Initial commit paths exceed the bridge request limit'
+      )
     }
     const value =
       this.transportKind() === 'wry'
@@ -95,7 +102,10 @@ export class CommitBackend {
       })
     }
     if (value.code !== 0) {
-      throw backendFailure('initial_commit_failed', `${value.stderr || 'Initial commit failed'}; inspect staged files before retrying`)
+      throw backendFailure(
+        'initial_commit_failed',
+        `${value.stderr || 'Initial commit failed'}; inspect staged files before retrying`
+      )
     }
   }
 
@@ -274,7 +284,10 @@ export class CommitBackend {
     if (key.length === 0 || key.length > 4096 || key.includes('\0'))
       throw backendFailure('invalid_request', 'Invalid configuration key')
     if (input.length > 64 * 1024 * 1024)
-      throw backendFailure('invalid_request', 'Configuration contents exceed the supported size')
+      throw backendFailure(
+        'invalid_request',
+        'Configuration contents exceed the supported size'
+      )
     const upload = await this.rendererRequestFn(
       repositoryPath,
       'renderer_resolution_begin',
@@ -981,7 +994,10 @@ export class CommitBackend {
       path.length > 65536 ||
       path.includes('\0')
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted tree entry request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted tree entry request'
+      )
     }
     const value = await this.repositoryReadFn(
       repositoryPath,
@@ -1021,7 +1037,10 @@ export class CommitBackend {
       revision.length > 4096 ||
       revision.includes('\0')
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted tree revision request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted tree revision request'
+      )
     }
     const value = await this.repositoryReadFn(
       repositoryPath,
@@ -1103,7 +1122,10 @@ export class CommitBackend {
               !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(entry.entry.sha))
       )
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted index tree request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted index tree request'
+      )
     }
     const value = await this.repositoryReadFn(
       repositoryPath,
@@ -1151,7 +1173,10 @@ export class CommitBackend {
     | { readonly kind: 'fallback-textconv' }
   > {
     if (path.length === 0 || path.length > 65536 || path.includes('\0')) {
-      throw backendFailure('invalid_request', 'Invalid assisted diff driver request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted diff driver request'
+      )
     }
     const value = await this.repositoryReadFn(
       repositoryPath,
@@ -1206,7 +1231,10 @@ export class CommitBackend {
       path !== undefined &&
       (path.length === 0 || path.length > 65536 || path.includes('\0'))
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted hash blob request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted hash blob request'
+      )
     }
     return this.comparisonSession.withUploadedSessionBytes(
       repositoryPath,
@@ -1250,7 +1278,10 @@ export class CommitBackend {
       (parent !== null && !isLowercaseGitObjectId(parent)) ||
       !isLowercaseGitObjectId(tree)
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted commit verification request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted commit verification request'
+      )
     }
     const value = await this.repositoryReadFn(
       repositoryPath,
@@ -1298,7 +1329,10 @@ export class CommitBackend {
       messages.reduce((sum, message) => sum + message.length, 0) >
         16 * 1024 * 1024
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted message validation request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted message validation request'
+      )
     }
     const value = await this.repositoryReadFn(
       repositoryPath,
@@ -1362,7 +1396,10 @@ export class CommitBackend {
         path => path.length === 0 || path.length > 65536 || path.includes('\0')
       )
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted frozen diff request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted frozen diff request'
+      )
     }
     return this.comparisonSession.serializedComparison(async () => {
       const value = await this.repositoryReadFn(
@@ -1401,7 +1438,10 @@ export class CommitBackend {
       path.length > 65536 ||
       path.includes('\0')
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted certification diff request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted certification diff request'
+      )
     }
     return this.comparisonSession.serializedComparison(async () => {
       const value = await this.repositoryReadFn(
@@ -1446,7 +1486,10 @@ export class CommitBackend {
       !['100644', '100755'].includes(mode) ||
       filterOutput.length > 2 * 1024 * 1024
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted native conversion request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted native conversion request'
+      )
     }
     return this.comparisonSession.withUploadedSessionBytes(
       repositoryPath,
@@ -1678,7 +1721,10 @@ export class CommitBackend {
       branchRef.length > 4096 ||
       branchRef.includes('\0')
     ) {
-      throw backendFailure('invalid_request', 'Invalid assisted-commit branch ref')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid assisted-commit branch ref'
+      )
     }
     const value = await this.repositoryReadFn(
       repositoryPath,
@@ -1892,7 +1938,9 @@ export class CommitBackend {
       (value.mismatched_path !== null &&
         typeof value.mismatched_path !== 'string')
     ) {
-      throw invalidResponse('Invalid assisted-commit fence verify-many response')
+      throw invalidResponse(
+        'Invalid assisted-commit fence verify-many response'
+      )
     }
     return value.mismatched_path
   }
@@ -2041,7 +2089,9 @@ export class CommitBackend {
           }),
     })
     if (!isRecord(value) || typeof value.kind !== 'string') {
-      throw invalidResponse('Invalid assisted-commit private directory response')
+      throw invalidResponse(
+        'Invalid assisted-commit private directory response'
+      )
     }
     if (
       value.kind === 'invalid' &&
@@ -2051,11 +2101,15 @@ export class CommitBackend {
       return { kind: 'invalid', message: value.message }
     }
     if (value.kind !== 'ok' || !isRecord(value.environment)) {
-      throw invalidResponse('Invalid assisted-commit private directory response')
+      throw invalidResponse(
+        'Invalid assisted-commit private directory response'
+      )
     }
     const entries = Object.entries(value.environment)
     if (entries.length > 64) {
-      throw invalidResponse('Invalid assisted-commit private directory response')
+      throw invalidResponse(
+        'Invalid assisted-commit private directory response'
+      )
     }
     const environment: Record<string, string | undefined> = {}
     for (const [key, entry] of entries) {
@@ -2064,7 +2118,9 @@ export class CommitBackend {
         key.length > 256 ||
         (entry !== null && (typeof entry !== 'string' || entry.length > 65536))
       ) {
-        throw invalidResponse('Invalid assisted-commit private directory response')
+        throw invalidResponse(
+          'Invalid assisted-commit private directory response'
+        )
       }
       environment[key] = entry === null ? undefined : entry
     }
@@ -2106,7 +2162,6 @@ export class CommitBackend {
     }
     return value as string | null
   }
-
 
   async repositoryRendererCommitChanges(
     repositoryPath: string,
@@ -2165,8 +2220,7 @@ export class CommitBackend {
         value,
         false
       )
-      if (result === null)
-        throw invalidResponse('Invalid commit diff response')
+      if (result === null) throw invalidResponse('Invalid commit diff response')
       return result
     } finally {
       releaseTurn()
@@ -2194,7 +2248,10 @@ export class CommitBackend {
       })
     ).length
     if (size > (this.transportKind() === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure('invalid_request', 'Selected commit review exceeds the request limit')
+      throw backendFailure(
+        'invalid_request',
+        'Selected commit review exceeds the request limit'
+      )
     const value =
       this.transportKind() === 'wry'
         ? await this.requestFn('git_info', {
@@ -2204,7 +2261,11 @@ export class CommitBackend {
               operation,
             },
           })
-        : await this.repositoryReadFn(repositoryPath, operation.method, operation)
+        : await this.repositoryReadFn(
+            repositoryPath,
+            operation.method,
+            operation
+          )
     if (
       !isRecord(value) ||
       typeof value.basis !== 'string' ||
@@ -2225,8 +2286,7 @@ export class CommitBackend {
     )
       throw invalidResponse('Invalid selected commit review response')
     const review = value.review
-    const invalid = () =>
-      invalidResponse('Invalid selected index review')
+    const invalid = () => invalidResponse('Invalid selected index review')
     if (
       !isRecord(review) ||
       typeof review.threshold_bytes !== 'number' ||
@@ -2326,7 +2386,10 @@ export class CommitBackend {
       })
     ).length
     if (size > (this.transportKind() === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure('invalid_request', 'Selected commit preparation exceeds the transport limit')
+      throw backendFailure(
+        'invalid_request',
+        'Selected commit preparation exceeds the transport limit'
+      )
     let value: unknown
     try {
       value = await this.commitCheckpointRequest(
@@ -2351,7 +2414,9 @@ export class CommitBackend {
         value.id
       )
     )
-      throw invalidResponse('Preparation outcome is uncertain; inspect commit checkpoints')
+      throw invalidResponse(
+        'Preparation outcome is uncertain; inspect commit checkpoints'
+      )
     return value.id
   }
 
@@ -2379,7 +2444,10 @@ export class CommitBackend {
       message.trim().length === 0 ||
       message.includes('\0')
     )
-      throw backendFailure('invalid_request', 'Invalid commit checkpoint or message')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid commit checkpoint or message'
+      )
     if (
       this.transportKind() === 'wry' &&
       (window as any).__desktop?.supportsCommitRequestProgress !== true
@@ -2406,7 +2474,10 @@ export class CommitBackend {
       })
     ).length
     if (size > (this.transportKind() === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure('invalid_request', 'Commit message exceeds the transport limit')
+      throw backendFailure(
+        'invalid_request',
+        'Commit message exceeds the transport limit'
+      )
     const onCommitEvent =
       this.transportKind() !== 'wry' &&
       options.onHookProgress === undefined &&
@@ -2478,7 +2549,9 @@ export class CommitBackend {
       value.stderr.length > 131_072 ||
       typeof value.output_truncated !== 'boolean'
     )
-      throw invalidResponse('Commit outcome is uncertain; inspect commit checkpoints')
+      throw invalidResponse(
+        'Commit outcome is uncertain; inspect commit checkpoints'
+      )
     return {
       oid: value.oid,
       stdout: value.stdout,
@@ -2636,7 +2709,9 @@ export class CommitBackend {
       typeof value.oid !== 'string' ||
       !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.oid)
     )
-      throw invalidResponse('Recovery outcome is uncertain; inspect commit checkpoints')
+      throw invalidResponse(
+        'Recovery outcome is uncertain; inspect commit checkpoints'
+      )
     return value.oid
   }
 
@@ -2663,7 +2738,9 @@ export class CommitBackend {
       })
     }
     if (!isRecord(value) || value.id !== id || value.state !== 'closed')
-      throw invalidResponse('Checkpoint outcome is uncertain; inspect commit checkpoints')
+      throw invalidResponse(
+        'Checkpoint outcome is uncertain; inspect commit checkpoints'
+      )
   }
 
   async revalidateCommitCheckpoint(
@@ -2704,7 +2781,10 @@ export class CommitBackend {
       !oid.test(expected.head) ||
       (expected.branch !== null && !expected.branch.startsWith('refs/heads/'))
     )
-      throw backendFailure('invalid_request', 'A reviewed commit and current branch are required')
+      throw backendFailure(
+        'invalid_request',
+        'A reviewed commit and current branch are required'
+      )
     const call = (
       method: 'renderer_revert_preview' | 'renderer_revert',
       extra: Record<string, unknown> = {}
@@ -2756,7 +2836,9 @@ export class CommitBackend {
       typeof value.stdout !== 'string' ||
       !['complete', 'conflict', 'failed'].includes(String(value.outcome))
     )
-      throw invalidResponse('Revert outcome is uncertain; inspect HEAD and revert state')
+      throw invalidResponse(
+        'Revert outcome is uncertain; inspect HEAD and revert state'
+      )
     if (
       value.outcome === 'complete' &&
       value.code === 0 &&
@@ -2774,6 +2856,9 @@ export class CommitBackend {
           'Revert has conflicts; resolve them or abort the revert before continuing',
         retryable: false,
       })
-    throw backendFailure('revert_failed', `${value.stderr || 'Revert did not complete'}; inspect HEAD and revert state before retrying`)
+    throw backendFailure(
+      'revert_failed',
+      `${value.stderr || 'Revert did not complete'}; inspect HEAD and revert state before retrying`
+    )
   }
 }

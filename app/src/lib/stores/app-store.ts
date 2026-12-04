@@ -37,6 +37,7 @@ import { CopilotQuotaProjection } from './copilot-quota-projection'
 import { CopilotModelsProjection } from './copilot-models-projection'
 import { CopilotSelectionsState } from './copilot-selections-state'
 import { CopilotByokState } from './copilot-byok-state'
+import { ResizableWidthsState } from './resizable-widths-state'
 import {
   CommitMessageGenerationCancelledError,
   getCopilotAccountCacheKey,
@@ -61,11 +62,7 @@ import {
   getReviewedCopilotLines,
   getWholeFileCopilotSelection,
 } from '../copilot/commit-selection'
-import {
-  IBYOKProvider,
-  getBYOKSecret,
-  parseModelKey,
-} from '../copilot/byok'
+import { IBYOKProvider, getBYOKSecret, parseModelKey } from '../copilot/byok'
 import { getConflictResolutionModelDisplay } from '../copilot/conflict-resolution-model'
 import type {
   CopilotModelRequest,
@@ -219,7 +216,6 @@ import {
   isMergeConflictState,
   IMultiCommitOperationState,
   ConflictState,
-  IConstrainedValue,
   ICompareState,
   CommitOptions,
 } from '../app-state'
@@ -433,7 +429,6 @@ import {
 import { reorder } from '../git/reorder'
 import { UseWindowsOpenSSHKey } from '../ssh/ssh'
 import { isConflictsFlow } from '../multi-commit-operation'
-import { clamp } from '../clamp'
 import { EndpointToken } from '../endpoint-token'
 import { IRefCheck } from '../ci-checks/ci-checks'
 import {
@@ -508,27 +503,6 @@ const RecentRepositoriesKey = 'recently-selected-repositories'
  *  in the repository switcher dropdown
  */
 const RecentRepositoriesLength = 3
-
-const defaultSidebarWidth: number = 250
-const sidebarWidthConfigKey: string = 'sidebar-width'
-
-const defaultCommitSummaryWidth: number = 250
-const commitSummaryWidthConfigKey: string = 'commit-summary-width'
-
-const defaultStashedFilesWidth: number = 250
-const stashedFilesWidthConfigKey: string = 'stashed-files-width'
-
-const defaultPullRequestFileListWidth: number = 250
-const pullRequestFileListConfigKey: string = 'pull-request-files-width'
-
-const defaultBranchDropdownWidth: number = 230
-const branchDropdownWidthConfigKey: string = 'branch-dropdown-width'
-
-const defaultWorktreeDropdownWidth: number = 230
-const worktreeDropdownWidthConfigKey: string = 'worktree-dropdown-width'
-
-const defaultPushPullButtonWidth: number = 230
-const pushPullButtonWidthConfigKey: string = 'push-pull-button-width'
 
 const askToMoveToApplicationsFolderDefault: boolean = true
 const confirmRepoRemovalDefault: boolean = true
@@ -697,13 +671,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
    */
   private appIsFocused: boolean = false
 
-  private sidebarWidth = constrain(defaultSidebarWidth)
-  private commitSummaryWidth = constrain(defaultCommitSummaryWidth)
-  private stashedFilesWidth = constrain(defaultStashedFilesWidth)
-  private pullRequestFileListWidth = constrain(defaultPullRequestFileListWidth)
-  private branchDropdownWidth = constrain(defaultBranchDropdownWidth)
-  private worktreeDropdownWidth = constrain(defaultWorktreeDropdownWidth)
-  private pushPullButtonWidth = constrain(defaultPushPullButtonWidth)
+  private readonly resizableWidths: ResizableWidthsState
 
   private windowState: WindowState | null = null
   private windowZoomFactor: number = 1
@@ -842,7 +810,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private showChangesFilter: boolean = false
 
-
   public constructor(
     private readonly gitHubUserStore: GitHubUserStore,
     private readonly cloningRepositoriesStore: CloningRepositoriesStore,
@@ -858,6 +825,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
     private readonly copilotStore: CopilotStore
   ) {
     super()
+    this.resizableWidths = new ResizableWidthsState(
+      () => window.innerWidth,
+      () => this.isWorktreeDropdownVisible(),
+      () => this.currentOnboardingTutorialStep !== TutorialStep.NotApplicable
+    )
     this.assistedCommits = new AssistedCommitCoordinator(
       this.repositoryStateCache,
       this.accountsStore,
@@ -1392,13 +1364,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
       showWelcomeFlow: this.showWelcomeFlow,
       focusCommitMessage: this.focusCommitMessage,
       emoji: this.emoji,
-      sidebarWidth: this.sidebarWidth,
-      branchDropdownWidth: this.branchDropdownWidth,
-      worktreeDropdownWidth: this.worktreeDropdownWidth,
-      pushPullButtonWidth: this.pushPullButtonWidth,
-      commitSummaryWidth: this.commitSummaryWidth,
-      stashedFilesWidth: this.stashedFilesWidth,
-      pullRequestFilesListWidth: this.pullRequestFileListWidth,
+      sidebarWidth: this.resizableWidths.sidebar,
+      branchDropdownWidth: this.resizableWidths.branchDropdown,
+      worktreeDropdownWidth: this.resizableWidths.worktreeDropdown,
+      pushPullButtonWidth: this.resizableWidths.pushPullButton,
+      commitSummaryWidth: this.resizableWidths.commitSummary,
+      stashedFilesWidth: this.resizableWidths.stashedFiles,
+      pullRequestFilesListWidth: this.resizableWidths.pullRequestFileList,
       appMenuState: this.appMenu ? this.appMenu.openMenus : [],
       highlightAccessKeys: this.highlightAccessKeys,
       isUpdateAvailableBannerVisible: this.isUpdateAvailableBannerVisible,
@@ -1859,7 +1831,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
       this._changeCommitSelection(repository, [commitSHAs[0]], true)
       await this.assistedCommits.readers.loadHistory(repository, scope)
     }
-    await this.assistedCommits.readers.resumeHistory(repository, undefined, scope)
+    await this.assistedCommits.readers.resumeHistory(
+      repository,
+      undefined,
+      scope
+    )
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
@@ -2729,27 +2705,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     this.updateRepositorySelectionAfterRepositoriesChanged()
 
-    this.sidebarWidth = constrain(
-      getNumber(sidebarWidthConfigKey, defaultSidebarWidth)
-    )
-    this.commitSummaryWidth = constrain(
-      getNumber(commitSummaryWidthConfigKey, defaultCommitSummaryWidth)
-    )
-    this.stashedFilesWidth = constrain(
-      getNumber(stashedFilesWidthConfigKey, defaultStashedFilesWidth)
-    )
-    this.pullRequestFileListWidth = constrain(
-      getNumber(pullRequestFileListConfigKey, defaultPullRequestFileListWidth)
-    )
-    this.branchDropdownWidth = constrain(
-      getNumber(branchDropdownWidthConfigKey, defaultBranchDropdownWidth)
-    )
-    this.worktreeDropdownWidth = constrain(
-      getNumber(worktreeDropdownWidthConfigKey, defaultWorktreeDropdownWidth)
-    )
-    this.pushPullButtonWidth = constrain(
-      getNumber(pushPullButtonWidthConfigKey, defaultPushPullButtonWidth)
-    )
+    this.resizableWidths.loadPersistedWidths()
 
     this.updateResizableConstraints()
     // TODO: Initiliaze here for now... maybe move to dialog mounting
@@ -2986,92 +2942,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * dimensions change.
    */
   private updateResizableConstraints() {
-    const showWorktreeDropdown = this.isWorktreeDropdownVisible()
-
-    // The combined width of the toolbar buttons (worktree, branch, push/pull).
-    // Since the repository list toolbar button width is tied to the width of
-    // the sidebar we can't let it push these buttons off screen.
-    const toolbarButtonsMinWidth =
-      defaultPushPullButtonWidth +
-      defaultBranchDropdownWidth +
-      (showWorktreeDropdown ? defaultWorktreeDropdownWidth : 0)
-    const numButtons = 2 + (showWorktreeDropdown ? 1 : 0)
-
-    // Start with all the available width
-    let available = window.innerWidth
-
-    // // The tutorial currently has a fixed-width sidebar which we have to account
-    // // for so it makes sense to limit the width of the file list in order to
-    // // give the tutorial enough space to show its content.
-    const tutorialMinWidth =
-      this.currentOnboardingTutorialStep === TutorialStep.NotApplicable
-        ? 0
-        : 650
-
-    // Working our way from left to right (i.e. giving priority to the leftmost
-    // pane when we need to constrain the width)
-    //
-    // 220 was determined as the minimum value since it is the smallest width
-    // that will still fit the placeholder text in the branch selector textbox
-    // of the history tab
-    const maxSidebarWidth =
-      available - Math.max(toolbarButtonsMinWidth, tutorialMinWidth)
-    this.sidebarWidth = constrain(this.sidebarWidth, 220, maxSidebarWidth)
-
-    // Now calculate the width we have left to distribute for the other panes
-    available -= clamp(this.sidebarWidth)
-
-    // This is a pretty silly width for a diff but it will fit ~9 chars per line
-    // in unified mode after subtracting the width of the unified gutter and ~4
-    // chars per side in split diff mode. No one would want to use it this way
-    // but it doesn't break the layout and it allows users to temporarily
-    // maximize the width of the file list to see long path names.
-    const diffPaneMinWidth = 150
-    const filesMax = available - diffPaneMinWidth
-
-    this.commitSummaryWidth = constrain(this.commitSummaryWidth, 100, filesMax)
-    this.stashedFilesWidth = constrain(this.stashedFilesWidth, 100, filesMax)
-
-    // Allocate worktree first (highest priority), then branch, then
-    // push-pull. The foldouts are laid out in this order, so the width
-    // constraints should follow the same order. Each subsequent allocation
-    // uses the clamped value of the previous to prevent the total from
-    // exceeding the available space.
-    const worktreeDropdownMax =
-      available - defaultBranchDropdownWidth - defaultPushPullButtonWidth
-    this.worktreeDropdownWidth = constrain(
-      this.worktreeDropdownWidth,
-      Math.min(available / numButtons - 10, 170),
-      worktreeDropdownMax
-    )
-
-    const branchDropdownMax =
-      available -
-      (showWorktreeDropdown ? clamp(this.worktreeDropdownWidth) : 0) -
-      defaultPushPullButtonWidth
-    const minimumBranchDropdownWidth =
-      defaultBranchDropdownWidth > available / numButtons
-        ? available / numButtons - 10
-        : defaultBranchDropdownWidth
-    this.branchDropdownWidth = constrain(
-      this.branchDropdownWidth,
-      minimumBranchDropdownWidth,
-      branchDropdownMax
-    )
-
-    const pushPullButtonMaxWidth =
-      available -
-      clamp(this.branchDropdownWidth) -
-      (showWorktreeDropdown ? clamp(this.worktreeDropdownWidth) : 0)
-    const minimumPushPullToolBarWidth =
-      defaultPushPullButtonWidth > available / numButtons
-        ? available / numButtons
-        : defaultPushPullButtonWidth
-    this.pushPullButtonWidth = constrain(
-      this.pushPullButtonWidth,
-      minimumPushPullToolBarWidth,
-      pushPullButtonMaxWidth
-    )
+    this.resizableWidths.updateConstraints()
   }
 
   /**
@@ -3079,34 +2950,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * whenever the window dimensions change.
    */
   private updatePullRequestResizableConstraints() {
-    // TODO: Get width of PR dialog -> determine if we will have default width
-    // for pr dialog. The goal is for it expand to fill some percent of
-    // available window so it will change on window resize. We may have some max
-    // value and min value of where to derive a default is we cannot obtain the
-    // width for some reason (like initialization nad no pr dialog is open)
-    // Thoughts -> ß
-    // 1. Use dialog id to grab dialog if exists, else use default
-    // 2. Pass dialog width up when and call this contrainst on dialog mounting
-    //    to initialize and subscribe to window resize inside dialog to be able
-    //    to pass up dialog width on window resize.
-
-    // Get the width of the dialog
-    const available = 850
-    const dialogPadding = 20
-
-    // This is a pretty silly width for a diff but it will fit ~9 chars per line
-    // in unified mode after subtracting the width of the unified gutter and ~4
-    // chars per side in split diff mode. No one would want to use it this way
-    // but it doesn't break the layout and it allows users to temporarily
-    // maximize the width of the file list to see long path names.
-    const diffPaneMinWidth = 150
-    const filesListMax = available - dialogPadding - diffPaneMinWidth
-
-    this.pullRequestFileListWidth = constrain(
-      this.pullRequestFileListWidth,
-      100,
-      filesListMax
-    )
+    this.resizableWidths.updatePullRequestConstraints()
   }
 
   private updateSelectedExternalEditor(
@@ -7379,39 +7223,28 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setSidebarWidth(width: number): Promise<void> {
-    this.sidebarWidth = { ...this.sidebarWidth, value: width }
-    setNumber(sidebarWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('sidebar', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetSidebarWidth(): Promise<void> {
-    this.sidebarWidth = { ...this.sidebarWidth, value: defaultSidebarWidth }
-    localStorage.removeItem(sidebarWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('sidebar')
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _setBranchDropdownWidth(width: number): Promise<void> {
-    this.branchDropdownWidth = { ...this.branchDropdownWidth, value: width }
-    setNumber(branchDropdownWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('branchDropdown', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetBranchDropdownWidth(): Promise<void> {
-    this.branchDropdownWidth = {
-      ...this.branchDropdownWidth,
-      value: defaultBranchDropdownWidth,
-    }
-    localStorage.removeItem(branchDropdownWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('branchDropdown')
     this.emitUpdate()
 
     return Promise.resolve()
@@ -7840,66 +7673,42 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setWorktreeDropdownWidth(width: number): Promise<void> {
-    this.worktreeDropdownWidth = {
-      ...this.worktreeDropdownWidth,
-      value: width,
-    }
-    setNumber(worktreeDropdownWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('worktreeDropdown', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetWorktreeDropdownWidth(): Promise<void> {
-    this.worktreeDropdownWidth = {
-      ...this.worktreeDropdownWidth,
-      value: defaultWorktreeDropdownWidth,
-    }
-    localStorage.removeItem(worktreeDropdownWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('worktreeDropdown')
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _setPushPullButtonWidth(width: number): Promise<void> {
-    this.pushPullButtonWidth = { ...this.pushPullButtonWidth, value: width }
-    setNumber(pushPullButtonWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('pushPullButton', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetPushPullButtonWidth(): Promise<void> {
-    this.pushPullButtonWidth = {
-      ...this.pushPullButtonWidth,
-      value: defaultPushPullButtonWidth,
-    }
-    localStorage.removeItem(pushPullButtonWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('pushPullButton')
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _setCommitSummaryWidth(width: number): Promise<void> {
-    this.commitSummaryWidth = { ...this.commitSummaryWidth, value: width }
-    setNumber(commitSummaryWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('commitSummary', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetCommitSummaryWidth(): Promise<void> {
-    this.commitSummaryWidth = {
-      ...this.commitSummaryWidth,
-      value: defaultCommitSummaryWidth,
-    }
-    localStorage.removeItem(commitSummaryWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('commitSummary')
     this.emitUpdate()
 
     return Promise.resolve()
@@ -8385,7 +8194,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
       )
       failureStage = 'resolve-model'
       const modelRequest = await this.resolveCopilotModelRequest(
-        this.copilotSelections.getSelected(account)['conflict-resolution'] ?? null
+        this.copilotSelections.getSelected(account)['conflict-resolution'] ??
+          null
       )
       try {
         const result = await this.copilotStore.resolveConflicts(
@@ -8760,10 +8570,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // clicks "Stop" (see _abortCopilotConflictResolution).
     const abortController = new AbortController()
     const copilotModels =
-      this.copilotModelsProjection.byAccount.get(getCopilotAccountCacheKey(account)) ??
-      null
+      this.copilotModelsProjection.byAccount.get(
+        getCopilotAccountCacheKey(account)
+      ) ?? null
     const copilotResolutionModel = getConflictResolutionModelDisplay(
-      this.copilotSelections.getSelected(account)['conflict-resolution'] ?? null,
+      this.copilotSelections.getSelected(account)['conflict-resolution'] ??
+        null,
       copilotModels,
       this.copilotByok.all
     )
@@ -11634,21 +11446,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public _setStashedFilesWidth(width: number): Promise<void> {
-    this.stashedFilesWidth = { ...this.stashedFilesWidth, value: width }
-    setNumber(stashedFilesWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('stashedFiles', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetStashedFilesWidth(): Promise<void> {
-    this.stashedFilesWidth = {
-      ...this.stashedFilesWidth,
-      value: defaultStashedFilesWidth,
-    }
-    localStorage.removeItem(stashedFilesWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('stashedFiles')
     this.emitUpdate()
 
     return Promise.resolve()
@@ -12997,24 +12802,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setPullRequestFileListWidth(width: number): Promise<void> {
-    this.pullRequestFileListWidth = {
-      ...this.pullRequestFileListWidth,
-      value: width,
-    }
-    setNumber(pullRequestFileListConfigKey, width)
-    this.updatePullRequestResizableConstraints()
+    this.resizableWidths.setWidth('pullRequestFileList', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetPullRequestFileListWidth(): Promise<void> {
-    this.pullRequestFileListWidth = {
-      ...this.pullRequestFileListWidth,
-      value: defaultPullRequestFileListWidth,
-    }
-    localStorage.removeItem(pullRequestFileListConfigKey)
-    this.updatePullRequestResizableConstraints()
+    this.resizableWidths.resetWidth('pullRequestFileList')
     this.emitUpdate()
 
     return Promise.resolve()
@@ -13140,7 +12935,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.copilotSelections.setSelectedModel(account, feature, model)
   }
 
-
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public _setSelectedCopilotModelsByAccount(
     modelsByAccount: CopilotModelSelectionsByAccount
@@ -13255,7 +13049,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * been fetched at least once); while still loading we leave them alone
    * so a transient empty list doesn't downgrade valid selections.
    */
-
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public async _fetchCopilotModels(): Promise<void> {
@@ -13424,21 +13217,6 @@ function isLocalChangesOverwrittenError(error: Error): boolean {
     error instanceof GitError &&
     error.result.gitError === GitErrorKind.LocalChangesOverwritten
   )
-}
-
-function constrain(
-  value: IConstrainedValue | number,
-  min = -Infinity,
-  max = Infinity
-): IConstrainedValue {
-  // Match CSS's behavior where min-width takes precedence over max-width
-  // See https://stackoverflow.com/a/16063871
-  const constrainedMax = max < min ? min : max
-  return {
-    value: typeof value === 'number' ? value : value.value,
-    min,
-    max: constrainedMax,
-  }
 }
 
 /**

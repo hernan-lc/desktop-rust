@@ -266,7 +266,7 @@ export async function setupConflictedRepoWithMultipleFiles(
 
   await writeFile(join(repo.path, 'dog'), 'touch')
 
-  await exec(['merge', 'master'], repo.path)
+  await exec(['-c', 'merge.conflictStyle=merge', 'merge', 'master'], repo.path)
 
   return repo
 }

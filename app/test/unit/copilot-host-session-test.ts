@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it } from 'vitest'
 import { mapHostCopilotError } from '../../src/lib/copilot-host-session'
 import { CopilotError } from '../../src/lib/copilot-error'
 import { HttpStatusCode } from '../../src/lib/http-status-code'
@@ -16,7 +16,8 @@ describe('mapHostCopilotError', () => {
 
   it('reconstructs a payment-required CopilotError from the envelope', () => {
     const detail = JSON.stringify({
-      message: '402 You have reached your GitHub Copilot usage limit. (Request ID: abc)',
+      message:
+        '402 You have reached your GitHub Copilot usage limit. (Request ID: abc)',
       statusCode: 402,
       errorCode: 'quota_exceeded',
     })

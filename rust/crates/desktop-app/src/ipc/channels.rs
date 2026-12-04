@@ -1,4 +1,4 @@
-//! The complete the legacy shell IPC channel contract, transcribed from
+//! The complete legacy shell IPC channel contract, transcribed from
 //! `app/src/lib/ipc-shared.ts` and `app/src/main-process/main.ts`.
 //!
 //! 26 duplex (`invoke`/`handle`) channels, 50 simplex (`send`/`on`) channels.

@@ -295,7 +295,6 @@ impl ApiClient {
     }
 }
 
-
 /// Enterprise transport posture probes (Linux-first migration verification).
 ///
 /// These probes empirically resolve the questions the roadmap's enterprise
@@ -388,16 +387,36 @@ mod tests {
             dir,
             "openssl",
             &[
-                "req", "-x509", "-newkey", "rsa:2048", "-keyout", "ca.key", "-out", "ca.crt",
-                "-days", "1", "-nodes", "-subj", "/CN=desktop-test-ca",
+                "req",
+                "-x509",
+                "-newkey",
+                "rsa:2048",
+                "-keyout",
+                "ca.key",
+                "-out",
+                "ca.crt",
+                "-days",
+                "1",
+                "-nodes",
+                "-subj",
+                "/CN=desktop-test-ca",
             ],
         );
         run(
             dir,
             "openssl",
             &[
-                "req", "-newkey", "rsa:2048", "-keyout", "server.key", "-out", "server.csr",
-                "-nodes", "-subj", "/CN=localhost", "-addext",
+                "req",
+                "-newkey",
+                "rsa:2048",
+                "-keyout",
+                "server.key",
+                "-out",
+                "server.csr",
+                "-nodes",
+                "-subj",
+                "/CN=localhost",
+                "-addext",
                 "subjectAltName=IP:127.0.0.1,DNS:localhost",
             ],
         );
@@ -405,8 +424,21 @@ mod tests {
             dir,
             "openssl",
             &[
-                "x509", "-req", "-in", "server.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
-                "-CAcreateserial", "-out", "server.crt", "-days", "1", "-copy_extensions", "copy",
+                "x509",
+                "-req",
+                "-in",
+                "server.csr",
+                "-CA",
+                "ca.crt",
+                "-CAkey",
+                "ca.key",
+                "-CAcreateserial",
+                "-out",
+                "server.crt",
+                "-days",
+                "1",
+                "-copy_extensions",
+                "copy",
             ],
         );
     }
@@ -427,6 +459,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::zombie_processes)]
     fn spawn_tls_server(dir: &Path, port: u16) -> ServerChild {
         let child = Command::new("openssl")
             .args([

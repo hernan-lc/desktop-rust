@@ -4,11 +4,7 @@
  * Extracted from client.ts — behavior unchanged, pure move.
  */
 
-import {
-  Capabilities,
-  IBackendError,
-  ReadyPayload,
-} from './contracts'
+import { Capabilities, IBackendError, ReadyPayload } from './contracts'
 import { randomUUID } from '../web/random-uuid'
 import { isRecord } from '../lib/is-record'
 
@@ -151,7 +147,9 @@ export interface INativeCloneRecoveryResult {
 /** Keep destination reservations until the host replies or settlement becomes uncertain. */
 export const cloneCancellationGraceMs = 5_000
 
-export function isFetchProgressChunk(value: unknown): value is FetchProgressChunk {
+export function isFetchProgressChunk(
+  value: unknown
+): value is FetchProgressChunk {
   return (
     isRecord(value) &&
     (value.stream === 'stdout' ||
@@ -382,7 +380,9 @@ export function isBackendGitPath(value: unknown): value is BackendGitPath {
   )
 }
 
-export function isCopilotCommitDiff(value: unknown): value is ICopilotCommitDiff {
+export function isCopilotCommitDiff(
+  value: unknown
+): value is ICopilotCommitDiff {
   const count = (entry: unknown) =>
     typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0
   const lineNumber = (entry: unknown) => entry === null || count(entry)
@@ -451,10 +451,7 @@ export class BackendError extends Error implements IBackendError {
 
 /** Fetch review refused the URL before any network or ref mutation occurred. */
 /** Construct a non-retryable wire error with the given code. */
-export function backendFailure(
-  code: string,
-  message: string
-): BackendError {
+export function backendFailure(code: string, message: string): BackendError {
   return new BackendError({ code, message, retryable: false })
 }
 
@@ -1040,10 +1037,7 @@ export class WryTransport {
                   channel,
                   value => {
                     if (!settled) {
-                      if (
-                        isRecord(value) &&
-                        value.event === 'askpass_prompt'
-                      ) {
+                      if (isRecord(value) && value.event === 'askpass_prompt') {
                         routeAskpassPrompt(
                           secret =>
                             this.askpassReply(
@@ -1404,7 +1398,11 @@ export class WebSocketTransport {
             routeAskpassPrompt(
               secret =>
                 typeof data.prompt_id === 'string'
-                  ? this.askpassReply(requestId, data.prompt_id as string, secret)
+                  ? this.askpassReply(
+                      requestId,
+                      data.prompt_id as string,
+                      secret
+                    )
                   : undefined,
               requestId,
               data.prompt_id,

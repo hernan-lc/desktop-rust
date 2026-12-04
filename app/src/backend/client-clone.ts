@@ -1,8 +1,7 @@
 /**
  * Clone domain endpoints for the backend client: destination probing,
  * plain and selected clones, and staging-preserving recovery — including
- * all input and response validation. Extracted from client.ts per
- * docs/refactor-plan-large-files.md; behavior unchanged.
+ * all input and response validation. Extracted from client.ts; behavior unchanged.
  */
 
 import {

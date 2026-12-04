@@ -1,9 +1,9 @@
 //! Port of `app/src/lib/git/core.ts`, `spawn.ts` and `environment.ts`.
 //!
-//! GitHub Desktop does not link libgit2 — it spawns the bundled Git binary via
-//! dugite. We keep that design: one `GitEngine` owns the executable path and
-//! the environment (credential trampoline, hooks, no terminal prompts), and
-//! every git module above it builds argument vectors against `run`.
+//! GitHub Desktop does not link libgit2 — it spawns Git. The Rust port keeps
+//! that design: one `GitEngine` owns the executable path and environment
+//! (credential trampoline, hooks, no terminal prompts), and every git module
+//! above it builds argument vectors against `run`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

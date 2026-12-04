@@ -63,8 +63,8 @@ fn wry_reveal_repository_requires_a_registered_repository() {
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
             use std::{fs, process::Command};
-            let root = std::env::temp_dir()
-                .join(format!("desktop-wry-reveal-{}", uuid::Uuid::new_v4()));
+            let root =
+                std::env::temp_dir().join(format!("desktop-wry-reveal-{}", uuid::Uuid::new_v4()));
             fs::create_dir(&root).unwrap();
             assert!(
                 Command::new("git")
@@ -75,8 +75,7 @@ fn wry_reveal_repository_requires_a_registered_repository() {
                     .unwrap()
                     .success()
             );
-            let request =
-                json!({"operation":{"type":"reveal_repository","repository_path":root}});
+            let request = json!({"operation":{"type":"reveal_repository","repository_path":root}});
             assert!(
                 Backend::new(4)
                     .unwrap()
@@ -705,8 +704,8 @@ fn wry_reverts_a_reviewed_commit() {
         .stack_size(8 * 1024 * 1024)
         .spawn(|| {
             use std::{fs, process::Command};
-            let root = std::env::temp_dir()
-                .join(format!("desktop-wry-revert-{}", uuid::Uuid::new_v4()));
+            let root =
+                std::env::temp_dir().join(format!("desktop-wry-revert-{}", uuid::Uuid::new_v4()));
             fs::create_dir(&root).unwrap();
             let git = |args: &[&str]| {
                 let output = Command::new("git")
@@ -803,8 +802,7 @@ fn wry_assisted_commit_deadline_is_bounded_and_specific() {
 #[test]
 fn wry_fetch_deadlines_are_bounded_and_mutation_specific() {
     let backend = Backend::new(16).unwrap();
-    let request =
-        json!({"remote":"origin", "expected_url":"/source", "recurse_submodules":false});
+    let request = json!({"remote":"origin", "expected_url":"/source", "recurse_submodules":false});
     let route = |method: &str, deadline: u64| {
         let operation = if method == "renderer_fetch" {
             json!({"method":method, "request":request, "basis":"test"})
@@ -1438,8 +1436,7 @@ fn fake_wry_copilot_runtime() {
             "session.sendAndWait" => {
                 let prompt = request["params"]["prompt"].as_str().unwrap();
                 assert!(
-                    prompt.contains("+selected content")
-                        && !prompt.contains("unselected content")
+                    prompt.contains("+selected content") && !prompt.contains("unselected content")
                 );
                 json!({"aborted":false,"response":{"type":"assistant.message","data":{"content":"{\"title\":\"Fix selected\",\"description\":\"Details\"}"}}})
             }
@@ -1598,8 +1595,7 @@ fn scoped_copilot_admission_fences_account_and_cancellation() {
 
 fn scoped_copilot_admission_fences_account_and_cancellation_inner() {
     use desktop_backend::{AccountAssignment, StoredAccount};
-    let root =
-        std::env::temp_dir().join(format!("desktop-wry-copilot-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-wry-copilot-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     assert!(
         Command::new("git")
@@ -1666,9 +1662,7 @@ fn scoped_copilot_admission_fences_account_and_cancellation_inner() {
     let job = backend.admit_copilot(vec![request.clone()]).unwrap();
     assert!(backend.admit_copilot(vec![request]).is_err());
     backend.cancel(&[json!({"request_id":id})]).unwrap();
-    assert!(
-        matches!(backend.read(job), Err(AppError::Coded { code, .. }) if code == "cancelled")
-    );
+    assert!(matches!(backend.read(job), Err(AppError::Coded { code, .. }) if code == "cancelled"));
     let git = |arguments: &[&str]| {
         let output = Command::new("git")
             .arg("-C")
@@ -1856,8 +1850,7 @@ fn global_identity_uses_isolated_git_config_and_validates_requests() {
             "trunk"
         );
         assert!(
-            run(json!({"type":"set","key":"init.defaultbranch","value":"bad..branch"}))
-                .is_err()
+            run(json!({"type":"set","key":"init.defaultbranch","value":"bad..branch"})).is_err()
         );
         assert_eq!(
             run(json!({"type":"read"})).unwrap()["values"]["init.defaultbranch"],
@@ -1881,7 +1874,10 @@ fn global_identity_uses_isolated_git_config_and_validates_requests() {
             fs::create_dir_all(hook.parent().unwrap()).unwrap();
             fs::write(&hook, "#!/bin/sh\necho custom-test-hook\n").unwrap();
             fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
-            let conflict = run(json!({"type":"lfs_install_repository","repository_path":repository,"force":false})).unwrap();
+            let conflict = run(
+                json!({"type":"lfs_install_repository","repository_path":repository,"force":false}),
+            )
+            .unwrap();
             assert_eq!(conflict["error_kind"], "configuration");
             assert!(
                 fs::read_to_string(&hook)
@@ -1900,7 +1896,13 @@ fn global_identity_uses_isolated_git_config_and_validates_requests() {
         let updated = run(json!({"type":"set","key":"user.name","value":""})).unwrap();
         assert_eq!(updated["values"]["user.name"], "");
         assert_eq!(updated["values"]["user.email"], "before@example.invalid");
-        assert!(backend.admit_git_info(vec![json!({"operation":{"type":"set","key":"credential.helper","value":"unsafe"}})]).is_err());
+        assert!(
+            backend
+                .admit_git_info(vec![
+                    json!({"operation":{"type":"set","key":"credential.helper","value":"unsafe"}})
+                ])
+                .is_err()
+        );
         assert!(
             backend
                 .admit_git_info(vec![json!({"operation":{"type":"read","extra":true}})])
@@ -1925,8 +1927,7 @@ fn global_identity_uses_isolated_git_config_and_validates_requests() {
         );
         return;
     }
-    let root =
-        std::env::temp_dir().join(format!("desktop-wry-identity-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-wry-identity-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("gitconfig"), "[user]\n name = Before\n email = before@example.invalid\n[credential]\n helper = secret-fixture\n").unwrap();
     let child = Command::new(std::env::current_exe().unwrap())
@@ -2031,14 +2032,10 @@ fn queued_reads_are_cancellable_and_registration_is_released() {
     let job = backend.admit(args.clone()).unwrap();
     assert!(backend.admit(args.clone()).is_err());
     backend.cancel(&[json!({"request_id":id})]).unwrap();
-    assert!(
-        matches!(backend.read(job), Err(AppError::Coded { code, .. }) if code == "cancelled")
-    );
+    assert!(matches!(backend.read(job), Err(AppError::Coded { code, .. }) if code == "cancelled"));
     let job = backend.admit(args.clone()).unwrap();
     backend.cancel_all();
-    assert!(
-        matches!(backend.read(job), Err(AppError::Coded { code, .. }) if code == "cancelled")
-    );
+    assert!(matches!(backend.read(job), Err(AppError::Coded { code, .. }) if code == "cancelled"));
     drop(backend.admit(args).unwrap());
     assert!(backend.jobs.lock().unwrap().is_empty());
 }
@@ -2080,8 +2077,7 @@ fn reads_large_status_through_wry() {
 
 #[test]
 fn enumerates_disambiguated_branches_and_respects_prefixes() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-wry-branches-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-wry-branches-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     let git = |args: &[&str]| {
         let output = Command::new("git")
@@ -2173,7 +2169,11 @@ fn enumerates_disambiguated_branches_and_respects_prefixes() {
         assert!(bare_result.is_null());
     }
     let enumerate = |prefixes: Value| {
-        backend.read_args(vec![json!({"repository_path":root, "method":"branch_enumeration", "prefixes":prefixes})]).unwrap()
+        backend
+            .read_args(vec![
+                json!({"repository_path":root, "method":"branch_enumeration", "prefixes":prefixes}),
+            ])
+            .unwrap()
     };
     let all = enumerate(json!([]));
     assert_eq!(all.as_array().unwrap().len(), 3);
@@ -2322,8 +2322,7 @@ fn enumerates_disambiguated_branches_and_respects_prefixes() {
 
 #[test]
 fn reads_worktrees_from_explicit_paths() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-wry-worktrees-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-wry-worktrees-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     let bare = root.join("bare.git");
     assert!(
@@ -2437,8 +2436,7 @@ fn reads_blob_prefix_through_wry_inner() {
     let saved = stash(json!({"method":"stash_list"})).unwrap();
     assert_eq!(saved["entries"][0]["branch"], "target");
     let changes =
-        stash(json!({"method":"renderer_stash_changes","oid":saved["entries"][0]["oid"]}))
-            .unwrap();
+        stash(json!({"method":"renderer_stash_changes","oid":saved["entries"][0]["oid"]})).unwrap();
     assert!(changes.as_str().unwrap().contains("file"));
     let popped = stash(json!({"method":"renderer_stash_pop","oid":saved["entries"][0]["oid"],"index":0,"basis":saved["basis"]})).unwrap();
     assert_eq!(popped["code"], 0);
@@ -2588,8 +2586,7 @@ fn reads_blob_prefix_through_wry_inner() {
             .success()
     );
     let stale =
-        branch(json!({"method":"create_branch_preview","name":"stale","checkout":false}))
-            .unwrap();
+        branch(json!({"method":"create_branch_preview","name":"stale","checkout":false})).unwrap();
     assert!(
         Command::new("git")
             .arg("-C")
@@ -2599,7 +2596,12 @@ fn reads_blob_prefix_through_wry_inner() {
             .unwrap()
             .success()
     );
-    assert!(branch(json!({"method":"create_branch","name":"stale","checkout":false,"basis":stale["basis"]})).is_err());
+    assert!(
+        branch(
+            json!({"method":"create_branch","name":"stale","checkout":false,"basis":stale["basis"]})
+        )
+        .is_err()
+    );
     assert!(
         !Command::new("git")
             .arg("-C")
@@ -2705,8 +2707,7 @@ fn reads_blob_prefix_through_wry_inner() {
         backend.read(backend.admit_git_info(vec![json!({"operation":{"type":"tag_mutation","repository_path":root,"operation":operation}})]).unwrap())
     };
     assert_eq!(
-        tag(json!({"method":"tag_create_annotated","name":"typed-tag","target":"HEAD"}))
-            .unwrap()["code"],
+        tag(json!({"method":"tag_create_annotated","name":"typed-tag","target":"HEAD"})).unwrap()["code"],
         0
     );
     assert_eq!(
@@ -2813,12 +2814,23 @@ fn reads_blob_prefix_through_wry_inner() {
             .unwrap(),
         ""
     );
-    let changes = backend.read_args(vec![json!({"repository_path":root,"method":"renderer_commit_changes","commitish":"HEAD"})]).unwrap();
+    let changes = backend
+        .read_args(vec![
+            json!({"repository_path":root,"method":"renderer_commit_changes","commitish":"HEAD"}),
+        ])
+        .unwrap();
     assert!(changes.as_str().is_some_and(|value| value.contains("file")));
     let diff = backend.read(backend.admit_git_info(vec![json!({"operation":{"type":"reviewed_discard","repository_path":root,"operation":{"method":"renderer_commit_diff","revision":"HEAD","path":"file","old_path":null,"hide_whitespace":false}}})]).unwrap()).unwrap();
     assert!(diff.as_str().is_some_and(|value| !value.is_empty()));
     assert!(backend.read_args(vec![json!({"repository_path":root,"method":"renderer_commit_changes","commitish":"missing"})]).is_err());
-    assert_eq!(backend.read_args(vec![json!({"repository_path":root,"method":"renderer_history","commitish":"missing"})]).unwrap(), Value::Null);
+    assert_eq!(
+        backend
+            .read_args(vec![
+                json!({"repository_path":root,"method":"renderer_history","commitish":"missing"})
+            ])
+            .unwrap(),
+        Value::Null
+    );
     assert!(
         backend
             .read_args(vec![
@@ -2881,14 +2893,12 @@ fn reads_blob_prefix_through_wry_inner() {
             .is_err()
     );
     assert_eq!(
-        checkpoint(json!({"method":"revalidate_commit_checkpoint","checkpoint_id":id}))
-            .unwrap()["matches"],
+        checkpoint(json!({"method":"revalidate_commit_checkpoint","checkpoint_id":id})).unwrap()["matches"],
         true
     );
     fs::write(root.join("selected"), b"changed after checkpoint\n").unwrap();
     assert_eq!(
-        checkpoint(json!({"method":"revalidate_commit_checkpoint","checkpoint_id":id}))
-            .unwrap()["matches"],
+        checkpoint(json!({"method":"revalidate_commit_checkpoint","checkpoint_id":id})).unwrap()["matches"],
         false
     );
     assert_eq!(
@@ -2951,8 +2961,7 @@ fn reads_the_requested_repository_and_rejects_mutations() {
 }
 
 fn reads_the_requested_repository_and_rejects_mutations_inner() {
-    let root =
-        std::env::temp_dir().join(format!("desktop-wry-backend-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("desktop-wry-backend-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&root).unwrap();
     let first = root.join("first");
     let second = root.join("second");
@@ -3040,7 +3049,13 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
             .unwrap()
             .success()
     );
-    assert!(backend.admit(vec![json!({"repository_path":first,"method":"index_changes","include_untracked":true})]).is_err());
+    assert!(
+        backend
+            .admit(vec![
+                json!({"repository_path":first,"method":"index_changes","include_untracked":true})
+            ])
+            .is_err()
+    );
     let reviewed = |operation: Value| {
         backend.read(backend.admit_git_info(vec![json!({"operation":{"type":"reviewed_discard","repository_path":first,"operation":operation}})]).unwrap())
     };
@@ -3097,8 +3112,7 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
         .join(".git/desktop-undo")
         .join(result["undo_id"].as_str().unwrap())
         .join("manifest.json");
-    let mut manifest: Value =
-        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
     manifest["state"] = json!("prepared");
     fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     assert!(reviewed(json!({"method":"forget_discard","undo_id":result["undo_id"]})).is_err());
@@ -3112,13 +3126,11 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
     );
     fs::write(first.join("batch-extra"), "extra").unwrap();
     let batch = json!(["first-only", "batch-extra"]);
-    let batch_preview =
-        reviewed(json!({"method":"discard_batch_preview","paths":batch})).unwrap();
+    let batch_preview = reviewed(json!({"method":"discard_batch_preview","paths":batch})).unwrap();
     assert_eq!(batch_preview["files"].as_array().unwrap().len(), 2);
-    let batch_result = reviewed(
-        json!({"method":"discard_batch","paths":batch,"basis":batch_preview["basis"]}),
-    )
-    .unwrap();
+    let batch_result =
+        reviewed(json!({"method":"discard_batch","paths":batch,"basis":batch_preview["basis"]}))
+            .unwrap();
     assert!(!first.join("first-only").exists());
     assert!(!first.join("batch-extra").exists());
     reviewed(json!({"method":"undo_discard","undo_id":batch_result["undo_id"]})).unwrap();
@@ -3162,7 +3174,9 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
     );
     assert!(init("other").is_err());
     let symbolic = |reference: &str| {
-        backend.read_args(vec![json!({"repository_path":destination,"method":"symbolic_ref","reference":reference})])
+        backend.read_args(vec![
+            json!({"repository_path":destination,"method":"symbolic_ref","reference":reference}),
+        ])
     };
     assert_eq!(symbolic("HEAD").unwrap(), "refs/heads/trunk");
     assert_eq!(symbolic("refs/remotes/origin/HEAD").unwrap(), Value::Null);
@@ -3220,7 +3234,9 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
             .success()
     );
     let remote_url = |name: &str| {
-        backend.read_args(vec![json!({"repository_path":destination,"method":"safe_remote_url","remote_name":name})])
+        backend.read_args(vec![
+            json!({"repository_path":destination,"method":"safe_remote_url","remote_name":name}),
+        ])
     };
     assert_eq!(
         remote_url("desktop-rust-test").unwrap(),
@@ -3299,7 +3315,13 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
     let manage = |action: Value| {
         backend.read(backend.admit_git_info(vec![json!({"operation":{"type":"manage_remote","repository_path":destination,"action":action}})]).unwrap())
     };
-    assert_eq!(manage(json!({"type":"add","name":"test-rust-mutation","url":"https://example.invalid/one"})).unwrap(), json!({"kind":"updated"}));
+    assert_eq!(
+        manage(
+            json!({"type":"add","name":"test-rust-mutation","url":"https://example.invalid/one"})
+        )
+        .unwrap(),
+        json!({"kind":"updated"})
+    );
     assert!(manage(json!({"type":"add","name":"test-rust-mutation","url":"https://example.invalid/duplicate"})).is_err());
     assert_eq!(manage(json!({"type":"set_url","name":"test-rust-mutation","url":"https://example.invalid/two"})).unwrap(), json!({"kind":"updated"}));
     assert_eq!(manage(json!({"type":"set_url","name":"test-rust-mutation","url":"https://user:synthetic-secret@example.invalid/repo"})).unwrap(), json!({"kind":"updated"}));
@@ -3437,7 +3459,11 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
     assert!(initial_commit(&destination.join("nested"), json!(["README.md"])).is_err());
     let result = initial_commit(&destination, json!(["README.md", ".gitattributes"])).unwrap();
     assert_eq!(result["code"], 0);
-    let commit = backend.read_args(vec![json!({"repository_path":destination,"method":"renderer_commit","commitish":"HEAD"})]).unwrap();
+    let commit = backend
+        .read_args(vec![
+            json!({"repository_path":destination,"method":"renderer_commit","commitish":"HEAD"}),
+        ])
+        .unwrap();
     assert!(commit.as_str().is_some_and(|value| !value.is_empty()));
     assert_eq!(backend.read_args(vec![json!({"repository_path":destination,"method":"renderer_commit","commitish":"missing"})]).unwrap(), Value::Null);
     assert!(initial_commit(&destination, json!(["keep.txt"])).is_err());
@@ -3466,7 +3492,13 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
     );
     assert_eq!(backend.read_args(vec![json!({"repository_path":first,"method":"submodule_display_url","submodule_path":"libs/nested"})]).unwrap(), "https://github.com/owner/repo");
     assert!(backend.read_args(vec![json!({"repository_path":first,"method":"submodule_display_url","submodule_path":"../outside"})]).is_err());
-    assert!(backend.admit(vec![json!({"repository_path":first,"method":"status","submodule_path":"libs/nested"})]).is_err());
+    assert!(
+        backend
+            .admit(vec![
+                json!({"repository_path":first,"method":"status","submodule_path":"libs/nested"})
+            ])
+            .is_err()
+    );
     fs::write(first.join(".git/description"), "  description\n").unwrap();
     assert_eq!(
         backend
@@ -3506,7 +3538,13 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
     fs::write(first.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
     let tracking = backend.read_args(vec![json!({"repository_path":first,"method":"lfs_file_tracking","paths":["a.bin", "-odd.txt", "a.bin"]})]).unwrap();
     assert_eq!(tracking, json!([true, false, true]));
-    assert!(backend.read_args(vec![json!({"repository_path":first,"method":"lfs_file_tracking","paths":["../outside"]})]).is_err());
+    assert!(
+        backend
+            .read_args(vec![
+                json!({"repository_path":first,"method":"lfs_file_tracking","paths":["../outside"]})
+            ])
+            .is_err()
+    );
     assert!(
         backend
             .admit(vec![
@@ -3557,7 +3595,13 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
             .unwrap()["head"],
         rebase_head
     );
-    assert!(backend.admit(vec![json!({"repository_path":first,"method":"renderer_rebase_state","kind":"working"})]).is_err());
+    assert!(
+        backend
+            .admit(vec![
+                json!({"repository_path":first,"method":"renderer_rebase_state","kind":"working"})
+            ])
+            .is_err()
+    );
     fs::remove_dir(first.join(".git/rebase-apply")).unwrap();
     fs::remove_file(first.join(".git/REBASE_HEAD")).unwrap();
     let pick_head = "a".repeat(40);
@@ -3589,7 +3633,11 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
         ])
         .unwrap();
     assert_eq!(context["squashMsgFound"], false);
-    let conflicts = backend.read_args(vec![json!({"repository_path":first,"method":"status_conflict_details","kind":"working"})]).unwrap();
+    let conflicts = backend
+        .read_args(vec![
+            json!({"repository_path":first,"method":"status_conflict_details","kind":"working"}),
+        ])
+        .unwrap();
     assert_eq!(conflicts["check"], "");
     assert!(
         backend
@@ -3622,7 +3670,11 @@ fn reads_the_requested_repository_and_rejects_mutations_inner() {
     let two = read(&second).to_string();
     assert!(one.contains("first-only"));
     assert!(!two.contains("first-only"));
-    let detailed = backend.read_args(vec![json!({"repository_path":first,"method":"status_detailed","include_untracked":true})]).unwrap();
+    let detailed = backend
+        .read_args(vec![
+            json!({"repository_path":first,"method":"status_detailed","include_untracked":true}),
+        ])
+        .unwrap();
     assert!(
         detailed
             .as_array()

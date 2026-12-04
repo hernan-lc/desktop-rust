@@ -33,11 +33,6 @@ impl Storage {
             kv: std::sync::Mutex::new(kv),
         })
     }
-
-    pub fn paths(&self) -> &AppPaths {
-        &self.paths
-    }
-
     pub fn load_state(&self) -> Result<AppState> {
         match read_json::<AppState>(&self.paths.state_file()) {
             Ok(mut state) => {
@@ -65,6 +60,7 @@ impl Storage {
         write_json(&self.paths.state_file(), state)
     }
 
+    #[cfg(test)]
     pub fn load_preferences(&self) -> Preferences {
         read_json(&self.paths.preferences_file()).unwrap_or_default()
     }
@@ -90,30 +86,11 @@ impl Storage {
         // discard keys from the persisted local storage.
         write_json(&self.paths.key_value_file(), &*guard)
     }
-
-    pub fn get_boolean(&self, key: &str, default: bool) -> bool {
-        self.get_item(key)
-            .and_then(|v| v.as_bool())
-            .unwrap_or(default)
-    }
-
-    pub fn get_number(&self, key: &str, default: f64) -> f64 {
-        self.get_item(key)
-            .and_then(|v| v.as_f64())
-            .unwrap_or(default)
-    }
-
+    #[cfg(test)]
     pub fn get_string(&self, key: &str) -> Option<String> {
         self.get_item(key)
             .and_then(|v| v.as_str().map(str::to_string))
     }
-
-    pub fn get_string_array(&self, key: &str) -> Vec<String> {
-        self.get_item(key)
-            .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
-            .unwrap_or_default()
-    }
-
     pub fn get_guid(&self) -> Result<String> {
         let _guard = GUID_LOCK
             .lock()
@@ -202,7 +179,6 @@ mod guid_tests {
         fn storage(&self) -> Storage {
             Storage::open(AppPaths {
                 user_data: self.0.clone(),
-                app_path: self.0.clone(),
                 exec_path: self.0.join("desktop"),
                 copilot_dir: None,
             })

@@ -114,9 +114,6 @@ mod tests {
             get_enterprise_api_url("github.acme.com"),
             "https://github.acme.com/api/v3"
         );
-        assert_eq!(
-            get_html_url(DOTCOM_API_ENDPOINT),
-            "https://github.com"
-        );
+        assert_eq!(get_html_url(DOTCOM_API_ENDPOINT), "https://github.com");
     }
 }

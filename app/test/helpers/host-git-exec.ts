@@ -1,10 +1,7 @@
 // Test-only Git adapter backed by the Node host fixture; the production host
 // does not expose the generic one-shot Git RPC. Error parsing uses dugite.
 import { bundleUrl } from '../../src/web/bundle'
-import {
-  spawn as spawnProcess,
-  type ChildProcess,
-} from 'node:child_process'
+import { spawn as spawnProcess, type ChildProcess } from 'node:child_process'
 
 export class ExecError extends Error {
   readonly code?: string

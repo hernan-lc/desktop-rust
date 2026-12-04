@@ -100,7 +100,10 @@ export class ComparisonSession {
     operation: (input: Record<string, unknown>) => Promise<T>
   ): Promise<T> {
     if (bytes.length > 70_000_000) {
-      throw backendFailure('invalid_request', `${label} input exceeds the supported size`)
+      throw backendFailure(
+        'invalid_request',
+        `${label} input exceeds the supported size`
+      )
     }
     if (bytes.length <= 24 * 1024) {
       return operation({ bytes_base64: Buffer.from(bytes).toString('base64') })

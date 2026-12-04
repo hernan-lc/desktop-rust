@@ -77,7 +77,7 @@ if (!ownsHostBridge) {
 }
 
 // Opt-in: run every test file against a real Rust server, so the renderer takes
-// its Rust code paths instead of the Node fallbacks (see rust/ROADMAP.md, R1).
+// its Rust code paths instead of the Node fallbacks.
 if (process.env.DESKTOP_TEST_RUST_BACKEND === '1') {
   const harness = await import('./helpers/rust-backend')
   // These tests install their own `window`, bridge or transport, which is what

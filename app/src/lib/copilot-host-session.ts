@@ -1,7 +1,4 @@
-import type {
-  AssistantMessageEvent,
-  SessionConfig,
-} from '@github/copilot-sdk'
+import type { AssistantMessageEvent, SessionConfig } from '@github/copilot-sdk'
 import { backend } from '../backend/client'
 import {
   getCopilotPaymentRequiredErrorFromSessionError,
@@ -52,7 +49,8 @@ export function mapHostCopilotError(error: unknown): unknown {
     message: typeof detail.message === 'string' ? detail.message : undefined,
     statusCode:
       typeof detail.statusCode === 'number' ? detail.statusCode : undefined,
-    errorCode: typeof detail.errorCode === 'string' ? detail.errorCode : undefined,
+    errorCode:
+      typeof detail.errorCode === 'string' ? detail.errorCode : undefined,
   }
   const payment = getCopilotPaymentRequiredErrorFromSessionError(data)
   if (payment !== null) {
@@ -179,7 +177,11 @@ export function getHostCopilotPlanningSession(
  * reaps sessions whose runtime exits, so teardown is idempotent.
  */
 export function getHostCopilotPlanningClient(
-  account: { readonly host: string; readonly login: string; readonly id: number },
+  account: {
+    readonly host: string
+    readonly login: string
+    readonly id: number
+  },
   repositoryPath: string,
   signal?: AbortSignal
 ): ICopilotPlanningClient {
@@ -210,29 +212,30 @@ export function getHostCopilotPlanningClient(
             wireModel?: string
           }
         | undefined
-      const handle = await backend().copilotCreateSession({
-        model: config.model,
-        reasoning_effort: config.reasoningEffort,
-        system_message:
-          config.systemMessage?.mode === 'append' ||
-          config.systemMessage?.mode === 'replace'
-            ? config.systemMessage.content
-            : undefined,
-        account,
-        provider:
-          provider === undefined
-            ? undefined
-            : {
-                type: provider.type ?? 'openai',
-                baseUrl: provider.baseUrl,
-                wireApi: provider.wireApi,
-                apiKey: provider.apiKey,
-                bearerToken: provider.bearerToken,
-                wireModel: provider.wireModel,
-                ...(provider.azure?.apiVersion === undefined
-                  ? {}
-                  : { azure: { apiVersion: provider.azure.apiVersion } }),
-              },
+      const handle = await backend().copilotCreateSession(
+        {
+          model: config.model,
+          reasoning_effort: config.reasoningEffort,
+          system_message:
+            config.systemMessage?.mode === 'append' ||
+            config.systemMessage?.mode === 'replace'
+              ? config.systemMessage.content
+              : undefined,
+          account,
+          provider:
+            provider === undefined
+              ? undefined
+              : {
+                  type: provider.type ?? 'openai',
+                  baseUrl: provider.baseUrl,
+                  wireApi: provider.wireApi,
+                  apiKey: provider.apiKey,
+                  bearerToken: provider.bearerToken,
+                  wireModel: provider.wireModel,
+                  ...(provider.azure?.apiVersion === undefined
+                    ? {}
+                    : { azure: { apiVersion: provider.azure.apiVersion } }),
+                },
         },
         { signal, repositoryPath }
       )

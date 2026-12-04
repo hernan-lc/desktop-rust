@@ -29,7 +29,8 @@ import type { ReleaseMetadata } from '../models/release-notes'
 
 /** Host-reported lstat fields for bounded filesystem reads. */
 
-import {  AskpassPromptHandler,
+import {
+  AskpassPromptHandler,
   AssistedCommitConfigEntry,
   AssistedCommitHeadResult,
   AssistedCommitRef,
@@ -260,7 +261,10 @@ export class BackendClient {
     method: 'snapshot' | 'status'
   ): Promise<unknown> {
     if (this.transport !== 'wry') {
-      throw backendFailure('unsupported', 'repository-scoped Wry reads require the desktop shell')
+      throw backendFailure(
+        'unsupported',
+        'repository-scoped Wry reads require the desktop shell'
+      )
     }
     return this.wry!.request(
       'read',
@@ -289,7 +293,10 @@ export class BackendClient {
         repositoryPath,
       })
     } else {
-      throw backendFailure('unsupported', 'repository-scoped reads require a backend transport')
+      throw backendFailure(
+        'unsupported',
+        'repository-scoped reads require a backend transport'
+      )
     }
   }
 
@@ -325,7 +332,11 @@ export class BackendClient {
     name: string,
     directory: string
   ): Promise<void> {
-    return this.hostIntegrationBackend.openRepositoryTerminal(repositoryPath, name, directory)
+    return this.hostIntegrationBackend.openRepositoryTerminal(
+      repositoryPath,
+      name,
+      directory
+    )
   }
 
   async openCustomRepositoryTerminal(
@@ -337,7 +348,11 @@ export class BackendClient {
       readonly bundleID?: string
     }
   ): Promise<void> {
-    return this.hostIntegrationBackend.openCustomRepositoryTerminal(repositoryPath, directory, command)
+    return this.hostIntegrationBackend.openCustomRepositoryTerminal(
+      repositoryPath,
+      directory,
+      command
+    )
   }
 
   async availableRustEditors(): Promise<
@@ -351,7 +366,11 @@ export class BackendClient {
     path: string | null,
     name: string
   ): Promise<void> {
-    return this.hostIntegrationBackend.openNamedRepositoryEditor(repositoryPath, path, name)
+    return this.hostIntegrationBackend.openNamedRepositoryEditor(
+      repositoryPath,
+      path,
+      name
+    )
   }
 
   async validateCustomIntegrationPath(
@@ -367,7 +386,9 @@ export class BackendClient {
   async parseWindowsIntegrationArguments(
     argumentsString: string
   ): Promise<ReadonlyArray<string>> {
-    return this.hostIntegrationBackend.parseWindowsIntegrationArguments(argumentsString)
+    return this.hostIntegrationBackend.parseWindowsIntegrationArguments(
+      argumentsString
+    )
   }
 
   async openCustomRepositoryEditor(
@@ -375,7 +396,11 @@ export class BackendClient {
     path: string | null,
     command: ICustomEditorCommand
   ): Promise<void> {
-    return this.hostIntegrationBackend.openCustomRepositoryEditor(repositoryPath, path, command)
+    return this.hostIntegrationBackend.openCustomRepositoryEditor(
+      repositoryPath,
+      path,
+      command
+    )
   }
 
   async openCustomGlobalGitConfigEditor(
@@ -429,7 +454,10 @@ export class BackendClient {
     readonly kind: 'success' | 'not-found' | 'launch-failed'
     readonly message: string
   }> {
-    return this.hostIntegrationBackend.openCopilotApp(executable, repositoryPath)
+    return this.hostIntegrationBackend.openCopilotApp(
+      executable,
+      repositoryPath
+    )
   }
 
   async gitVersion(): Promise<string> {
@@ -540,7 +568,10 @@ export class BackendClient {
         }
       }
     } else {
-      throw backendFailure('unsupported', 'Changelog requires a Rust backend transport')
+      throw backendFailure(
+        'unsupported',
+        'Changelog requires a Rust backend transport'
+      )
     }
     if (
       !Array.isArray(value) ||
@@ -818,7 +849,10 @@ export class BackendClient {
         })
       ).length > 65536
     ) {
-      throw backendFailure('invalid_request', 'Ignore file update exceeds the bridge request limit')
+      throw backendFailure(
+        'invalid_request',
+        'Ignore file update exceeds the bridge request limit'
+      )
     }
     const value =
       this.transport === 'wry'
@@ -856,7 +890,10 @@ export class BackendClient {
         })
       ).length > 65536
     ) {
-      throw backendFailure('invalid_request', 'Creation file exceeds the bridge request limit')
+      throw backendFailure(
+        'invalid_request',
+        'Creation file exceeds the bridge request limit'
+      )
     }
     const value =
       this.transport === 'wry'
@@ -909,7 +946,10 @@ export class BackendClient {
     repositoryPath: string,
     environment?: Record<string, string | undefined>
   ): Promise<ReadonlyArray<{ origin: string; key: string; value: string }>> {
-    return this.commitBackend.repositoryAssistedCommitPushConfiguration(repositoryPath, environment)
+    return this.commitBackend.repositoryAssistedCommitPushConfiguration(
+      repositoryPath,
+      environment
+    )
   }
 
   async repositoryAssistedCommitConfigValues(
@@ -917,7 +957,11 @@ export class BackendClient {
     key: string,
     environment?: Record<string, string | undefined>
   ): Promise<ReadonlyArray<string>> {
-    return this.commitBackend.repositoryAssistedCommitConfigValues(repositoryPath, key, environment)
+    return this.commitBackend.repositoryAssistedCommitConfigValues(
+      repositoryPath,
+      key,
+      environment
+    )
   }
 
   async repositoryAssistedCommitAttributeSource(
@@ -929,7 +973,11 @@ export class BackendClient {
     readonly stdout: string
     readonly stderr: string
   }> {
-    return this.commitBackend.repositoryAssistedCommitAttributeSource(repositoryPath, variable, environment)
+    return this.commitBackend.repositoryAssistedCommitAttributeSource(
+      repositoryPath,
+      variable,
+      environment
+    )
   }
 
   async repositoryAssistedCommitConfigPath(
@@ -937,14 +985,21 @@ export class BackendClient {
     variable: 'GIT_CONFIG_SYSTEM' | 'GIT_CONFIG_GLOBAL',
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitConfigPath(repositoryPath, variable, environment)
+    return this.commitBackend.repositoryAssistedCommitConfigPath(
+      repositoryPath,
+      variable,
+      environment
+    )
   }
 
   async repositoryAssistedCommitRefFormat(
     repositoryPath: string,
     reference: string
   ): Promise<boolean> {
-    return this.commitBackend.repositoryAssistedCommitRefFormat(repositoryPath, reference)
+    return this.commitBackend.repositoryAssistedCommitRefFormat(
+      repositoryPath,
+      reference
+    )
   }
 
   async repositoryAssistedCommitStagedConfigValues(
@@ -953,7 +1008,12 @@ export class BackendClient {
     input: Buffer,
     environment?: Record<string, string | undefined>
   ): Promise<ReadonlyArray<string>> {
-    return this.commitBackend.repositoryAssistedCommitStagedConfigValues(repositoryPath, key, input, environment)
+    return this.commitBackend.repositoryAssistedCommitStagedConfigValues(
+      repositoryPath,
+      key,
+      input,
+      environment
+    )
   }
 
   async repositoryAssistedCommitRefs(
@@ -965,7 +1025,9 @@ export class BackendClient {
   async repositoryAssistedCommitIndexEntries(
     repositoryPath: string
   ): Promise<Buffer> {
-    return this.commitBackend.repositoryAssistedCommitIndexEntries(repositoryPath)
+    return this.commitBackend.repositoryAssistedCommitIndexEntries(
+      repositoryPath
+    )
   }
 
   async repositoryAssistedCommitIndexState(
@@ -983,15 +1045,20 @@ export class BackendClient {
       }
     | { readonly kind: 'invalid'; readonly message: string }
   > {
-    return this.commitBackend.repositoryAssistedCommitIndexState(repositoryPath, path)
+    return this.commitBackend.repositoryAssistedCommitIndexState(
+      repositoryPath,
+      path
+    )
   }
-
 
   async repositoryAssistedCommitRealpath(
     repositoryPath: string,
     path: string
   ): Promise<string | null> {
-    return this.commitBackend.repositoryAssistedCommitRealpath(repositoryPath, path)
+    return this.commitBackend.repositoryAssistedCommitRealpath(
+      repositoryPath,
+      path
+    )
   }
 
   async repositoryAssistedCommitStat(
@@ -1006,14 +1073,21 @@ export class BackendClient {
     path: string,
     maxBytes: number
   ): Promise<Buffer | null> {
-    return this.commitBackend.repositoryAssistedCommitReadFile(repositoryPath, path, maxBytes)
+    return this.commitBackend.repositoryAssistedCommitReadFile(
+      repositoryPath,
+      path,
+      maxBytes
+    )
   }
 
   async repositoryAssistedCommitReadLink(
     repositoryPath: string,
     path: string
   ): Promise<Buffer | null> {
-    return this.commitBackend.repositoryAssistedCommitReadLink(repositoryPath, path)
+    return this.commitBackend.repositoryAssistedCommitReadLink(
+      repositoryPath,
+      path
+    )
   }
 
   async repositoryAssistedCommitVerifiedRead(
@@ -1024,7 +1098,11 @@ export class BackendClient {
     | { readonly physical: string; readonly bytes: Buffer }
     | { readonly physical: null; readonly bytes: null }
   > {
-    return this.commitBackend.repositoryAssistedCommitVerifiedRead(repositoryPath, path, maxBytes)
+    return this.commitBackend.repositoryAssistedCommitVerifiedRead(
+      repositoryPath,
+      path,
+      maxBytes
+    )
   }
 
   async repositoryAssistedCommitVerifiedReadMany(
@@ -1037,13 +1115,19 @@ export class BackendClient {
       | { readonly physical: null; readonly bytes: null }
     >
   > {
-    return this.commitBackend.repositoryAssistedCommitVerifiedReadMany(repositoryPath, paths, maxBytes)
+    return this.commitBackend.repositoryAssistedCommitVerifiedReadMany(
+      repositoryPath,
+      paths,
+      maxBytes
+    )
   }
 
   async repositoryAssistedCommitWorkspaceCreate(
     repositoryPath: string
   ): Promise<{ readonly path: string; readonly stat: IHostFileStat }> {
-    return this.commitBackend.repositoryAssistedCommitWorkspaceCreate(repositoryPath)
+    return this.commitBackend.repositoryAssistedCommitWorkspaceCreate(
+      repositoryPath
+    )
   }
 
   async repositoryAssistedCommitWorkspaceRemove(
@@ -1052,7 +1136,12 @@ export class BackendClient {
     dev: number,
     ino: number
   ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitWorkspaceRemove(repositoryPath, path, dev, ino)
+    return this.commitBackend.repositoryAssistedCommitWorkspaceRemove(
+      repositoryPath,
+      path,
+      dev,
+      ino
+    )
   }
 
   async repositoryAssistedCommitRename(
@@ -1060,14 +1149,21 @@ export class BackendClient {
     from: string,
     to: string
   ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitRename(repositoryPath, from, to)
+    return this.commitBackend.repositoryAssistedCommitRename(
+      repositoryPath,
+      from,
+      to
+    )
   }
 
   async repositoryAssistedCommitUnlink(
     repositoryPath: string,
     path: string
   ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitUnlink(repositoryPath, path)
+    return this.commitBackend.repositoryAssistedCommitUnlink(
+      repositoryPath,
+      path
+    )
   }
 
   async repositoryAssistedCommitSelectedFileState(
@@ -1090,14 +1186,20 @@ export class BackendClient {
         readonly ctimeMs: number
       }
   > {
-    return this.commitBackend.repositoryAssistedCommitSelectedFileState(repositoryPath, path)
+    return this.commitBackend.repositoryAssistedCommitSelectedFileState(
+      repositoryPath,
+      path
+    )
   }
 
   async repositoryAssistedCommitReadDir(
     repositoryPath: string,
     path: string
   ): Promise<ReadonlyArray<string> | null> {
-    return this.commitBackend.repositoryAssistedCommitReadDir(repositoryPath, path)
+    return this.commitBackend.repositoryAssistedCommitReadDir(
+      repositoryPath,
+      path
+    )
   }
 
   async repositoryAssistedCommitPushParentsVerify(
@@ -1106,7 +1208,10 @@ export class BackendClient {
   ): Promise<
     { readonly kind: 'ok' } | { readonly kind: 'unsafe'; readonly path: string }
   > {
-    return this.commitBackend.repositoryAssistedCommitPushParentsVerify(repositoryPath, paths)
+    return this.commitBackend.repositoryAssistedCommitPushParentsVerify(
+      repositoryPath,
+      paths
+    )
   }
 
   async repositoryAssistedCommitSelectedFilesVerify(
@@ -1127,7 +1232,10 @@ export class BackendClient {
     | { readonly kind: 'mismatch'; readonly path: string }
     | { readonly kind: 'unsafe'; readonly path: string }
   > {
-    return this.commitBackend.repositoryAssistedCommitSelectedFilesVerify(repositoryPath, files)
+    return this.commitBackend.repositoryAssistedCommitSelectedFilesVerify(
+      repositoryPath,
+      files
+    )
   }
 
   async repositoryAssistedCommitPushDirectoryScan(
@@ -1137,7 +1245,10 @@ export class BackendClient {
     | { readonly kind: 'ok' }
     | { readonly kind: 'mismatch'; readonly path: string }
   > {
-    return this.commitBackend.repositoryAssistedCommitPushDirectoryScan(repositoryPath, path)
+    return this.commitBackend.repositoryAssistedCommitPushDirectoryScan(
+      repositoryPath,
+      path
+    )
   }
 
   async repositoryAssistedCommitTreeEntry(
@@ -1150,7 +1261,12 @@ export class BackendClient {
     | { readonly kind: 'unsupported' }
     | { readonly kind: 'entry'; readonly mode: string; readonly sha: string }
   > {
-    return this.commitBackend.repositoryAssistedCommitTreeEntry(repositoryPath, tree, path, environment)
+    return this.commitBackend.repositoryAssistedCommitTreeEntry(
+      repositoryPath,
+      tree,
+      path,
+      environment
+    )
   }
 
   async repositoryAssistedCommitTreeRevision(
@@ -1158,7 +1274,11 @@ export class BackendClient {
     revision: string,
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitTreeRevision(repositoryPath, revision, environment)
+    return this.commitBackend.repositoryAssistedCommitTreeRevision(
+      repositoryPath,
+      revision,
+      environment
+    )
   }
 
   async repositoryAssistedCommitCaptureConfig(
@@ -1169,7 +1289,10 @@ export class BackendClient {
     readonly symlinks: boolean | null
     readonly filterOutput: string
   }> {
-    return this.commitBackend.repositoryAssistedCommitCaptureConfig(repositoryPath, environment)
+    return this.commitBackend.repositoryAssistedCommitCaptureConfig(
+      repositoryPath,
+      environment
+    )
   }
 
   async repositoryAssistedCommitIndexTree(
@@ -1186,7 +1309,11 @@ export class BackendClient {
       readonly environment?: Record<string, string | undefined>
     } = {}
   ): Promise<{ readonly tree: string; readonly index: Buffer | null }> {
-    return this.commitBackend.repositoryAssistedCommitIndexTree(repositoryPath, base, options)
+    return this.commitBackend.repositoryAssistedCommitIndexTree(
+      repositoryPath,
+      base,
+      options
+    )
   }
 
   async repositoryAssistedCommitDiffDriver(
@@ -1199,7 +1326,11 @@ export class BackendClient {
     | { readonly kind: 'textconv' }
     | { readonly kind: 'fallback-textconv' }
   > {
-    return this.commitBackend.repositoryAssistedCommitDiffDriver(repositoryPath, path, environment)
+    return this.commitBackend.repositoryAssistedCommitDiffDriver(
+      repositoryPath,
+      path,
+      environment
+    )
   }
 
   async repositoryAssistedCommitBlob(
@@ -1207,7 +1338,11 @@ export class BackendClient {
     sha: string,
     environment?: Record<string, string | undefined>
   ): Promise<Buffer> {
-    return this.commitBackend.repositoryAssistedCommitBlob(repositoryPath, sha, environment)
+    return this.commitBackend.repositoryAssistedCommitBlob(
+      repositoryPath,
+      sha,
+      environment
+    )
   }
 
   async repositoryAssistedCommitHashBlob(
@@ -1216,7 +1351,12 @@ export class BackendClient {
     path: string | undefined,
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitHashBlob(repositoryPath, bytes, path, environment)
+    return this.commitBackend.repositoryAssistedCommitHashBlob(
+      repositoryPath,
+      bytes,
+      path,
+      environment
+    )
   }
 
   async repositoryAssistedCommitVerifyCreatedCommit(
@@ -1230,7 +1370,13 @@ export class BackendClient {
     readonly object: Buffer
     readonly hookIndexTree: string
   }> {
-    return this.commitBackend.repositoryAssistedCommitVerifyCreatedCommit(repositoryPath, sha, parent, tree, environment)
+    return this.commitBackend.repositoryAssistedCommitVerifyCreatedCommit(
+      repositoryPath,
+      sha,
+      parent,
+      tree,
+      environment
+    )
   }
 
   async repositoryAssistedCommitValidateMessages(
@@ -1242,14 +1388,25 @@ export class BackendClient {
     environment?: Record<string, string | undefined>,
     signal?: AbortSignal
   ): Promise<ReadonlyArray<Buffer>> {
-    return this.commitBackend.repositoryAssistedCommitValidateMessages(repositoryPath, initialSha, trees, messages, signOff, environment, signal)
+    return this.commitBackend.repositoryAssistedCommitValidateMessages(
+      repositoryPath,
+      initialSha,
+      trees,
+      messages,
+      signOff,
+      environment,
+      signal
+    )
   }
 
   async repositoryAssistedCommitPrivateTip(
     repositoryPath: string,
     environment?: Record<string, string | undefined>
   ): Promise<string | null> {
-    return this.commitBackend.repositoryAssistedCommitPrivateTip(repositoryPath, environment)
+    return this.commitBackend.repositoryAssistedCommitPrivateTip(
+      repositoryPath,
+      environment
+    )
   }
 
   async repositoryAssistedCommitFrozenDiff(
@@ -1259,7 +1416,13 @@ export class BackendClient {
     paths: ReadonlyArray<string>,
     environment?: Record<string, string | undefined>
   ): Promise<Buffer> {
-    return this.commitBackend.repositoryAssistedCommitFrozenDiff(repositoryPath, base, tree, paths, environment)
+    return this.commitBackend.repositoryAssistedCommitFrozenDiff(
+      repositoryPath,
+      base,
+      tree,
+      paths,
+      environment
+    )
   }
 
   async repositoryAssistedCommitCertifyDiff(
@@ -1268,7 +1431,12 @@ export class BackendClient {
     path: string,
     environment?: Record<string, string | undefined>
   ): Promise<Buffer> {
-    return this.commitBackend.repositoryAssistedCommitCertifyDiff(repositoryPath, base, path, environment)
+    return this.commitBackend.repositoryAssistedCommitCertifyDiff(
+      repositoryPath,
+      base,
+      path,
+      environment
+    )
   }
 
   async repositoryAssistedCommitNativeFullConversion(
@@ -1281,7 +1449,16 @@ export class BackendClient {
     filterOutput: string,
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitNativeFullConversion(repositoryPath, baseTree, revision, path, bytes, mode, filterOutput, environment)
+    return this.commitBackend.repositoryAssistedCommitNativeFullConversion(
+      repositoryPath,
+      baseTree,
+      revision,
+      path,
+      bytes,
+      mode,
+      filterOutput,
+      environment
+    )
   }
 
   async repositoryAssistedCommitCreate(
@@ -1311,14 +1488,21 @@ export class BackendClient {
     readonly stdout: Buffer
     readonly stderr: Buffer
   }> {
-    return this.commitBackend.repositoryAssistedCommitCreate(repositoryPath, message, options)
+    return this.commitBackend.repositoryAssistedCommitCreate(
+      repositoryPath,
+      message,
+      options
+    )
   }
 
   async repositoryAssistedCommitGitPath(
     repositoryPath: string,
     gitPath: string
   ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitGitPath(repositoryPath, gitPath)
+    return this.commitBackend.repositoryAssistedCommitGitPath(
+      repositoryPath,
+      gitPath
+    )
   }
 
   async repositoryAssistedCommitPushPaths(
@@ -1335,7 +1519,11 @@ export class BackendClient {
     readonly grafts: string
     readonly replace: string
   }> {
-    return this.commitBackend.repositoryAssistedCommitPushPaths(repositoryPath, branchRef, environment)
+    return this.commitBackend.repositoryAssistedCommitPushPaths(
+      repositoryPath,
+      branchRef,
+      environment
+    )
   }
 
   async repositoryAssistedCommitSafety(
@@ -1351,9 +1539,11 @@ export class BackendClient {
     repositoryPath: string,
     environment?: Record<string, string | undefined>
   ): Promise<AssistedCommitHeadResult> {
-    return this.commitBackend.repositoryAssistedCommitHead(repositoryPath, environment)
+    return this.commitBackend.repositoryAssistedCommitHead(
+      repositoryPath,
+      environment
+    )
   }
-
 
   async repositoryAssistedCommitFenceCapture(
     repositoryPath: string,
@@ -1361,28 +1551,42 @@ export class BackendClient {
     mode: 'versions' | 'mutable_file' | 'mutable_tree' | 'object_tree',
     budget = 4096
   ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitFenceCapture(repositoryPath, paths, mode, budget)
+    return this.commitBackend.repositoryAssistedCommitFenceCapture(
+      repositoryPath,
+      paths,
+      mode,
+      budget
+    )
   }
 
   async repositoryAssistedCommitFenceVerify(
     repositoryPath: string,
     fenceId: string
   ): Promise<string | null> {
-    return this.commitBackend.repositoryAssistedCommitFenceVerify(repositoryPath, fenceId)
+    return this.commitBackend.repositoryAssistedCommitFenceVerify(
+      repositoryPath,
+      fenceId
+    )
   }
 
   async repositoryAssistedCommitFenceVerifyMany(
     repositoryPath: string,
     fenceIds: ReadonlyArray<string>
   ): Promise<string | null> {
-    return this.commitBackend.repositoryAssistedCommitFenceVerifyMany(repositoryPath, fenceIds)
+    return this.commitBackend.repositoryAssistedCommitFenceVerifyMany(
+      repositoryPath,
+      fenceIds
+    )
   }
 
   async repositoryAssistedCommitFenceRelease(
     repositoryPath: string,
     fenceId: string
   ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitFenceRelease(repositoryPath, fenceId)
+    return this.commitBackend.repositoryAssistedCommitFenceRelease(
+      repositoryPath,
+      fenceId
+    )
   }
 
   async repositoryAssistedCommitLockAcquire(
@@ -1396,7 +1600,12 @@ export class BackendClient {
     readonly ino: number
     readonly mode: number
   }> {
-    return this.commitBackend.repositoryAssistedCommitLockAcquire(repositoryPath, path, mode, createParent)
+    return this.commitBackend.repositoryAssistedCommitLockAcquire(
+      repositoryPath,
+      path,
+      mode,
+      createParent
+    )
   }
 
   async repositoryAssistedCommitLockRelease(
@@ -1404,14 +1613,21 @@ export class BackendClient {
     lockId: number,
     closeOnly = false
   ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitLockRelease(repositoryPath, lockId, closeOnly)
+    return this.commitBackend.repositoryAssistedCommitLockRelease(
+      repositoryPath,
+      lockId,
+      closeOnly
+    )
   }
 
   async repositoryAssistedCommitLockConsume(
     repositoryPath: string,
     lockId: number
   ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitLockConsume(repositoryPath, lockId)
+    return this.commitBackend.repositoryAssistedCommitLockConsume(
+      repositoryPath,
+      lockId
+    )
   }
 
   async repositoryAssistedCommitLockWrite(
@@ -1425,7 +1641,11 @@ export class BackendClient {
       readonly sync?: boolean
     }
   ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitLockWrite(repositoryPath, lockId, write)
+    return this.commitBackend.repositoryAssistedCommitLockWrite(
+      repositoryPath,
+      lockId,
+      write
+    )
   }
 
   async repositoryAssistedCommitInstallFile(
@@ -1434,7 +1654,12 @@ export class BackendClient {
     targetPath: string,
     expectedPreState: 'unchanged' | 'may_exist' | 'missing'
   ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitInstallFile(repositoryPath, lockId, targetPath, expectedPreState)
+    return this.commitBackend.repositoryAssistedCommitInstallFile(
+      repositoryPath,
+      lockId,
+      targetPath,
+      expectedPreState
+    )
   }
 
   async repositoryAssistedCommitInitializePrivate(
@@ -1454,7 +1679,10 @@ export class BackendClient {
       }
     | { readonly kind: 'invalid'; readonly message: string }
   > {
-    return this.commitBackend.repositoryAssistedCommitInitializePrivate(repositoryPath, input)
+    return this.commitBackend.repositoryAssistedCommitInitializePrivate(
+      repositoryPath,
+      input
+    )
   }
 
   async repositoryHasMergeCommits(
@@ -1476,14 +1704,21 @@ export class BackendClient {
     commit: string,
     allowFileProtocol: boolean
   ): Promise<void> {
-    return this.checkoutBackend.checkoutDetachedCommit(repositoryPath, commit, allowFileProtocol)
+    return this.checkoutBackend.checkoutDetachedCommit(
+      repositoryPath,
+      commit,
+      allowFileProtocol
+    )
   }
 
   async repositoryRendererCommitChanges(
     repositoryPath: string,
     revision: string
   ): Promise<string> {
-    return this.commitBackend.repositoryRendererCommitChanges(repositoryPath, revision)
+    return this.commitBackend.repositoryRendererCommitChanges(
+      repositoryPath,
+      revision
+    )
   }
 
   async repositoryRendererCommitDiff(
@@ -1493,16 +1728,24 @@ export class BackendClient {
     oldPath: string | undefined,
     hideWhitespace: boolean
   ): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array }> {
-    return this.commitBackend.repositoryRendererCommitDiff(repositoryPath, revision, path, oldPath, hideWhitespace)
+    return this.commitBackend.repositoryRendererCommitDiff(
+      repositoryPath,
+      revision,
+      path,
+      oldPath,
+      hideWhitespace
+    )
   }
 
   async repositorySelectedCommitPreview(
     repositoryPath: string,
     selection: SelectedCommitSelection
   ): Promise<ISelectedCommitReview> {
-    return this.commitBackend.repositorySelectedCommitPreview(repositoryPath, selection)
+    return this.commitBackend.repositorySelectedCommitPreview(
+      repositoryPath,
+      selection
+    )
   }
-
 
   async prepareSelectedCommit(
     repositoryPath: string,
@@ -1510,7 +1753,12 @@ export class BackendClient {
     basis: string,
     options: Pick<BackendRequestOptions, 'signal' | 'deadlineMs'> = {}
   ): Promise<string> {
-    return this.commitBackend.prepareSelectedCommit(repositoryPath, selection, basis, options)
+    return this.commitBackend.prepareSelectedCommit(
+      repositoryPath,
+      selection,
+      basis,
+      options
+    )
   }
 
   async publishSelectedCommit(
@@ -1530,7 +1778,12 @@ export class BackendClient {
       }) => void
     } = {}
   ): Promise<IPublishedSelectedCommit> {
-    return this.commitBackend.publishSelectedCommit(repositoryPath, id, message, options)
+    return this.commitBackend.publishSelectedCommit(
+      repositoryPath,
+      id,
+      message,
+      options
+    )
   }
 
   async listCommitCheckpoints(
@@ -1557,7 +1810,10 @@ export class BackendClient {
     repositoryPath: string,
     id: string
   ): Promise<string> {
-    return this.commitBackend.recoverPublishedCommitCheckpoint(repositoryPath, id)
+    return this.commitBackend.recoverPublishedCommitCheckpoint(
+      repositoryPath,
+      id
+    )
   }
 
   async closeUnchangedCommitCheckpoint(
@@ -1583,7 +1839,11 @@ export class BackendClient {
       readonly merge: boolean
     }
   ): Promise<void> {
-    return this.commitBackend.revertReviewedCommit(repositoryPath, commit, expected)
+    return this.commitBackend.revertReviewedCommit(
+      repositoryPath,
+      commit,
+      expected
+    )
   }
 
   /** Initialize the requested directory without changing the selected repository. */
@@ -1642,11 +1902,9 @@ export class BackendClient {
     () => this.transport,
     (method, params, opts) => this.request(method, params, opts),
     (repositoryPath, method, params, options) =>
-      this.repositoryRead(repositoryPath, method, params, options)
-    ,
+      this.repositoryRead(repositoryPath, method, params, options),
     (requestId, decisionId, ignoreFailure) =>
-      this.sendHookDecision(requestId,decisionId,ignoreFailure)
-    ,
+      this.sendHookDecision(requestId, decisionId, ignoreFailure),
     (decisionId, ignore) => this.wry!.hookDecision(decisionId, ignore)
   )
 
@@ -1688,7 +1946,12 @@ export class BackendClient {
     all: boolean,
     environment?: Record<string, string | undefined>
   ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    return this.remoteBackend.repositoryAssistedCommitRemotePushUrls(repositoryPath, remote, all, environment)
+    return this.remoteBackend.repositoryAssistedCommitRemotePushUrls(
+      repositoryPath,
+      remote,
+      all,
+      environment
+    )
   }
 
   async refreshRepositoryRemoteHead(
@@ -1697,7 +1960,12 @@ export class BackendClient {
     expectedUrl: string,
     isBackgroundTask: boolean
   ): Promise<void | 'unsupported'> {
-    return this.remoteBackend.refreshRepositoryRemoteHead(repositoryPath, remote, expectedUrl, isBackgroundTask)
+    return this.remoteBackend.refreshRepositoryRemoteHead(
+      repositoryPath,
+      remote,
+      expectedUrl,
+      isBackgroundTask
+    )
   }
 
   async pullRepositoryRemote(
@@ -1714,7 +1982,12 @@ export class BackendClient {
     onProgress?: (chunk: FetchProgressChunk) => void,
     onReviewed?: () => void
   ): Promise<PullFailure | undefined> {
-    return this.remoteBackend.pullRepositoryRemote(repositoryPath, request, onProgress, onReviewed)
+    return this.remoteBackend.pullRepositoryRemote(
+      repositoryPath,
+      request,
+      onProgress,
+      onReviewed
+    )
   }
 
   async fetchRepositoryRemote(
@@ -1728,7 +2001,17 @@ export class BackendClient {
     refspec?: string,
     proxy?: RemoteProxy
   ): Promise<FetchFailure | undefined> {
-    return this.remoteBackend.fetchRepositoryRemote(repositoryPath, remote, expectedUrl, recurseSubmodules, isBackgroundTask, expectedSamlOwner, onProgress, refspec, proxy)
+    return this.remoteBackend.fetchRepositoryRemote(
+      repositoryPath,
+      remote,
+      expectedUrl,
+      recurseSubmodules,
+      isBackgroundTask,
+      expectedSamlOwner,
+      onProgress,
+      refspec,
+      proxy
+    )
   }
 
   async pushRepositoryRemote(
@@ -1767,7 +2050,16 @@ export class BackendClient {
     onHookFailure?: (output: Uint8Array) => Promise<'abort' | 'ignore'>,
     onSpawnVerification?: () => Promise<void>
   ): Promise<PushFailure | undefined> {
-    return this.remoteBackend.pushRepositoryRemote(repositoryPath, request, onProgress, checkDestinations, onHookProgress, signal, onHookFailure, onSpawnVerification)
+    return this.remoteBackend.pushRepositoryRemote(
+      repositoryPath,
+      request,
+      onProgress,
+      checkDestinations,
+      onHookProgress,
+      signal,
+      onHookFailure,
+      onSpawnVerification
+    )
   }
 
   async repositoryWorktrees(
@@ -1797,8 +2089,7 @@ export class BackendClient {
               : 'repository_worktrees',
             { path: repositoryPath }
           )
-    const invalid = () =>
-      invalidResponse('Invalid working tree list')
+    const invalid = () => invalidResponse('Invalid working tree list')
     if (!Array.isArray(value)) throw invalid()
     const seen = new Set<string>()
     return value.map((entry, index) => {
@@ -1823,7 +2114,10 @@ export class BackendClient {
                 new Uint8Array(entry.path.bytes)
               )
       } catch {
-        throw backendFailure('unsupported_path', 'A working tree path cannot be represented safely')
+        throw backendFailure(
+          'unsupported_path',
+          'A working tree path cannot be represented safely'
+        )
       }
       if (!path || path.includes('\0') || seen.has(path)) throw invalid()
       seen.add(path)
@@ -1882,7 +2176,11 @@ export class BackendClient {
     filter: ReadonlyArray<string> | undefined,
     environment?: Record<string, string | undefined>
   ): Promise<{ readonly path: string; readonly hooks: ReadonlyArray<string> }> {
-    return this.rendererBackend.repositoryRendererHooks(repositoryPath, filter, environment)
+    return this.rendererBackend.repositoryRendererHooks(
+      repositoryPath,
+      filter,
+      environment
+    )
   }
 
   async repositoryRendererCredential(
@@ -1892,7 +2190,13 @@ export class BackendClient {
     interactive: boolean,
     softwareRendering: boolean
   ): Promise<Buffer> {
-    return this.rendererBackend.repositoryRendererCredential(repositoryPath, command, input, interactive, softwareRendering)
+    return this.rendererBackend.repositoryRendererCredential(
+      repositoryPath,
+      command,
+      input,
+      interactive,
+      softwareRendering
+    )
   }
 
   async repositoryRendererHistory(
@@ -1903,7 +2207,14 @@ export class BackendClient {
     firstParent: boolean,
     excludeRemotes: boolean
   ): Promise<string | null> {
-    return this.rendererBackend.repositoryRendererHistory(repositoryPath, revision, limit, skip, firstParent, excludeRemotes)
+    return this.rendererBackend.repositoryRendererHistory(
+      repositoryPath,
+      revision,
+      limit,
+      skip,
+      firstParent,
+      excludeRemotes
+    )
   }
 
   async repositoryRendererReflog(
@@ -1951,7 +2262,11 @@ export class BackendClient {
       | 'resolve_conflict',
     params: Record<string, unknown>
   ): Promise<unknown> {
-    return this.rendererBackend.repositoryRendererRequest(repositoryPath, method, params)
+    return this.rendererBackend.repositoryRendererRequest(
+      repositoryPath,
+      method,
+      params
+    )
   }
 
   async repositoryRendererCompareDiff(
@@ -1963,7 +2278,15 @@ export class BackendClient {
     oldPath: string | undefined,
     hideWhitespace: boolean
   ): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array } | null> {
-    return this.rendererBackend.repositoryRendererCompareDiff(repositoryPath, before, after, mergeBase, path, oldPath, hideWhitespace)
+    return this.rendererBackend.repositoryRendererCompareDiff(
+      repositoryPath,
+      before,
+      after,
+      mergeBase,
+      path,
+      oldPath,
+      hideWhitespace
+    )
   }
 
   async repositoryRendererCompareChanges(
@@ -1972,9 +2295,13 @@ export class BackendClient {
     after: string,
     mergeBase: boolean
   ): Promise<Uint8Array | null> {
-    return this.rendererBackend.repositoryRendererCompareChanges(repositoryPath, before, after, mergeBase)
+    return this.rendererBackend.repositoryRendererCompareChanges(
+      repositoryPath,
+      before,
+      after,
+      mergeBase
+    )
   }
-
 
   async repositoryRendererWorkingDiff(
     repositoryPath: string,
@@ -1983,7 +2310,13 @@ export class BackendClient {
     hideWhitespace: boolean,
     noTextconv: boolean
   ): Promise<{ stdout: string; stderr: string }> {
-    return this.rendererBackend.repositoryRendererWorkingDiff(repositoryPath, path, base, hideWhitespace, noTextconv)
+    return this.rendererBackend.repositoryRendererWorkingDiff(
+      repositoryPath,
+      path,
+      base,
+      hideWhitespace,
+      noTextconv
+    )
   }
 
   /** Read the assisted-commit HEAD identity and Git directory through Rust. */
@@ -2389,19 +2722,28 @@ export class BackendClient {
     try {
       preview = await call('renderer_worktree_preview')
     } catch (error) {
-      throw backendFailure('worktree_review_failed', `Unable to review worktree; refresh before retrying: ${toBackendError(error).message}`)
+      throw backendFailure(
+        'worktree_review_failed',
+        `Unable to review worktree; refresh before retrying: ${toBackendError(error).message}`
+      )
     }
     if (
       !isRecord(preview) ||
       typeof preview.basis !== 'string' ||
       !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-      throw backendFailure('worktree_review_failed', 'Invalid worktree review; refresh before retrying')
+      throw backendFailure(
+        'worktree_review_failed',
+        'Invalid worktree review; refresh before retrying'
+      )
     let result: unknown
     try {
       result = await call('renderer_worktree_apply', { basis: preview.basis })
     } catch (error) {
-      throw backendFailure('worktree_outcome_uncertain', `Worktree outcome is uncertain; inspect its location before retrying: ${toBackendError(error).message}`)
+      throw backendFailure(
+        'worktree_outcome_uncertain',
+        `Worktree outcome is uncertain; inspect its location before retrying: ${toBackendError(error).message}`
+      )
     }
     if (
       isRecord(result) &&
@@ -2421,7 +2763,10 @@ export class BackendClient {
         retryable: false,
       })
     if (result.code !== 0)
-      throw backendFailure('worktree_outcome_uncertain', `Worktree operation failed; inspect its location before retrying: ${result.stderr || 'Git reported an error'}`)
+      throw backendFailure(
+        'worktree_outcome_uncertain',
+        `Worktree operation failed; inspect its location before retrying: ${result.stderr || 'Git reported an error'}`
+      )
   }
 
   /** Read staged paths without losing Git's filename boundaries. */
@@ -2480,8 +2825,7 @@ export class BackendClient {
       'renderer_authors',
       { revisions }
     )
-    const invalid = () =>
-      invalidResponse('Invalid author response')
+    const invalid = () => invalidResponse('Invalid author response')
     const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
     if (
       !isRecord(value) ||
@@ -2562,8 +2906,7 @@ export class BackendClient {
     () => this.transport,
     (method, params, opts) => this.request(method, params, opts),
     (repositoryPath, method, params, options) =>
-      this.repositoryRead(repositoryPath, method, params, options)
-    ,
+      this.repositoryRead(repositoryPath, method, params, options),
     (repositoryPath, paths, action) =>
       this.repositoryMutateIndex(repositoryPath, paths, action)
   )
@@ -2572,7 +2915,10 @@ export class BackendClient {
     repositoryPath: string,
     afterDate: Date
   ): Promise<string | null> {
-    return this.checkoutBackend.repositoryBranchCheckouts(repositoryPath, afterDate)
+    return this.checkoutBackend.repositoryBranchCheckouts(
+      repositoryPath,
+      afterDate
+    )
   }
 
   async repositoryCheckoutIndex(
@@ -2586,7 +2932,10 @@ export class BackendClient {
     repositoryPath: string,
     paths: ReadonlyArray<string>
   ): Promise<void> {
-    return this.checkoutBackend.repositoryCheckoutHeadPaths(repositoryPath, paths)
+    return this.checkoutBackend.repositoryCheckoutHeadPaths(
+      repositoryPath,
+      paths
+    )
   }
 
   async reviewBranchCheckout(
@@ -2600,7 +2949,11 @@ export class BackendClient {
     sourceHead: string | null
     sourceStash: string | null
   }> {
-    return this.checkoutBackend.reviewBranchCheckout(repositoryPath, reference, expectedTip)
+    return this.checkoutBackend.reviewBranchCheckout(
+      repositoryPath,
+      reference,
+      expectedTip
+    )
   }
 
   async checkoutReviewedBranch(
@@ -2610,7 +2963,13 @@ export class BackendClient {
     strategy: 'AskForConfirmation' | 'StashOnCurrentBranch' | 'MoveToNewBranch',
     replaceStash: boolean
   ): Promise<void> {
-    return this.checkoutBackend.checkoutReviewedBranch(repositoryPath, reference, basis, strategy, replaceStash)
+    return this.checkoutBackend.checkoutReviewedBranch(
+      repositoryPath,
+      reference,
+      basis,
+      strategy,
+      replaceStash
+    )
   }
 
   async checkoutDirectBranch(
@@ -2619,7 +2978,12 @@ export class BackendClient {
     expectedTip: string,
     allowFileProtocol: boolean
   ): Promise<void> {
-    return this.checkoutBackend.checkoutDirectBranch(repositoryPath, reference, expectedTip, allowFileProtocol)
+    return this.checkoutBackend.checkoutDirectBranch(
+      repositoryPath,
+      reference,
+      expectedTip,
+      allowFileProtocol
+    )
   }
 
   async repositoryWorkingFileMetadataVersions(
@@ -2656,7 +3020,10 @@ export class BackendClient {
   ): Promise<void> {
     const content = new TextEncoder().encode(contents)
     if (content.length > 70_000_000)
-      throw backendFailure('invalid_request', 'Working file contents exceed the supported size')
+      throw backendFailure(
+        'invalid_request',
+        'Working file contents exceed the supported size'
+      )
     const upload = await this.repositoryRendererRequest(
       repositoryPath,
       'renderer_resolution_begin',
@@ -2726,7 +3093,10 @@ export class BackendClient {
         maxWorkingBytes < 0 ||
         maxWorkingBytes > 70_000_000)
     ) {
-      throw backendFailure('invalid_request', 'Invalid conflict file size limit')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid conflict file size limit'
+      )
     }
     const value = await this.repositoryRendererRequest(
       repositoryPath,
@@ -2739,10 +3109,12 @@ export class BackendClient {
         certificate_only: true,
       }
     )
-    const invalid = () =>
-      invalidResponse('Invalid conflict review')
+    const invalid = () => invalidResponse('Invalid conflict review')
     if (isRecord(value) && value.kind === 'too_large') {
-      throw backendFailure('file_too_large', 'Conflict file exceeds the supported size')
+      throw backendFailure(
+        'file_too_large',
+        'Conflict file exceeds the supported size'
+      )
     }
     if (
       !isRecord(value) ||
@@ -2782,7 +3154,10 @@ export class BackendClient {
         working.kind !== 'absent' &&
         !(allowNonRegular && working.kind === 'symlink'))
     ) {
-      throw backendFailure('unsupported', 'Conflict file type cannot be reviewed')
+      throw backendFailure(
+        'unsupported',
+        'Conflict file type cannot be reviewed'
+      )
     }
     const hashed = working.kind === 'regular' || working.kind === 'symlink'
     if (
@@ -2836,7 +3211,10 @@ export class BackendClient {
       stages.add(stage.stage)
     }
     if (stages.has(2) !== expected.ours || stages.has(3) !== expected.theirs)
-      throw backendFailure('conflict_changed', 'Conflict sides changed; refresh and review the resolution')
+      throw backendFailure(
+        'conflict_changed',
+        'Conflict sides changed; refresh and review the resolution'
+      )
     let result: unknown
     try {
       result =
@@ -2885,7 +3263,10 @@ export class BackendClient {
       (method !== 'renderer_working_file' ||
         !/^[a-f0-9]{64}$/.test(expectedSha256))
     ) {
-      throw backendFailure('invalid_request', 'Invalid working file certificate')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid working file certificate'
+      )
     }
     const requestedLimit = params.max_bytes
     if (
@@ -2917,7 +3298,10 @@ export class BackendClient {
         isRecord(value) &&
         value.kind === 'too_large'
       )
-        throw backendFailure('file_too_large', 'Working file exceeds the supported size')
+        throw backendFailure(
+          'file_too_large',
+          'Working file exceeds the supported size'
+        )
       const result = await this.comparisonSession.decodeComparisonSnapshot(
         repositoryPath,
         value,
@@ -2930,7 +3314,10 @@ export class BackendClient {
         expectedSha256 !== undefined &&
         (!isRecord(value) || value.sha256 !== expectedSha256)
       ) {
-        throw backendFailure('conflict_changed', 'Conflict file changed while reading')
+        throw backendFailure(
+          'conflict_changed',
+          'Conflict file changed while reading'
+        )
       }
       return result
     } finally {
@@ -2951,7 +3338,10 @@ export class BackendClient {
         'content' in options ? options.content : ''
       )
       if (content.length > 70_000_000)
-        throw backendFailure('invalid_request', 'Resolution content exceeds the supported size')
+        throw backendFailure(
+          'invalid_request',
+          'Resolution content exceeds the supported size'
+        )
       const upload = await this.repositoryRendererRequest(
         repositoryPath,
         'renderer_resolution_begin',
@@ -3009,7 +3399,8 @@ export class BackendClient {
         raw: result.subarray(end),
       }
     } finally {
-      if (uploadId !== undefined) await this.comparisonSession.releaseComparisonSnapshot(uploadId)
+      if (uploadId !== undefined)
+        await this.comparisonSession.releaseComparisonSnapshot(uploadId)
       releaseTurn()
     }
   }
@@ -3065,7 +3456,10 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure('invalid_request', 'Commit trailer request exceeds the transport limit')
+      throw backendFailure(
+        'invalid_request',
+        'Commit trailer request exceeds the transport limit'
+      )
     const value =
       this.transport === 'wry'
         ? await this.request('git_info', {
@@ -3109,7 +3503,11 @@ export class BackendClient {
     paths: ReadonlyArray<string>,
     forceRemove: boolean
   ): Promise<void> {
-    return this.indexBackend.repositoryUpdateIndex(repositoryPath, paths, forceRemove)
+    return this.indexBackend.repositoryUpdateIndex(
+      repositoryPath,
+      paths,
+      forceRemove
+    )
   }
 
   async repositoryUnstageAll(repositoryPath: string): Promise<void> {
@@ -3137,7 +3535,10 @@ export class BackendClient {
     readonly basis: string
     readonly files: ReadonlyArray<string>
   }> {
-    return this.indexBackend.repositoryDiscardBatchPreview(repositoryPath, paths)
+    return this.indexBackend.repositoryDiscardBatchPreview(
+      repositoryPath,
+      paths
+    )
   }
 
   async repositoryDiscardBatch(
@@ -3145,7 +3546,11 @@ export class BackendClient {
     paths: ReadonlyArray<string>,
     basis: string
   ): Promise<string> {
-    return this.indexBackend.repositoryDiscardBatch(repositoryPath, paths, basis)
+    return this.indexBackend.repositoryDiscardBatch(
+      repositoryPath,
+      paths,
+      basis
+    )
   }
 
   async repositoryDiscardHistory(
@@ -3160,7 +3565,12 @@ export class BackendClient {
     basis: string,
     lines: ReadonlyArray<number>
   ): Promise<void> {
-    return this.indexBackend.repositoryStageSelectedLines(repositoryPath, path, basis, lines)
+    return this.indexBackend.repositoryStageSelectedLines(
+      repositoryPath,
+      path,
+      basis,
+      lines
+    )
   }
 
   async repositoryStageRenamedLines(
@@ -3171,16 +3581,26 @@ export class BackendClient {
     lines: ReadonlyArray<number>,
     preserveSource = false
   ): Promise<void> {
-    return this.indexBackend.repositoryStageRenamedLines(repositoryPath, path, originalPath, basis, lines, preserveSource)
+    return this.indexBackend.repositoryStageRenamedLines(
+      repositoryPath,
+      path,
+      originalPath,
+      basis,
+      lines,
+      preserveSource
+    )
   }
-
 
   async repositoryDiscardSelection(
     repositoryPath: string,
     path: string,
     selection: { readonly basis: string; readonly lines: ReadonlyArray<number> }
   ): Promise<string> {
-    return this.indexBackend.repositoryDiscardSelection(repositoryPath, path, selection)
+    return this.indexBackend.repositoryDiscardSelection(
+      repositoryPath,
+      path,
+      selection
+    )
   }
 
   async repositoryRemoveIndexAll(repositoryPath: string): Promise<void> {
@@ -3371,7 +3791,10 @@ export class BackendClient {
         retryable: false,
       })
     if (value.code !== 0)
-      throw backendFailure('git_error', `${value.stderr || 'Unable to delete HEAD'}; inspect HEAD and the index`)
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Unable to delete HEAD'}; inspect HEAD and the index`
+      )
   }
 
   private async repositoryMutateIndex(
@@ -3398,7 +3821,10 @@ export class BackendClient {
       })
     ).length
     if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure('invalid_request', 'Index selection exceeds the request limit')
+      throw backendFailure(
+        'invalid_request',
+        'Index selection exceeds the request limit'
+      )
     let value: unknown
     try {
       value =
@@ -3436,7 +3862,10 @@ export class BackendClient {
         retryable: false,
       })
     if (value.code !== 0 && (action !== 'checkout' || value.code !== 1))
-      throw backendFailure('git_error', `${value.stderr || 'Index operation failed'}; inspect the selected files`)
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Index operation failed'}; inspect the selected files`
+      )
   }
 
   async repositorySubmoduleStatus(repositoryPath: string): Promise<string> {
@@ -3494,9 +3923,14 @@ export class BackendClient {
       typeof value.stdout !== 'string' ||
       typeof value.stderr !== 'string'
     )
-      throw invalidResponse('Submodule update outcome is uncertain; inspect submodules')
+      throw invalidResponse(
+        'Submodule update outcome is uncertain; inspect submodules'
+      )
     if (value.code !== 0)
-      throw backendFailure('git_error', `${value.stderr || 'Submodule update failed'}; inspect submodules`)
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Submodule update failed'}; inspect submodules`
+      )
   }
 
   // Merge domain — delegated to the extracted MergeBackend module.
@@ -3523,7 +3957,11 @@ export class BackendClient {
     | { readonly kind: 'clean' | 'invalid' }
     | { readonly kind: 'conflicts'; readonly conflictedFiles: number }
   > {
-    return this.mergeBackend.repositoryMergeTreePreview(repositoryPath, ours, theirs)
+    return this.mergeBackend.repositoryMergeTreePreview(
+      repositoryPath,
+      ours,
+      theirs
+    )
   }
 
   async finishRepositoryMergeCommit(repositoryPath: string): Promise<string> {
@@ -3535,7 +3973,11 @@ export class BackendClient {
     expectedHead: string,
     expectedBranch: string
   ): Promise<void> {
-    return this.mergeBackend.abortRepositorySquashMerge(repositoryPath, expectedHead, expectedBranch)
+    return this.mergeBackend.abortRepositorySquashMerge(
+      repositoryPath,
+      expectedHead,
+      expectedBranch
+    )
   }
 
   async fastForwardRepositoryBranches(
@@ -3548,7 +3990,11 @@ export class BackendClient {
     }>,
     recurseSubmodules: boolean
   ): Promise<void> {
-    return this.mergeBackend.fastForwardRepositoryBranches(repositoryPath, branches, recurseSubmodules)
+    return this.mergeBackend.fastForwardRepositoryBranches(
+      repositoryPath,
+      branches,
+      recurseSubmodules
+    )
   }
 
   async startRepositoryMerge(
@@ -3622,7 +4068,10 @@ export class BackendClient {
         retryable: false,
       })
     if (value.code !== 0)
-      throw backendFailure('git_error', value.stderr || 'Git tag operation failed')
+      throw backendFailure(
+        'git_error',
+        value.stderr || 'Git tag operation failed'
+      )
   }
 
   // Branch-lifecycle domain — delegated to the extracted BranchBackend module.
@@ -3639,7 +4088,12 @@ export class BackendClient {
     startPoint: string | null,
     noTrack: boolean
   ): Promise<void> {
-    return this.branchBackend.createRepositoryBranch(repositoryPath, name, startPoint, noTrack)
+    return this.branchBackend.createRepositoryBranch(
+      repositoryPath,
+      name,
+      startPoint,
+      noTrack
+    )
   }
 
   async previewRemoteBranchDeletion(
@@ -3647,7 +4101,11 @@ export class BackendClient {
     remote: string,
     branch: string
   ): Promise<IRemoteBranchDeletionReview> {
-    return this.branchBackend.previewRemoteBranchDeletion(repositoryPath, remote, branch)
+    return this.branchBackend.previewRemoteBranchDeletion(
+      repositoryPath,
+      remote,
+      branch
+    )
   }
 
   async previewCombinedBranchDeletion(
@@ -3658,7 +4116,14 @@ export class BackendClient {
     remote: string,
     branch: string
   ): Promise<IRemoteBranchDeletionReview> {
-    return this.branchBackend.previewCombinedBranchDeletion(repositoryPath, name, tip, checkout, remote, branch)
+    return this.branchBackend.previewCombinedBranchDeletion(
+      repositoryPath,
+      name,
+      tip,
+      checkout,
+      remote,
+      branch
+    )
   }
 
   async applyRemoteBranchDeletion(
@@ -3691,7 +4156,12 @@ export class BackendClient {
     endpoint: number,
     name: string
   ): Promise<void> {
-    return this.branchBackend.restoreRemoteBranchTip(repositoryPath, receiptId, endpoint, name)
+    return this.branchBackend.restoreRemoteBranchTip(
+      repositoryPath,
+      receiptId,
+      endpoint,
+      name
+    )
   }
 
   async deleteRepositoryBranch(
@@ -3699,7 +4169,11 @@ export class BackendClient {
     name: string,
     expectedTip: string
   ): Promise<void> {
-    return this.branchBackend.deleteRepositoryBranch(repositoryPath, name, expectedTip)
+    return this.branchBackend.deleteRepositoryBranch(
+      repositoryPath,
+      name,
+      expectedTip
+    )
   }
 
   async renameRepositoryBranch(
@@ -3708,7 +4182,12 @@ export class BackendClient {
     newName: string,
     expectedTip: string
   ): Promise<void> {
-    return this.branchBackend.renameRepositoryBranch(repositoryPath, name, newName, expectedTip)
+    return this.branchBackend.renameRepositoryBranch(
+      repositoryPath,
+      name,
+      newName,
+      expectedTip
+    )
   }
 
   // Stash domain — delegated to the extracted StashBackend module.
@@ -3947,7 +4426,10 @@ export class BackendClient {
       target.includes('\0') ||
       (mode !== 'hard' && mode !== 'soft')
     )
-      throw backendFailure('invalid_request', 'A valid reset target and mode are required')
+      throw backendFailure(
+        'invalid_request',
+        'A valid reset target and mode are required'
+      )
     const call = (
       method: 'renderer_reset_preview' | 'renderer_reset',
       extra: Record<string, unknown> = {}
@@ -3996,9 +4478,14 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Reset outcome is uncertain; inspect the repository')
+      throw invalidResponse(
+        'Reset outcome is uncertain; inspect the repository'
+      )
     if (result.code !== 0)
-      throw backendFailure('git_error', `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`)
+      throw backendFailure(
+        'git_error',
+        `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`
+      )
   }
 
   /** Reset HEAD and the index after reviewing the exact current repository state. */
@@ -4018,7 +4505,10 @@ export class BackendClient {
       request.target.length !== request.head.length ||
       (request.branch !== null && !request.branch.startsWith('refs/heads/'))
     )
-      throw backendFailure('invalid_request', 'Reviewed current and target commits are required')
+      throw backendFailure(
+        'invalid_request',
+        'Reviewed current and target commits are required'
+      )
     const call = (
       method: 'renderer_mixed_reset_preview' | 'renderer_mixed_reset',
       extra: Record<string, unknown> = {}
@@ -4061,9 +4551,14 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Reset outcome is uncertain; inspect the repository')
+      throw invalidResponse(
+        'Reset outcome is uncertain; inspect the repository'
+      )
     if (result.code !== 0)
-      throw backendFailure('git_error', `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`)
+      throw backendFailure(
+        'git_error',
+        `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`
+      )
   }
 
   /** Start a reviewed merge without replaying an uncertain result. */
@@ -4092,7 +4587,11 @@ export class BackendClient {
     readonly stdout: string
     readonly stderr: string
   }> {
-    return this.rebaseBackend.repositoryRebaseInteractive(repositoryPath, request, onProgress)
+    return this.rebaseBackend.repositoryRebaseInteractive(
+      repositoryPath,
+      request,
+      onProgress
+    )
   }
 
   async startRepositoryRebase(
@@ -4107,7 +4606,11 @@ export class BackendClient {
     },
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict' | 'up_to_date'> {
-    return this.rebaseBackend.startRepositoryRebase(repositoryPath, request, onProgress)
+    return this.rebaseBackend.startRepositoryRebase(
+      repositoryPath,
+      request,
+      onProgress
+    )
   }
 
   async continueRepositoryRebase(
@@ -4117,7 +4620,13 @@ export class BackendClient {
     noVerify: boolean,
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict'> {
-    return this.rebaseBackend.continueRepositoryRebase(repositoryPath, expected, empty, noVerify, onProgress)
+    return this.rebaseBackend.continueRepositoryRebase(
+      repositoryPath,
+      expected,
+      empty,
+      noVerify,
+      onProgress
+    )
   }
 
   async repositoryRebaseState(repositoryPath: string): Promise<{
@@ -4151,7 +4660,10 @@ export class BackendClient {
       commits.some(id => !oid.test(id) || id.length !== expected.head.length) ||
       (expected.branch !== null && !expected.branch.startsWith('refs/heads/'))
     )
-      throw backendFailure('invalid_request', 'Reviewed commit IDs and current branch are required')
+      throw backendFailure(
+        'invalid_request',
+        'Reviewed commit IDs and current branch are required'
+      )
     const call = (
       method:
         | 'renderer_cherry_pick_start_preview'
@@ -4221,10 +4733,15 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Cherry-pick outcome is uncertain; inspect the repository')
+      throw invalidResponse(
+        'Cherry-pick outcome is uncertain; inspect the repository'
+      )
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure('git_error', `${result.stderr || 'Unable to start cherry-pick'}; inspect the repository`)
+    throw backendFailure(
+      'git_error',
+      `${result.stderr || 'Unable to start cherry-pick'}; inspect the repository`
+    )
   }
 
   /** Continue a reviewed cherry-pick without replaying an uncertain result. */
@@ -4235,7 +4752,10 @@ export class BackendClient {
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict'> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
-      throw backendFailure('invalid_request', 'A reviewed cherry-pick is required')
+      throw backendFailure(
+        'invalid_request',
+        'A reviewed cherry-pick is required'
+      )
     const call = (
       method:
         | 'renderer_cherry_pick_continue_preview'
@@ -4291,10 +4811,15 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Cherry-pick outcome is uncertain; inspect the repository')
+      throw invalidResponse(
+        'Cherry-pick outcome is uncertain; inspect the repository'
+      )
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure('git_error', `${result.stderr || 'Unable to continue cherry-pick'}; inspect the repository`)
+    throw backendFailure(
+      'git_error',
+      `${result.stderr || 'Unable to continue cherry-pick'}; inspect the repository`
+    )
   }
 
   /** Abort only the named in-progress Git operation; never replay an uncertain result. */
@@ -4333,9 +4858,14 @@ export class BackendClient {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Abort outcome is uncertain; inspect the repository')
+      throw invalidResponse(
+        'Abort outcome is uncertain; inspect the repository'
+      )
     if (result.code !== 0)
-      throw backendFailure('git_error', `${result.stderr || 'Unable to abort the Git operation'}; inspect the repository`)
+      throw backendFailure(
+        'git_error',
+        `${result.stderr || 'Unable to abort the Git operation'}; inspect the repository`
+      )
   }
 
   /** Read the active rebase and its fixed progress files from the Rust host. */
@@ -4541,7 +5071,6 @@ export class BackendClient {
     }
     return this.repositoryRead(repositoryPath, method, params, options)
   }
-
 
   // Copilot domain — delegated to the extracted CopilotBackend module.
   private readonly copilotBackend = new CopilotBackend(

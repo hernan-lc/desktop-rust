@@ -1,8 +1,7 @@
 /**
  * Branch-lifecycle domain endpoints for the backend client: creation,
  * local deletion/rename, and the reviewed remote-deletion workflow —
- * including all response validation. Extracted from client.ts per
- * docs/refactor-plan-large-files.md; behavior unchanged.
+ * including all response validation. Extracted from client.ts; behavior unchanged.
  */
 
 import {
@@ -175,7 +174,10 @@ export class BranchBackend {
     branch: string
   ): Promise<IRemoteBranchDeletionReview> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip))
-      throw backendFailure('invalid_request', 'A reviewed branch tip is required')
+      throw backendFailure(
+        'invalid_request',
+        'A reviewed branch tip is required'
+      )
     const value = await this.branchDeletionRequest(
       repositoryPath,
       false,
@@ -194,7 +196,10 @@ export class BranchBackend {
       typeof value.basis !== 'string' ||
       !isRecord(value.upstream)
     )
-      throw backendFailure('branch_changed', 'Branch changed; refresh before deleting')
+      throw backendFailure(
+        'branch_changed',
+        'Branch changed; refresh before deleting'
+      )
     const upstream = this.parseRemoteDeletionReview(
       value.upstream,
       remote,
@@ -214,7 +219,10 @@ export class BranchBackend {
       !review.reference.startsWith('refs/heads/') ||
       review.endpoints.some(endpoint => !endpoint.displaySafe)
     )
-      throw backendFailure('invalid_request', 'Each push destination must be visible before deletion')
+      throw backendFailure(
+        'invalid_request',
+        'Each push destination must be visible before deletion'
+      )
     const upstream = { expected: null, fetch_backup: false }
     const params =
       review.local === undefined
@@ -409,7 +417,10 @@ export class BranchBackend {
     expectedTip: string
   ): Promise<void> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedTip))
-      throw backendFailure('invalid_request', 'A reviewed branch tip is required')
+      throw backendFailure(
+        'invalid_request',
+        'A reviewed branch tip is required'
+      )
     const ref = `refs/heads/${name}`
     const params = { name: ref, to_checkout: null, upstream: null }
     const call = (
@@ -432,7 +443,10 @@ export class BranchBackend {
       preview.checkout !== null ||
       preview.in_use_worktree !== null
     )
-      throw backendFailure('branch_changed', 'Branch or checkout changed; refresh before deleting')
+      throw backendFailure(
+        'branch_changed',
+        'Branch or checkout changed; refresh before deleting'
+      )
     let result: unknown
     try {
       result = await call('delete_branch', {
@@ -470,7 +484,10 @@ export class BranchBackend {
     expectedTip: string
   ): Promise<void> {
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedTip))
-      throw backendFailure('invalid_request', 'A reviewed branch tip is required')
+      throw backendFailure(
+        'invalid_request',
+        'A reviewed branch tip is required'
+      )
     const params = { name: `refs/heads/${name}`, new_name: newName }
     const call = (
       method: 'rename_branch_preview' | 'rename_branch',
@@ -494,7 +511,10 @@ export class BranchBackend {
       preview.new_name !== newName ||
       preview.oid !== expectedTip
     )
-      throw backendFailure('branch_changed', 'Branch changed; refresh before renaming')
+      throw backendFailure(
+        'branch_changed',
+        'Branch changed; refresh before renaming'
+      )
     let result: unknown
     try {
       result = await call('rename_branch', { basis: preview.basis })

@@ -540,7 +540,6 @@ export default defineConfig({
         find: /^@desktop-assets\//,
         replacement: path.resolve(__dirname, 'app/static/common') + '/',
       },
-
     ],
     extensions: ['.ts', '.tsx', '.js', '.jsx'],
   },

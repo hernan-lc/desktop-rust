@@ -193,120 +193,115 @@ export async function git(
 
   const execute = () =>
     (async () => {
-            const commandName = `${name}: git ${args.join(' ')}`
-            const enter =
-              opts.prepareForSpawn === undefined
-                ? undefined
-                : await opts.prepareForSpawn()
+      const commandName = `${name}: git ${args.join(' ')}`
+      const enter =
+        opts.prepareForSpawn === undefined
+          ? undefined
+          : await opts.prepareForSpawn()
 
-            const result = await GitPerf.measure(commandName, () => {
-              verifyRepositoryGitSpawnFence()
-              enter?.()
-              return exec(args, path, {
-                ...opts,
-                env: {
-                  // Explicitly set TERM to 'dumb' so that if Desktop was launched
-                  // from a terminal or if the system environment variables
-                  // have TERM set Git won't consider us as a smart terminal.
-                  // See https://github.com/git/git/blob/a7312d1a2/editor.c#L11-L15
-                  TERM: 'dumb',
-                  ...opts.env,
-                  ...getRepositoryGitReadEnvironment(),
-                },
-              })
-            }).catch(err => {
-              // If this is an exception thrown by Node.js (as opposed to
-              // dugite) let's keep the salient details but include the name of
-              // the operation.
-              if (isErrnoException(err)) {
-                throw new Error(`Failed to execute ${name}: ${err.code}`, {
-                  cause: err,
-                })
-              }
+      const result = await GitPerf.measure(commandName, () => {
+        verifyRepositoryGitSpawnFence()
+        enter?.()
+        return exec(args, path, {
+          ...opts,
+          env: {
+            // Explicitly set TERM to 'dumb' so that if Desktop was launched
+            // from a terminal or if the system environment variables
+            // have TERM set Git won't consider us as a smart terminal.
+            // See https://github.com/git/git/blob/a7312d1a2/editor.c#L11-L15
+            TERM: 'dumb',
+            ...opts.env,
+            ...getRepositoryGitReadEnvironment(),
+          },
+        })
+      }).catch(err => {
+        // If this is an exception thrown by Node.js (as opposed to
+        // dugite) let's keep the salient details but include the name of
+        // the operation.
+        if (isErrnoException(err)) {
+          throw new Error(`Failed to execute ${name}: ${err.code}`, {
+            cause: err,
+          })
+        }
 
-              if (isMaxBufferExceededError(err)) {
-                throw new ExecError(
-                  `${err.message} for ${name}`,
-                  err.stdout,
-                  err.stderr,
-                  // Dugite stores the original Node error in the cause property, by
-                  // passing that along we ensure that all we're doing here is
-                  // changing the error message (and capping the stack but that's
-                  // okay since we know exactly where this error is coming from).
-                  // The null coalescing here is a safety net in case dugite's
-                  // behavior changes from underneath us.
-                  err.cause ?? err
-                )
-              }
+        if (isMaxBufferExceededError(err)) {
+          throw new ExecError(
+            `${err.message} for ${name}`,
+            err.stdout,
+            err.stderr,
+            // Dugite stores the original Node error in the cause property, by
+            // passing that along we ensure that all we're doing here is
+            // changing the error message (and capping the stack but that's
+            // okay since we know exactly where this error is coming from).
+            // The null coalescing here is a safety net in case dugite's
+            // behavior changes from underneath us.
+            err.cause ?? err
+          )
+        }
 
-              throw err
-            })
+        throw err
+      })
 
-            const exitCode = result.exitCode
+      const exitCode = result.exitCode
 
-            let gitError: DugiteError | null = null
-            const acceptableExitCode = opts.successExitCodes
-              ? opts.successExitCodes.has(exitCode)
-              : false
-            if (!acceptableExitCode) {
-              gitError = parseError(
-                coerceToString(result.stderr)
-              ) as DugiteError | null
-              if (gitError === null) {
-                gitError = parseError(
-                  coerceToString(result.stdout)
-                ) as DugiteError | null
-              }
-            }
+      let gitError: DugiteError | null = null
+      const acceptableExitCode = opts.successExitCodes
+        ? opts.successExitCodes.has(exitCode)
+        : false
+      if (!acceptableExitCode) {
+        gitError = parseError(
+          coerceToString(result.stderr)
+        ) as DugiteError | null
+        if (gitError === null) {
+          gitError = parseError(
+            coerceToString(result.stdout)
+          ) as DugiteError | null
+        }
+      }
 
-            const gitErrorDescription =
-              gitError !== null
-                ? getDescriptionForError(
-                    gitError,
-                    coerceToString(result.stderr)
-                  )
-                : null
-            const gitResult = {
-              ...result,
-              gitError,
-              gitErrorDescription,
-              path,
-            }
+      const gitErrorDescription =
+        gitError !== null
+          ? getDescriptionForError(gitError, coerceToString(result.stderr))
+          : null
+      const gitResult = {
+        ...result,
+        gitError,
+        gitErrorDescription,
+        path,
+      }
 
-            let acceptableError = true
-            if (gitError !== null && opts.expectedErrors) {
-              acceptableError = opts.expectedErrors.has(gitError)
-            }
+      let acceptableError = true
+      if (gitError !== null && opts.expectedErrors) {
+        acceptableError = opts.expectedErrors.has(gitError)
+      }
 
-            if ((gitError !== null && acceptableError) || acceptableExitCode) {
-              return gitResult
-            }
+      if ((gitError !== null && acceptableError) || acceptableExitCode) {
+        return gitResult
+      }
 
-            // The caller should either handle this error, or expect that exit code.
-            const errorMessage = new Array<string>()
-            errorMessage.push(
-              `\`git ${args.join(
-                ' '
-              )}\` exited with an unexpected code: ${exitCode}.`
-            )
+      // The caller should either handle this error, or expect that exit code.
+      const errorMessage = new Array<string>()
+      errorMessage.push(
+        `\`git ${args.join(' ')}\` exited with an unexpected code: ${exitCode}.`
+      )
 
-            const terminalOutput = terminalChunks.join('')
+      const terminalOutput = terminalChunks.join('')
 
-            if (terminalOutput.length > 0) {
-              // Leave even less of the combined output in the log
-              errorMessage.push(terminalOutput.slice(-1024))
-            }
+      if (terminalOutput.length > 0) {
+        // Leave even less of the combined output in the log
+        errorMessage.push(terminalOutput.slice(-1024))
+      }
 
-            if (gitError !== null) {
-              errorMessage.push(
-                `(The error was parsed as ${gitError}: ${gitErrorDescription})`
-              )
-            }
+      if (gitError !== null) {
+        errorMessage.push(
+          `(The error was parsed as ${gitError}: ${gitErrorDescription})`
+        )
+      }
 
-            log.error(errorMessage.join('\n'))
+      log.error(errorMessage.join('\n'))
 
-            throw new GitError(gitResult, args, terminalOutput)
-  })()
+      throw new GitError(gitResult, args, terminalOutput)
+    })()
   const operationPath = getRepositoryGitOperationPath(args, path)
   return operationPath === undefined
     ? execute()

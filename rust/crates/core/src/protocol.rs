@@ -1556,7 +1556,6 @@ impl std::fmt::Debug for RendererProxy {
     }
 }
 
-
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RendererFetchRequest {

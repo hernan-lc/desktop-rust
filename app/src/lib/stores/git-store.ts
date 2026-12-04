@@ -288,7 +288,14 @@ export class GitStore extends BaseStore {
       try {
         return await this.performFailableOperation(
           s =>
-            getCommits(this.repository, commitish, CommitBatchSize, skip, [], s),
+            getCommits(
+              this.repository,
+              commitish,
+              CommitBatchSize,
+              skip,
+              [],
+              s
+            ),
           undefined,
           scope
         )
@@ -474,7 +481,11 @@ export class GitStore extends BaseStore {
 
   private async loadBranchesReadCore(scope?: IRepositoryGitScope) {
     const [localAndRemoteBranches, recentBranchNames] = await Promise.all([
-      this.performFailableOperation(s => getBranches(this.repository, s), undefined, scope) || [],
+      this.performFailableOperation(
+        s => getBranches(this.repository, s),
+        undefined,
+        scope
+      ) || [],
       this.performFailableOperation(
         s =>
           // Chances are that the recent branches list will contain the default

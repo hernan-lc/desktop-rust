@@ -94,10 +94,10 @@ pub fn resolve(id: &str, secret: Option<String>) -> bool {
     let Ok(id) = Uuid::parse_str(id) else {
         return false;
     };
-    if let Some(secret) = &secret {
-        if secret.len() > MAX_SECRET_BYTES || secret.contains('\0') || secret.contains('\n') {
-            return false;
-        }
+    if let Some(secret) = &secret
+        && (secret.len() > MAX_SECRET_BYTES || secret.contains('\0') || secret.contains('\n'))
+    {
+        return false;
     }
     let sender = table()
         .lock()
@@ -134,8 +134,14 @@ fn constant_time_equal(a: &[u8], b: &[u8]) -> bool {
 /// table lives host-side rather than in renderer-controlled code.
 const PINNED_GITHUB_FINGERPRINTS: &[(&str, &str)] = &[
     ("RSA", "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s"),
-    ("ECDSA", "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM"),
-    ("ED25519", "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"),
+    (
+        "ECDSA",
+        "SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM",
+    ),
+    (
+        "ED25519",
+        "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU",
+    ),
 ];
 
 /// Parse an OpenSSH host-key confirmation prompt into (host, key type,
@@ -252,7 +258,11 @@ async fn serve_connection(mut stream: TcpStream, state: Arc<BrokerState>) -> Res
     write_frame(&mut stream, &reply).await
 }
 
-async fn serve(listener: TcpListener, state: Arc<BrokerState>, parent: crate::cancellation::Cancellation) {
+async fn serve(
+    listener: TcpListener,
+    state: Arc<BrokerState>,
+    parent: crate::cancellation::Cancellation,
+) {
     let mut connections = JoinSet::new();
     loop {
         tokio::select! {
@@ -310,15 +320,16 @@ impl Askpass {
         let task = tokio::spawn(serve(listener, state, parent));
         // Private per-operation wrapper directory, matching the hook-trace
         // pattern: mode 0700, unique name, removed with the guard.
-        let directory =
-            std::env::temp_dir().join(format!("desktop-askpass-{}", Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("desktop-askpass-{}", Uuid::new_v4()));
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        builder.create(&directory).context("Create askpass wrapper directory")?;
+        builder
+            .create(&directory)
+            .context("Create askpass wrapper directory")?;
         let wrapper = match write_wrapper(&directory).await {
             Ok(wrapper) => wrapper,
             Err(error) => {
@@ -469,7 +480,7 @@ mod tests {
 
     #[tokio::test]
     async fn secrets_with_newlines_or_nul_are_refused() {
-        let mut prompt = PendingAskpass::new().unwrap();
+        let prompt = PendingAskpass::new().unwrap();
         let id = prompt.id();
         assert!(!resolve(&id, Some("multi\nline".into())));
         assert!(!resolve(&id, Some("nul\0byte".into())));
@@ -484,7 +495,10 @@ mod tests {
         .unwrap();
         assert_eq!(host, "github.com");
         assert_eq!(key_type, "ED25519");
-        assert_eq!(fingerprint, "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU");
+        assert_eq!(
+            fingerprint,
+            "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
+        );
         let (host, _, _) = parse_host_key_prompt(
             "The authenticity of host '[ssh.github.com]:443 ([140.82.112.36]:443)' can't be established.\nRSA key fingerprint is SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s.\n",
         )
@@ -557,7 +571,10 @@ mod tests {
         let prompt_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
                 match receiver.recv().await {
-                    Some((9, crate::hook_progress::CommitEvent::AskpassPrompt { prompt_id, prompt })) => {
+                    Some((
+                        9,
+                        crate::hook_progress::CommitEvent::AskpassPrompt { prompt_id, prompt },
+                    )) => {
                         assert!(prompt.contains("id_ed25519"));
                         break prompt_id;
                     }
@@ -612,7 +629,11 @@ mod tests {
         stream.write_all(&request).await.unwrap();
         let prompt_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                if let Some((11, crate::hook_progress::CommitEvent::AskpassPrompt { prompt_id, .. })) = receiver.recv().await {
+                if let Some((
+                    11,
+                    crate::hook_progress::CommitEvent::AskpassPrompt { prompt_id, .. },
+                )) = receiver.recv().await
+                {
                     break prompt_id;
                 }
             }

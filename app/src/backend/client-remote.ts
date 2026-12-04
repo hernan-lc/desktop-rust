@@ -1,8 +1,6 @@
 /**
  * Remote domain endpoints for the backend client: remote management,
- * pull/fetch/push and head refreshes — including validation. Extracted
- * from client.ts per docs/refactor-plan-large-files.md; behavior
- * unchanged.
+ * pull/fetch/push and head refreshes — including validation. Extracted from client.ts; behavior unchanged.
  */
 
 import {
@@ -11,7 +9,6 @@ import {
   invalidResponse,
   toBackendError,
   validateRemoteProxy,
-
 } from './client-support'
 import type {
   FetchErrorKind,
@@ -22,7 +19,6 @@ import type {
   PushFailure,
   RemoteProxy,
   ICommitHookProgress,
-
 } from './client-support'
 import { isRecord } from '../lib/is-record'
 import type { CopilotTransportKind, CopilotRequestFn } from './client-copilot'
@@ -46,8 +42,15 @@ export class RemoteBackend {
     private readonly transportKind: CopilotTransportKind,
     private readonly requestFn: CopilotRequestFn,
     private readonly repositoryReadFn: RepositoryReadFn,
-    private readonly sendHookDecisionFn: (requestId: number, decisionId: string, ignoreFailure: boolean) => void,
-    private readonly wryHookDecisionFn: (decisionId: string, ignore: boolean) => void
+    private readonly sendHookDecisionFn: (
+      requestId: number,
+      decisionId: string,
+      ignoreFailure: boolean
+    ) => void,
+    private readonly wryHookDecisionFn: (
+      decisionId: string,
+      ignore: boolean
+    ) => void
   ) {}
 
   async repositorySafeFetchRemotes(
@@ -133,7 +136,10 @@ export class RemoteBackend {
         })
       ).length > 65536
     ) {
-      throw backendFailure('invalid_request', 'Remote update exceeds the bridge request limit')
+      throw backendFailure(
+        'invalid_request',
+        'Remote update exceeds the bridge request limit'
+      )
     }
     const value =
       this.transportKind() === 'wry'
@@ -226,7 +232,10 @@ export class RemoteBackend {
     const preview = await call('renderer_remote_head_preview')
     if (isRecord(preview) && preview.kind === 'unsupported') {
       if (this.transportKind() === 'wry') return 'unsupported'
-      throw backendFailure('unsupported', 'Remote HEAD cannot be reviewed by this backend')
+      throw backendFailure(
+        'unsupported',
+        'Remote HEAD cannot be reviewed by this backend'
+      )
     }
     if (
       !isRecord(preview) ||
@@ -402,7 +411,10 @@ export class RemoteBackend {
       this.transportKind() === 'wry' &&
       typeof (window as any).__desktop?.invokeWithProgress !== 'function'
     ) {
-      throw backendFailure('unsupported', 'Native fetch progress is unavailable')
+      throw backendFailure(
+        'unsupported',
+        'Native fetch progress is unavailable'
+      )
     }
     validateRemoteProxy(proxy, 'fetch')
     const request = {
@@ -622,7 +634,11 @@ export class RemoteBackend {
                             this.transportKind() === 'ws' &&
                             typeof requestId === 'number'
                           ) {
-                            this.sendHookDecisionFn(requestId, decisionId, ignore)
+                            this.sendHookDecisionFn(
+                              requestId,
+                              decisionId,
+                              ignore
+                            )
                           }
                         }
                         try {
@@ -759,10 +775,16 @@ export class RemoteBackend {
             pushErrorKinds.includes(result.error_kind as PushErrorKind))
         ))
     )
-      throw backendFailure('push_outcome_uncertain', 'Push outcome is uncertain; inspect the remote')
+      throw backendFailure(
+        'push_outcome_uncertain',
+        'Push outcome is uncertain; inspect the remote'
+      )
     if (result.code === 0) {
       if (result.error_kind !== null || result.hook_failed === true)
-        throw backendFailure('push_outcome_uncertain', 'Invalid push result; inspect the remote')
+        throw backendFailure(
+          'push_outcome_uncertain',
+          'Invalid push result; inspect the remote'
+        )
       return
     }
     return {

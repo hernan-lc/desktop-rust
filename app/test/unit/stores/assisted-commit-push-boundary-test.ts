@@ -64,7 +64,7 @@ let beforeAliasFenceCapture: (() => Promise<void>) | undefined
  * tolerated here while every other failure propagates. Where a hook models
  * foreign interference through Git operations, probe-mode runs may exercise
  * reduced certification; full certification still runs in the normal realm.
- * The flip-phase harness redesign is tracked in rust/ROADMAP.md. */
+ */
 const fireHarnessHook = async <A extends ReadonlyArray<unknown>>(
   hook: ((...args: A) => Promise<void>) | undefined,
   ...args: A

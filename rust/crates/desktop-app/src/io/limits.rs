@@ -209,12 +209,9 @@ pub struct Permit {
 }
 
 impl Permit {
-    pub fn bytes(&self) -> usize {
-        self.bytes
-    }
-
     /// Give back everything above `bytes`, for a reservation that turned out
     /// larger than what was actually used.
+    #[cfg(test)]
     pub fn shrink_to(&mut self, bytes: usize) {
         if bytes < self.bytes {
             self.budget.release(self.bytes - bytes);
@@ -258,13 +255,6 @@ impl Resources {
     /// Profile from the environment, with the default machine limits.
     pub fn from_env() -> Self {
         Self::new(Limits::for_profile(Profile::from_env()))
-    }
-
-    /// Stop admitting stream data and wake any blocked reader or writer.
-    pub fn close(&self) {
-        self.process_slots.close();
-        self.input.close();
-        self.output.close();
     }
 }
 

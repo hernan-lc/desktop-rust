@@ -158,12 +158,10 @@ function makeModel(
   }
 }
 
-
 function assertCommitMessageGenerationCancelled(error: unknown): boolean {
   assert.ok(error instanceof CommitMessageGenerationCancelledError)
   return true
 }
-
 
 describe('Copilot runtime availability', () => {
   it('uses the host runtime probe', async () => {
@@ -555,9 +553,6 @@ describe('CopilotStore commit message generation cancellation', () => {
     assert.strictEqual(await sharedDiscovery, models)
     assert.strictEqual(createClientAccounts.length, 1)
   })
-
-
-
 })
 
 describe('getLowestReasoningEffort', () => {

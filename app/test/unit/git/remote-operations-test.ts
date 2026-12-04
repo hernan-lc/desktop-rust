@@ -226,7 +226,8 @@ describe('git/remote operations', () => {
         await fetch(repository, remote)
         const [branch] = await getBranches(
           repository,
-          undefined, `refs/remotes/${remoteName}/topic`
+          undefined,
+          `refs/remotes/${remoteName}/topic`
         )
         assert(branch !== undefined)
 
@@ -259,7 +260,8 @@ describe('git/remote operations', () => {
           await fetch(repository, remote)
           const [base] = await getBranches(
             repository,
-            undefined, `refs/remotes/${remoteName}/master`
+            undefined,
+            `refs/remotes/${remoteName}/master`
           )
           assert(base !== undefined)
           const target = await getBranchOrError(repository, 'master')

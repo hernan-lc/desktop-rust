@@ -1,16 +1,13 @@
 # Rust host development
 
-This directory contains the Rust replacement for GitHub Desktop's host,
-domain logic, CLI, and transports. The React renderer in `app/` remains the
-user interface; Vite builds it and `rust/crates/desktop-app` hosts it with
-Tao/Wry.
+This directory contains the Rust host, domain logic, CLI, and transports. The
+React renderer in `app/` remains the user interface; Vite builds it and
+`rust/crates/desktop-app` hosts it with Tao/Wry.
 
-Migration status and remaining work are tracked in:
+Migration documentation:
 
-- [`MIGRATION.md`](MIGRATION.md) — architecture and validation rules
-- [`ROADMAP.md`](ROADMAP.md) — ordered migration worklist
-- [`TODO.md`](TODO.md) — platform and release gaps
-- [`../docs/migration/status.md`](../docs/migration/status.md) — current capability status
+- [`MIGRATION.md`](MIGRATION.md) — architecture and Linux validation gate
+- [`../docs/migration/status.md`](../docs/migration/status.md) — capability status
 - [`../docs/migration/removals.md`](../docs/migration/removals.md) — removal gates
 
 ## Layout
@@ -19,8 +16,7 @@ Migration status and remaining work are tracked in:
 - `crates/bridge` — authenticated loopback WebSocket/HTTP bridge.
 - `crates/cli` — `desktop-rs` command-line entry point and test server.
 - `crates/desktop-app` — active Tao/Wry desktop shell.
-- `crates/desktop-shell-core-legacy` — legacy shell services being merged or retired.
-- `crates/native` — legacy independent host, not the target architecture.
+- `crates/native` — legacy independent host retained for compatibility evidence.
 - `tests` — Rust and TypeScript integration helpers.
 
 ## Routine commands
@@ -36,7 +32,7 @@ pnpm migration:check
 pnpm test
 ```
 
-Run Rust commands from the repository root unless a crate document says otherwise:
+Run Rust commands from the repository root:
 
 ```sh
 cargo fmt --all -- --check
@@ -76,4 +72,4 @@ through the same bridge; build the renderer first with `pnpm vite:build`.
 A replacement is not evidence of migration by itself. Keep runtime test
 evidence with every removal: focused Vitest/Rust tests, typecheck/lint/format,
 migration metrics, and the relevant shell or package smoke test. The full
-validation gate is listed in [`MIGRATION.md`](MIGRATION.md).
+Linux validation gate is listed in [`MIGRATION.md`](MIGRATION.md).

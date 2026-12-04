@@ -12,9 +12,7 @@ use crate::ipc::protocol::{
     WindowAction, WindowQuery,
 };
 use crate::models::app_state::AppState;
-use crate::models::misc::{
-    AppleActionOnDoubleClick, Architecture, DesktopNotificationPermission, ThemeSource,
-};
+use crate::models::misc::{AppleActionOnDoubleClick, Architecture, ThemeSource};
 use crate::platform;
 
 use super::commands;
@@ -206,7 +204,7 @@ pub fn send(app: &DesktopApp, state: &mut AppState, msg: &IpcMessage) -> Result<
             // Only send the menu back when something actually changed. The
             // renderer re-sends its menu state on every store update, so an
             // unconditional reply is a never-ending loop between the two
-            // (the the legacy shell main process guarded against the same thing).
+            // (the legacy shell main process guarded against the same thing).
             if !apply_menu_state(&mut state.app_menu.items, &updates) {
                 return Ok(false);
             }
@@ -324,9 +322,16 @@ fn apply_menu_state(items: &mut [SerializableMenuItem], updates: &[MenuStateUpda
     }
     changed
 }
-
-pub fn notification_permission_default() -> DesktopNotificationPermission {
-    DesktopNotificationPermission::Default
+/// `log` channel: renderer log lines are forwarded to the main-process logger
+/// (`main.ts` used winston). We map them onto `tracing` levels.
+fn log_renderer(level: &str, message: &str) {
+    match level.to_ascii_lowercase().as_str() {
+        "error" => tracing::error!(target: "renderer", "{message}"),
+        "warn" | "warning" => tracing::warn!(target: "renderer", "{message}"),
+        "debug" => tracing::debug!(target: "renderer", "{message}"),
+        "trace" => tracing::trace!(target: "renderer", "{message}"),
+        _ => tracing::info!(target: "renderer", "{message}"),
+    }
 }
 
 #[cfg(test)]
@@ -359,17 +364,5 @@ mod tests {
         assert!(!apply_menu_state(&mut menu, &[update("push", true)]));
         assert!(!apply_menu_state(&mut menu, &[update("unknown", false)]));
         assert!(!apply_menu_state(&mut menu, &[]));
-    }
-}
-
-/// `log` channel: renderer log lines are forwarded to the main-process logger
-/// (`main.ts` used winston). We map them onto `tracing` levels.
-fn log_renderer(level: &str, message: &str) {
-    match level.to_ascii_lowercase().as_str() {
-        "error" => tracing::error!(target: "renderer", "{message}"),
-        "warn" | "warning" => tracing::warn!(target: "renderer", "{message}"),
-        "debug" => tracing::debug!(target: "renderer", "{message}"),
-        "trace" => tracing::trace!(target: "renderer", "{message}"),
-        _ => tracing::info!(target: "renderer", "{message}"),
     }
 }

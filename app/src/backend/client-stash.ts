@@ -1,7 +1,6 @@
 /**
  * Stash domain endpoints for the backend client: stash lifecycle
- * operations including validation. Extracted from client.ts per
- * docs/refactor-plan-large-files.md; behavior unchanged.
+ * operations including validation. Extracted from client.ts; behavior unchanged.
  */
 
 import {
@@ -9,7 +8,6 @@ import {
   backendFailure,
   invalidResponse,
   toBackendError,
-
 } from './client-support'
 import { isRecord } from '../lib/is-record'
 import type { CopilotTransportKind, CopilotRequestFn } from './client-copilot'
@@ -91,7 +89,10 @@ export class StashBackend {
         retryable: false,
       })
     if (value.code !== 0)
-      throw backendFailure('git_error', `${value.stderr || 'Stash save failed'}; inspect saved changes and the index`)
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Stash save failed'}; inspect saved changes and the index`
+      )
     return value.created
   }
 
@@ -186,6 +187,9 @@ export class StashBackend {
           retryable: false,
         })
     } else if (value.code === 0) return
-    throw backendFailure('git_error', `${value.stderr || 'Stash operation failed'}; inspect the working tree and saved changes`)
+    throw backendFailure(
+      'git_error',
+      `${value.stderr || 'Stash operation failed'}; inspect the working tree and saved changes`
+    )
   }
 }

@@ -9,8 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use desktop_backend::{Operation, Repository, cancellation::Cancellation};
 use crate::error::{AppError, Result};
+use desktop_backend::{Operation, Repository, cancellation::Cancellation};
 use serde::Deserialize;
 use serde_json::Value;
 

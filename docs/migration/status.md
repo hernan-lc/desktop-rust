@@ -1,49 +1,37 @@
 # Migration status
 
-This file summarizes current capability status. It is not a session log; use
-`pnpm migration:status` for live numeric metrics and `rust/ROADMAP.md` for the
-remaining worklist.
+The Electron/Webpack/esbuild migration is complete for the active Linux
+development and test toolchain. Linux is the validation target for this
+branch; macOS, Windows, signing, notarization, production updates, and
+production OAuth evidence are release work outside this merge scope.
+
+Use `pnpm migration:status` for live numeric metrics. Do not copy those
+numbers here.
 
 ## Current state
 
-| Area | Status | Main remaining gap |
+| Area | Status | Remaining caveat |
 | --- | --- | --- |
-| Renderer build | Vite builds the React renderer. | Bundle size and legacy browser compatibility shims. |
-| Desktop shell | Tao/Wry shell is active on Linux. | Real macOS/Windows validation and production shutdown/package evidence. |
-| Headless bridge | Authenticated loopback WebSocket bridge serves typed operations. | Security review, reconnect/load validation, and request-budget review. |
-| Git operations | Measured renderer-driven Git command sites are zero. | Hook environment, trampoline ownership, and final shim removal. |
-| Assisted commit | Typed host operations perform Git object/index/commit work. | Transaction ownership still depends on the browser-incomplete async-context design. |
-| Copilot | Rust owns runtime discovery/probing, model/quota metadata, and session execution end to end; every renderer SDK reference is type-only and erased at compile time. | Live Rust-client turn validation, durable session recovery, and packaged runtime layout. |
-| GitHub/API | Some typed operations exist. | Broad PR/issue/check/enterprise/pagination/cancellation migration. |
-| Credentials | Rust credential broker serves scoped Git operations; SSH interactive authentication (passphrases, binary-pinned GitHub host keys, user-confirmed unknown hosts, password auth) is host-brokered with renderer dialogs answering through the owning operation's channel. | Account/keychain and remaining `keytar` shim flows; Windows askpass verification. |
-| Packaging | Rust/Vite development package exists. | Relocated smoke, signing, notarization, update channel, license inventory. |
-| Tests | Vitest is the only TypeScript runner and uses the Rust backend; per-file backend lifetime is the decided policy. | Full-suite interference isolation. |
+| Renderer build | Vite builds the React renderer. | Bundle size and browser compatibility shims continue to be pruned. |
+| Desktop shell | Tao/Wry shell is active on Linux. | Real macOS/Windows validation is pending. |
+| Headless bridge | Authenticated loopback WebSocket bridge serves typed operations. | Reconnect, load, and security hardening continue. |
+| Git operations | Renderer-driven Git command sites are zero. | Hook environment and final compatibility cleanup remain gated by runtime evidence. |
+| Assisted commit | Typed host operations perform Git object, index, and commit work. | Publication recovery and upstream edge cases continue to receive runtime evidence. |
+| Copilot | Rust owns runtime discovery, probing, model and quota metadata, and session execution. | Packaged runtime layout and long-running recovery need more evidence. |
+| GitHub/API | Typed operations cover the migrated workflows. | Broader enterprise, pagination, cancellation, PR, issue, and check coverage continues. |
+| Credentials | Rust credential broker serves scoped Git operations. | Account/keychain edge cases and Windows askpass validation remain platform work. |
+| Packaging | Rust/Vite development package exists. | Relocated smoke, signing, notarization, update channel, and license inventory are incomplete. |
+| Tests | Vitest is the only TypeScript runner and uses the Rust backend. | Full-suite interference isolation continues. |
 
 ## Measured baseline
 
-The enforced numeric baseline lives in `rust/migration-baseline.json`; use
-`pnpm migration:status` for current values rather than copying them here.
+The enforced numeric baseline lives in `rust/migration-baseline.json`.
+Renderer imports of the tracked Node/Electron compatibility surface are zero.
+These measurements are guards against regressions, not proof that every product
+workflow has production parity.
 
-- Renderer `transportKind` fallback checks and renderer-driven Git command
-  sites are zero.
-- Renderer imports of `dugite`, `os`, `crypto`, `keytar`, `fs`,
-  `child_process`, `path`, `stream`, `stream/promises`, `registry-js`,
-  `desktop-trampoline`, `desktop-notifications`, `buffer`, and `events` are
-  zero.
-- Renderer imports of `async_hooks` (assisted-commit operation context) and
-  `net` (trampoline server) remain nonzero.
-- Vitest runs every TypeScript test. Measured `node:test` compatibility
-  imports and node-style mock compatibility are zero; the transitional
-  `node-compatible-mock` helper has been removed.
+## Important contracts
 
-These measurements do not mean migration is complete. They exclude the internal
-implementation of compatibility shims, host crates, test helpers, and workflows
-that still need runtime validation.
-
-## Important open contracts
-
-- Assisted-commit ownership must move from Node-style async context propagation
-  to explicit Rust transaction ownership before the async-hooks shim can be removed.
 - Remote discovery may preserve configured URLs exactly, while typed transport
   operations must independently reject unsafe or credential-bearing destinations.
 - Missing alternate object directories are strict during push but non-fatal for
@@ -54,6 +42,5 @@ that still need runtime validation.
 ## Evidence expectations
 
 A status change is credible only with current runtime evidence. Use focused
-Vitest/Rust tests plus the validation gate in `rust/MIGRATION.md`. Do not copy
-historical one-off session results into this file unless they are reproducible
-from the current checkout.
+Vitest/Rust tests plus the Linux validation gate in
+[`../../rust/MIGRATION.md`](../../rust/MIGRATION.md).

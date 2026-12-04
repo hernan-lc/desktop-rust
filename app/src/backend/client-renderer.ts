@@ -1,9 +1,9 @@
 /** Renderer-scoped repository operations extracted from BackendClient. */
 
 import {
-  serializeGitEnvironment,  backendFailure,
+  serializeGitEnvironment,
+  backendFailure,
   invalidResponse,
-
 } from './client-support'
 import { isRecord } from '../lib/is-record'
 import type { CopilotTransportKind, CopilotRequestFn } from './client-copilot'
@@ -29,10 +29,14 @@ export class RendererBackend {
     filter: ReadonlyArray<string> | undefined,
     environment?: Record<string, string | undefined>
   ): Promise<{ readonly path: string; readonly hooks: ReadonlyArray<string> }> {
-    const value = await this.repositoryReadFn(repositoryPath, 'renderer_hooks', {
-      filter: filter ?? null,
-      environment: serializeGitEnvironment(environment),
-    })
+    const value = await this.repositoryReadFn(
+      repositoryPath,
+      'renderer_hooks',
+      {
+        filter: filter ?? null,
+        environment: serializeGitEnvironment(environment),
+      }
+    )
     if (
       isRecord(value) &&
       typeof value.path === 'string' &&
@@ -58,7 +62,10 @@ export class RendererBackend {
     softwareRendering: boolean
   ): Promise<Buffer> {
     if (input.length > 256 * 1024) {
-      throw backendFailure('invalid_request', 'Invalid renderer credential request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid renderer credential request'
+      )
     }
     const value = await this.repositoryReadFn(
       repositoryPath,
@@ -99,7 +106,9 @@ export class RendererBackend {
     )
       throw backendFailure('invalid_request', 'Invalid history pagination')
     const params = {
-      ...(this.transportKind() === 'wry' ? { commitish: revision } : { revision }),
+      ...(this.transportKind() === 'wry'
+        ? { commitish: revision }
+        : { revision }),
       limit,
       skip,
       first_parent: firstParent,
@@ -292,7 +301,11 @@ export class RendererBackend {
         params
       )
     }
-    return this.comparisonSession.decodeComparisonSnapshot(repositoryPath, value, !mergeBase)
+    return this.comparisonSession.decodeComparisonSnapshot(
+      repositoryPath,
+      value,
+      !mergeBase
+    )
   }
 
   async repositoryRendererWorkingDiff(

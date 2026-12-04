@@ -1,8 +1,7 @@
 /**
  * Merge domain endpoints for the backend client: merge start/finish,
  * squash aborts, fast-forwards and merge-base/tree previews — including
- * validation. Extracted from client.ts per
- * docs/refactor-plan-large-files.md; behavior unchanged.
+ * validation. Extracted from client.ts; behavior unchanged.
  */
 
 import {
@@ -10,11 +9,8 @@ import {
   backendFailure,
   invalidResponse,
   toBackendError,
-
 } from './client-support'
-import type {
-
-} from './client-support'
+import type {} from './client-support'
 import { isRecord } from '../lib/is-record'
 import type { CopilotTransportKind, CopilotRequestFn } from './client-copilot'
 import type { RepositoryReadFn } from './client-branch'
@@ -50,7 +46,11 @@ export class MergeBackend {
               operation,
             },
           })
-        : await this.repositoryReadFn(repositoryPath, operation.method, operation)
+        : await this.repositoryReadFn(
+            repositoryPath,
+            operation.method,
+            operation
+          )
     if (
       value !== null &&
       (typeof value !== 'string' ||
@@ -81,7 +81,11 @@ export class MergeBackend {
               operation,
             },
           })
-        : await this.repositoryReadFn(repositoryPath, operation.method, operation)
+        : await this.repositoryReadFn(
+            repositoryPath,
+            operation.method,
+            operation
+          )
     if (isRecord(value) && (value.kind === 'clean' || value.kind === 'invalid'))
       return { kind: value.kind }
     if (
@@ -135,7 +139,10 @@ export class MergeBackend {
         retryable: false,
       })
     if (result.code !== 0)
-      throw backendFailure('git_error', `${result.stderr || 'Unable to complete the merge'}; inspect HEAD and the index`)
+      throw backendFailure(
+        'git_error',
+        `${result.stderr || 'Unable to complete the merge'}; inspect HEAD and the index`
+      )
     return result.stdout
   }
 
@@ -185,9 +192,14 @@ export class MergeBackend {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Squash abort outcome is uncertain; inspect the repository')
+      throw invalidResponse(
+        'Squash abort outcome is uncertain; inspect the repository'
+      )
     if (result.code !== 0)
-      throw backendFailure('git_error', `${result.stderr || 'Unable to abort the squash'}; inspect the repository`)
+      throw backendFailure(
+        'git_error',
+        `${result.stderr || 'Unable to abort the squash'}; inspect the repository`
+      )
   }
 
   async fastForwardRepositoryBranches(
@@ -213,7 +225,10 @@ export class MergeBackend {
           branch.sha.length !== branch.upstreamSha.length
       )
     )
-      throw backendFailure('invalid_request', 'Reviewed tracking branches are required')
+      throw backendFailure(
+        'invalid_request',
+        'Reviewed tracking branches are required'
+      )
     const request = {
       branches: branches.map(branch => ({
         ref: branch.ref,
@@ -269,7 +284,9 @@ export class MergeBackend {
       })
     }
     if (!isRecord(result) || (result.code !== 0 && result.code !== 1))
-      throw invalidResponse('Fast-forward outcome is uncertain; inspect tracking branches')
+      throw invalidResponse(
+        'Fast-forward outcome is uncertain; inspect tracking branches'
+      )
   }
 
   async startRepositoryMerge(
@@ -294,7 +311,10 @@ export class MergeBackend {
       ) ||
       !request.current_ref.startsWith('refs/heads/')
     )
-      throw backendFailure('invalid_request', 'Reviewed source and current branches are required')
+      throw backendFailure(
+        'invalid_request',
+        'Reviewed source and current branches are required'
+      )
     const call = (
       method: 'renderer_merge_start_preview' | 'renderer_merge_start',
       extra: Record<string, unknown> = {}
@@ -336,7 +356,9 @@ export class MergeBackend {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Merge outcome is uncertain; inspect the repository')
+      throw invalidResponse(
+        'Merge outcome is uncertain; inspect the repository'
+      )
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code === 0 && result.outcome === 'up_to_date')
       return 'up_to_date'

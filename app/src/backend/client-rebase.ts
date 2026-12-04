@@ -1,8 +1,7 @@
 /**
  * Rebase domain endpoints for the backend client: interactive,
  * start/continue and state inspection — including validation.
- * Extracted from client.ts per docs/refactor-plan-large-files.md;
- * behavior unchanged.
+ * Extracted from client.ts; behavior unchanged.
  */
 
 import {
@@ -10,7 +9,6 @@ import {
   backendFailure,
   invalidResponse,
   toBackendError,
-
   FetchProgressChunk,
 } from './client-support'
 import { isRecord } from '../lib/is-record'
@@ -53,7 +51,10 @@ export class RebaseBackend {
         (request.commit_message.length > 1024 * 1024 ||
           request.commit_message.includes('\0')))
     )
-      throw backendFailure('invalid_request', 'Invalid interactive rebase request')
+      throw backendFailure(
+        'invalid_request',
+        'Invalid interactive rebase request'
+      )
     const value =
       this.transportKind() === 'wry'
         ? await this.requestFn(
@@ -132,7 +133,10 @@ export class RebaseBackend {
       (request.current_branch !== null &&
         !request.current_branch.startsWith('refs/heads/'))
     )
-      throw backendFailure('invalid_request', 'Reviewed branches and current HEAD are required')
+      throw backendFailure(
+        'invalid_request',
+        'Reviewed branches and current HEAD are required'
+      )
     const call = (
       method: 'renderer_rebase_start_preview' | 'renderer_rebase_start',
       extra: Record<string, unknown> = {}
@@ -185,12 +189,17 @@ export class RebaseBackend {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Rebase outcome is uncertain; inspect the repository')
+      throw invalidResponse(
+        'Rebase outcome is uncertain; inspect the repository'
+      )
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code === 0 && result.outcome === 'up_to_date')
       return 'up_to_date'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure('git_error', `${result.stderr || 'Unable to start rebase'}; inspect the repository`)
+    throw backendFailure(
+      'git_error',
+      `${result.stderr || 'Unable to start rebase'}; inspect the repository`
+    )
   }
 
   async continueRepositoryRebase(
@@ -256,10 +265,15 @@ export class RebaseBackend {
       typeof result.stdout !== 'string' ||
       typeof result.stderr !== 'string'
     )
-      throw invalidResponse('Rebase outcome is uncertain; inspect the repository')
+      throw invalidResponse(
+        'Rebase outcome is uncertain; inspect the repository'
+      )
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure('git_error', `${result.stderr || 'Unable to continue rebase'}; inspect the repository`)
+    throw backendFailure(
+      'git_error',
+      `${result.stderr || 'Unable to continue rebase'}; inspect the repository`
+    )
   }
 
   async repositoryRebaseState(repositoryPath: string): Promise<{

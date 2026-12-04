@@ -322,7 +322,6 @@ initializeRendererNotificationHandler(notificationsStore)
 
 installAskpassHandler(dispatcher)
 
-
 ipcRenderer.on('focus', () => {
   const { selectedState } = appStore.getState()
 

@@ -2,7 +2,7 @@
  * Copilot domain endpoints for the backend client: runtime probe, model
  * catalog, quota snapshots, session lifecycle and commit-message
  * generation — including all response validation. Extracted from
- * client.ts per docs/refactor-plan-large-files.md; behavior unchanged.
+ * client.ts; behavior unchanged.
  * Transport access is constructor-injected as narrow primitives so the
  * domain never re-couples to the full client.
  */

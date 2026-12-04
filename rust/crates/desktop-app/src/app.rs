@@ -425,7 +425,6 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let paths = AppPaths {
             user_data: root.clone(),
-            app_path: root.clone(),
             exec_path: root.join("desktop"),
             copilot_dir: None,
         };

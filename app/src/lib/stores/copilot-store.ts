@@ -1,5 +1,4 @@
 import type {
-  CopilotClient,
   SessionConfig,
   ModelBillingTokenPrices,
   GitHubTokenProvider,
@@ -736,7 +735,6 @@ export function isCopilotConflictResolutionAbortError(
   return error instanceof CopilotConflictResolutionAbortError
 }
 
-
 /**
  * This store manages Copilot model metadata and creates clients lazily when a
  * Copilot feature is used.
@@ -1009,8 +1007,8 @@ export class CopilotStore extends BaseStore {
    * @param request Optional model request. When omitted or `{ kind: 'copilot',
    *   modelId: null }`, falls back to the cheapest available built-in model.
    *   When `kind === 'byok'`, the supplied {@link CopilotProviderConfig} is
-   *   forwarded to {@link CopilotClient.createSession} so the SDK talks to
-   *   the user's own provider instead of GitHub's.
+   *   forwarded to the host Copilot session so it talks to the user's own
+   *   provider instead of GitHub's.
    * @param commitMessageRules Optional repository commit-message rules. The
    *   subset of rules github.com will evaluate on push are embedded in the
    *   user prompt as human-readable constraints so the generated message is
@@ -1530,7 +1528,10 @@ export class CopilotStore extends BaseStore {
             .catch(() => {})
         }
 
-        if (typeof responseContent !== 'string' || responseContent.length === 0) {
+        if (
+          typeof responseContent !== 'string' ||
+          responseContent.length === 0
+        ) {
           throw new Error('No response from Copilot')
         }
 

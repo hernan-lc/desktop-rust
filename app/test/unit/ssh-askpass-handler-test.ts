@@ -4,10 +4,7 @@ import assert from 'node:assert'
 const replies: Array<{ promptId: string; secret: string | null }> = []
 const popups: Array<{
   keyPath: string
-  onSubmit: (
-    passphrase: string | undefined,
-    storePassphrase: boolean
-  ) => void
+  onSubmit: (passphrase: string | undefined, storePassphrase: boolean) => void
 }> = []
 const hostKeyPopups: Array<{
   host: string
@@ -16,10 +13,7 @@ const hostKeyPopups: Array<{
 }> = []
 const passwordPopups: Array<{
   username: string
-  onSubmit: (
-    password: string | undefined,
-    storePassword: boolean
-  ) => void
+  onSubmit: (password: string | undefined, storePassword: boolean) => void
 }> = []
 
 let registeredHandler:
@@ -166,7 +160,10 @@ describe('SSH askpass handler', () => {
     popups[0].onSubmit('typed-secret', true)
     assert.equal(replies[0].secret, 'typed-secret')
     await vi.waitFor(() =>
-      assert.equal(storedPassphrases.get('/home/user/.ssh/id_rsa'), 'typed-secret')
+      assert.equal(
+        storedPassphrases.get('/home/user/.ssh/id_rsa'),
+        'typed-secret'
+      )
     )
   })
 
