@@ -18,6 +18,7 @@ use desktop_core::{
     application::{ApplicationService, BACKEND_VERSION},
     cancellation::{self, Cancellation},
 };
+#[cfg(test)]
 use repository_paths::retained_staging_path_value;
 use serde::Deserialize;
 use serde_json::json;
