@@ -1299,13 +1299,13 @@ fn editor_cli_uses_literal_raw_arguments_and_preserves_terminal_status() {
     symlink("/bin/sh", &alias).unwrap();
     let native = f
         .command(alias.to_str().unwrap())
-        .args(["-c", r#"tr '\\000' '\\n' </proc/$$/cmdline | head -n 1"#])
+        .args(["-c", r#"tr '\000' '\n' </proc/$$/cmdline | head -n 1"#])
         .output()
         .unwrap();
     assert!(native.status.success());
     editor_preference(
         &f,
-        json!({"kind":"command","program":alias,"args":["-c",r#"tr '\\000' '\\n' </proc/$$/cmdline | head -n 1"#],"terminal":false}),
+        json!({"kind":"command","program":alias,"args":["-c",r#"tr '\000' '\n' </proc/$$/cmdline | head -n 1"#],"terminal":false}),
     );
     let via_editor = editor_command(&f)
         .args(["editor", "file"])
