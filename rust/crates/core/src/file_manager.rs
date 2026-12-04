@@ -3,14 +3,14 @@ use crate::{Registry, Repository, cancellation};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
 use std::path::PathBuf;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use {
     serde_json::json,
     std::{process::Stdio, time::Duration},
     tokio::sync::Semaphore,
 };
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 static OPENERS: Semaphore = Semaphore::const_new(8);
 
 /// Reveal only a registered repository root using a fixed platform command.
@@ -42,7 +42,7 @@ pub async fn reveal_registered_repository(registry: Registry, path: PathBuf) -> 
     launch(canonical).await
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 async fn launch(path: PathBuf) -> Result<Value> {
     let permit = OPENERS
         .try_acquire()
@@ -53,6 +53,18 @@ async fn launch(path: PathBuf) -> Result<Value> {
         // an application bundle or another executable package.
         let mut command = tokio::process::Command::new("/usr/bin/open");
         command.arg("-R").arg(&path);
+        command
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        // Use the system copy rather than PATH. Explorer reports unreliable
+        // nonzero exit codes even when it successfully opens a folder.
+        let root = std::env::var_os("SystemRoot")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        let mut command = tokio::process::Command::new(root.join("explorer.exe"));
+        command.arg(&path);
         command
     };
     #[cfg(target_os = "linux")]
@@ -82,7 +94,7 @@ async fn launch(path: PathBuf) -> Result<Value> {
         child.wait().await
     });
     match tokio::time::timeout(Duration::from_millis(200), &mut monitor).await {
-        Ok(Ok(Ok(status))) if !status.success() => {
+        Ok(Ok(Ok(status))) if !status.success() && !cfg!(windows) => {
             bail!("The file manager could not open the repository")
         }
         Ok(Ok(Err(error))) => {
@@ -95,7 +107,7 @@ async fn launch(path: PathBuf) -> Result<Value> {
     Ok(json!({"launched": true}))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 async fn launch(_path: PathBuf) -> Result<Value> {
     bail!("Opening a repository in the file manager is not supported on this platform")
 }

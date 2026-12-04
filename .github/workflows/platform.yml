@@ -1,0 +1,60 @@
+name: Platform compile
+
+on:
+  push:
+    branches: [development]
+    paths:
+      - 'rust/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/platform.yml'
+  pull_request:
+    branches: [development]
+    paths:
+      - 'rust/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/platform.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: '4'
+
+jobs:
+  headless-compile:
+    name: ${{ matrix.os }} headless compile
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          workspaces: . -> rust/target
+          shared-key: ${{ matrix.os }}
+          cache-on-failure: true
+      - name: Check headless crates compile
+        working-directory: rust
+        run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
+      - name: Compile headless tests without running platform-specific suites
+        working-directory: rust
+        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --no-run --locked
