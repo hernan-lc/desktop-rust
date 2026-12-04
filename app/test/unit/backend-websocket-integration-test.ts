@@ -49,6 +49,23 @@ import { ManualConflictResolution } from '../../src/models/manual-conflict-resol
 import { MultiCommitOperationStepKind } from '../../src/models/multi-commit-operation'
 
 const enabled = process.env.DESKTOP_TEST_BRIDGE === '1'
+const canSandboxXdgOpen =
+  process.platform === 'linux' &&
+  existsSync('/usr/bin/xdg-open') &&
+  spawnSync(
+    'unshare',
+    [
+      '--user',
+      '--map-root-user',
+      '--mount',
+      '--propagation',
+      'private',
+      'sh',
+      '-c',
+      'mount --bind /usr/bin/xdg-open /usr/bin/xdg-open',
+    ],
+    { stdio: 'ignore' }
+  ).status === 0
 const route = vi.hoisted(() => ({
   client: undefined as BackendClient | undefined,
 }))
@@ -840,7 +857,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       expect(await readFile(file, 'utf8')).toBe('original')
     }, 60_000)
 
-    it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/xdg-open'))(
+    it.skipIf(!canSandboxXdgOpen)(
       'reveals a saved repository without changing selection or trusting PATH',
       async () => {
         directory = await mkdtemp(path.join(tmpdir(), 'desktop-reveal-bridge-'))
