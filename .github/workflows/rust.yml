@@ -27,6 +27,9 @@ env:
   # The repository defaults Cargo to one job for low-memory devices; CI runners
   # have enough memory to compile dependencies in parallel.
   CARGO_BUILD_JOBS: '4'
+  # Linux linking is a significant cost in uncached Rust jobs. mold is a
+  # drop-in replacement for GNU ld; macOS/Windows keep their platform linkers.
+  RUSTFLAGS: -C link-arg=-fuse-ld=mold
 
 jobs:
   headless:
@@ -38,6 +41,10 @@ jobs:
           submodules: recursive
       - name: Verify submodules are present
         run: git submodule update --init --recursive
+      - name: Install the mold linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mold
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -47,7 +54,7 @@ jobs:
           rustup default stable
           rustup component add rustfmt clippy
       - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> rust/target
           shared-key: linux
@@ -134,14 +141,14 @@ jobs:
       - name: Install Linux webview dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth mold
       - name: Set up Rust
         run: |
           rustup update stable --no-self-update
           rustup default stable
           rustup component add clippy
       - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> rust/target
           shared-key: linux
@@ -207,13 +214,13 @@ jobs:
       - name: Install Linux webview dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth mold
       - name: Set up Rust
         run: |
           rustup update stable --no-self-update
           rustup default stable
       - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> rust/target
           shared-key: linux
