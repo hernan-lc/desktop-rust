@@ -1346,9 +1346,14 @@ fn editor_cli_uses_literal_raw_arguments_and_preserves_terminal_status() {
     let repo = shell_quote(f.repo.to_str().unwrap());
     let config = shell_quote(f.root.join("registry.json").to_str().unwrap());
     let line = format!("{binary} -C {repo} --config {config} editor file");
+    let script_args: &[&str] = if cfg!(target_os = "macos") {
+        &["-q", "-e", "/dev/null", "sh", "-c", &line]
+    } else {
+        &["-q", "-e", "-c", &line, "/dev/null"]
+    };
     let mut process = f
         .command("script")
-        .args(["-q", "-e", "-c", &line, "/dev/null"])
+        .args(script_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
