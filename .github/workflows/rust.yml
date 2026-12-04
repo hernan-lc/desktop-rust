@@ -5,11 +5,15 @@ on:
     paths-ignore:
       - 'docs/**'
       - '*.md'
+      - '.github/**'
+      - '!.github/workflows/rust.yml'
   pull_request:
     branches: [development]
     paths-ignore:
       - 'docs/**'
       - '*.md'
+      - '.github/**'
+      - '!.github/workflows/rust.yml'
   workflow_dispatch:
 
 concurrency:
