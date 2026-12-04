@@ -3,14 +3,34 @@ name: 'Code scanning - action'
 on:
   push:
     branches: ['development']
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
+    paths:
+      - 'app/src/**'
+      - 'script/**'
+      - 'rust/crates/*/src/**'
+      - 'rust/crates/*/build.rs'
+      - 'rust/crates/*/Cargo.toml'
+      - 'rust/crates/vite_build.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/codeql/**'
+      - '.github/workflows/codeql.yml'
   pull_request:
     branches: ['development']
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
+    paths:
+      - 'app/src/**'
+      - 'script/**'
+      - 'rust/crates/*/src/**'
+      - 'rust/crates/*/build.rs'
+      - 'rust/crates/*/Cargo.toml'
+      - 'rust/crates/vite_build.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/codeql/**'
+      - '.github/workflows/codeql.yml'
   workflow_dispatch:
   schedule:
     - cron: '0 19 * * 0'
