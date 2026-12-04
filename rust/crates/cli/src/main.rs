@@ -991,7 +991,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                 }
                 RegistryAction::Forget { path } => {
                     // Missing repositories can still be forgotten by their saved absolute path.
-                    registry.forget(&path.canonicalize().unwrap_or(path))?
+                    registry.forget(&path.canonicalize().map(desktop_core::display_canonical).unwrap_or(path))?
                 }
             };
             println!("{}", serde_json::to_string(&data.public_view()?)?);

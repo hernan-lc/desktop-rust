@@ -207,6 +207,28 @@ impl Client {
     }
 }
 
+fn copilot_prebuild_dir() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        os => os,
+    };
+    let arch = if std::env::consts::ARCH == "x86_64" {
+        "x64"
+    } else {
+        std::env::consts::ARCH
+    };
+    format!("{os}-{arch}")
+}
+
+fn raw_editor_name() -> std::ffi::OsString {
+    if cfg!(target_os = "macos") {
+        std::ffi::OsString::from("raw- \" $(touch must-not-exist)\n.txt")
+    } else {
+        std::ffi::OsString::from_vec(b"raw-\xff \" $(touch must-not-exist)\n.txt".to_vec())
+    }
+}
+
 // The test executable doubles as a deterministic, offline Copilot runtime.
 // The wrapper preserves its protocol stdout on fd 3, away from libtest output.
 #[test]
@@ -345,14 +367,7 @@ async fn copilot_turns_and_cancellation_use_the_real_bridge_offline() {
     let before = fs::read(f.repo.join(".git/index")).unwrap();
     let status = f.repo_git(&["status", "--porcelain=v2"]);
     let root = f.root.join("runtime");
-    let arch = if std::env::consts::ARCH == "x86_64" {
-        "x64"
-    } else {
-        std::env::consts::ARCH
-    };
-    let bin = root
-        .join("prebuilds")
-        .join(format!("{}-{arch}", std::env::consts::OS));
+    let bin = root.join("prebuilds").join(copilot_prebuild_dir());
     fs::create_dir_all(&bin).unwrap();
     let executable = std::env::current_exe()
         .unwrap()
@@ -784,14 +799,7 @@ esac
 "##).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
     let root = f.root.join("runtime");
-    let arch = if std::env::consts::ARCH == "x86_64" {
-        "x64"
-    } else {
-        std::env::consts::ARCH
-    };
-    let runtime = root
-        .join("prebuilds")
-        .join(format!("{}-{arch}", std::env::consts::OS));
+    let runtime = root.join("prebuilds").join(copilot_prebuild_dir());
     fs::create_dir_all(&runtime).unwrap();
     let executable = std::env::current_exe()
         .unwrap()
@@ -1264,7 +1272,7 @@ fn editor_cli_uses_literal_raw_arguments_and_preserves_terminal_status() {
     let info = f.cli(&["editor", "--list"]);
     assert_eq!(info["configuration"], command);
     assert!(info["editors"].is_array());
-    let raw = std::ffi::OsString::from_vec(b"raw-\xff \" $(touch must-not-exist)\n.txt".to_vec());
+    let raw = raw_editor_name();
     let raw_path = f.repo.join(&raw);
     fs::write(&raw_path, b"raw file\n").unwrap();
     let output = editor_command(&f).arg("editor").arg(&raw).output().unwrap();
@@ -1438,7 +1446,7 @@ async fn editor_bridge_fences_repository_paths_and_preserves_detached_editor() {
         .send(json!({"id":3,"method":"open_editor","path":"file","repository_id":"obsolete"}))
         .await;
     assert!(client.receive().await["error"].is_string());
-    let raw = std::ffi::OsString::from_vec(b"raw-\xff \" $(touch must-not-exist)\n.txt".to_vec());
+    let raw = raw_editor_name();
     let raw_path = f.repo.join(&raw);
     fs::write(&raw_path, b"raw\n").unwrap();
     let editor =
