@@ -59,7 +59,7 @@
     "rust/crates/core/src/process.rs": 1903,
     "rust/crates/core/src/protocol.rs": 1806,
     "rust/crates/core/src/publish.rs": 1593,
-    "rust/crates/core/src/registry.rs": 2638,
+    "rust/crates/core/src/registry.rs": 1759,
     "rust/crates/core/src/registry/tests.rs": 2372,
     "rust/crates/core/src/renderer_push.rs": 1561,
     "rust/crates/core/src/stash/remote_deletion.rs": 1156,
