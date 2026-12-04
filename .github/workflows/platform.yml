@@ -97,7 +97,6 @@ jobs:
         working-directory: rust
         run: cargo check -p desktop-app --locked
 
-
   macos-compile:
     # GitHub-hosted macOS arm64 capacity is constrained. Validate headless and
     # shell compilation in one job so each workflow run needs only one macOS runner.
