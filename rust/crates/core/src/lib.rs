@@ -108,7 +108,7 @@ pub mod renderer_worktree;
 mod resolution_diff;
 pub use refs::symbolic_ref;
 mod repository_discovery;
-pub use repository_discovery::{repository_type, trust_repository};
+pub use repository_discovery::{display_canonical, repository_type, trust_repository};
 mod creation;
 mod gitignore;
 pub use gitignore::GitIgnoreAction;
@@ -193,7 +193,7 @@ struct SavedRepositoryScope {
 impl Repository {
     /// Resolve the working tree root so all clients agree on relative paths.
     pub async fn open(path: &Path) -> Result<Self> {
-        let path = path.canonicalize().context("resolve repository path")?;
+        let path = display_canonical(path.canonicalize().context("resolve repository path")?);
         Self::open_pinned(&path).await
     }
 
@@ -203,7 +203,7 @@ impl Repository {
         path: &Path,
         environment: &std::collections::BTreeMap<String, Option<String>>,
     ) -> Result<Self> {
-        let path = path.canonicalize().context("resolve repository path")?;
+        let path = display_canonical(path.canonicalize().context("resolve repository path")?);
         Self::open_pinned_with_environment(&path, environment).await
     }
 

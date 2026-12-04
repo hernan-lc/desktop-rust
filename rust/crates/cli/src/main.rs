@@ -790,14 +790,19 @@ impl CliRepositoryScope {
         let Some(registry) = &self.registry else {
             return Ok(true);
         };
-        let path = path.canonicalize().or_else(|_| std::path::absolute(path))?;
+        let path = path
+            .canonicalize()
+            .map(desktop_core::display_canonical)
+            .or_else(|_| std::path::absolute(path))?;
         // Refusing a fallback does not inherit an ancestor's credentials. A
         // failed native open inside saved state must remain an error.
-        Ok(!registry
-            .read()?
-            .repositories
-            .iter()
-            .any(|saved| path.starts_with(saved)))
+        Ok(!registry.read()?.repositories.iter().any(|saved| {
+            let saved = saved
+                .canonicalize()
+                .map(desktop_core::display_canonical)
+                .unwrap_or_else(|_| saved.clone());
+            path.starts_with(saved)
+        }))
     }
 }
 

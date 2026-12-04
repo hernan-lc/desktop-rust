@@ -18,7 +18,7 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 }
 
 #[cfg(windows)]
-pub(crate) fn display_canonical(path: PathBuf) -> PathBuf {
+pub fn display_canonical(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
     if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{unc}"))
@@ -30,7 +30,7 @@ pub(crate) fn display_canonical(path: PathBuf) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn display_canonical(path: PathBuf) -> PathBuf {
+pub fn display_canonical(path: PathBuf) -> PathBuf {
     path
 }
 

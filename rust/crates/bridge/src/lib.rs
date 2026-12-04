@@ -583,7 +583,10 @@ async fn repository_at_path(
 ) -> anyhow::Result<Repository> {
     let requested = desktop_core::directory_path(desktop_core::GitPath::Text(path))?;
     anyhow::ensure!(requested.is_absolute(), "repository path must be absolute");
-    let canonical = cancellation::blocking(move || Ok(requested.canonicalize()?)).await?;
+    let canonical = cancellation::blocking(move || {
+        Ok(desktop_core::display_canonical(requested.canonicalize()?))
+    })
+    .await?;
     let selected = {
         let current = cancellation::wait(state.repo.lock()).await?;
         current
@@ -1162,7 +1165,10 @@ async fn execute(
             );
             let requested = desktop_core::directory_path(path)?;
             anyhow::ensure!(requested.is_absolute(), "repository path must be absolute");
-            let canonical = cancellation::blocking(move || Ok(requested.canonicalize()?)).await?;
+            let canonical = cancellation::blocking(move || {
+                Ok(desktop_core::display_canonical(requested.canonicalize()?))
+            })
+            .await?;
             // Hold the selection lock through the operation, sharing the selected
             // repository's gate when possible and preventing selection changes.
             let current = cancellation::wait(state.repo.lock()).await?;
@@ -1189,8 +1195,13 @@ async fn execute(
             if !requested.is_absolute() {
                 return Ok(serde_json::Value::Null);
             }
-            let canonical =
-                cancellation::blocking(move || Ok(requested.canonicalize().ok())).await?;
+            let canonical = cancellation::blocking(move || {
+                Ok(requested
+                    .canonicalize()
+                    .ok()
+                    .map(desktop_core::display_canonical))
+            })
+            .await?;
             let Some(canonical) = canonical else {
                 return Ok(serde_json::Value::Null);
             };
