@@ -55,9 +55,9 @@ jobs:
       - name: Check headless crates compile
         working-directory: rust
         run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
-      - name: Compile headless tests without running platform-specific suites
+      - name: Run headless crate tests
         working-directory: rust
-        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --no-run --locked
+        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --locked
 
   shell-compile:
     name: ${{ matrix.os }} shell compile
@@ -129,9 +129,9 @@ jobs:
       - name: Check headless crates compile
         working-directory: rust
         run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
-      - name: Compile headless tests without running platform-specific suites
+      - name: Run headless crate tests
         working-directory: rust
-        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --no-run --locked
+        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --locked
       - name: Build renderer assets
         shell: bash
         run: pnpm vite:build
