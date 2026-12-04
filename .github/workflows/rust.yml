@@ -61,6 +61,7 @@ jobs:
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm check:ipc
           pnpm migration:check
+          pnpm architecture:check
           pnpm vite:build
           test -f out/vite-dist/ipc-shim.js
           test -f out/vite-dist/index.html
