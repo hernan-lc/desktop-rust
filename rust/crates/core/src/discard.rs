@@ -99,10 +99,7 @@ struct Space {
 impl Space {
     fn new(base: &Path) -> Result<Self> {
         let directory = base.join(format!(".preparing-{}", uuid::Uuid::new_v4()));
-        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
-        #[cfg(not(unix))]
-        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
@@ -1299,10 +1296,7 @@ fn display_changes(changes: &[Change]) -> Vec<Value> {
     changes.iter().map(|change| json!({"path":change.path,"display_path":match &change.path {GitPath::Text(value)=>value.clone(),GitPath::Bytes{bytes}=>String::from_utf8_lossy(bytes).into_owned()},"before":change.before,"after":change.after,"index_only":change.skip_working})).collect()
 }
 fn create_private_dir(path: &Path) -> Result<()> {
-    #[cfg(unix)]
     let mut builder = fs::DirBuilder::new();
-    #[cfg(not(unix))]
-    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;

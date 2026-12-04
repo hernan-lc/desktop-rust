@@ -321,10 +321,7 @@ impl Askpass {
         // Private per-operation wrapper directory, matching the hook-trace
         // pattern: mode 0700, unique name, removed with the guard.
         let directory = std::env::temp_dir().join(format!("desktop-askpass-{}", Uuid::new_v4()));
-        #[cfg(unix)]
         let mut builder = std::fs::DirBuilder::new();
-        #[cfg(not(unix))]
-        let builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
