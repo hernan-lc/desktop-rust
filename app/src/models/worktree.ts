@@ -1,4 +1,4 @@
-import * as Path from 'path'
+import { platformPathBasename } from '../lib/path-basename'
 import { shortenSHA } from './commit'
 import { Branch } from './branch'
 import { UncommittedChangesStrategy } from './uncommitted-changes-strategy'
@@ -35,7 +35,7 @@ export interface IDeleteWorktreeOptions {
 
 /** The display name for a worktree (the basename of its path). */
 export function getWorktreeDisplayName(worktree: WorktreeEntry): string {
-  return Path.basename(worktree.path)
+  return platformPathBasename(worktree.path)
 }
 
 /**

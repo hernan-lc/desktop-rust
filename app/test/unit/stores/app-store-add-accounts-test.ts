@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
-import { after, before, describe, it, mock, TestContext } from 'node:test'
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  it,
+  vi,
+  type TestContext,
+} from 'vitest'
 import { setImmediate } from 'node:timers/promises'
 import * as Path from 'path'
 import { existsSync } from 'fs'
 import { readFile, writeFile } from 'fs/promises'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { MultiCommitOperationKind } from '../../../src/models/multi-commit-operation'
 import type { AppStore } from '../../../src/lib/stores/app-store'
 import { API, IAPIPullRequest } from '../../../src/lib/api'
@@ -18,8 +26,13 @@ import { Popup, PopupType } from '../../../src/models/popup'
 import { createMockAPI, createMockAPIRepository } from '../../helpers/mock-api'
 import type { ITestStores } from '../../helpers/app-store-test-harness'
 import type { TestStatsDatabase } from '../../helpers/databases/test-stats-database'
+import { mockMethod } from '../../helpers/mock-method'
 
 describe('AppStore explicitly adding repositories', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
   let appStore: AppStore
   let statsDb: TestStatsDatabase
   let stores: ITestStores
@@ -43,22 +56,20 @@ describe('AppStore explicitly adding repositories', () => {
     state: 'open',
   }
 
-  before(async () => {
-    mock.module('../../../src/ui/main-process-proxy', {
-      namedExports: {
-        ...(await import('../../../src/ui/main-process-proxy')),
-        getAppMenu: () => {},
-        updateAccounts: () => {},
-        updatePreferredAppMenuItemLabels: () => {},
-      },
-    })
+  beforeAll(async () => {
+    vi.doMock('../../../src/ui/main-process-proxy', async () => ({
+      ...(await vi.importActual('../../../src/ui/main-process-proxy')),
+      getAppMenu: () => {},
+      updateAccounts: () => {},
+      updatePreferredAppMenuItemLabels: () => {},
+    }))
     const { AppStore } = await import('../../../src/lib/stores/app-store')
     const { createTestStores } = await import(
       '../../helpers/app-store-test-harness'
     )
     stores = createTestStores()
     const { AliveStore } = await import('../../../src/lib/stores/alive-store')
-    mock.method(AliveStore.prototype, 'setEnabled', () => {})
+    mockMethod(AliveStore.prototype, 'setEnabled', () => {})
     const { CopilotStore } = await import(
       '../../../src/lib/stores/copilot-store'
     )
@@ -76,9 +87,9 @@ describe('AppStore explicitly adding repositories', () => {
       '../../helpers/test-activity-monitor'
     )
     const { fakePost } = await import('../../fake-stats-post')
-    mock.method(window, 'setTimeout', () => 0)
-    mock.method(window, 'requestAnimationFrame', () => 0)
-    mock.method(window, 'addEventListener', () => {})
+    window.setTimeout = (() => 0) as unknown as typeof window.setTimeout
+    window.requestAnimationFrame = () => 0
+    window.addEventListener = (() => {}) as typeof window.addEventListener
     statsDb = new TestStatsDatabase()
     await statsDb.reset()
     const stats = new StatsStore(statsDb, new TestActivityMonitor(), fakePost)
@@ -106,18 +117,17 @@ describe('AppStore explicitly adding repositories', () => {
       ),
       new CopilotStore(stores.accountsStore)
     )
-    mock.method(appStore, '_showPopup', async () => {})
-    mock.method(appStore, '_selectRepository', async () => null)
+    mockMethod(appStore, '_showPopup', async () => {})
+    mockMethod(appStore, '_selectRepository', async () => null)
     await stores.accountsStore.addAccount(alice)
     await stores.accountsStore.addAccount(bob)
   })
 
-  after(async () => {
+  afterAll(async () => {
     stores.repositoriesStore['emitter'].dispose()
     stores.accountsStore['emitter'].dispose()
     await setImmediate()
     statsDb?.close()
-    mock.restoreAll()
   })
 
   async function setupRepository(t: TestContext) {
@@ -128,73 +138,71 @@ describe('AppStore explicitly adding repositories', () => {
     return repository
   }
 
-  it(
-    'stages only literal filenames when applying Copilot conflict resolutions',
-    { skip: process.platform === 'win32' },
-    async t => {
-      const {
-        setupConflictedRepoWithPathspecMagicFile,
-        PathspecMagicFileName,
-      } = await import('../../helpers/repositories')
-      const repository = await setupConflictedRepoWithPathspecMagicFile(t)
-      await writeFile(
-        Path.join(repository.path, 'unintended.txt'),
-        'untracked\n'
-      )
-      appStore._initializeMultiCommitOperation(
-        repository,
-        {
-          kind: MultiCommitOperationKind.Merge,
-          sourceBranch: null,
-          isSquash: false,
-        },
-        null,
-        [],
-        null,
-        false
-      )
-      stores.repositoryStateCache.updateMultiCommitOperationState(
-        repository,
-        () => ({
-          copilotResolutions: [
-            {
-              path: PathspecMagicFileName,
-              resolvedContent: 'resolved\n',
-              reasoning: 'Combine both versions',
-            },
-          ],
-        })
-      )
+  it('stages only literal filenames when applying Copilot conflict resolutions', {
+    skip: process.platform === 'win32',
+  }, async t => {
+    const { setupConflictedRepoWithPathspecMagicFile, PathspecMagicFileName } =
+      await import('../../helpers/repositories')
+    const repository = await setupConflictedRepoWithPathspecMagicFile(t)
+    await writeFile(Path.join(repository.path, 'unintended.txt'), 'untracked\n')
+    appStore._initializeMultiCommitOperation(
+      repository,
+      {
+        kind: MultiCommitOperationKind.Merge,
+        sourceBranch: null,
+        isSquash: false,
+      },
+      null,
+      [],
+      null,
+      false
+    )
+    const { backend } = await import('../../../src/backend/client')
+    const { basis } = await backend().repositoryCopilotConflictBasis(
+      repository.path,
+      PathspecMagicFileName,
+      10_485_760,
+      false
+    )
+    stores.repositoryStateCache.updateMultiCommitOperationState(
+      repository,
+      () => ({
+        copilotResolutions: [
+          {
+            path: PathspecMagicFileName,
+            resolvedContent: 'resolved\n',
+            reasoning: 'Combine both versions',
+            conflictBasis: basis,
+          },
+        ],
+      })
+    )
 
-      await appStore._applyCopilotConflictResolutions(repository)
+    await appStore._applyCopilotConflictResolutions(repository)
 
-      const staged = await exec(
-        ['diff', '--cached', '--name-only', '-z'],
-        repository.path
-      )
-      assert.deepEqual(staged.stdout.split('\0').filter(Boolean), [
-        PathspecMagicFileName,
-      ])
-      assert.equal(
-        await readFile(
-          Path.join(repository.path, PathspecMagicFileName),
-          'utf8'
-        ),
-        'resolved\n'
-      )
-      assert.equal(
-        await readFile(Path.join(repository.path, 'unintended.txt'), 'utf8'),
-        'untracked\n'
-      )
-    }
-  )
+    const staged = await exec(
+      ['diff', '--cached', '--name-only', '-z'],
+      repository.path
+    )
+    assert.deepEqual(staged.stdout.split('\0').filter(Boolean), [
+      PathspecMagicFileName,
+    ])
+    assert.equal(
+      await readFile(Path.join(repository.path, PathspecMagicFileName), 'utf8'),
+      'resolved\n'
+    )
+    assert.equal(
+      await readFile(Path.join(repository.path, 'unintended.txt'), 'utf8'),
+      'untracked\n'
+    )
+  })
 
   describe('preserving repository state across account changes', () => {
     async function setupDraft(t: TestContext) {
       const repository = await setupRepository(t)
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
       const gitHubRepository =
         await stores.repositoriesStore.upsertGitHubRepositoryFromMatch({
@@ -248,15 +256,14 @@ describe('AppStore explicitly adding repositories', () => {
 
     it('keeps the draft when refreshed metadata changes the repository', async t => {
       const repository = await setupDraft(t)
-      t.mock.method(API, 'fromAccount', () =>
+      mockMethod(API, 'fromAccount', () =>
         createMockAPI({
           fetchRepository: async () => apiRepository,
           fetchProtectedBranches: async () => [],
         })
       )
-      const refreshed = await appStore[
-        'repositoryWithRefreshedGitHubRepository'
-      ](repository)
+      const refreshed =
+        await appStore['repositoryWithRefreshedGitHubRepository'](repository)
       assert.notStrictEqual(refreshed.hash, repository.hash)
       assert.strictEqual(draftOf(refreshed), 'Draft')
     })
@@ -273,30 +280,29 @@ describe('AppStore explicitly adding repositories', () => {
       )
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
       await appStore._setCommitMessage(added, {
         summary: 'Draft',
         description: null,
         timestamp: 1,
       })
-      t.mock.method(API, 'fromAccount', () =>
+      mockMethod(API, 'fromAccount', () =>
         createMockAPI({
           fetchRepository: async () => null,
           fetchProtectedBranches: async () => [],
         })
       )
-      const refreshed = await appStore[
-        'repositoryWithRefreshedGitHubRepository'
-      ](added)
+      const refreshed =
+        await appStore['repositoryWithRefreshedGitHubRepository'](added)
       assert.notStrictEqual(refreshed.gitHubRepository, null)
       assert.strictEqual(draftOf(refreshed), 'Draft')
     })
 
     it('keeps the draft when signing out clears the assignment', async t => {
       const repository = await setupDraft(t)
-      t.mock.method(appStore, '_removeAccount', async () => {})
-      t.mock.method(appStore, '_showPopup', async (popup: Popup) => {
+      mockMethod(appStore, '_removeAccount', async () => {})
+      mockMethod(appStore, '_showPopup', async (popup: Popup) => {
         if (popup.type === PopupType.ConfirmAccountSignOut) {
           popup.onComplete(true)
         }
@@ -356,7 +362,7 @@ describe('AppStore explicitly adding repositories', () => {
 
     it('finishes a fetch that was running when metadata was refreshed', async t => {
       const repository = await setupDraft(t)
-      t.mock.method(API, 'fromAccount', () =>
+      mockMethod(API, 'fromAccount', () =>
         createMockAPI({
           fetchRepository: async () => ({
             ...apiRepository,
@@ -366,9 +372,8 @@ describe('AppStore explicitly adding repositories', () => {
         })
       )
       const finish = await startNetworkOperation(repository)
-      const refreshed = await appStore[
-        'repositoryWithRefreshedGitHubRepository'
-      ](repository)
+      const refreshed =
+        await appStore['repositoryWithRefreshedGitHubRepository'](repository)
       assert.notStrictEqual(refreshed.hash, repository.hash)
 
       await finish()
@@ -389,18 +394,17 @@ describe('AppStore explicitly adding repositories', () => {
       )
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
-      t.mock.method(API, 'fromAccount', () =>
+      mockMethod(API, 'fromAccount', () =>
         createMockAPI({
           fetchRepository: async () => null,
           fetchProtectedBranches: async () => [],
         })
       )
       const finish = await startNetworkOperation(added)
-      const refreshed = await appStore[
-        'repositoryWithRefreshedGitHubRepository'
-      ](added)
+      const refreshed =
+        await appStore['repositoryWithRefreshedGitHubRepository'](added)
       assert.notStrictEqual(refreshed.gitHubRepository, null)
 
       await finish()
@@ -454,10 +458,14 @@ describe('AppStore explicitly adding repositories', () => {
       const repository = await setupDraft(t)
       const updated = await appStore._updateRepositoryAccount(repository, 'bob')
       const selectedRepository = appStore['selectedRepository']
-      t.after(() => (appStore['selectedRepository'] = selectedRepository))
+      t.onTestFinished(() => {
+        appStore['selectedRepository'] = selectedRepository
+      })
       appStore['selectedRepository'] = updated
       const emitUpdate = appStore['emitUpdate']
-      t.after(() => (appStore['emitUpdate'] = emitUpdate))
+      t.onTestFinished(() => {
+        appStore['emitUpdate'] = emitUpdate
+      })
       let emitted = 0
       appStore['emitUpdate'] = () => emitted++
 
@@ -488,7 +496,7 @@ describe('AppStore explicitly adding repositories', () => {
         false,
         ''
       )
-      t.mock.method(
+      mockMethod(
         appStore['gitStoreCache'].get(repository),
         'pruneForkedRemotes',
         async () => {}
@@ -511,11 +519,11 @@ describe('AppStore explicitly adding repositories', () => {
       )
       await appStore['onPullRequestChanged'](repository, [pullRequest])
       assert.strictEqual(pullRequestsOf(updated).length, 0)
-      const fromAccount = t.mock.method(API, 'fromAccount', () =>
+      const fromAccount = mockMethod(API, 'fromAccount', () =>
         createMockAPI({})
       )
       await appStore['refreshBranchProtectionState'](repository)
-      assert.strictEqual(fromAccount.mock.callCount(), 0)
+      assert.strictEqual(fromAccount.mock.calls.length, 0)
 
       await appStore['onPullRequestChanged'](updated, [pullRequest])
       assert.strictEqual(pullRequestsOf(updated).length, 1)
@@ -539,7 +547,7 @@ describe('AppStore explicitly adding repositories', () => {
         await addWorktree(main, worktreePath, { createBranch: 'wt' })
         const added = await stores.repositoriesStore.addRepository(
           worktreePath,
-          main.resolvedGitDir
+          Path.join(main.path, '.git')
         )
         await appStore._setCommitMessage(added, {
           summary: 'Draft',
@@ -560,7 +568,11 @@ describe('AppStore explicitly adding repositories', () => {
       })
 
       it('uses the current account after switching back to a worktree', async t => {
-        const { main } = await setupWorktree(t)
+        const { main, added: worktreeRecord } = await setupWorktree(t)
+        // The helper registers the worktree as its own repository. This test
+        // is about moving the main repository's record between worktrees, so
+        // the separate record must not exist.
+        await stores.repositoriesStore.removeRepository(worktreeRecord)
         const { listWorktrees } = await import('../../../src/lib/git/worktree')
         const { realpath } = await import('fs/promises')
         const mainPath = await realpath(main.path)
@@ -571,7 +583,7 @@ describe('AppStore explicitly adding repositories', () => {
 
         const added = await stores.repositoriesStore.addRepository(
           mainPath,
-          main.resolvedGitDir
+          Path.join(main.path, '.git')
         )
         const gitHubRepository =
           await stores.repositoriesStore.upsertGitHubRepositoryFromMatch({
@@ -656,20 +668,20 @@ describe('AppStore explicitly adding repositories', () => {
     })
     const added = await stores.repositoriesStore.addRepository(
       local.path,
-      local.resolvedGitDir
+      Path.join(local.path, '.git')
     )
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({
         createRepository: async () => apiRepository,
         fetchRepository: async () => apiRepository,
         fetchProtectedBranches: async () => [],
       })
     )
-    t.mock.method(appStore, '_initializeCompare', async () => {})
+    mockMethod(appStore, '_initializeCompare', async () => {})
     const performPush = appStore['performPush']
     const refreshBranchProtectionState =
       appStore['refreshBranchProtectionState']
-    t.after(() => {
+    t.onTestFinished(() => {
       appStore['performPush'] = performPush
       appStore['refreshBranchProtectionState'] = refreshBranchProtectionState
     })
@@ -689,7 +701,7 @@ describe('AppStore explicitly adding repositories', () => {
   })
 
   it('confirms an unfamiliar Enterprise Server before signing in for Git', async t => {
-    const showPopup = t.mock.method(appStore, '_showPopup', async () => {})
+    const showPopup = mockMethod(appStore, '_showPopup', async () => {})
     const { GitHubRepository } = await import(
       '../../../src/models/github-repository'
     )
@@ -705,7 +717,7 @@ describe('AppStore explicitly adding repositories', () => {
     assert.ok(isRepositoryWithGitHubRepository(repository))
 
     const result = appStore['promptForUnassignedRepositoryAccount'](repository)
-    for (let i = 0; i < 100 && showPopup.mock.callCount() === 0; i++) {
+    for (let i = 0; i < 100 && showPopup.mock.calls.length === 0; i++) {
       await setImmediate()
     }
 
@@ -713,7 +725,7 @@ describe('AppStore explicitly adding repositories', () => {
     assert.ok(state?.kind === SignInStep.Authentication)
     assert.strictEqual(state.endpoint, enterprise)
     assert.strictEqual(state.isUnrecognizedEnterpriseServer, true)
-    assert.deepStrictEqual(showPopup.mock.calls[0].arguments, [
+    assert.deepStrictEqual(showPopup.mock.calls[0], [
       { type: PopupType.SignIn },
     ])
 
@@ -723,11 +735,8 @@ describe('AppStore explicitly adding repositories', () => {
 
   it('adds a tutorial with scoped permissions without a post-add account rebind', async t => {
     const repository = await setupRepository(t)
-    t.mock.method(
-      stores.repositoriesStore,
-      'updateRepositoryAccount',
-      async () =>
-        assert.fail('Tutorial creation must persist its assignment atomically')
+    mockMethod(stores.repositoriesStore, 'updateRepositoryAccount', async () =>
+      assert.fail('Tutorial creation must persist its assignment atomically')
     )
 
     await appStore._addTutorialRepository(
@@ -749,7 +758,7 @@ describe('AppStore explicitly adding repositories', () => {
   it('assigns the only accessible account when adding a local repository', async t => {
     const repository = await setupRepository(t)
     const tokens: string[] = []
-    t.mock.method(API, 'fromAccount', (account: Account) =>
+    mockMethod(API, 'fromAccount', (account: Account) =>
       createMockAPI({
         fetchRepositoryIfAccessible: async () => {
           tokens.push(account.token)
@@ -757,7 +766,7 @@ describe('AppStore explicitly adding repositories', () => {
         },
       })
     )
-    t.mock.method(appStore, '_chooseRepositoryAccount', async () =>
+    mockMethod(appStore, '_chooseRepositoryAccount', async () =>
       assert.fail('Only one account can access this repository')
     )
     const { gitHubRepositories } = stores.repositoriesStore['db']
@@ -783,10 +792,10 @@ describe('AppStore explicitly adding repositories', () => {
 
   it('persists the explicit selection when multiple accounts have access', async t => {
     const repository = await setupRepository(t)
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({ fetchRepositoryIfAccessible: async () => apiRepository })
     )
-    const chooser = t.mock.method(
+    const chooser = mockMethod(
       appStore,
       '_chooseRepositoryAccount',
       async (
@@ -801,12 +810,12 @@ describe('AppStore explicitly adding repositories', () => {
     const added = await appStore._addRepositories([repository.path])
     assert.strictEqual(added[0].login, 'bob')
     assert.strictEqual(added[0].gitHubRepository?.permissions, 'write')
-    assert.strictEqual(chooser.mock.callCount(), 1)
+    assert.strictEqual(chooser.mock.calls.length, 1)
   })
 
   it('keeps an inaccessible repository unassigned', async t => {
     const repository = await setupRepository(t)
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({ fetchRepositoryIfAccessible: async () => null })
     )
     const { gitHubRepositories } = stores.repositoriesStore['db']
@@ -825,7 +834,7 @@ describe('AppStore explicitly adding repositories', () => {
 
   it('skips accounts whose access check fails when adding a repository', async t => {
     const repository = await setupRepository(t)
-    t.mock.method(API, 'fromAccount', (account: Account) =>
+    mockMethod(API, 'fromAccount', (account: Account) =>
       createMockAPI({
         fetchRepositoryIfAccessible: async () => {
           if (account.login === alice.login) {
@@ -835,7 +844,7 @@ describe('AppStore explicitly adding repositories', () => {
         },
       })
     )
-    t.mock.method(appStore, '_chooseRepositoryAccount', async () =>
+    mockMethod(appStore, '_chooseRepositoryAccount', async () =>
       assert.fail('Only one account could be checked')
     )
     const added = await appStore._addRepositories([repository.path])
@@ -844,7 +853,7 @@ describe('AppStore explicitly adding repositories', () => {
 
   it('adds the repository unassigned when no account can be checked', async t => {
     const repository = await setupRepository(t)
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({
         fetchRepositoryIfAccessible: async () => {
           throw new Error('Network error')
@@ -861,9 +870,9 @@ describe('AppStore explicitly adding repositories', () => {
     const repository = await setupRepository(t)
     const existing = await stores.repositoriesStore.addRepository(
       repository.path,
-      repository.resolvedGitDir
+      Path.join(repository.path, '.git')
     )
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       assert.fail('Adding an existing repository must not probe accounts')
     )
     const added = await appStore._addRepositories([repository.path])
@@ -873,12 +882,12 @@ describe('AppStore explicitly adding repositories', () => {
 
   it('assigns the account selected for a clone before its metadata is known', async t => {
     const repository = await setupRepository(t)
-    t.mock.method(
+    mockMethod(
       stores.cloningRepositoriesStore,
       'takeCompletedAssignment',
       () => ({ name: 'repo', owner: 'owner', account: bob })
     )
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       assert.fail('The account was chosen in the clone dialog')
     )
     const added = await appStore._addRepositories([repository.path])
@@ -895,7 +904,7 @@ describe('AppStore explicitly adding repositories', () => {
 
   it('preserves the account selected during clone without prompting again', async t => {
     const repository = await setupRepository(t)
-    t.mock.method(
+    mockMethod(
       stores.cloningRepositoriesStore,
       'takeCompletedAssignment',
       () => ({
@@ -905,7 +914,7 @@ describe('AppStore explicitly adding repositories', () => {
         apiRepository,
       })
     )
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       assert.fail('The clone already verified this account')
     )
     const added = await appStore._addRepositories([repository.path])
@@ -915,14 +924,14 @@ describe('AppStore explicitly adding repositories', () => {
 
   describe('cloning with an explicitly selected account', () => {
     async function chooseForClone(t: TestContext, login: string) {
-      t.mock.method(API, 'fromAccount', () =>
+      mockMethod(API, 'fromAccount', () =>
         assert.fail('The selected account must be used without probing')
       )
-      t.mock.method(appStore, '_chooseRepositoryAccount', async () =>
+      mockMethod(appStore, '_chooseRepositoryAccount', async () =>
         assert.fail('The selected account must be used without prompting')
       )
       let choose: (() => Promise<unknown>) | undefined
-      t.mock.method(
+      mockMethod(
         stores.cloningRepositoriesStore,
         'clone',
         async (
@@ -960,9 +969,9 @@ describe('AppStore explicitly adding repositories', () => {
     const local = await setupEmptyRepository(t)
     const stale = await stores.repositoriesStore.addRepository(
       local.path,
-      local.resolvedGitDir
+      Path.join(local.path, '.git')
     )
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({
         createRepository: async () => {
           const anonymous =
@@ -1000,17 +1009,17 @@ describe('AppStore explicitly adding repositories', () => {
       await addRemote(repository, 'origin', url)
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
       const accounts = appStore['accounts']
       appStore['accounts'] = [
         ...accounts,
         new Account('carol', ported, 'carol-token', [], '', 3, ''),
       ]
-      t.after(() => {
+      t.onTestFinished(() => {
         appStore['accounts'] = accounts
       })
-      t.mock.method(API, 'fromAccount', () =>
+      mockMethod(API, 'fromAccount', () =>
         createMockAPI({
           fetchRepository: async () => null,
           fetchProtectedBranches: async () => [],
@@ -1041,7 +1050,7 @@ describe('AppStore explicitly adding repositories', () => {
       const repository = await setupRepository(t)
       return stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
     }
 
@@ -1069,7 +1078,7 @@ describe('AppStore explicitly adding repositories', () => {
       )
       const added = await stores.repositoriesStore.addRepository(
         repository.path,
-        repository.resolvedGitDir
+        Path.join(repository.path, '.git')
       )
       const ported = 'https://ghe.example.com:8443/api/v3'
       assert.strictEqual(
@@ -1118,31 +1127,31 @@ describe('AppStore explicitly adding repositories', () => {
       )
       const previous = appStore['repositories']
       appStore['repositories'] = [missing]
-      t.after(() => {
+      t.onTestFinished(() => {
         appStore['repositories'] = previous
       })
-      const ensure = t.mock.method(
+      const ensure = mockMethod(
         appStore,
         '_ensureRepositoryAccount',
         async () => alice
       )
-      const clone = t.mock.method(appStore, '_clone', () => ({
+      const clone = mockMethod(appStore, '_clone', () => ({
         promise: Promise.resolve(false),
         repository: {},
       }))
       await appStore._cloneAgain('https://github.com/owner/repo', '/missing')
-      return { ensure, options: clone.mock.calls[0]?.arguments[2] }
+      return { ensure, options: clone.mock.calls[0][2] }
     }
 
     it('clones with the assigned account without discovering another', async t => {
       const { ensure, options } = await cloneAgain(t, 'alice')
-      assert.strictEqual(ensure.mock.callCount(), 1)
+      assert.strictEqual(ensure.mock.calls.length, 1)
       assert.deepStrictEqual(options, { account: { endpoint, login: 'alice' } })
     })
 
     it('discovers an account for an unassigned repository', async t => {
       const { ensure, options } = await cloneAgain(t, null)
-      assert.strictEqual(ensure.mock.callCount(), 0)
+      assert.strictEqual(ensure.mock.calls.length, 0)
       assert.deepStrictEqual(options, {})
     })
   })
@@ -1176,7 +1185,7 @@ describe('AppStore explicitly adding repositories', () => {
       )
       await stores.repositoriesStore.updateRepositoryAccount(repository, 'bob')
       const requests: string[][] = []
-      t.mock.method(API, 'fromAccount', (account: Account) =>
+      mockMethod(API, 'fromAccount', (account: Account) =>
         createMockAPI({
           fetchPullRequest: async (owner, repositoryName, pr) => {
             requests.push([account.token, owner, repositoryName, pr])
@@ -1184,7 +1193,7 @@ describe('AppStore explicitly adding repositories', () => {
           },
         })
       )
-      t.mock.method(appStore, '_chooseRepositoryAccount', async () =>
+      mockMethod(appStore, '_chooseRepositoryAccount', async () =>
         assert.fail(
           'An existing assigned repository must not choose another account'
         )
@@ -1214,12 +1223,12 @@ describe('AppStore explicitly adding repositories', () => {
       ),
       gh
     )
-    const ensure = t.mock.method(
+    const ensure = mockMethod(
       appStore,
       '_ensureRepositoryAccount',
       async () => undefined
     )
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       assert.fail('Canceled account selection must not fall back')
     )
 
@@ -1230,14 +1239,14 @@ describe('AppStore explicitly adding repositories', () => {
       ),
       null
     )
-    assert.strictEqual(ensure.mock.callCount(), 1)
-    assert.strictEqual(ensure.mock.calls[0].arguments[0]?.id, repository.id)
+    assert.strictEqual(ensure.mock.calls.length, 1)
+    assert.strictEqual(ensure.mock.calls[0][0]?.id, repository.id)
   })
 
   it('probes and explicitly selects an account before fetching an untracked PR URL', async t => {
     const probes: string[] = []
     const requests: string[] = []
-    t.mock.method(API, 'fromAccount', (account: Account) =>
+    mockMethod(API, 'fromAccount', (account: Account) =>
       createMockAPI({
         fetchRepositoryIfAccessible: async () => {
           probes.push(account.token)
@@ -1249,7 +1258,7 @@ describe('AppStore explicitly adding repositories', () => {
         },
       })
     )
-    const chooser = t.mock.method(
+    const chooser = mockMethod(
       appStore,
       '_chooseRepositoryAccount',
       async () => bob
@@ -1262,15 +1271,15 @@ describe('AppStore explicitly adding repositories', () => {
 
     assert.deepStrictEqual(probes.sort(), ['alice-token', 'bob-token'])
     assert.deepStrictEqual(requests, ['bob-token'])
-    assert.strictEqual(chooser.mock.callCount(), 1)
-    assert.strictEqual(chooser.mock.calls[0].arguments[0]?.id, -1)
+    assert.strictEqual(chooser.mock.calls.length, 1)
+    assert.strictEqual(chooser.mock.calls[0][0]?.id, -1)
   })
 
   it('does not fetch an untracked PR when no account can access the repository', async t => {
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({ fetchRepositoryIfAccessible: async () => null })
     )
-    t.mock.method(appStore, '_chooseRepositoryAccount', async () =>
+    mockMethod(appStore, '_chooseRepositoryAccount', async () =>
       assert.fail(
         'No verified account must not prompt for an arbitrary account'
       )

@@ -1,6 +1,6 @@
-import * as Path from 'path'
-import { realpath } from 'fs/promises'
-import { pathToFileURL } from 'url'
+import { backend } from '../backend/client'
+import { joinUserHostPath, resolveHostPath } from './path-basename'
+import { pathToFileURL } from './file-url'
 
 /**
  * Resolve and encode the path information into a URL.
@@ -8,24 +8,36 @@ import { pathToFileURL } from 'url'
  * @param pathSegments array of path segments to resolve
  */
 export const encodePathAsUrl = (...pathSegments: string[]) =>
-  pathToFileURL(Path.resolve(...pathSegments)).toString()
+  pathToFileURL(
+    pathSegments
+      .slice(1)
+      .reduce(
+        (resolved, segment) => resolveHostPath(resolved, segment),
+        pathSegments[0] ?? process.cwd()
+      )
+  ).toString()
 
 /** Compare canonical paths using path-component boundaries. */
 export function isPathWithin(
   root: string,
   candidate: string,
   path: {
-    relative: (from: string, to: string) => string
-    isAbsolute: (p: string) => boolean
     sep: string
-  } = Path
+  } = { sep: __WIN32__ ? String.fromCharCode(92) : '/' }
 ): boolean {
-  const relative = path.relative(root, candidate)
+  const windows = path.sep === String.fromCharCode(92)
+  const normalize = (value: string) => {
+    const normalized = windows ? value.replaceAll('/', path.sep) : value
+    return windows ? normalized.toLowerCase() : normalized
+  }
+  const normalizedRoot = normalize(root)
+  const normalizedCandidate = normalize(candidate)
+  const rootPrefix = normalizedRoot.endsWith(path.sep)
+    ? normalizedRoot
+    : `${normalizedRoot}${path.sep}`
   return (
-    relative === '' ||
-    (relative !== '..' &&
-      !relative.startsWith(`..${path.sep}`) &&
-      !path.isAbsolute(relative))
+    normalizedCandidate === normalizedRoot ||
+    normalizedCandidate.startsWith(rootPrefix)
   )
 }
 
@@ -56,13 +68,8 @@ async function _resolveWithin(
   rootPath: string,
   pathSegments: string[],
   options: {
-    join: (...pathSegments: string[]) => string
-    normalize: (p: string) => string
-    resolve: (...pathSegments: string[]) => string
-    relative: (from: string, to: string) => string
-    isAbsolute: (p: string) => boolean
     sep: string
-  } = Path
+  } = { sep: __WIN32__ ? String.fromCharCode(92) : '/' }
 ) {
   // An empty root path would let all relative
   // paths through.
@@ -70,10 +77,12 @@ async function _resolveWithin(
     return null
   }
 
-  const { join, normalize, resolve } = options
-
-  const normalizedRoot = normalize(rootPath)
-  const normalizedRelative = normalize(join(...pathSegments))
+  const normalizedRoot = resolveHostPath(process.cwd(), rootPath)
+  const [firstSegment, ...remainingSegments] = pathSegments
+  const normalizedRelative =
+    firstSegment === undefined
+      ? '.'
+      : joinUserHostPath(firstSegment, ...remainingSegments)
 
   // Null bytes has no place in paths.
   if (
@@ -85,10 +94,10 @@ async function _resolveWithin(
 
   // Resolve to an absolute path. Note that this will not contain
   // any directory traversal segments.
-  const resolved = resolve(normalizedRoot, normalizedRelative)
+  const resolved = resolveHostPath(normalizedRoot, normalizedRelative)
 
-  const realRoot = await realpath(normalizedRoot)
-  const realResolved = await realpath(resolved)
+  const realRoot = await backend().canonicalMutationPath(normalizedRoot)
+  const realResolved = await backend().canonicalMutationPath(resolved)
 
   // This verifies the observed paths; later symlink replacement can race use.
   return isPathWithin(realRoot, realResolved, options) ? resolved : null
@@ -120,66 +129,4 @@ export function resolveWithin(
   ...pathSegments: string[]
 ): Promise<string | null> {
   return _resolveWithin(rootPath, pathSegments)
-}
-
-/**
- * Resolve one or more path sequences into an absolute path underneath
- * or at the given root path.
- *
- * The path segments are expected to be relative paths although
- * providing an absolute path is also supported. In the case of an
- * absolute path segment this method will essentially only verify
- * that the absolute path is equal to or deeper in the directory
- * tree than the root path.
- *
- * If the fully resolved path does not reside underneath the root path
- * this method will return null.
- *
- * This method will resolve paths using POSIX path syntax.
- *
- * @param rootPath     The path to the root path. The resolved path
- *                     is guaranteed to reside at, or underneath this
- *                     path.
- * @param pathSegments One or more paths to join with the root path
- */
-export function resolveWithinPosix(
-  rootPath: string,
-  ...pathSegments: string[]
-): Promise<string | null> {
-  return _resolveWithin(rootPath, pathSegments, Path.posix)
-}
-
-/**
- * Resolve one or more path sequences into an absolute path underneath
- * or at the given root path.
- *
- * The path segments are expected to be relative paths although
- * providing an absolute path is also supported. In the case of an
- * absolute path segment this method will essentially only verify
- * that the absolute path is equal to or deeper in the directory
- * tree than the root path.
- *
- * If the fully resolved path does not reside underneath the root path
- * this method will return null.
- *
- * This method will resolve paths using Windows path syntax.
- *
- * @param rootPath     The path to the root path. The resolved path
- *                     is guaranteed to reside at, or underneath this
- *                     path.
- * @param pathSegments One or more paths to join with the root path
- */
-export function resolveWithinWin32(
-  rootPath: string,
-  ...pathSegments: string[]
-): Promise<string | null> {
-  return _resolveWithin(rootPath, pathSegments, Path.win32)
-}
-
-export const win32 = {
-  resolveWithin: resolveWithinWin32,
-}
-
-export const posix = {
-  resolveWithin: resolveWithinPosix,
 }

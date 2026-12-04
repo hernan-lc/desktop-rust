@@ -119,7 +119,18 @@ impl LegacyTurn {
                 }
             }
             Some("session.error") if originating.is_none() || originating == Some(message_id) => {
-                bail!("Copilot session failed")
+                // Preserve the runtime's structured error fields so the
+                // renderer can reconstruct payment-required failures (402,
+                // errorCode) with the same fidelity the SDK event payload
+                // carried. The `copilot_session_error:` prefix is a stable
+                // machine-readable envelope; the JSON object extends to the
+                // end of the message.
+                let detail = serde_json::json!({
+                    "message": data["message"],
+                    "statusCode": data["statusCode"],
+                    "errorCode": data["errorCode"],
+                });
+                bail!("copilot_session_error:{detail}")
             }
             Some("session.idle") if self.started && data["mode"] != "autopilot" => {
                 ensure!(data["aborted"] != true, "Copilot turn was aborted");
@@ -238,19 +249,31 @@ async fn open_session_rpc(
     }
     if let Some(provider) = provider {
         let mut provider = serde_json::to_value(provider)?;
-        if model == "auto" {
+        // Match the SDK boundary: an explicit provider wireModel always wins;
+        // only an unrouted 'auto' alias defaults the wire model to 'auto'.
+        if model == "auto"
+            && provider
+                .get("wireModel")
+                .is_none_or(serde_json::Value::is_null)
+        {
             provider["wireModel"] = json!(model);
         }
         params["provider"] = provider;
     }
+    // Host-created sessions are always non-interactive automation: no tools,
+    // no hooks, no skills, no config discovery, no session store — regardless
+    // of which renderer feature created them. This matches the lockdown the
+    // SDK-side config applied uniformly and must never become conditional on
+    // the caller passing a system message.
+    params["availableTools"] = json!([]);
+    params["excludedTools"] = json!(["builtin:*", "mcp:*", "custom:*"]);
+    params["enableSessionStore"] = json!(false);
+    params["enableFileHooks"] = json!(false);
+    params["enableConfigDiscovery"] = json!(false);
+    params["enableSkills"] = json!(false);
     if let Some(message) = commit_system_message {
         params["systemMessage"] = json!({"mode":"append", "content":message});
-        params["availableTools"] = json!([]);
-        params["enableSessionStore"] = json!(false);
         params["clientName"] = json!("github/desktop:commit-message-generation");
-        params["enableFileHooks"] = json!(false);
-        params["enableConfigDiscovery"] = json!(false);
-        params["enableSkills"] = json!(false);
     }
     let created = request(reader, writer, 2, "session.create", params, None).await?;
     let created = required_reply(created, "session.create")?;
@@ -315,6 +338,93 @@ async fn send_message_rpc(
         .filter(|s| !s.is_empty())
         .context("empty Copilot response")?;
     Ok(json!({"content":content, "model":response["data"]["model"].as_str().unwrap_or(model)}))
+}
+
+/// Run one sessionless metadata request against a short-lived runtime.
+///
+/// The runtime remains host-owned for its whole lifetime. This is used for
+/// account metadata such as model catalogs and quota reads, not for turn
+/// execution; no filesystem tools, permissions, or session store are enabled.
+pub(crate) async fn runtime_metadata_request(
+    runtime: &RuntimeInfo,
+    cwd: &Path,
+    token: &str,
+    host: Option<&str>,
+    method: &str,
+    params: Value,
+) -> Result<Value> {
+    crate::cancellation::Cancellation::current().check()?;
+    ensure!(!token.is_empty(), "Copilot token is required");
+    ensure!(
+        matches!(method, "models.list" | "account.getQuota"),
+        "unsupported Copilot metadata operation"
+    );
+    let mut command = tokio::process::Command::new(&runtime.binary);
+    #[cfg(unix)]
+    command.process_group(0);
+    command
+        .args([
+            "--headless",
+            "--no-auto-update",
+            "--stdio",
+            "--auth-token-env",
+            "COPILOT_SDK_AUTH_TOKEN",
+            "--no-auto-login",
+        ])
+        .env_remove("COPILOT_TOKEN")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GITHUB_ENTERPRISE_TOKEN")
+        .env("COPILOT_SDK_AUTH_TOKEN", token);
+    if let Some(host) = host {
+        command.env("GH_HOST", host);
+    }
+    let mut child = command
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("start native Copilot metadata runtime")?;
+    let _group = crate::process::ProcessGroup::new(&child);
+    let mut stdin = child
+        .stdin
+        .take()
+        .context("Copilot runtime stdin unavailable")?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .context("Copilot runtime stdout unavailable")?;
+    let operation = async {
+        let version = match connect_rpc(&mut stdout, &mut stdin).await? {
+            Some(version) => version,
+            None => ping_rpc(&mut stdout, &mut stdin).await?,
+        };
+        check_protocol_version(version)?;
+        let reply = request(&mut stdout, &mut stdin, 2, method, params, None).await?;
+        required_reply(reply, method)
+    };
+    let result =
+        crate::cancellation::wait(tokio::time::timeout(Duration::from_secs(30), operation))
+            .await?
+            .context("Copilot metadata request timed out")?;
+    // Ask the runtime to shut down, but never let teardown delay or obscure a
+    // completed read. Dropping the child still kills the process if needed.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        request(
+            &mut stdout,
+            &mut stdin,
+            3,
+            "runtime.shutdown",
+            json!({}),
+            None,
+        ),
+    )
+    .await;
+    result
 }
 
 /// Owns the runtime and its RPC streams for a single session. Dropping this
@@ -500,6 +610,46 @@ mod tests {
         });
     }
 
+    /// Sessionless metadata child used to prove the host-owned client performs
+    /// the fixed handshake, request, and bounded shutdown lifecycle.
+    #[cfg(unix)]
+    #[test]
+    fn fake_metadata_runtime_child() {
+        if std::env::var("COPILOT_SDK_AUTH_TOKEN").as_deref() != Ok("metadata-test-token") {
+            return;
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let mut input = tokio::io::stdin();
+            let output = std::fs::OpenOptions::new().write(true).open("/dev/fd/3").unwrap();
+            let mut output = tokio::fs::File::from_std(output);
+            let connect = read_rpc_frame(&mut input).await.unwrap();
+            assert_eq!(connect["method"], "connect");
+            write_frame(&mut output, &json!({"jsonrpc":"2.0", "id":connect["id"], "result":{"protocolVersion":3}})).await.unwrap();
+            loop {
+                let request = read_rpc_frame(&mut input).await.unwrap();
+                match request["method"].as_str().unwrap() {
+                    "models.list" => {
+                        assert_eq!(request["params"], json!({}));
+                        write_frame(&mut output, &json!({"jsonrpc":"2.0", "id":request["id"], "result":{"models":[{"id":"test-model","name":"Test Model"}]}})).await.unwrap();
+                    }
+                    "account.getQuota" => {
+                        assert_eq!(request["params"]["gitHubToken"], "metadata-test-token");
+                        write_frame(&mut output, &json!({"jsonrpc":"2.0", "id":request["id"], "result":{"quotaSnapshots":{"premium_interactions":{"entitlementRequests":100,"usedRequests":2}}}})).await.unwrap();
+                    }
+                    "runtime.shutdown" => {
+                        write_frame(&mut output, &json!({"jsonrpc":"2.0", "id":request["id"], "result":{}})).await.unwrap();
+                        break;
+                    }
+                    method => panic!("unexpected metadata method {method}"),
+                }
+            }
+        });
+    }
+
     #[cfg(unix)]
     async fn test_session() -> (std::path::PathBuf, crate::Repository, String) {
         use std::os::unix::fs::PermissionsExt;
@@ -538,6 +688,63 @@ mod tests {
         assert_eq!(handle["model"], "chosen-model");
         let id = handle["id"].as_str().unwrap().to_owned();
         (root, repo, id)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn metadata_request_uses_a_short_lived_host_owned_runtime() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("copilot-metadata-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let executable = std::env::current_exe().unwrap();
+        let quoted = executable.to_string_lossy().replace('\'', "'\\''");
+        let wrapper = root.join("runtime");
+        std::fs::write(&wrapper, format!("#!/bin/sh\nexec 3>&1\nexec '{quoted}' --exact copilot::native_turn::tests::fake_metadata_runtime_child --nocapture >/dev/null\n")).unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let info = RuntimeInfo {
+            root: root.clone(),
+            binary: wrapper,
+            platform: "test".into(),
+            arch: "test".into(),
+        };
+        let models = runtime_metadata_request(
+            &info,
+            &root,
+            "metadata-test-token",
+            Some("github.example.com"),
+            "models.list",
+            json!({}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(models["models"][0]["id"], "test-model");
+        let quota = runtime_metadata_request(
+            &info,
+            &root,
+            "metadata-test-token",
+            Some("github.example.com"),
+            "account.getQuota",
+            json!({"gitHubToken":"metadata-test-token"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            quota["quotaSnapshots"]["premium_interactions"]["usedRequests"],
+            2
+        );
+        assert!(
+            runtime_metadata_request(
+                &info,
+                &root,
+                "metadata-test-token",
+                None,
+                "session.create",
+                json!({}),
+            )
+            .await
+            .is_err()
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

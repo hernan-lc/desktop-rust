@@ -10,7 +10,7 @@ import * as octicons from '../octicons/octicons.generated'
 import { assertNever } from '../../lib/fatal-error'
 import { ToolbarButton, type ToolbarButtonStyle } from './button'
 import { rectEquals } from '../lib/rect'
-import classNames from 'classnames'
+import { classNames } from '../../lib/classnames'
 import FocusTrap from 'focus-trap-react'
 import type { TooltipTarget } from '../lib/tooltip'
 import type { AriaHasPopupType } from '../lib/aria-types'
@@ -94,6 +94,9 @@ export interface IToolbarDropdownProps {
    * Use this to render the contents of the fold out.
    */
   readonly dropdownContentRenderer: () => JSX.Element | null
+
+  /** An independent action displayed beside the dropdown trigger. */
+  readonly secondaryAction?: React.ReactNode
 
   /**
    * A callback which is invoked when the button's context menu
@@ -513,6 +516,11 @@ export class ToolbarDropdown extends React.Component<
           {this.props.dropdownStyle !== ToolbarDropdownStyle.MultiOption &&
             this.renderDropdownArrow()}
         </ToolbarButton>
+        {this.props.secondaryAction != null && (
+          <div className="toolbar-dropdown-secondary-action">
+            {this.props.secondaryAction}
+          </div>
+        )}
         {this.props.dropdownStyle === ToolbarDropdownStyle.MultiOption &&
           this.renderDropdownArrow()}
       </div>

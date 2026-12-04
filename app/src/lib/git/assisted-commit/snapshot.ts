@@ -1,17 +1,4 @@
-import { randomUUID } from 'crypto'
-import { Stats } from 'fs'
-import {
-  chmod,
-  lstat,
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  writeFile,
-} from 'fs/promises'
-import { tmpdir } from 'os'
-import { dirname, join } from 'path'
+import { randomUUID } from '../../../web/random-uuid'
 import {
   IAssistedCommitChange,
   IAssistedCommitSnapshot,
@@ -30,26 +17,25 @@ import {
   IRawDiff,
 } from '../../../models/diff'
 import { DiffParser } from '../../diff-parser'
-import { git } from '../core'
+import { backend } from '../../../backend/client'
+import { joinUserHostPath } from '../../path-basename'
 import {
   AssistedCommitError,
   checkAssistedCommitCancellation,
   IAssistedCommitCleanupToken,
 } from './error'
-import { isErrnoException } from '../../errno-exception'
 import {
   ensureNoRepositoryOperation,
   fileTreeUpdates,
   gitPath,
   hashBlob,
   initializePrivateRepository,
-  privateGit,
+  objectReadEnvironment,
   readBlob,
-  readHead,
+  readHeadContext,
   readIndexState,
   readSelectedFileState,
   readTreeEntry,
-  removeGitLineEnding,
   splitByteLines,
   validateSelectedPath,
   verifyHead,
@@ -65,16 +51,14 @@ import {
   snapshots,
 } from './state'
 import { IAssistedCommitOperationOptions } from './progress'
+import * as GitPerf from '../../../ui/lib/git-perf'
 
 const MaximumSplittableBytes = 4 * 1024 * 1024
-const ParsedDiffConfiguration: ReadonlyArray<string> = [
-  '-c',
-  'diff.suppressBlankEmpty=false',
-]
 
 interface IAssistedCommitCleanup {
   readonly directory: string
-  identity?: Stats
+  readonly repositoryPath: string
+  identity?: { readonly dev: number; readonly ino: number }
   capturing: boolean
   disposing: boolean
   data?: IAssistedCommitData
@@ -122,27 +106,15 @@ export async function retryAssistedCommitCleanup(
     data.phase = 'disposing'
   }
   try {
-    let current: Stats | undefined
-    try {
-      current = await lstat(cleanup.directory)
-    } catch (error) {
-      if (!isErrnoException(error) || error.code !== 'ENOENT') {
-        throw error
-      }
+    if (cleanup.identity === undefined) {
+      throw new Error('Private snapshot directory ownership cannot be verified')
     }
-    if (current !== undefined) {
-      if (
-        cleanup.identity === undefined ||
-        !current.isDirectory() ||
-        current.dev !== cleanup.identity.dev ||
-        current.ino !== cleanup.identity.ino
-      ) {
-        throw new Error(
-          'Private snapshot directory ownership cannot be verified'
-        )
-      }
-      await rm(cleanup.directory, { recursive: true, force: true })
-    }
+    await backend().repositoryAssistedCommitWorkspaceRemove(
+      cleanup.repositoryPath,
+      cleanup.directory,
+      cleanup.identity.dev,
+      cleanup.identity.ino
+    )
     if (data !== undefined) {
       snapshots.delete(data.snapshot)
       disposedSnapshots.add(data.snapshot)
@@ -161,28 +133,6 @@ export async function retryAssistedCommitCleanup(
   } finally {
     cleanup.disposing = false
   }
-}
-
-function frozenInputFilterConfiguration(output: string): ReadonlyArray<string> {
-  const options: string[] = []
-  for (const field of output.split('\0').filter(field => field.length > 0)) {
-    const delimiter = field.indexOf('\n')
-    if (delimiter === -1) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        'Cannot freeze malformed Git filter configuration'
-      )
-    }
-    const key = field.slice(0, delimiter)
-    const command = field.slice(delimiter + 1)
-    if (command.length > 0) {
-      options.push(
-        '-c',
-        `${key}=(cd -- "$DESKTOP_ASSISTED_CAPTURE_ROOT" && export GIT_WORK_TREE="$DESKTOP_ASSISTED_CAPTURE_ROOT" && {\n${command}\n})`
-      )
-    }
-  }
-  return options
 }
 
 function cloneFile(
@@ -346,102 +296,53 @@ function selectedText(
 }
 
 async function frozenDiff(
-  data: Parameters<typeof privateGit>[0],
+  data: Pick<IAssistedCommitData, 'repository' | 'environment'>,
   base: string,
   tree: string,
   paths: ReadonlyArray<string>,
   parseText: boolean = true
 ): Promise<{ readonly text: string; readonly parsed: IRawDiff | null }> {
-  const result = await privateGit(
-    data,
-    [
-      ...ParsedDiffConfiguration,
-      'diff',
-      '--no-ext-diff',
-      '--no-textconv',
-      '--no-renames',
-      '--no-color',
-      '--patch',
-      '--end-of-options',
-      base,
-      tree,
-      '--',
-      ...paths,
-    ],
-    'assistedCommitFrozenDiff',
-    { encoding: 'buffer' }
+  const bytes = await backend().repositoryAssistedCommitFrozenDiff(
+    data.repository.path,
+    base,
+    tree,
+    paths,
+    data.environment
   )
-  const text = result.stdout.toString('utf8')
+  const text = bytes.toString('utf8')
   const parsed =
-    parseText &&
-    paths.length === 1 &&
-    Buffer.from(text, 'utf8').equals(result.stdout)
+    parseText && paths.length === 1 && Buffer.from(text, 'utf8').equals(bytes)
       ? new DiffParser().parse(text)
       : null
   return { text, parsed }
 }
 
 async function ensurePartialDiffIsUntransformed(
-  data: Parameters<typeof privateGit>[0],
+  data: Pick<IAssistedCommitData, 'repository' | 'environment'>,
   path: string
 ): Promise<void> {
-  const attributes = await privateGit(
-    data,
-    ['check-attr', '-z', '--stdin', 'diff'],
-    'assistedCommitCheckDiffDriver',
-    { stdin: `${path}\0` }
+  const result = await backend().repositoryAssistedCommitDiffDriver(
+    data.repository.path,
+    path,
+    data.environment
   )
-  const attribute = attributes.stdout.split('\0')[2]
-  if (
-    attribute !== undefined &&
-    ['set', 'unset', 'unspecified'].includes(attribute)
-  ) {
-    const literal = await privateGit(
-      data,
-      ['config', '--get', `diff.${attribute}.textconv`],
-      'assistedCommitCheckAmbiguousTextconvDriver',
-      { successExitCodes: new Set([0, 1]) }
+  if (result.kind === 'ambiguous-sentinel') {
+    throw new AssistedCommitError(
+      'unsafe-selection',
+      'Ambiguous sentinel-named textconv partial selection cannot be mapped safely'
     )
-    if (literal.exitCode === 0) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        'Ambiguous sentinel-named textconv partial selection cannot be mapped safely'
-      )
-    }
   }
-  const driver =
-    attribute === undefined ||
-    attribute === 'unspecified' ||
-    attribute === 'set'
-      ? 'default'
-      : attribute
-  {
-    const textconv = await privateGit(
-      data,
-      ['config', '--get', `diff.${driver}.textconv`],
-      'assistedCommitCheckTextconv',
-      { successExitCodes: new Set([0, 1]) }
+  if (result.kind === 'textconv') {
+    throw new AssistedCommitError(
+      'unsafe-selection',
+      'Partial selections from text-converted diffs are not supported'
     )
-    if (textconv.exitCode === 0) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        'Partial selections from text-converted diffs are not supported'
-      )
-    }
-    if (driver !== 'default') {
-      const fallback = await privateGit(
-        data,
-        ['config', '--get', 'diff.default.textconv'],
-        'assistedCommitCheckDefaultTextconvFallback',
-        { successExitCodes: new Set([0, 1]) }
-      )
-      if (fallback.exitCode === 0) {
-        throw new AssistedCommitError(
-          'unsafe-selection',
-          'Partial diff-driver fallback cannot be safely mapped with default textconv'
-        )
-      }
-    }
+  }
+  if (result.kind === 'fallback-textconv') {
+    throw new AssistedCommitError(
+      'unsafe-selection',
+      'Partial diff-driver fallback cannot be safely mapped with default textconv'
+    )
   }
 }
 
@@ -465,64 +366,44 @@ export async function captureAssistedCommitSnapshot(
   }
   await options.onProgress?.({ kind: 'capturing' })
   checkAssistedCommitCancellation(options.signal)
-  const root = await realpath(repository.path)
-  const top = await git(
-    ['rev-parse', '--show-toplevel'],
+  const context = await readHeadContext(repository)
+  const root = await backend().repositoryAssistedCommitRealpath(
     repository.path,
-    'assistedCommitRoot'
+    repository.path
   )
-  if ((await realpath(removeGitLineEnding(top.stdout))) !== root) {
+  if (root === null || context.canonicalWorktreeRoot !== root) {
     throw new AssistedCommitError(
       'unsafe-selection',
       'Assisted commits require the repository root'
     )
   }
   await ensureNoRepositoryOperation(repository)
-  const format = await git(
-    ['rev-parse', '--show-ref-format'],
-    repository.path,
-    'assistedCommitRefFormat'
-  )
-  if (removeGitLineEnding(format.stdout) !== 'files') {
+  if (context.refFormat !== 'files') {
     throw new AssistedCommitError(
       'unsafe-selection',
       'Assisted commits currently require file-backed Git refs'
     )
   }
-  const head = await readHead(repository)
-  const gitDirectory = await realpath(
-    removeGitLineEnding(
-      (
-        await git(
-          ['rev-parse', '--absolute-git-dir'],
-          repository.path,
-          'assistedCommitDirectory'
-        )
-      ).stdout
-    )
-  )
-  const headBytes = await readFile(join(gitDirectory, 'HEAD'))
+  const head = Object.freeze({ ref: context.ref, sha: context.sha })
+  const gitDirectory = context.canonicalGitDir
+  const headBytes = context.headBytes
   const indexPath = await gitPath(repository, 'index')
-  const originalIndex = await readIndexState(indexPath)
+  const originalIndex = await readIndexState(repository, indexPath)
   const cleanupToken = Object.freeze({ id: randomUUID() })
-  const temporaryDirectory = await mkdtemp(
-    join(tmpdir(), 'desktop-assisted-commit-')
+  const workspace = await backend().repositoryAssistedCommitWorkspaceCreate(
+    repository.path
   )
+  const temporaryDirectory = workspace.path
   const cleanup: IAssistedCommitCleanup = {
     directory: temporaryDirectory,
+    repositoryPath: repository.path,
     capturing: true,
     disposing: false,
   }
   snapshotCleanups.set(cleanupToken, cleanup)
   try {
-    cleanup.identity = await lstat(temporaryDirectory)
-    if (!cleanup.identity.isDirectory()) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        'Private snapshot directory was replaced during initialization'
-      )
-    }
-    const privateIndex = join(temporaryDirectory, 'index')
+    cleanup.identity = { dev: workspace.stat.dev, ino: workspace.stat.ino }
+    const privateIndex = joinUserHostPath(temporaryDirectory, 'index')
     const environment = await initializePrivateRepository(
       repository,
       root,
@@ -531,55 +412,25 @@ export async function captureAssistedCommitSnapshot(
       privateIndex
     )
     const context = { repository, environment, temporaryDirectory }
-    const originalEntries = await git(
-      ['ls-files', '--stage', '-z'],
-      repository.path,
-      'assistedCommitCaptureAttributesIndex'
-    )
-    const noIndexHooks = [
-      '-c',
-      `core.hooksPath=${join(temporaryDirectory, 'no-hooks')}`,
-    ]
-    await privateGit(
-      context,
-      [...noIndexHooks, 'read-tree', '--empty'],
-      'assistedCommitInitializeAttributesIndex'
-    )
-    if (originalEntries.stdout.length > 0) {
-      await privateGit(
-        context,
-        [...noIndexHooks, 'update-index', '-z', '--index-info'],
-        'assistedCommitPopulateAttributesIndex',
-        { stdin: originalEntries.stdout }
-      )
-    }
-    const indexedAttributesTree = removeGitLineEnding(
-      (
-        await privateGit(
-          context,
-          [...noIndexHooks, 'write-tree'],
-          'assistedCommitIndexedAttributesTree'
-        )
-      ).stdout
-    )
+    const originalEntries =
+      await backend().repositoryAssistedCommitIndexEntries(repository.path)
+    const indexedAttributesTree = (
+      await backend().repositoryAssistedCommitIndexTree(repository.path, null, {
+        indexEntries: originalEntries,
+        useEnvironmentIndex: true,
+        environment: objectReadEnvironment(environment),
+      })
+    ).tree
     if (
       incomingAttributeSource !== undefined &&
       incomingAttributeSource.length > 0
     ) {
-      environment.GIT_ATTR_SOURCE = removeGitLineEnding(
-        (
-          await privateGit(
-            context,
-            [
-              'rev-parse',
-              '--verify',
-              '--end-of-options',
-              `${incomingAttributeSource}^{tree}`,
-            ],
-            'assistedCommitFreezeInheritedAttributes'
-          )
-        ).stdout
-      )
+      environment.GIT_ATTR_SOURCE =
+        await backend().repositoryAssistedCommitTreeRevision(
+          repository.path,
+          incomingAttributeSource,
+          context.environment
+        )
     } else {
       const attributePaths = new Set<string>()
       for (const file of request.files) {
@@ -613,57 +464,31 @@ export async function captureAssistedCommitSnapshot(
       environment.GIT_ATTR_SOURCE = await writeTree(
         context,
         indexedAttributesTree,
-        attributeEntries,
-        join(temporaryDirectory, 'attributes-index')
+        attributeEntries
       )
     }
-    const baseTree = removeGitLineEnding(
+    const baseTree =
       head.sha === null
         ? (
-            await privateGit(context, ['mktree'], 'assistedCommitEmptyTree', {
-              stdin: '',
-            })
-          ).stdout
-        : (
-            await privateGit(
-              context,
-              ['rev-parse', `${head.sha}^{tree}`],
-              'assistedCommitBaseTree'
+            await backend().repositoryAssistedCommitIndexTree(
+              repository.path,
+              null,
+              { environment: objectReadEnvironment(context.environment) }
             )
-          ).stdout
-    )
+          ).tree
+        : await backend().repositoryAssistedCommitTreeRevision(
+            repository.path,
+            head.sha,
+            context.environment
+          )
     const files: IFrozenFile[] = []
     const changes: IAssistedCommitChange[] = []
-    const scratchIndex = join(temporaryDirectory, 'capture-index')
-    const fileMode = await privateGit(
-      context,
-      ['config', '--bool', '--get', 'core.filemode'],
-      'assistedCommitFileMode',
-      { successExitCodes: new Set([0, 1]) }
+    const captureConfig = await backend().repositoryAssistedCommitCaptureConfig(
+      repository.path,
+      context.environment
     )
-    const trackExecutable =
-      fileMode.exitCode !== 0 ||
-      removeGitLineEnding(fileMode.stdout) !== 'false'
-    const symlinks = await privateGit(
-      context,
-      ['config', '--bool', '--get', 'core.symlinks'],
-      'assistedCommitSymlinks',
-      { successExitCodes: new Set([0, 1]) }
-    )
-    const symlinkPlaceholders =
-      symlinks.exitCode === 0 &&
-      removeGitLineEnding(symlinks.stdout) === 'false'
-    const filterCommands = await privateGit(
-      context,
-      ['config', '--null', '--get-regexp', '^filter\\..*\\.(clean|process)$'],
-      'assistedCommitFreezeCaptureFilters',
-      { successExitCodes: new Set([0, 1]) }
-    )
-    const filterConfiguration = frozenInputFilterConfiguration(
-      filterCommands.stdout
-    )
-    const captureWorkingTree = join(temporaryDirectory, 'capture-worktree')
-    await mkdir(captureWorkingTree)
+    const trackExecutable = captureConfig.filemode !== false
+    const symlinkPlaceholders = captureConfig.symlinks === false
     const capturedFiles = []
     for (const file of request.files) {
       checkAssistedCommitCancellation(options.signal)
@@ -744,12 +569,12 @@ export async function captureAssistedCommitSnapshot(
       const mode = symlink
         ? '120000'
         : !trackExecutable
-        ? base !== null && base.mode !== '120000'
-          ? base.mode
-          : '100644'
-        : (state.mode & 0o100) !== 0
-        ? '100755'
-        : '100644'
+          ? base !== null && base.mode !== '120000'
+            ? base.mode
+            : '100644'
+          : (state.mode & 0o100) !== 0
+            ? '100755'
+            : '100644'
       let full: ITreeEntry | null = deleted
         ? null
         : {
@@ -770,100 +595,24 @@ export async function captureAssistedCommitSnapshot(
         base !== null &&
         base.mode !== '120000'
       ) {
-        const capturedPath = join(captureWorkingTree, file.path)
-        await mkdir(dirname(capturedPath), { recursive: true })
-        await writeFile(capturedPath, state.bytes)
-        await chmod(capturedPath, mode === '100755' ? 0o555 : 0o444)
-        const nativeIndex = join(temporaryDirectory, 'native-full-index')
-        const env = { GIT_INDEX_FILE: nativeIndex }
-        await privateGit(
-          context,
-          [...noIndexHooks, 'read-tree', baseTree],
-          'assistedCommitNativeFullBase',
-          { env }
-        )
-        const native = await privateGit(
-          context,
-          [
-            ...filterConfiguration,
-            '-c',
-            'diff.noprefix=false',
-            '-c',
-            'diff.mnemonicPrefix=false',
-            'diff',
-            '--src-prefix=a/',
-            '--dst-prefix=b/',
-            '--binary',
-            '--full-index',
-            '--no-ext-diff',
-            '--no-textconv',
-            '--no-renames',
-            '--no-color',
-            '--patch',
-            '--unified=3',
-            '-O',
-            '/dev/null',
-            '--end-of-options',
+        const sha =
+          await backend().repositoryAssistedCommitNativeFullConversion(
+            repository.path,
+            baseTree,
             head.sha ?? baseTree,
-            '--',
             file.path,
-          ],
-          'assistedCommitCaptureNativeFullConversion',
-          {
-            encoding: 'buffer',
-            env: {
-              ...env,
-              GIT_OPTIONAL_LOCKS: '0',
-              GIT_WORK_TREE: captureWorkingTree,
-              DESKTOP_ASSISTED_CAPTURE_ROOT: root,
-              GIT_DIFF_OPTS: '--unified=3',
-            },
-          }
-        )
-        if (native.stdout.length > 0) {
-          await privateGit(
-            context,
-            [
-              ...noIndexHooks,
-              'apply',
-              '--cached',
-              '--binary',
-              '--whitespace=nowarn',
-              '-',
-            ],
-            'assistedCommitApplyFrozenNativeFull',
-            { env, stdin: native.stdout }
+            state.bytes,
+            mode,
+            captureConfig.filterOutput,
+            context.environment
           )
-        }
-        const nativeTree = removeGitLineEnding(
-          (
-            await privateGit(
-              context,
-              [...noIndexHooks, 'write-tree'],
-              'assistedCommitNativeFullTree',
-              { env }
-            )
-          ).stdout
-        )
-        const nativeEntry = await readTreeEntry(context, nativeTree, file.path)
-        if (
-          nativeEntry === null ||
-          !['100644', '100755'].includes(nativeEntry.mode)
-        ) {
-          throw new AssistedCommitError(
-            'unsafe-selection',
-            'Native conversion did not preserve the selected regular file'
-          )
-        }
-        full = { path: file.path, mode, sha: nativeEntry.sha }
+        full = { path: file.path, mode, sha }
       }
       const fullBytes = await readBlob(context, full)
-      const fullTree = await writeTree(
-        context,
-        baseTree,
-        [...blockingDeletions, ...fileTreeUpdates({ file, selected: full })],
-        scratchIndex
-      )
+      const fullTree = await writeTree(context, baseTree, [
+        ...blockingDeletions,
+        ...fileTreeUpdates({ file, selected: full }),
+      ])
       const paths =
         renamed || copied ? [file.path, file.status.oldPath] : [file.path]
       const large = baseBytes.length + fullBytes.length > MaximumSplittableBytes
@@ -895,46 +644,19 @@ export async function captureAssistedCommitSnapshot(
       }
       if (partial) {
         await ensurePartialDiffIsUntransformed(context, file.path)
-        const nativeArgs =
-          base === null
-            ? [
-                'diff',
-                '--no-index',
-                '--no-ext-diff',
-                '--no-textconv',
-                '--no-color',
-                '--patch',
-                '--',
-                '/dev/null',
-                file.path,
-              ]
-            : [
-                'diff',
-                '--no-ext-diff',
-                '--no-textconv',
-                '--no-renames',
-                '--no-color',
-                '--patch',
-                '--end-of-options',
-                head.sha ?? baseTree,
-                '--',
-                file.path,
-              ]
-        const native = await privateGit(
-          context,
-          [...ParsedDiffConfiguration, ...nativeArgs],
-          'assistedCommitCertifyPartialDiff',
-          {
-            encoding: 'buffer',
-            successExitCodes: new Set([0, 1]),
-            env: {
-              GIT_OPTIONAL_LOCKS: '0',
-            },
-          }
+        const native = await GitPerf.measure(
+          'assistedCommitCertifyPartialDiff: git diff-certification',
+          () =>
+            backend().repositoryAssistedCommitCertifyDiff(
+              repository.path,
+              base === null ? null : (head.sha ?? baseTree),
+              file.path,
+              context.environment
+            )
         )
-        const nativeText = native.stdout.toString('utf8')
+        const nativeText = native.toString('utf8')
         if (
-          !Buffer.from(nativeText, 'utf8').equals(native.stdout) ||
+          !Buffer.from(nativeText, 'utf8').equals(native) ||
           diff.parsed === null
         ) {
           throw new AssistedCommitError(
@@ -980,12 +702,10 @@ export async function captureAssistedCommitSnapshot(
           }
         : full
       const selectedTree = partial
-        ? await writeTree(
-            context,
-            baseTree,
-            [...blockingDeletions, ...fileTreeUpdates({ file, selected })],
-            scratchIndex
-          )
+        ? await writeTree(context, baseTree, [
+            ...blockingDeletions,
+            ...fileTreeUpdates({ file, selected }),
+          ])
         : fullTree
       if (selectedTree === baseTree) {
         throw new AssistedCommitError(
@@ -1065,8 +785,7 @@ export async function captureAssistedCommitSnapshot(
     const selectedTree = await writeTree(
       context,
       baseTree,
-      files.flatMap(fileTreeUpdates),
-      scratchIndex
+      files.flatMap(fileTreeUpdates)
     )
     const id = randomUUID()
     const snapshot: IAssistedCommitSnapshot = Object.freeze({
@@ -1095,6 +814,7 @@ export async function captureAssistedCommitSnapshot(
       baseTree,
       zeroId: '0'.repeat(baseTree.length),
       files,
+      scope: options.scope,
       phase: 'captured',
     }
     await verifyHead(data, head.sha)

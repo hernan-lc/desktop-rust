@@ -17,7 +17,6 @@ import { backend } from '../../src/backend/client'
 import {
   addRemote,
   getRemoteHEAD,
-  getRemoteURL,
   getRemotes,
   removeRemote,
   setRemoteURL,
@@ -110,18 +109,24 @@ describe.skipIf(
     client = backend()
     await client.waitReady()
     expect(await client.snapshot()).toBeNull()
+    const pushPaths = await client.repositoryAssistedCommitPushPaths(
+      repository,
+      'refs/heads/main',
+      { GIT_CONFIG: undefined }
+    )
+    expect(pushPaths).toEqual({
+      gitDirectory: path.join(repository, '.git'),
+      config: path.join(repository, '.git', 'config'),
+      commonDirectory: path.join(repository, '.git'),
+      branch: path.join(repository, '.git', 'refs', 'heads', 'main'),
+      packedRefs: path.join(repository, '.git', 'packed-refs'),
+      shallow: path.join(repository, '.git', 'shallow'),
+      grafts: path.join(repository, '.git', 'info', 'grafts'),
+      replace: path.join(repository, '.git', 'refs', 'replace'),
+    })
     await expect(getRemotes({ path: nested } as Repository)).resolves.toEqual([
       { name: 'origin', url: 'https://example.invalid/owner/repo' },
     ])
-    await expect(
-      getRemoteURL({ path: nested } as Repository, 'origin')
-    ).resolves.toBe('https://example.invalid/owner/repo')
-    await expect(
-      getRemoteURL({ path: nested } as Repository, 'missing')
-    ).resolves.toBeNull()
-    await expect(
-      getRemoteURL({ path: nested } as Repository, '--upload-pack=invalid')
-    ).resolves.toBeNull()
     execFileSync('git', [
       '-C',
       repository,
@@ -139,9 +144,6 @@ describe.skipIf(
       '[remote "global"]\n\turl = https://example.invalid/global\n'
     )
     await expect(getRemotes({ path: plain } as Repository)).resolves.toEqual([])
-    await expect(
-      getRemoteURL({ path: plain } as Repository, 'global')
-    ).resolves.toBeNull()
     await rm(path.join(directory, 'gitconfig'))
     const bare = path.join(directory, 'bare.git')
     execFileSync('git', ['init', '--bare', '-q', bare])
@@ -156,18 +158,12 @@ describe.skipIf(
       { name: 'origin', url: 'https://example.invalid/bare' },
     ])
     await expect(
-      getRemoteURL({ path: bare } as Repository, 'origin')
-    ).resolves.toBe('https://example.invalid/bare')
-    await expect(
       getRemotes({ path: path.join(directory, 'missing') } as Repository)
     ).rejects.toThrow()
     const broken = path.join(directory, 'broken')
     execFileSync('git', ['init', '-q', broken])
     await writeFile(path.join(broken, '.git', 'config'), '[broken\n')
     await expect(getRemotes({ path: broken } as Repository)).rejects.toThrow()
-    await expect(
-      getRemoteURL({ path: broken } as Repository, 'origin')
-    ).rejects.toThrow()
     await expect(
       removeRemote({ path: broken } as Repository, 'origin')
     ).rejects.toThrow()
@@ -246,14 +242,14 @@ describe.skipIf(
         name: 'origin',
         url: 'https://user:synthetic-secret@example.invalid/repo',
       })
-    ).resolves.toBe('unsupported')
+    ).resolves.toBe('updated')
     expect(
       execFileSync(
         'git',
         ['-C', mutations, 'config', '--local', '--get', 'remote.origin.url'],
         { encoding: 'utf8' }
       )
-    ).toBe('https://example.invalid/two\n')
+    ).toBe('https://user:synthetic-secret@example.invalid/repo\n')
     await removeRemote(mutationRepository, 'origin')
     await removeRemote(mutationRepository, 'origin')
     expect(

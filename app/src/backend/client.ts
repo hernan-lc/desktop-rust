@@ -22,1233 +22,79 @@ import {
   IBackendBranch,
   IBackendBranchRef,
   DetailedStatusRecord,
-  IBackendError,
   ReadyPayload,
 } from './contracts'
-import { randomUUID } from '../web/random-uuid'
 import { isRecord } from '../lib/is-record'
 import type { ReleaseMetadata } from '../models/release-notes'
 
-export interface BackendRequestOptions {
-  readonly repositoryId?: string
-  readonly accountId?: string
-  readonly deadlineMs?: number
-  readonly signal?: AbortSignal
-  readonly onProgress?: (chunk: FetchProgressChunk) => void
-  /** Internal request-owned commit output and hook events. */
-  readonly onCommitEvent?: (event: unknown) => void
-}
+/** Host-reported lstat fields for bounded filesystem reads. */
 
-export interface FetchProgressChunk {
-  readonly stream: 'stdout' | 'stderr' | 'lfs'
-  readonly data: string
-}
-
-/** Keep destination reservations until the host replies or settlement becomes uncertain. */
-const cloneCancellationGraceMs = 5_000
-
-function isFetchProgressChunk(value: unknown): value is FetchProgressChunk {
-  return isRecord(value) && (value.stream === 'stdout' || value.stream === 'stderr' || value.stream === 'lfs') &&
-    typeof value.data === 'string' && value.data.length <= 1_400_000 &&
-    /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.data)
-}
-
-function deliverFetchProgress(callback: ((chunk: FetchProgressChunk) => void) | undefined, value: unknown): void {
-  if (!callback || !isFetchProgressChunk(value)) return
-  try { callback({ stream: value.stream, data: value.data }) } catch { /* User progress handlers cannot terminate a backend operation. */ }
-}
-
-export type BackendGitPath = string | { readonly bytes: ReadonlyArray<number> }
-
-/** A remote branch deletion reviewed against all configured push destinations. */
-export interface IRemoteBranchDeletionReview {
-  readonly basis: string
-  readonly remote: string
-  readonly reference: string
-  readonly endpoints: ReadonlyArray<{ readonly index: number; readonly destination: string; readonly displaySafe: boolean; readonly expected: string | null; readonly availableLocally: boolean }>
-  readonly local?: { readonly name: string; readonly tip: string; readonly checkout: string | null }
-}
-
-export interface IRemoteBranchDeletionResult {
-  readonly receipt: string
-  readonly warnings: ReadonlyArray<string>
-}
-
-export interface ISelectedCommitReview {
-  readonly basis: string
-  readonly tree: string
-  readonly head: string | null
-  readonly branch: string | null
-  readonly review: {
-    readonly threshold_bytes: number
-    readonly staged_count: number
-    readonly files: ReadonlyArray<BackendGitPath>
-    readonly large_files: ReadonlyArray<{ readonly path: BackendGitPath; readonly display_path: string; readonly oid: string; readonly size: number; readonly tracked_by_lfs: boolean }>
-  }
-}
-
-export type SelectedCommitSelection = Pick<ICopilotCommitOptions, 'paths' | 'remove_paths' | 'partial_selections' | 'amend_head' | 'expected_head'> & { readonly allow_empty?: boolean }
-type CommitCheckpointState = 'prepared' | 'publishing' | 'published' | 'complete' | 'closed'
-function isCommitCheckpointState(value: unknown): value is CommitCheckpointState {
-  return value === 'prepared' || value === 'publishing' || value === 'published' || value === 'complete' || value === 'closed'
-}
-export type CommitCheckpoint = { readonly id: string; readonly state: CommitCheckpointState; readonly head: string | null; readonly branch: string | null } | { readonly id: string; readonly state: 'invalid' }
-export interface IPublishedSelectedCommit {
-  readonly oid: string
-  readonly stdout: string
-  readonly stderr: string
-  readonly outputTruncated: boolean
-}
-export interface ICommitHookProgress {
-  readonly hookName: string
-  readonly status: 'started' | 'finished' | 'failed'
-}
-export interface CommitCheckpointInspection {
-  readonly id: string
-  readonly state: CommitCheckpointState
-  readonly basis: string
-  /** Git's proposed ref update; the ref may not have been published. */
-  readonly prepared_oid: string | null
-  readonly recorded_files_verified: true
-  readonly index_coverage_verified: true
-  readonly objects_verified: number
-  readonly lfs_verified: number
-  readonly shared_indexes_verified: number
-  readonly head_matches: boolean
-  readonly branch_matches: boolean
-  readonly index_matches: boolean
-  readonly operation_matches: boolean
-}
-
-export type BackendReadableGitSetting =
-  | 'core.autocrlf'
-  | 'core.safecrlf'
-  | 'pull.ff'
-  | 'pull.rebase'
-  | 'trailer.separators'
-  | 'commit.gpgsign'
-
-export interface ICopilotAccount {
-  readonly host: string
-  readonly login: string
-  readonly id: number
-}
-
-export interface ICopilotCommitOptions {
-  readonly remove_paths?: ReadonlyArray<BackendGitPath>
-  readonly paths?: ReadonlyArray<BackendGitPath>
-  readonly system_prompt?: string
-  readonly source?: 'staged' | 'working_tree'
-  readonly partial_selections?: ReadonlyArray<{
-    readonly path: BackendGitPath
-    readonly original_path?: BackendGitPath
-    readonly basis: string
-    readonly lines: ReadonlyArray<number>
-  }>
-  readonly amend_head?: string
-  readonly expected_head?: {
-    readonly ref: string | null
-    readonly sha: string | null
-  }
-  readonly rule_descriptions?: ReadonlyArray<string>
-  readonly account?: ICopilotAccount
-  readonly model?: string
-  readonly reasoning_effort?: 'low' | 'medium' | 'high' | 'xhigh'
-  readonly timeout_ms?: number
-  readonly provider?: {
-    readonly type: 'openai' | 'azure' | 'anthropic'
-    readonly baseUrl: string
-    readonly wireApi?: 'completions' | 'responses'
-    readonly apiKey?: string
-    readonly bearerToken?: string
-    readonly azure?: { readonly apiVersion: string }
-  }
-}
-
-export interface ICopilotCommitDiff {
-  readonly path: BackendGitPath
-  readonly basis: string
-  readonly kind: string
-  readonly can_select: boolean
-  readonly hunks: ReadonlyArray<{
-    readonly old_start: number
-    readonly old_count: number
-    readonly new_start: number
-    readonly new_count: number
-    readonly lines: ReadonlyArray<{
-      readonly id: number
-      readonly kind: string
-      readonly text: string
-      readonly old_line: number | null
-      readonly new_line: number | null
-      readonly no_newline: boolean
-    }>
-  }>
-}
-
-export interface IDiscardRecoveryRecord {
-  readonly id: string
-  readonly state: 'applied' | 'prepared' | 'undone' | 'invalid'
-  readonly createdMs: number
-  readonly purpose: 'discard' | 'conflict_choice' | 'conflict_stage' | 'unknown'
-  readonly files: ReadonlyArray<string>
-  readonly unavailableLfs: number
-}
-
-function isBackendGitPath(value: unknown): value is BackendGitPath {
-  return (
-    typeof value === 'string' ||
-    (isRecord(value) &&
-      Array.isArray(value.bytes) &&
-      value.bytes.every(
-        byte => Number.isInteger(byte) && byte >= 0 && byte <= 255
-      ))
-  )
-}
-
-function isCopilotCommitDiff(value: unknown): value is ICopilotCommitDiff {
-  const count = (entry: unknown) =>
-    typeof entry === 'number' && Number.isSafeInteger(entry) && entry >= 0
-  const lineNumber = (entry: unknown) => entry === null || count(entry)
-  return (
-    isRecord(value) &&
-    isBackendGitPath(value.path) &&
-    typeof value.basis === 'string' &&
-    value.basis.length > 0 &&
-    typeof value.kind === 'string' &&
-    typeof value.can_select === 'boolean' &&
-    Array.isArray(value.hunks) &&
-    value.hunks.every(
-      hunk =>
-        isRecord(hunk) &&
-        count(hunk.old_start) &&
-        count(hunk.old_count) &&
-        count(hunk.new_start) &&
-        count(hunk.new_count) &&
-        Array.isArray(hunk.lines) &&
-        hunk.lines.every(
-          line =>
-            isRecord(line) &&
-            count(line.id) &&
-            (line.kind === 'context' ||
-              line.kind === 'added' ||
-              line.kind === 'deleted') &&
-            typeof line.text === 'string' &&
-            lineNumber(line.old_line) &&
-            lineNumber(line.new_line) &&
-            typeof line.no_newline === 'boolean'
-        )
-    )
-  )
-}
-
-function copilotDeadline(
-  timeout: number | undefined,
-  options: BackendRequestOptions
-): BackendRequestOptions {
-  return options.deadlineMs === undefined &&
-    timeout !== undefined &&
-    Number.isInteger(timeout) &&
-    timeout >= 1 &&
-    timeout <= 300_000
-    ? { ...options, deadlineMs: Math.max(170_000, timeout + 30_000) }
-    : options
-}
-
-export class BackendError extends Error implements IBackendError {
-  readonly code: string
-  readonly retryable: boolean
-  readonly jobId?: string
-  readonly recoveryId?: string
-  readonly details?: Readonly<Record<string, unknown>>
-
-  constructor(error: IBackendError) {
-    super(error.message)
-    this.code = error.code
-    this.retryable = error.retryable
-    this.jobId = error.jobId
-    this.recoveryId = error.recoveryId
-    this.details = error.details
-    this.name = 'BackendError'
-  }
-}
-
-/** Fetch review refused the URL before any network or ref mutation occurred. */
-export class FetchPreviewUnsupported extends Error {}
-export class NativePushHooksUnsupported extends Error {}
-
-const fetchErrorKinds = [
-  'ssh_key_unverified', 'ssh_authentication_failed', 'ssh_permission_denied',
-  'https_authentication_failed', 'https_saml_reauth_required', 'ssh_saml_reauth_required', 'remote_disconnection', 'host_down',
-  'https_repository_not_found', 'ssh_repository_not_found', 'lock_file_exists',
-  'bad_config_value', 'no_submodule_mapping', 'submodule_repository_does_not_exist', 'invalid_submodule_sha',
-  'remote_repository_unavailable', 'remote_ref_not_found', 'fetch_non_fast_forward', 'fetch_tag_clobber', 'host_resolution_failed',
-] as const
-export type FetchErrorKind = typeof fetchErrorKinds[number]
-export interface FetchFailure {
-  readonly exitCode: number
-  readonly errorKind: FetchErrorKind | null
-}
-export interface PullFailure {
-  readonly exitCode: number
-  readonly errorKind: FetchErrorKind | 'merge_conflicts' | 'rebase_conflicts' | 'merge_local_changes' | 'rebase_local_changes' | 'local_changes_overwritten' | 'unrelated_histories' | 'config_lock_exists' | 'no_matching_remote_branch' | 'no_existing_remote_branch' | 'missing_upstream' | null
-}
-const pushErrorKinds = ['push_non_fast_forward', 'push_file_too_large', 'push_private_email', 'push_review_required', 'push_protected_force', 'push_required_status', 'push_force_rejected', 'push_protection'] as const
-export type PushErrorKind = typeof pushErrorKinds[number]
-export interface PushFailure {
-  readonly exitCode: number
-  readonly errorKind: FetchErrorKind | PushErrorKind | null
-  readonly hookFailed?: boolean
-}
-
-function toBackendError(value: unknown): BackendError {
-  if (value instanceof BackendError) return value
-  const anyValue = value as Partial<IBackendError> & {
-    code?: unknown
-    message?: unknown
-    error_code?: unknown
-    error?: unknown
-  }
-  const message =
-    typeof anyValue?.message === 'string'
-      ? anyValue.message
-      : typeof anyValue?.error === 'string'
-      ? anyValue.error
-      : String(value ?? 'unknown backend error')
-  const code =
-    typeof anyValue?.code === 'string'
-      ? anyValue.code
-      : typeof anyValue?.error_code === 'string'
-      ? anyValue.error_code
-      : 'internal'
-  return new BackendError({
-    code,
-    message,
-    retryable:
-      code === 'cancelled' ||
-      code === 'queue_full' ||
-      anyValue?.retryable === true,
-    jobId: typeof anyValue?.jobId === 'string' ? anyValue.jobId : undefined,
-    recoveryId:
-      typeof anyValue?.recoveryId === 'string'
-        ? anyValue.recoveryId
-        : undefined,
-    details: anyValue?.details as IBackendError['details'],
-  })
-}
-
-/** Profile-derived pending limit. The Rust limits are the authority; the
- *  shim exposes `__health` with `pending_promises`. We default to the
- *  normal profile (128) and honour `low-memory` (64) when presented. */
-function pendingLimitFromHealth(): number {
-  const desktop = (window as any)?.__desktop as
-    | { pendingPromises?: number }
-    | undefined
-  if (typeof desktop?.pendingPromises === 'number')
-    return desktop.pendingPromises
-  const profile =
-    typeof (window as any)?.__desktopEnv?.DESKTOP_RESOURCE_PROFILE === 'string'
-      ? (window as any).__desktopEnv.DESKTOP_RESOURCE_PROFILE
-      : typeof (window as any)?.DESKTOP_RESOURCE_PROFILE === 'string'
-      ? (window as any).DESKTOP_RESOURCE_PROFILE
-      : undefined
-  return profile === 'low-memory' ? 64 : 128
-}
-
-type WryBridge = {
-  readonly __transport?: string
-  supportsCancellation?: () => boolean
-  invoke: (channel: string, ...args: unknown[]) => Promise<unknown>
-  invokeWithProgress?: (channel: string, callback: (value: unknown) => void, ...args: unknown[]) => Promise<unknown>
-  send: (channel: string, ...args: unknown[]) => void
-  on: (
-    channel: string,
-    listener: (event: unknown, ...args: unknown[]) => void
-  ) => unknown
-  off?: (channel: string, listener?: unknown) => void
-}
-
-// ---------------------------------------------------------------------------
-// Wry transport
-// ---------------------------------------------------------------------------
-
-class WryTransport {
-  constructor(private readonly bridge: WryBridge) {}
-
-  get ready(): boolean {
-    return typeof this.bridge?.invoke === 'function'
-  }
-
-  capabilities(): Capabilities {
-    return {
-      cancel: this.bridge.supportsCancellation?.() ?? true,
-      max_pending: pendingLimitFromHealth(),
-    }
-  }
-
-  async request(
-    method: string,
-    params: unknown,
-    opts: BackendRequestOptions
-  ): Promise<unknown> {
-    if (opts.signal?.aborted) {
-      throw new BackendError({
-        code: 'cancelled',
-        message: 'Operation cancelled before start',
-        retryable: true,
-      })
-    }
-    if (method.startsWith('copilot_')) {
-      throw new BackendError({
-        code: 'unsupported',
-        message:
-          'Use a repository-scoped Copilot operation in the desktop shell',
-        retryable: false,
-      })
-    }
-    if (
-      opts.repositoryId !== undefined ||
-      opts.accountId !== undefined ||
-      (method !== 'read' &&
-        method !== 'copilot' &&
-        method !== 'git_info' &&
-        (opts.signal !== undefined || opts.deadlineMs !== undefined))
-    ) {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'Wry backend request options are not implemented',
-        retryable: false,
-      })
-    }
-    const channel = `desktop.backend.${method}`
-    if ((opts.onProgress || opts.onCommitEvent) && typeof this.bridge.invokeWithProgress !== 'function') {
-      throw new BackendError({ code: 'unsupported', message: 'Native operation progress is unavailable', retryable: false })
-    }
-    if (method === 'read' || method === 'copilot' || method === 'git_info') {
-      if (opts.signal && !this.capabilities().cancel) {
-        throw new BackendError({
-          code: 'unsupported',
-          message: 'Cancellation requires the native IPC transport',
-          retryable: false,
-        })
-      }
-      const fetchMutation = method === 'git_info' && isRecord(params) &&
-        isRecord(params.operation) && params.operation.type === 'fetch_remote' &&
-        isRecord(params.operation.operation) && (params.operation.operation.method === 'renderer_fetch' || params.operation.operation.method === 'renderer_remote_head' || params.operation.operation.method === 'renderer_push' || params.operation.operation.method === 'renderer_pull')
-      const cloneMutation = method === 'git_info' && isRecord(params) &&
-        isRecord(params.operation) && (params.operation.type === 'clone_selected' || params.operation.type === 'recover_clone')
-      const maximum = fetchMutation || cloneMutation ? 3_600_000 : method === 'copilot' ? 330_000 : 60_000
-      const deadline = opts.deadlineMs ?? (fetchMutation || cloneMutation ? 3_600_000 : method === 'copilot' ? 170_000 : 60_000)
-      if (!Number.isInteger(deadline) || deadline < 1 || deadline > maximum) {
-        throw new BackendError({
-          code: 'invalid_request',
-          message: `deadlineMs must be between 1 and ${maximum}`,
-          retryable: false,
-        })
-      }
-      const requestId = randomUUID()
-      const identityWrite =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        ((params.operation.type === 'set' && params.operation.key !== 'init.defaultbranch') ||
-          params.operation.type === 'set_repository' ||
-          params.operation.type === 'unset_repository')
-      const settingsWrite =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        params.operation.type === 'set' &&
-        params.operation.key === 'init.defaultbranch'
-      const lfsWrite =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        (params.operation.type === 'lfs_install' || params.operation.type === 'lfs_install_repository')
-      const configPathWrite =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        params.operation.type === 'global_config_path'
-      const descriptionWrite =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        params.operation.type === 'set_description'
-      const creationWrite =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        (params.operation.type === 'write_creation_file' || params.operation.type === 'initial_commit')
-      const remoteWrite =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        params.operation.type === 'manage_remote'
-      const ignoreWrite =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        params.operation.type === 'git_ignore' &&
-        isRecord(params.operation.action) &&
-        params.operation.action.type !== 'read'
-      const discardWrite =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        params.operation.type === 'reviewed_discard' &&
-        isRecord(params.operation.operation) &&
-        (params.operation.operation.method === 'discard' || params.operation.operation.method === 'discard_batch' || params.operation.operation.method === 'undo_discard' || params.operation.operation.method === 'forget_discard' || params.operation.operation.method === 'stage_conflict' || params.operation.operation.method === 'resolve_conflict')
-      const recoveryWrite = method === 'git_info' && isRecord(params) && isRecord(params.operation) && (params.operation.type === 'abort_git_operation' || params.operation.type === 'finish_merge_commit')
-      const initialization =
-        method === 'git_info' &&
-        isRecord(params) &&
-        isRecord(params.operation) &&
-        params.operation.type === 'initialize_repository'
-      const checkpointWrite =
-        method === 'git_info' && isRecord(params) && isRecord(params.operation) &&
-        params.operation.type === 'commit_checkpoint' && isRecord(params.operation.operation) &&
-        typeof params.operation.operation.method === 'string' &&
-        ['prepare_selected_commit', 'publish_selected_commit', 'recover_published_commit_checkpoint', 'close_unchanged_commit_checkpoint', 'forget_commit_checkpoint'].includes(params.operation.operation.method)
-      const editorLaunch = method === 'git_info' && isRecord(params) && isRecord(params.operation) && (params.operation.type === 'open_named_editor' || params.operation.type === 'open_global_git_config_editor')
-      const terminalLaunch = method === 'git_info' && isRecord(params) && isRecord(params.operation) && params.operation.type === 'open_terminal'
-      const mutating = terminalLaunch || editorLaunch || cloneMutation || identityWrite || settingsWrite || lfsWrite || configPathWrite || descriptionWrite || creationWrite || remoteWrite || ignoreWrite || discardWrite || initialization || checkpointWrite || recoveryWrite
-      const nativeError = (error: unknown): BackendError => {
-        const result = toBackendError(error)
-        if (!mutating || !result.retryable) return result
-        return new BackendError({
-          code: result.code,
-          message: editorLaunch ? `${result.message}. The editor may have launched; check before retrying.` : terminalLaunch ? `${result.message}. The terminal may have launched; check before retrying.` : result.message,
-          retryable: false,
-          jobId: result.jobId,
-          recoveryId: result.recoveryId,
-          details: result.details,
-        })
-      }
-      return new Promise((resolve, reject) => {
-        let settled = false
-        let cloneCancellation: BackendError | undefined
-        let timer: ReturnType<typeof setTimeout>
-        const finish = (action: () => void) => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          opts.signal?.removeEventListener('abort', abort)
-          action()
-        }
-        const cancel = (code: string, message: string) => {
-          if (cloneMutation && !settled) {
-            if (cloneCancellation) return
-            cloneCancellation = new BackendError({ code, message, retryable: false })
-            clearTimeout(timer)
-            opts.signal?.removeEventListener('abort', abort)
-            timer = setTimeout(() => finish(() => reject(new BackendError({
-              code: 'disconnected',
-              message: 'Clone cancellation was not confirmed; inspect the destination',
-              retryable: false,
-            }))), cloneCancellationGraceMs)
-            if (this.capabilities().cancel) {
-              try {
-                this.cancel(requestId)
-              } catch {
-                finish(() => reject(new BackendError({
-                  code: 'disconnected',
-                  message: 'Clone cancellation could not be sent; inspect the destination and recovery history',
-                  retryable: false,
-                })))
-              }
-            }
-            return
-          }
-          finish(() => {
-            try {
-              if (this.capabilities().cancel) this.cancel(requestId)
-            } finally {
-              reject(
-                new BackendError({
-                  code,
-                  message,
-                  retryable:
-                    method === 'read' ||
-                    (method === 'git_info' &&
-                      isRecord(params) &&
-                      isRecord(params.operation) &&
-                      (params.operation.type === 'read' || params.operation.type === 'version' || params.operation.type === 'lfs_status')),
-                })
-              )
-            }
-          })
-        }
-        const abort = () =>
-          cancel(
-            'cancelled',
-            cloneMutation
-              ? 'Clone cancelled; inspect the destination and recovery history before retrying'
-              : editorLaunch
-              ? 'Editor launch cancelled; the editor may already be open'
-              : terminalLaunch
-              ? 'Terminal launch cancelled; the terminal may already be open'
-              : identityWrite
-              ? 'Git identity update cancelled; inspect Git settings before retrying'
-              : settingsWrite
-              ? 'Git setting update cancelled; inspect Git settings before retrying'
-              : configPathWrite
-              ? 'Git config preparation cancelled; check the configuration file before retrying'
-              : descriptionWrite
-              ? 'Description update cancelled; inspect the repository description before retrying'
-              : creationWrite
-              ? 'Repository creation operation cancelled; inspect the repository and index before retrying'
-              : remoteWrite
-              ? 'Remote update cancelled; inspect Git configuration before retrying'
-              : discardWrite
-              ? 'Discard operation cancelled; inspect the file and recovery history before retrying'
-              : checkpointWrite
-              ? 'Commit operation cancelled; inspect commit checkpoints before retrying'
-              : initialization
-              ? 'Repository initialization cancelled; inspect the destination before retrying'
-              : lfsWrite
-              ? 'Git LFS setup cancelled; inspect Git settings and hooks before retrying'
-              : 'Backend operation cancelled'
-          )
-        opts.signal?.addEventListener('abort', abort, { once: true })
-        timer = setTimeout(
-          () =>
-            cancel(
-              'ETIMEDOUT',
-              cloneMutation
-                ? 'Clone timed out; inspect the destination and recovery history before retrying'
-                : editorLaunch
-                ? 'Editor launch timed out; the editor may already be open'
-                : terminalLaunch
-                ? 'Terminal launch timed out; the terminal may already be open'
-                : identityWrite
-                ? 'Git identity update timed out; inspect Git settings before retrying'
-                : settingsWrite
-                ? 'Git setting update timed out; inspect Git settings before retrying'
-                : configPathWrite
-                ? 'Git config preparation timed out; check the configuration file before retrying'
-                : descriptionWrite
-                ? 'Description update timed out; inspect the repository description before retrying'
-                : creationWrite
-                ? 'Repository creation operation timed out; inspect the repository and index before retrying'
-                : remoteWrite
-                ? 'Remote update timed out; inspect Git configuration before retrying'
-                : discardWrite
-                ? 'Discard operation timed out; inspect the file and recovery history before retrying'
-                : checkpointWrite
-                ? 'Commit operation timed out; inspect commit checkpoints before retrying'
-                : initialization
-                ? 'Repository initialization timed out; inspect the destination before retrying'
-                : lfsWrite
-                ? 'Git LFS setup timed out; inspect Git settings and hooks before retrying'
-                : 'Backend operation timed out'
-            ),
-          deadline
-        )
-        try {
-          const args = {
-              ...(params as object),
-              request_id: requestId,
-              deadline_ms: deadline,
-            }
-          const call = opts.onProgress || opts.onCommitEvent
-            ? this.bridge.invokeWithProgress!(channel, value => {
-                if (!settled) {
-                  deliverFetchProgress(opts.onProgress, value)
-                  try { opts.onCommitEvent?.(value) } catch { /* Progress callbacks must not affect the operation. */ }
-                }
-              }, args)
-            : this.bridge.invoke(channel, args)
-          call
-            .then(
-              value => finish(() => resolve(value)),
-              error => finish(() => {
-                const backendError = nativeError(error)
-                reject(cloneCancellation && (backendError.code === 'cancelled' || backendError.code === 'ETIMEDOUT') ? cloneCancellation : backendError)
-              })
-            )
-        } catch (error) {
-          finish(() => reject(cloneMutation ? new BackendError({
-            code: 'disconnected',
-            message: 'Clone submission could not be confirmed; inspect the destination',
-            retryable: false,
-          }) : nativeError(error)))
-        }
-      })
-    }
-    try {
-      const value = await this.bridge.invoke(channel, params)
-      return value
-    } catch (error) {
-      throw toBackendError(error)
-    }
-  }
-
-  subscribe(event: string, listener: (...args: unknown[]) => void): () => void {
-    const wrapped = (_event: unknown, ...args: unknown[]) => listener(...args)
-    this.bridge.on(event, wrapped)
-    return () => this.bridge.off?.(event, wrapped)
-  }
-
-  cancel(requestId: string): void {
-    if (!this.capabilities().cancel) {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'Cancellation requires the native IPC transport',
-        retryable: false,
-      })
-    }
-    this.bridge.send('desktop.backend.cancel', { request_id: requestId })
-  }
-
-  public hookDecision(decisionId: string, ignoreFailure: boolean): void {
-    this.bridge.send('desktop.backend.hook_decision', {
-      decision_id: decisionId,
-      ignore_failure: ignoreFailure,
-    })
-  }
-}
-
-// ---------------------------------------------------------------------------
-// WebSocket transport (Termux / desktop-rs serve)
-// ---------------------------------------------------------------------------
-
-interface BridgeRpcReply {
-  id?: number
-  result?: unknown
-  error?: string
-  error_code?: string
-  event?: string
-  snapshot?: unknown
-  preferences?: unknown
-  request_id?: number
-  stream?: unknown
-  data?: unknown
-}
-
-function disconnectedError(): BackendError {
-  return new BackendError({
-    code: 'disconnected',
-    message: 'Bridge socket closed',
-    retryable: true,
-  })
-}
-
-function disconnectedInFlightError(): BackendError {
-  return new BackendError({
-    code: 'disconnected',
-    message:
-      'Bridge disconnected; the operation may have completed. Inspect state before retrying.',
-    retryable: false,
-  })
-}
-
-function bridgeToken(): string | null {
-  const fragment = new URLSearchParams(window.location.hash.slice(1))
-  if (fragment.has('token')) {
-    const token = fragment.get('token')
-    if (token) return token
-    try {
-      sessionStorage.removeItem('desktopBridgeToken')
-    } catch {}
-    return null
-  }
-  try {
-    return sessionStorage.getItem('desktopBridgeToken')
-  } catch {
-    return null
-  }
-}
-
-class WebSocketTransport {
-  private socket: WebSocket | null = null
-  private wsReady: Promise<ReadyPayload> | null = null
-  private pending = new Map<
-    number,
-    {
-      resolve: (v: unknown) => void
-      reject: (e: unknown) => void
-      cleanup: () => void
-      onProgress?: (chunk: FetchProgressChunk) => void
-      onCommitEvent?: (event: unknown) => void
-    }
-  >()
-  private listeners = new Map<string, Set<(...args: unknown[]) => void>>()
-  private nextId = 1
-  private readonly token: string
-  private _ready: ReadyPayload | null = null
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null
-  private closed = false
-  private terminalError: BackendError | null = null
-  private readyWaiters: Array<{
-    resolve: (v: ReadyPayload) => void
-    reject: (e: unknown) => void
-  }> = []
-
-  constructor(token: string) {
-    this.token = token
-    try {
-      sessionStorage.setItem('desktopBridgeToken', token)
-      const fragment = new URLSearchParams(window.location.hash.slice(1))
-      if (fragment.has('token')) {
-        fragment.delete('token')
-        const rest = fragment.toString()
-        window.history.replaceState(
-          window.history.state,
-          '',
-          `${window.location.pathname}${window.location.search}${
-            rest ? `#${rest}` : ''
-          }`
-        )
-      }
-    } catch {
-      // Storage is optional while the token is still present in the URL.
-    }
-  }
-
-  /** An independently queued connection using the same authenticated session. */
-  auxiliary(): WebSocketTransport {
-    if (this.closed) throw this.terminalError ?? disconnectedError()
-    return new WebSocketTransport(this.token)
-  }
-
-  get ready(): boolean {
-    return this._ready !== null
-  }
-
-  get readyPayload(): ReadyPayload | null {
-    return this._ready
-  }
-
-  capabilities(): Capabilities {
-    return this._ready?.capabilities ?? { cancel: true, max_pending: 32 }
-  }
-
-  connect(): Promise<ReadyPayload> {
-    if (this._ready) return Promise.resolve(this._ready)
-    if (this.closed) {
-      return Promise.reject(this.terminalError ?? disconnectedError())
-    }
-    if (this.wsReady) return this.wsReady
-    this.wsReady = new Promise<ReadyPayload>((resolve, reject) => {
-      this.readyWaiters.push({ resolve, reject })
-    })
-    const ready = this.wsReady
-    if (!this.socket && !this.reconnectTimer) this.open()
-    return ready
-  }
-
-  private open(): void {
-    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const url = `${scheme}//${window.location.host}/ws`
-    let socket: WebSocket
-    try {
-      socket = new WebSocket(url)
-    } catch {
-      this.failReady(disconnectedError())
-      this.scheduleReconnect()
-      return
-    }
-    this.socket = socket
-    const handshakeTimer = setTimeout(() => {
-      if (this.socket === socket && !this._ready && !this.closed) socket.close()
-    }, 15_000)
-    socket.onmessage = event => {
-      if (this.socket !== socket || this.closed) return
-      try {
-        const data = JSON.parse(event.data) as BridgeRpcReply & {
-          ready?: boolean
-          version?: number
-          capabilities?: Capabilities & { cancel: boolean; max_pending: number }
-        }
-        if (
-          !data ||
-          typeof data !== 'object' ||
-          (!this._ready && data.ready !== true)
-        ) {
-          throw new Error('invalid bridge frame')
-        }
-        if (data.ready === true) {
-          if (
-            data.version !== 3 ||
-            typeof data.capabilities?.cancel !== 'boolean' ||
-            !Number.isSafeInteger(data.capabilities?.max_pending) ||
-            data.capabilities!.max_pending < 1 ||
-            data.capabilities!.max_pending > 4096
-          ) {
-            throw new Error('unsupported bridge handshake')
-          }
-          clearTimeout(handshakeTimer)
-          this._ready = {
-            ready: true,
-            version: 3,
-            capabilities: {
-              cancel: data.capabilities.cancel,
-              max_pending: data.capabilities.max_pending,
-            },
-          }
-          this.flushReady()
-          return
-        }
-        if (typeof data.id === 'number') {
-          const entry = this.pending.get(data.id)
-          if (entry) {
-            this.pending.delete(data.id)
-            entry.cleanup()
-            if (data.error !== undefined) {
-              entry.reject(
-                new BackendError({
-                  code: data.error_code ?? 'internal',
-                  message: data.error,
-                  retryable: data.error_code === 'queue_full',
-                })
-              )
-            } else {
-              entry.resolve(data.result)
-            }
-          }
-          return
-        }
-        if (data.event === 'fetch_output') {
-          if (Number.isSafeInteger(data.request_id)) {
-            deliverFetchProgress(this.pending.get(data.request_id!)?.onProgress, data)
-          }
-          return
-        }
-        if (data.event === 'commit_hook_progress' || data.event === 'commit_output' || data.event === 'hook_decision') {
-          if (Number.isSafeInteger(data.request_id)) {
-            try { this.pending.get(data.request_id!)?.onCommitEvent?.(data) } catch { /* Ignore callback errors. */ }
-          }
-          return
-        }
-        if (data.event) {
-          this.dispatch(
-            data.event,
-            'snapshot' in data
-              ? data.snapshot
-              : 'preferences' in data
-              ? data.preferences
-              : data
-          )
-        }
-      } catch {
-        clearTimeout(handshakeTimer)
-        this.terminalError = new BackendError({
-          code: 'protocol',
-          message:
-            'Invalid bridge message; inspect state before retrying an operation',
-          retryable: false,
-        })
-        this.closed = true
-        this.failReady(this.terminalError)
-        this.rejectPending(this.terminalError)
-        socket.close()
-      }
-    }
-    socket.onopen = () => {
-      if (this.socket !== socket || this.closed) return
-      socket.send(JSON.stringify({ token: this.token }))
-    }
-    socket.onclose = event => {
-      if (this.socket !== socket) return
-      clearTimeout(handshakeTimer)
-      this.socket = null
-      this._ready = null
-      if (event.code === 1008 && !this.closed) {
-        this.closed = true
-        this.terminalError = new BackendError({
-          code: 'unauthorized',
-          message: 'Bridge rejected the session token',
-          retryable: false,
-        })
-        try {
-          if (sessionStorage.getItem('desktopBridgeToken') === this.token)
-            sessionStorage.removeItem('desktopBridgeToken')
-        } catch {}
-      }
-      const error = this.terminalError ?? disconnectedError()
-      this.failReady(error)
-      this.rejectPending(this.terminalError ?? disconnectedInFlightError())
-      if (!this.closed) this.scheduleReconnect()
-    }
-    socket.onerror = () => {
-      // onclose follows; no extra handling.
-    }
-  }
-
-  private flushReady(): void {
-    if (!this._ready) return
-    for (const w of this.readyWaiters.splice(0)) w.resolve(this._ready)
-    this.wsReady = Promise.resolve(this._ready)
-  }
-
-  private failReady(error: unknown): void {
-    this.wsReady = null
-    for (const w of this.readyWaiters.splice(0)) w.reject(error)
-  }
-
-  private rejectPending(error: unknown): void {
-    for (const entry of this.pending.values()) {
-      entry.cleanup()
-      entry.reject(error)
-    }
-    this.pending.clear()
-  }
-
-  private scheduleReconnect(): void {
-    if (this.reconnectTimer || this.closed) return
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null
-      if (!this.socket) this.open()
-    }, 1000)
-  }
-
-  async request(
-    method: string,
-    params: unknown,
-    opts: BackendRequestOptions
-  ): Promise<unknown> {
-    if (opts.signal?.aborted) {
-      throw new BackendError({
-        code: 'cancelled',
-        message: 'Operation cancelled before start',
-        retryable: true,
-      })
-    }
-    if (opts.accountId !== undefined) {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'Account-scoped bridge requests are not implemented',
-        retryable: false,
-      })
-    }
-    const deadlineMs = opts.deadlineMs ?? 170_000
-    if (
-      !Number.isFinite(deadlineMs) ||
-      deadlineMs <= 0 ||
-      deadlineMs > 2_147_483_647
-    ) {
-      throw new BackendError({
-        code: 'invalid_deadline',
-        message: 'Invalid bridge request deadline',
-        retryable: false,
-      })
-    }
-    const deadline = Date.now() + deadlineMs
-    if (!this._ready) await this.waitForReady(opts.signal, deadlineMs)
-    if (opts.signal?.aborted) {
-      throw new BackendError({
-        code: 'cancelled',
-        message: 'Operation cancelled before start',
-        retryable: true,
-      })
-    }
-    const socket = this.socket
-    if (!this._ready || !socket || socket.readyState !== WebSocket.OPEN)
-      throw disconnectedError()
-    if (Date.now() >= deadline) {
-      throw new BackendError({
-        code: 'timeout',
-        message: 'Bridge request deadline exceeded before start',
-        retryable: true,
-      })
-    }
-    const limit = this.capabilities().max_pending
-    if (this.pending.size >= limit) {
-      throw new BackendError({
-        code: 'queue_full',
-        message: `EBUSY: QUEUE_FULL, ${this.pending.size} RPCs already waiting`,
-        retryable: true,
-      })
-    }
-    const id = this.nextId++
-    const cloneMutation = method === 'recover_clone' || method === 'clone_repository'
-    const payload: Record<string, unknown> = {
-      ...(params as Record<string, unknown>),
-      id,
-      method,
-    }
-    if (opts.repositoryId !== undefined)
-      payload.repository_id = opts.repositoryId
-    return new Promise<unknown>((resolve, reject) => {
-      let onAbort: (() => void) | undefined
-      const cleanup = () => {
-        clearTimeout(timer)
-        if (onAbort) opts.signal?.removeEventListener('abort', onAbort)
-      }
-      const rejectAndCancel = (error: BackendError) => {
-        if (cloneMutation) {
-          if (cloneCancellation) return
-          cloneCancellation = error
-          clearTimeout(timer)
-          if (onAbort) opts.signal?.removeEventListener('abort', onAbort)
-          timer = setTimeout(() => {
-            if (!this.pending.delete(id)) return
-            cleanup()
-            reject(disconnectedInFlightError())
-          }, cloneCancellationGraceMs)
-          if (this.capabilities().cancel && !this.cancel(id)) {
-            this.pending.delete(id)
-            cleanup()
-            reject(disconnectedInFlightError())
-          }
-          return
-        }
-        if (!this.pending.delete(id)) return
-        cleanup()
-        if (this.capabilities().cancel) this.cancel(id)
-        reject(error)
-      }
-      let cloneCancellation: BackendError | undefined
-      let timer = setTimeout(() => {
-        rejectAndCancel(
-          new BackendError({
-            code: 'timeout',
-            message: `RPC timeout: ${method}; inspect state before retrying a mutation`,
-            retryable: false,
-          })
-        )
-      }, Math.max(0, deadline - Date.now()))
-      this.pending.set(id, { resolve, reject: error => reject(cloneCancellation && error instanceof BackendError && error.code === 'cancelled' ? cloneCancellation : error), cleanup, onProgress: opts.onProgress, onCommitEvent: opts.onCommitEvent })
-      if (opts.signal) {
-        onAbort = () =>
-          rejectAndCancel(
-            new BackendError({
-              code: 'cancelled',
-              message:
-                'Cancellation requested; inspect state before retrying a mutation',
-              retryable: false,
-            })
-          )
-        opts.signal.addEventListener('abort', onAbort, { once: true })
-      }
-      try {
-        socket.send(JSON.stringify(payload))
-      } catch (error) {
-        this.pending.delete(id)
-        cleanup()
-        reject(cloneMutation ? disconnectedInFlightError() : toBackendError(error))
-      }
-      if (opts.signal?.aborted) onAbort?.()
-    })
-  }
-
-  private waitForReady(
-    signal: AbortSignal | undefined,
-    timeoutMs: number
-  ): Promise<ReadyPayload> {
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        clearTimeout(timer)
-        signal?.removeEventListener('abort', abort)
-      }
-      const abort = () => {
-        cleanup()
-        reject(
-          new BackendError({
-            code: 'cancelled',
-            message: 'Operation cancelled before start',
-            retryable: true,
-          })
-        )
-      }
-      const timer = setTimeout(() => {
-        cleanup()
-        reject(
-          new BackendError({
-            code: 'timeout',
-            message: 'Bridge connection deadline exceeded before start',
-            retryable: true,
-          })
-        )
-      }, timeoutMs)
-      signal?.addEventListener('abort', abort, { once: true })
-      this.connect().then(
-        value => {
-          cleanup()
-          resolve(value)
-        },
-        error => {
-          cleanup()
-          reject(error)
-        }
-      )
-      if (signal?.aborted) abort()
-    })
-  }
-
-  cancel(requestId: string | number): boolean {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) return false
-    const id = typeof requestId === 'string' ? Number(requestId) : requestId
-    if (!Number.isSafeInteger(id) || id < 1) return false
-    try {
-      this.socket.send(
-        JSON.stringify({ id: this.nextId++, method: 'cancel', request_id: id })
-      )
-      return true
-    } catch {
-      // The socket may close between the readiness check and send.
-      return false
-    }
-  }
-
-  public hookDecision(requestId: number, decisionId: string, ignoreFailure: boolean): void {
-    if (!this.socket || this.socket.readyState !== WebSocket.OPEN || !Number.isSafeInteger(requestId) || requestId < 1) {
-      return
-    }
-    try {
-      this.socket.send(JSON.stringify({ id: this.nextId++, method: 'hook_decision', request_id: requestId, decision_id: decisionId, ignore_failure: ignoreFailure }))
-    } catch {
-      // Closing the transport cancels the owning push, rather than approving it.
-      this.socket.close()
-    }
-  }
-
-  subscribe(event: string, listener: (...args: unknown[]) => void): () => void {
-    let set = this.listeners.get(event)
-    if (!set) {
-      set = new Set()
-      this.listeners.set(event, set)
-    }
-    set.add(listener)
-    return () => {
-      set!.delete(listener)
-    }
-  }
-
-  private dispatch(event: string, payload: unknown): void {
-    for (const fn of this.listeners.get(event) ?? []) {
-      try {
-        fn(payload)
-      } catch (error) {
-        console.error(`[backend] listener failed for ${event}`, error)
-      }
-    }
-  }
-
-  close(): void {
-    this.closed = true
-    if (this.reconnectTimer) clearTimeout(this.reconnectTimer)
-    this.reconnectTimer = null
-    this._ready = null
-    const error = this.terminalError ?? disconnectedError()
-    this.failReady(error)
-    this.rejectPending(this.terminalError ?? disconnectedInFlightError())
-    this.socket?.close()
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Client facade — picks transport, exposes typed calls
-// ---------------------------------------------------------------------------
-
+import {
+  AskpassPromptHandler,
+  AssistedCommitConfigEntry,
+  AssistedCommitHeadResult,
+  AssistedCommitRef,
+  BackendError,
+  BackendGitPath,
+  BackendReadableGitSetting,
+  BackendRequestOptions,
+  CommitCheckpoint,
+  CommitCheckpointInspection,
+  FetchFailure,
+  FetchProgressChunk,
+  ICommitHookProgress,
+  ICopilotAccount,
+  ICopilotCommitDiff,
+  ICopilotCommitOptions,
+  ICustomEditorCommand,
+  IDiscardRecoveryRecord,
+  IHostFileStat,
+  INativeCloneCompletion,
+  INativeCloneRecoveryRecord,
+  INativeCloneRecoveryResult,
+  INativeCloneRequest,
+  IPublishedSelectedCommit,
+  IRemoteBranchDeletionResult,
+  IRemoteBranchDeletionReview,
+  ISelectedCommitReview,
+  PullFailure,
+  PushFailure,
+  RemoteProxy,
+  SelectedCommitSelection,
+  WebSocketTransport,
+  WryBridge,
+  WryTransport,
+  bridgeToken,
+  isBackendGitPath,
+  isCopilotCommitDiff,
+  rewriteUncertainSideEffectError,
+  serializeGitEnvironment,
+  toBackendError,
+  registerAskpassPromptHandler,
+  invalidResponse,
+  backendFailure,
+} from './client-support'
+import { CopilotBackend } from './client-copilot'
+import { CloneBackend } from './client-clone'
+import { BranchBackend } from './client-branch'
+import { IndexBackend } from './client-index'
+import { RendererBackend } from './client-renderer'
+import { CommitBackend } from './client-commit'
+import { HostIntegrationBackend } from './client-host-integration'
+import { ComparisonSession } from './client-comparison-session'
+import { RemoteBackend } from './client-remote'
+import { RebaseBackend } from './client-rebase'
+import { MergeBackend } from './client-merge'
+import { CheckoutBackend } from './client-checkout'
+import { StashBackend } from './client-stash'
+import { BlobBackend } from './client-blob'
+export * from './client-support'
 export class BackendClient {
   private wry: WryTransport | null = null
   private ws: WebSocketTransport | null = null
   private wsChangelog: WebSocketTransport | null = null
   private changelogRequests = 0
   private transport: 'wry' | 'ws' | 'none' = 'none'
-  private comparisonTurn: Promise<void> = Promise.resolve()
 
   constructor() {
     const w = (window as any).__desktop as WryBridge | undefined
@@ -1280,14 +126,33 @@ export class BackendClient {
   /** Bind the browser bridge to the selected local repository. */
   async selectBrowserRepository(path: string | null): Promise<void> {
     if (this.transport !== 'ws') return
-    const result = path === null
-      ? await this.request('clear_repository', {})
-      : await this.request('open_repository', { path })
+    const result =
+      path === null
+        ? await this.request('clear_repository', {})
+        : await this.request('open_repository', { path })
     if (path === null) {
-      if (result !== null) throw new BackendError({ code: 'invalid_response', message: 'Invalid repository clear response', retryable: false })
-    } else if (!isRecord(result) || typeof result.root_id !== 'string' || !/^[a-f0-9]{64}$/.test(result.root_id)) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid repository selection response', retryable: false })
+      if (result !== null)
+        throw invalidResponse('Invalid repository clear response')
+    } else if (
+      !isRecord(result) ||
+      typeof result.root_id !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(result.root_id)
+    ) {
+      throw invalidResponse('Invalid repository selection response')
     }
+  }
+
+  /** Bind the browser bridge to the repository containing one explicit path. */
+  async selectBrowserRepositoryAtPath(path: string | null): Promise<void> {
+    if (this.transport !== 'ws') return
+    if (path === null) {
+      await this.selectBrowserRepository(null)
+      return
+    }
+    const type = await this.repositoryType(path)
+    await this.selectBrowserRepository(
+      type.kind === 'regular' ? type.topLevelWorkingDirectory : null
+    )
   }
 
   async waitReady(): Promise<ReadyPayload> {
@@ -1320,16 +185,51 @@ export class BackendClient {
       return this.wry!.request(method, params, opts) as Promise<T>
     if (this.transport === 'ws')
       return this.ws!.request(method, params, opts) as Promise<T>
-    throw new BackendError({
-      code: 'no_transport',
-      message: 'no backend transport attached',
-      retryable: false,
-    })
+    throw backendFailure('no_transport', 'no backend transport attached')
   }
 
   cancel(requestId: string): void {
     if (this.transport === 'wry') this.wry!.cancel(requestId)
     else if (this.transport === 'ws') this.ws!.cancel(requestId)
+  }
+
+  sendHookDecision(
+    requestId: number,
+    decisionId: string,
+    ignoreFailure: boolean
+  ): void {
+    if (this.transport === 'ws') {
+      this.ws!.hookDecision(requestId, decisionId, ignoreFailure)
+    }
+  }
+
+  /** Dual-realm hook-decision dispatch — the single home for both branches. */
+  private respondHookDecision(
+    requestId: unknown,
+    decisionId: string,
+    ignore: boolean
+  ): void {
+    if (this.transport === 'wry') this.wry!.hookDecision(decisionId, ignore)
+    else if (this.transport === 'ws' && typeof requestId === 'number')
+      this.sendHookDecision(requestId, decisionId, ignore)
+  }
+
+  sendAskpassReply(
+    requestId: number | undefined,
+    promptId: string,
+    secret: string | null
+  ): void {
+    if (this.transport === 'wry') this.wry!.askpassReply(promptId, secret)
+    else if (this.transport === 'ws' && typeof requestId === 'number')
+      this.ws!.askpassReply(requestId, promptId, secret)
+  }
+
+  /**
+   * Register the single interactive SSH askpass handler. When no handler is
+   * registered, prompts are refused immediately so ssh children never hang.
+   */
+  public setAskpassPromptHandler(handler: AskpassPromptHandler | null): void {
+    registerAskpassPromptHandler(handler)
   }
 
   subscribe(event: string, listener: (...args: unknown[]) => void): () => void {
@@ -1353,11 +253,7 @@ export class BackendClient {
       if (typeof health?.health === 'function') return health.health()
       return { version: 3, capabilities: this.wry!.capabilities() }
     }
-    throw new BackendError({
-      code: 'no_transport',
-      message: 'no backend transport attached',
-      retryable: false,
-    })
+    throw backendFailure('no_transport', 'no backend transport attached')
   }
 
   /** Read a specific repository through the native shell's Rust core. */
@@ -1366,11 +262,10 @@ export class BackendClient {
     method: 'snapshot' | 'status'
   ): Promise<unknown> {
     if (this.transport !== 'wry') {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'repository-scoped Wry reads require the desktop shell',
-        retryable: false,
-      })
+      throw backendFailure(
+        'unsupported',
+        'repository-scoped Wry reads require the desktop shell'
+      )
     }
     return this.wry!.request(
       'read',
@@ -1392,261 +287,460 @@ export class BackendClient {
         options
       )
     } else if (this.transport === 'ws') {
-      const started = Date.now()
-      const binding = await this.request(
-        'repository_binding',
-        { path: repositoryPath },
-        {
-          signal: options.signal,
-          deadlineMs: options.deadlineMs,
-        }
-      )
-      if (!isRecord(binding) || typeof binding.root_id !== 'string') {
-        throw new BackendError({
-          code: 'repository_changed',
-          message:
-            'Selected repository does not match the requested repository',
-          retryable: true,
-        })
-      }
-      const remaining = (options.deadlineMs ?? 170_000) - (Date.now() - started)
-      if (remaining <= 0) {
-        throw new BackendError({
-          code: 'timeout',
-          message: 'Bridge request deadline exceeded before repository read',
-          retryable: true,
-        })
-      }
+      // The request names its repository, so the server resolves it for this
+      // request alone; no selection is read or changed in between.
       return this.request(method, params, {
         ...options,
-        deadlineMs: remaining,
-        repositoryId: binding.root_id,
+        repositoryPath,
       })
     } else {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'repository-scoped reads require a backend transport',
-        retryable: false,
-      })
+      throw backendFailure(
+        'unsupported',
+        'repository-scoped reads require a backend transport'
+      )
     }
   }
 
   /** Find graphical terminals using the Rust host's fixed discovery list. */
-  async availableRustTerminals(): Promise<ReadonlyArray<{ name: string; path: string }>> {
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'available_terminals' } })
-      : await this.request('available_terminals', {})
-    if (!isRecord(value) || !Array.isArray(value.terminals) || value.terminals.length > 64) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid terminal discovery response', retryable: false })
+  // Host-integration domain — delegated to the extracted HostIntegrationBackend module.
+  private readonly hostIntegrationBackend = new HostIntegrationBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
+  // Comparison-session machinery — mutex + snapshot upload/decode protocol.
+  private readonly comparisonSession = new ComparisonSession(
+    () => this.transport,
+    (method, params) => this.request(method, params),
+    (repositoryPath, method, params) =>
+      this.repositoryRendererRequest(
+        repositoryPath,
+        method as 'renderer_resolution_begin',
+        params
+      )
+  )
+
+  private readonly blobBackend = new BlobBackend(
+    this.comparisonSession,
+    (repositoryPath, method, params) =>
+      this.repositoryRendererRequest(repositoryPath, method, params)
+  )
+
+  async availableRustTerminals(): Promise<
+    ReadonlyArray<{ name: string; path: string; bundleID?: string }>
+  > {
+    return this.hostIntegrationBackend.availableRustTerminals()
+  }
+
+  async openRepositoryTerminal(
+    repositoryPath: string,
+    name: string,
+    directory: string
+  ): Promise<void> {
+    return this.hostIntegrationBackend.openRepositoryTerminal(
+      repositoryPath,
+      name,
+      directory
+    )
+  }
+
+  async openCustomRepositoryTerminal(
+    repositoryPath: string,
+    directory: string,
+    command: {
+      readonly program: string
+      readonly args: ReadonlyArray<string>
+      readonly bundleID?: string
     }
-    return value.terminals.map(terminal => {
-      if (!isRecord(terminal) || typeof terminal.name !== 'string' || !terminal.name || terminal.name.length > 256 || typeof terminal.path !== 'string' || !terminal.path || terminal.path.length > 65536) {
-        throw new BackendError({ code: 'invalid_response', message: 'Invalid terminal discovery response', retryable: false })
+  ): Promise<void> {
+    return this.hostIntegrationBackend.openCustomRepositoryTerminal(
+      repositoryPath,
+      directory,
+      command
+    )
+  }
+
+  async availableRustEditors(): Promise<
+    ReadonlyArray<{ editor: string; path: string }>
+  > {
+    return this.hostIntegrationBackend.availableRustEditors()
+  }
+
+  async openNamedRepositoryEditor(
+    repositoryPath: string,
+    path: string | null,
+    name: string
+  ): Promise<void> {
+    return this.hostIntegrationBackend.openNamedRepositoryEditor(
+      repositoryPath,
+      path,
+      name
+    )
+  }
+
+  async validateCustomIntegrationPath(
+    path: string
+  ): Promise<{ readonly isValid: boolean; readonly bundleID?: string }> {
+    return this.hostIntegrationBackend.validateCustomIntegrationPath(path)
+  }
+
+  async resolveMacOSAppPath(bundleID: string): Promise<string> {
+    return this.hostIntegrationBackend.resolveMacOSAppPath(bundleID)
+  }
+
+  async parseWindowsIntegrationArguments(
+    argumentsString: string
+  ): Promise<ReadonlyArray<string>> {
+    return this.hostIntegrationBackend.parseWindowsIntegrationArguments(
+      argumentsString
+    )
+  }
+
+  async openCustomRepositoryEditor(
+    repositoryPath: string,
+    path: string | null,
+    command: ICustomEditorCommand
+  ): Promise<void> {
+    return this.hostIntegrationBackend.openCustomRepositoryEditor(
+      repositoryPath,
+      path,
+      command
+    )
+  }
+
+  async openCustomGlobalGitConfigEditor(
+    command: ICustomEditorCommand
+  ): Promise<void> {
+    return this.hostIntegrationBackend.openCustomGlobalGitConfigEditor(command)
+  }
+
+  async openGlobalGitConfigEditor(name: string): Promise<void> {
+    return this.hostIntegrationBackend.openGlobalGitConfigEditor(name)
+  }
+
+  async shellEnvironment(
+    cwd?: string,
+    shellKind?: 'git-bash' | 'pwsh' | 'powershell' | 'cmd'
+  ): Promise<
+    | { readonly kind: 'success'; readonly env: Record<string, string> }
+    | {
+        readonly kind: 'failure'
+        readonly shellKind?: 'git-bash' | 'pwsh' | 'powershell' | 'cmd'
       }
-      return { name: terminal.name, path: terminal.path }
-    })
+  > {
+    return this.hostIntegrationBackend.shellEnvironment(cwd, shellKind)
+  }
+
+  async resolveExecutable(
+    command: string,
+    path?: string
+  ): Promise<string | null> {
+    return this.hostIntegrationBackend.resolveExecutable(command, path)
+  }
+
+  async gitForWindowsInstallPath(): Promise<string | null> {
+    return this.hostIntegrationBackend.gitForWindowsInstallPath()
+  }
+
+  async windowsCopilotInstallMetadata(): Promise<{
+    readonly displayName: string | null
+    readonly publisher: string | null
+    readonly installLocation: string | null
+    readonly mainBinaryName: string | null
+    readonly displayIcon: string | null
+  }> {
+    return this.hostIntegrationBackend.windowsCopilotInstallMetadata()
+  }
+
+  async openCopilotApp(
+    executable: string,
+    repositoryPath: string
+  ): Promise<{
+    readonly kind: 'success' | 'not-found' | 'launch-failed'
+    readonly message: string
+  }> {
+    return this.hostIntegrationBackend.openCopilotApp(
+      executable,
+      repositoryPath
+    )
+  }
+
+  async gitVersion(): Promise<string> {
+    return this.hostIntegrationBackend.gitVersion()
+  }
+
+  async globalGitSettingValue(
+    key: 'user.name' | 'user.email' | 'init.defaultbranch'
+  ): Promise<string | null> {
+    return this.hostIntegrationBackend.globalGitSettingValue(key)
+  }
+
+  async setGlobalGitSetting(
+    key: 'user.name' | 'user.email' | 'init.defaultbranch',
+    value: string
+  ): Promise<void> {
+    return this.hostIntegrationBackend.setGlobalGitSetting(key, value)
   }
 
   /** Launch a fixed host terminal in a directory inside the requested repository. */
-  async openRepositoryTerminal(repositoryPath: string, name: string, directory: string): Promise<void> {
-    try {
-      if (this.transport === 'wry') {
-        await this.request('git_info', { operation: { type: 'open_terminal', repository_path: repositoryPath, name, directory } })
-      } else {
-        await this.request('open_terminal', { repository_path: repositoryPath, name, directory })
-      }
-    } catch (error) {
-      const result = toBackendError(error)
-      if (!result.retryable && result.message.includes('The terminal may have launched')) throw error
-      if (!result.retryable && !['cancelled', 'timeout', 'ETIMEDOUT', 'disconnected'].includes(result.code)) throw error
-      throw new BackendError({ code: result.code, message: `${result.message}. The terminal may have launched; check before retrying.`, retryable: false })
-    }
-  }
-
+  /** Launch a validated custom terminal in a directory inside the requested repository. */
   /** Reveal a saved repository with the host's fixed file manager command. */
-  async revealRegisteredRepository(repositoryPath: string, options: BackendRequestOptions = {}): Promise<void> {
-    if (this.transport !== 'ws') {
-      throw new BackendError({ code: 'unsupported', message: 'Repository reveal requires the browser bridge', retryable: false })
-    }
+  async revealRegisteredRepository(
+    repositoryPath: string,
+    options: BackendRequestOptions = {}
+  ): Promise<void> {
     try {
-      const value = await this.request('reveal_repository', { repository_path: repositoryPath }, options)
+      const value =
+        this.transport === 'wry'
+          ? await this.request(
+              'git_info',
+              {
+                operation: {
+                  type: 'reveal_repository',
+                  repository_path: repositoryPath,
+                },
+              },
+              options
+            )
+          : await this.request(
+              'reveal_repository',
+              { repository_path: repositoryPath },
+              options
+            )
       if (!isRecord(value) || value.launched !== true) {
-        throw new BackendError({ code: 'invalid_response', message: 'Invalid file manager response. The file manager may have opened; check before retrying.', retryable: false })
+        throw new BackendError({
+          code: 'invalid_response',
+          message:
+            'Invalid file manager response. The file manager may have opened; check before retrying.',
+          retryable: false,
+        })
       }
     } catch (error) {
-      const result = toBackendError(error)
-      if (!result.retryable && !['cancelled', 'timeout', 'ETIMEDOUT', 'disconnected'].includes(result.code)) throw error
-      throw new BackendError({ code: result.code, message: `${result.message}. The file manager may have opened; check before retrying.`, retryable: false })
+      const rewritten = rewriteUncertainSideEffectError(
+        error,
+        'The file manager may have opened; check before retrying.'
+      )
+      if (rewritten === undefined) throw error
+      throw rewritten
     }
   }
 
-  /** Read the public Desktop changelog through the browser's Rust bridge. */
+  /** Read the public Desktop changelog through the Rust host. */
   async releaseChangelog(
     channel: 'beta' | 'test' | null,
     limit?: number
   ): Promise<ReadonlyArray<ReleaseMetadata>> {
-    if (this.transport !== 'ws') {
-      throw new BackendError({ code: 'unsupported', message: 'Changelog bridge requires the browser transport', retryable: false })
+    if (
+      limit !== undefined &&
+      (!Number.isInteger(limit) || limit < 0 || limit > 250)
+    ) {
+      throw backendFailure('invalid_request', 'Invalid changelog limit')
     }
-    if (limit !== undefined && (!Number.isInteger(limit) || limit < 0 || limit > 250)) {
-      throw new BackendError({ code: 'invalid_request', message: 'Invalid changelog limit', retryable: false })
-    }
-    // Release notes can take up to 30 seconds over the network. The bridge
-    // serializes each connection, so use a separate authenticated connection
-    // to keep repository operations responsive.
-    const changelog = this.wsChangelog ??= this.ws!.auxiliary()
-    this.changelogRequests++
+
     let value: unknown
-    try {
-      value = await changelog.request('release_changelog', {
-        channel,
-        limit: limit ?? null,
-      }, { deadlineMs: 40_000 })
-    } finally {
-      this.changelogRequests--
-      if (this.changelogRequests === 0 && this.wsChangelog === changelog) {
-        this.wsChangelog = null
-        changelog.close()
+    if (this.transport === 'wry') {
+      value = await this.request(
+        'git_info',
+        {
+          operation: {
+            type: 'release_changelog',
+            channel,
+            limit: limit ?? null,
+          },
+        },
+        { deadlineMs: 40_000 }
+      )
+    } else if (this.transport === 'ws') {
+      // Release notes can take up to 30 seconds over the network. The bridge
+      // serializes each connection, so use a separate authenticated connection
+      // to keep repository operations responsive.
+      const changelog = (this.wsChangelog ??= this.ws!.auxiliary())
+      this.changelogRequests++
+      try {
+        value = await changelog.request(
+          'release_changelog',
+          {
+            channel,
+            limit: limit ?? null,
+          },
+          { deadlineMs: 40_000 }
+        )
+      } finally {
+        this.changelogRequests--
+        if (this.changelogRequests === 0 && this.wsChangelog === changelog) {
+          this.wsChangelog = null
+          changelog.close()
+        }
       }
+    } else {
+      throw backendFailure(
+        'unsupported',
+        'Changelog requires a Rust backend transport'
+      )
     }
     if (
       !Array.isArray(value) ||
-      !value.every(entry =>
-        isRecord(entry) && typeof entry.name === 'string' &&
-        typeof entry.pub_date === 'string' && typeof entry.version === 'string' &&
-        Array.isArray(entry.notes) && entry.notes.every((note: unknown) => typeof note === 'string')
+      !value.every(
+        entry =>
+          isRecord(entry) &&
+          typeof entry.name === 'string' &&
+          typeof entry.pub_date === 'string' &&
+          typeof entry.version === 'string' &&
+          Array.isArray(entry.notes) &&
+          entry.notes.every((note: unknown) => typeof note === 'string')
       )
     ) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid changelog response', retryable: false })
+      throw invalidResponse('Invalid changelog response')
     }
     return value
   }
 
   /** Find graphical editors using the Rust host's fixed discovery list. */
-  async availableRustEditors(): Promise<ReadonlyArray<{ editor: string; path: string }>> {
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'available_editors' } })
-      : await this.request('available_editors', {})
-    if (!isRecord(value) || !Array.isArray(value.editors) || value.editors.length > 128) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid editor discovery response', retryable: false })
-    }
-    return value.editors.map(editor => {
-      if (!isRecord(editor) || typeof editor.name !== 'string' || !editor.name || editor.name.length > 256 || typeof editor.program !== 'string' || !editor.program || editor.program.length > 65536 || typeof editor.terminal !== 'boolean' || typeof editor.directories !== 'boolean') {
-        throw new BackendError({ code: 'invalid_response', message: 'Invalid editor discovery response', retryable: false })
-      }
-      return editor
-    }).filter(editor => !editor.terminal).map(editor => ({ editor: editor.name === 'Visual Studio Code Insiders' ? 'Visual Studio Code (Insiders)' : editor.name as string, path: editor.program as string }))
-  }
-
   /** Launch an explicitly selected discovered editor on a repository path. */
-  async openNamedRepositoryEditor(repositoryPath: string, path: string | null, name: string): Promise<void> {
-    const nativeName = name === 'Visual Studio Code (Insiders)' ? 'Visual Studio Code Insiders' : name
-    try {
-      if (this.transport === 'wry') {
-        await this.request('git_info', { operation: { type: 'open_named_editor', repository_path: repositoryPath, path, name: nativeName } })
-      } else {
-        await this.repositoryRead(repositoryPath, 'open_editor', { path, editor_name: nativeName })
-      }
-    } catch (error) {
-      const result = toBackendError(error)
-      if (!result.retryable && !['cancelled', 'timeout', 'ETIMEDOUT', 'disconnected'].includes(result.code)) throw error
-      throw new BackendError({ code: result.code, message: `${result.message}. The editor may have launched; check before retrying.`, retryable: false })
-    }
-  }
-
+  /** Validate a user-selected executable or macOS application on the host. */
+  /** Resolve a macOS application bundle identifier through the host. */
+  /** Parse Windows arguments with the same operating-system API used by the previous host. */
+  /** Launch the user-selected custom editor on the bound repository. */
+  /** Open only the host-selected global Git configuration with a custom editor. */
   /** Open the host-selected global Git configuration, without accepting a path. */
-  async openGlobalGitConfigEditor(name: string): Promise<void> {
-    const nativeName = name === 'Visual Studio Code (Insiders)' ? 'Visual Studio Code Insiders' : name
-    try {
-      if (this.transport === 'wry') {
-        await this.request('git_info', { operation: { type: 'open_global_git_config_editor', name: nativeName } })
-      } else {
-        await this.request('open_global_git_config_editor', { editor_name: nativeName })
-      }
-    } catch (error) {
-      const result = toBackendError(error)
-      if (!result.retryable && !['cancelled', 'timeout', 'ETIMEDOUT', 'disconnected'].includes(result.code)) throw error
-      throw new BackendError({ code: result.code, message: `${result.message}. The editor may have launched; check before retrying.`, retryable: false })
-    }
-  }
-
+  /** Capture the login-shell environment for hooks through the Rust host. */
+  /** Resolve an executable through the Rust host without renderer filesystem access. */
+  /** Read Git for Windows' install location through the host registry. */
+  /** Read the fixed Copilot uninstall metadata used for Windows discovery. */
+  /** Open a repository in GitHub Copilot through scoped host process execution. */
   /** Read the installed Git version through the Rust host. */
-  async gitVersion(): Promise<string> {
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'version' } })
-      : await this.request('git_version', {})
-    if (typeof value !== 'string' || value.length === 0 || value.length > 256) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid Git version response', retryable: false })
-    }
-    return value
-  }
-
+  /** Read one allowlisted global Git setting through Rust. */
+  /** Write one allowlisted global Git setting through Rust. */
   /** Prepare the global Git config file and return the path chosen by Git. */
   async globalGitConfigPath(): Promise<string> {
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'global_config_path' } })
-      : await this.request('git_global_config_path', {})
-    if (typeof value !== 'string' || value.length === 0 || value.length > 65536 || value.includes('\0')) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid global Git configuration path', retryable: false })
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: { type: 'global_config_path' },
+          })
+        : await this.request('git_global_config_path', {})
+    if (
+      typeof value !== 'string' ||
+      value.length === 0 ||
+      value.length > 65536 ||
+      value.includes('\0')
+    ) {
+      throw invalidResponse('Invalid global Git configuration path')
     }
     return value
   }
 
   /** Check Git LFS availability without invoking a renderer process shim. */
   async lfsAvailable(): Promise<boolean> {
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'lfs_status' } })
-      : await this.request('lfs_tool_status', {})
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', { operation: { type: 'lfs_status' } })
+        : await this.request('lfs_tool_status', {})
     if (!isRecord(value) || typeof value.available !== 'boolean') {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid Git LFS status response', retryable: false })
+      throw invalidResponse('Invalid Git LFS status response')
     }
     return value.available
   }
 
   /** Install the global LFS filters through the Rust host. */
   async installGlobalLfsFilters(force: boolean): Promise<void> {
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'lfs_install', force } })
-      : await this.request('lfs_install', { scope: 'global', force, skip_repo: true, skip_smudge: false })
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: { type: 'lfs_install', force },
+          })
+        : await this.request('lfs_install', {
+            scope: 'global',
+            force,
+            skip_repo: true,
+            skip_smudge: false,
+          })
     this.validateLfsInstallResult(value)
   }
 
   /** Install LFS hooks for the requested repository. */
-  async installRepositoryLfsHooks(repositoryPath: string, force: boolean): Promise<void> {
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'lfs_install_repository', repository_path: repositoryPath, force } })
-      : await this.request('lfs_repository', { path: repositoryPath, action: { type: 'install_hooks', force } })
+  async installRepositoryLfsHooks(
+    repositoryPath: string,
+    force: boolean
+  ): Promise<void> {
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: {
+              type: 'lfs_install_repository',
+              repository_path: repositoryPath,
+              force,
+            },
+          })
+        : await this.request('lfs_repository', {
+            path: repositoryPath,
+            action: { type: 'install_hooks', force },
+          })
     this.validateLfsInstallResult(value)
   }
 
   private validateLfsInstallResult(value: unknown): void {
-    if (!isRecord(value) || !Number.isInteger(value.code) || typeof value.stdout !== 'string' || typeof value.stderr !== 'string') {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid Git LFS setup response', retryable: false })
+    if (
+      !isRecord(value) ||
+      !Number.isInteger(value.code) ||
+      typeof value.stdout !== 'string' ||
+      typeof value.stderr !== 'string'
+    ) {
+      throw invalidResponse('Invalid Git LFS setup response')
     }
     if (value.code !== 0) {
-      throw new BackendError({ code: 'lfs_install_failed', message: 'Git LFS configuration was not fully installed; inspect existing hooks and filters before retrying', retryable: false })
+      throw new BackendError({
+        code: 'lfs_install_failed',
+        message:
+          'Git LFS configuration was not fully installed; inspect existing hooks and filters before retrying',
+        retryable: false,
+      })
     }
   }
 
   /** Read whether the repository has any Git LFS tracking patterns. */
   async repositoryUsesLfs(repositoryPath: string): Promise<boolean> {
-    const value = this.transport === 'wry'
-      ? await this.repositoryRead(repositoryPath, 'lfs_status', {})
-      : await this.request('lfs_repository', { path: repositoryPath, action: { type: 'status' } })
-    if (!isRecord(value) || typeof value.available !== 'boolean' ||
-        (value.available ? typeof value.using_lfs !== 'boolean' : value.using_lfs !== null)) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid repository Git LFS status response', retryable: false })
+    const value =
+      this.transport === 'wry'
+        ? await this.repositoryRead(repositoryPath, 'lfs_status', {})
+        : await this.request('lfs_repository', {
+            path: repositoryPath,
+            action: { type: 'status' },
+          })
+    if (
+      !isRecord(value) ||
+      typeof value.available !== 'boolean' ||
+      (value.available
+        ? typeof value.using_lfs !== 'boolean'
+        : value.using_lfs !== null)
+    ) {
+      throw invalidResponse('Invalid repository Git LFS status response')
     }
     return value.using_lfs === true
   }
 
   /** Read effective Git LFS attributes for literal repository-relative paths. */
-  async repositoryLfsFileTracking(repositoryPath: string, paths: ReadonlyArray<string>): Promise<ReadonlyArray<boolean>> {
-    const value = this.transport === 'wry'
-      ? await this.repositoryRead(repositoryPath, 'lfs_file_tracking', { paths })
-      : await this.request('lfs_repository', { path: repositoryPath, action: { type: 'file_tracking', paths } })
-    if (!Array.isArray(value) || value.length !== paths.length || !value.every(item => typeof item === 'boolean')) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid Git LFS attribute response', retryable: false })
+  async repositoryLfsFileTracking(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<ReadonlyArray<boolean>> {
+    const value =
+      this.transport === 'wry'
+        ? await this.repositoryRead(repositoryPath, 'lfs_file_tracking', {
+            paths,
+          })
+        : await this.request('lfs_repository', {
+            path: repositoryPath,
+            action: { type: 'file_tracking', paths },
+          })
+    if (
+      !Array.isArray(value) ||
+      value.length !== paths.length ||
+      !value.every(item => typeof item === 'boolean')
+    ) {
+      throw invalidResponse('Invalid Git LFS attribute response')
     }
     return value
   }
@@ -1658,181 +752,1654 @@ export class BackendClient {
     onlyLocal: boolean,
     canonicalBool: boolean
   ): Promise<string | null> {
-    const value = this.transport === 'wry'
-      ? await this.repositoryRead(repositoryPath, 'git_read_setting', { key, only_local: onlyLocal, canonical_bool: canonicalBool })
-      : await this.request('git_read_repository_setting', { path: repositoryPath, key, only_local: onlyLocal, canonical_bool: canonicalBool })
-    if (value !== null && (typeof value !== 'string' || (canonicalBool && value !== 'true' && value !== 'false'))) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid Git setting response', retryable: false })
+    const value =
+      this.transport === 'wry'
+        ? await this.repositoryRead(repositoryPath, 'git_read_setting', {
+            key,
+            only_local: onlyLocal,
+            canonical_bool: canonicalBool,
+          })
+        : await this.request('git_read_repository_setting', {
+            path: repositoryPath,
+            key,
+            only_local: onlyLocal,
+            canonical_bool: canonicalBool,
+          })
+    if (
+      value !== null &&
+      (typeof value !== 'string' ||
+        (canonicalBool && value !== 'true' && value !== 'false'))
+    ) {
+      throw invalidResponse('Invalid Git setting response')
     }
     return value
   }
 
   /** Read the selected repository's Git description. */
   async repositoryGitDescription(repositoryPath: string): Promise<string> {
-    const value = await this.repositoryRead(repositoryPath, 'git_description', {})
+    const value = await this.repositoryRead(
+      repositoryPath,
+      'git_description',
+      {}
+    )
     if (typeof value !== 'string') {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid repository description response', retryable: false })
+      throw invalidResponse('Invalid repository description response')
     }
     return value
   }
 
   /** Return a credential-free link for a locally configured submodule. */
-  async repositorySubmoduleDisplayUrl(repositoryPath: string, path: string): Promise<string | null> {
-    const value = await this.repositoryRead(repositoryPath, 'submodule_display_url', this.transport === 'wry' ? { submodule_path: path } : { path })
+  async repositorySubmoduleDisplayUrl(
+    repositoryPath: string,
+    path: string
+  ): Promise<string | null> {
+    const value = await this.repositoryRead(
+      repositoryPath,
+      'submodule_display_url',
+      this.transport === 'wry' ? { submodule_path: path } : { path }
+    )
     if (value === null) return null
     if (typeof value === 'string' && value.length <= 16384) {
       try {
         const url = new URL(value)
-        if (url.protocol === 'https:' && url.username === '' && url.password === '' && url.search === '' && url.hash === '') return value
+        if (
+          url.protocol === 'https:' &&
+          url.username === '' &&
+          url.password === '' &&
+          url.search === '' &&
+          url.hash === ''
+        )
+          return value
       } catch {}
     }
-    throw new BackendError({ code: 'invalid_response', message: 'Invalid submodule link response', retryable: false })
+    throw invalidResponse('Invalid submodule link response')
   }
 
   /** Write the description of the explicitly requested repository. */
-  async setRepositoryGitDescription(repositoryPath: string, description: string): Promise<void> {
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'set_description', repository_path: repositoryPath, description } })
-      : await this.request('set_repository_description', { path: repositoryPath, description })
+  async setRepositoryGitDescription(
+    repositoryPath: string,
+    description: string
+  ): Promise<void> {
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: {
+              type: 'set_description',
+              repository_path: repositoryPath,
+              description,
+            },
+          })
+        : await this.request('set_repository_description', {
+            path: repositoryPath,
+            description,
+          })
     if (value !== null) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid repository description update response', retryable: false })
+      throw invalidResponse('Invalid repository description update response')
     }
   }
 
   /** Read or update the repository-root ignore file. */
-  async repositoryGitIgnore(repositoryPath: string, action: { readonly type: 'read' } | { readonly type: 'save' | 'append'; readonly text: string }): Promise<string | null> {
+  async repositoryGitIgnore(
+    repositoryPath: string,
+    action:
+      | { readonly type: 'read' }
+      | { readonly type: 'save' | 'append'; readonly text: string }
+  ): Promise<string | null> {
     const params = { path: repositoryPath, action }
-    if (this.transport !== 'wry' && new TextEncoder().encode(JSON.stringify({ ...params, method: 'repository_git_ignore', id: Number.MAX_SAFE_INTEGER })).length > 65536) {
-      throw new BackendError({ code: 'invalid_request', message: 'Ignore file update exceeds the bridge request limit', retryable: false })
+    if (
+      this.transport !== 'wry' &&
+      new TextEncoder().encode(
+        JSON.stringify({
+          ...params,
+          method: 'repository_git_ignore',
+          id: Number.MAX_SAFE_INTEGER,
+        })
+      ).length > 65536
+    ) {
+      throw backendFailure(
+        'invalid_request',
+        'Ignore file update exceeds the bridge request limit'
+      )
     }
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'git_ignore', repository_path: repositoryPath, action } })
-      : await this.request('repository_git_ignore', params)
-    if (value !== null && (action.type !== 'read' || typeof value !== 'string')) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid ignore file response', retryable: false })
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: {
+              type: 'git_ignore',
+              repository_path: repositoryPath,
+              action,
+            },
+          })
+        : await this.request('repository_git_ignore', params)
+    if (
+      value !== null &&
+      (action.type !== 'read' || typeof value !== 'string')
+    ) {
+      throw invalidResponse('Invalid ignore file response')
     }
     return value as string | null
   }
 
   /** Write a file offered by the new-repository dialog. */
-  async writeRepositoryCreationFile(repositoryPath: string, kind: 'readme' | 'gitignore' | 'license' | 'git_attributes', contents: string): Promise<void> {
+  async writeRepositoryCreationFile(
+    repositoryPath: string,
+    kind: 'readme' | 'gitignore' | 'license' | 'git_attributes',
+    contents: string
+  ): Promise<void> {
     const params = { path: repositoryPath, kind, contents }
-    if (this.transport !== 'wry' && new TextEncoder().encode(JSON.stringify({ ...params, method: 'write_repository_creation_file', id: Number.MAX_SAFE_INTEGER })).length > 65536) {
-      throw new BackendError({ code: 'invalid_request', message: 'Creation file exceeds the bridge request limit', retryable: false })
+    if (
+      this.transport !== 'wry' &&
+      new TextEncoder().encode(
+        JSON.stringify({
+          ...params,
+          method: 'write_repository_creation_file',
+          id: Number.MAX_SAFE_INTEGER,
+        })
+      ).length > 65536
+    ) {
+      throw backendFailure(
+        'invalid_request',
+        'Creation file exceeds the bridge request limit'
+      )
     }
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'write_creation_file', repository_path: repositoryPath, kind, contents } })
-      : await this.request('write_repository_creation_file', params)
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: {
+              type: 'write_creation_file',
+              repository_path: repositoryPath,
+              kind,
+              contents,
+            },
+          })
+        : await this.request('write_repository_creation_file', params)
     if (value !== null) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid creation file update response', retryable: false })
+      throw invalidResponse('Invalid creation file update response')
     }
   }
 
   /** Stage the displayed paths and make the first commit at an explicit root. */
-  async createInitialCommit(repositoryPath: string, paths: ReadonlyArray<string>): Promise<void> {
-    const params = { path: repositoryPath, paths }
-    if (this.transport !== 'wry' && new TextEncoder().encode(JSON.stringify({ ...params, method: 'create_initial_commit', id: Number.MAX_SAFE_INTEGER })).length > 65536) {
-      throw new BackendError({ code: 'invalid_request', message: 'Initial commit paths exceed the bridge request limit', retryable: false })
+  // Commit domain — delegated to the extracted CommitBackend module.
+  private readonly commitBackend = new CommitBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options),
+    (repositoryPath, method, params) =>
+      this.repositoryRendererRequest(
+        repositoryPath,
+        method as 'renderer_resolution_begin',
+        params
+      ),
+    (requestId, decisionId, ignore) =>
+      this.respondHookDecision(requestId, decisionId, ignore),
+    this.comparisonSession
+  )
+
+  async createInitialCommit(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<void> {
+    return this.commitBackend.createInitialCommit(repositoryPath, paths)
+  }
+
+  async repositoryAssistedCommitConfig(
+    repositoryPath: string
+  ): Promise<ReadonlyArray<AssistedCommitConfigEntry>> {
+    return this.commitBackend.repositoryAssistedCommitConfig(repositoryPath)
+  }
+
+  async repositoryAssistedCommitPushConfiguration(
+    repositoryPath: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<ReadonlyArray<{ origin: string; key: string; value: string }>> {
+    return this.commitBackend.repositoryAssistedCommitPushConfiguration(
+      repositoryPath,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitConfigValues(
+    repositoryPath: string,
+    key: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<ReadonlyArray<string>> {
+    return this.commitBackend.repositoryAssistedCommitConfigValues(
+      repositoryPath,
+      key,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitAttributeSource(
+    repositoryPath: string,
+    variable: 'GIT_ATTR_SYSTEM' | 'GIT_ATTR_GLOBAL',
+    environment?: Record<string, string | undefined>
+  ): Promise<{
+    readonly exitCode: number
+    readonly stdout: string
+    readonly stderr: string
+  }> {
+    return this.commitBackend.repositoryAssistedCommitAttributeSource(
+      repositoryPath,
+      variable,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitConfigPath(
+    repositoryPath: string,
+    variable: 'GIT_CONFIG_SYSTEM' | 'GIT_CONFIG_GLOBAL',
+    environment?: Record<string, string | undefined>
+  ): Promise<string> {
+    return this.commitBackend.repositoryAssistedCommitConfigPath(
+      repositoryPath,
+      variable,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitRefFormat(
+    repositoryPath: string,
+    reference: string
+  ): Promise<boolean> {
+    return this.commitBackend.repositoryAssistedCommitRefFormat(
+      repositoryPath,
+      reference
+    )
+  }
+
+  async repositoryAssistedCommitStagedConfigValues(
+    repositoryPath: string,
+    key: string,
+    input: Buffer,
+    environment?: Record<string, string | undefined>
+  ): Promise<ReadonlyArray<string>> {
+    return this.commitBackend.repositoryAssistedCommitStagedConfigValues(
+      repositoryPath,
+      key,
+      input,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitRefs(
+    repositoryPath: string
+  ): Promise<ReadonlyArray<AssistedCommitRef>> {
+    return this.commitBackend.repositoryAssistedCommitRefs(repositoryPath)
+  }
+
+  async repositoryAssistedCommitIndexEntries(
+    repositoryPath: string
+  ): Promise<Buffer> {
+    return this.commitBackend.repositoryAssistedCommitIndexEntries(
+      repositoryPath
+    )
+  }
+
+  async repositoryAssistedCommitIndexState(
+    repositoryPath: string,
+    path: string
+  ): Promise<
+    | {
+        readonly kind: 'ok'
+        readonly state: {
+          readonly bytesBase64: string
+          readonly mode: number
+          readonly atimeMs: number
+          readonly mtimeMs: number
+        } | null
+      }
+    | { readonly kind: 'invalid'; readonly message: string }
+  > {
+    return this.commitBackend.repositoryAssistedCommitIndexState(
+      repositoryPath,
+      path
+    )
+  }
+
+  async repositoryAssistedCommitRealpath(
+    repositoryPath: string,
+    path: string
+  ): Promise<string | null> {
+    return this.commitBackend.repositoryAssistedCommitRealpath(
+      repositoryPath,
+      path
+    )
+  }
+
+  async repositoryAssistedCommitStat(
+    repositoryPath: string,
+    path: string
+  ): Promise<IHostFileStat | null> {
+    return this.commitBackend.repositoryAssistedCommitStat(repositoryPath, path)
+  }
+
+  async repositoryAssistedCommitReadFile(
+    repositoryPath: string,
+    path: string,
+    maxBytes: number
+  ): Promise<Buffer | null> {
+    return this.commitBackend.repositoryAssistedCommitReadFile(
+      repositoryPath,
+      path,
+      maxBytes
+    )
+  }
+
+  async repositoryAssistedCommitReadLink(
+    repositoryPath: string,
+    path: string
+  ): Promise<Buffer | null> {
+    return this.commitBackend.repositoryAssistedCommitReadLink(
+      repositoryPath,
+      path
+    )
+  }
+
+  async repositoryAssistedCommitVerifiedRead(
+    repositoryPath: string,
+    path: string,
+    maxBytes: number
+  ): Promise<
+    | { readonly physical: string; readonly bytes: Buffer }
+    | { readonly physical: null; readonly bytes: null }
+  > {
+    return this.commitBackend.repositoryAssistedCommitVerifiedRead(
+      repositoryPath,
+      path,
+      maxBytes
+    )
+  }
+
+  async repositoryAssistedCommitVerifiedReadMany(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>,
+    maxBytes: number
+  ): Promise<
+    ReadonlyArray<
+      | { readonly physical: string; readonly bytes: Buffer }
+      | { readonly physical: null; readonly bytes: null }
+    >
+  > {
+    return this.commitBackend.repositoryAssistedCommitVerifiedReadMany(
+      repositoryPath,
+      paths,
+      maxBytes
+    )
+  }
+
+  async repositoryAssistedCommitWorkspaceCreate(
+    repositoryPath: string
+  ): Promise<{ readonly path: string; readonly stat: IHostFileStat }> {
+    return this.commitBackend.repositoryAssistedCommitWorkspaceCreate(
+      repositoryPath
+    )
+  }
+
+  async repositoryAssistedCommitWorkspaceRemove(
+    repositoryPath: string,
+    path: string,
+    dev: number,
+    ino: number
+  ): Promise<void> {
+    return this.commitBackend.repositoryAssistedCommitWorkspaceRemove(
+      repositoryPath,
+      path,
+      dev,
+      ino
+    )
+  }
+
+  async repositoryAssistedCommitRename(
+    repositoryPath: string,
+    from: string,
+    to: string
+  ): Promise<void> {
+    return this.commitBackend.repositoryAssistedCommitRename(
+      repositoryPath,
+      from,
+      to
+    )
+  }
+
+  async repositoryAssistedCommitUnlink(
+    repositoryPath: string,
+    path: string
+  ): Promise<void> {
+    return this.commitBackend.repositoryAssistedCommitUnlink(
+      repositoryPath,
+      path
+    )
+  }
+
+  async repositoryAssistedCommitSelectedFileState(
+    repositoryPath: string,
+    path: string
+  ): Promise<
+    | { readonly kind: 'missing' }
+    | { readonly kind: 'unsafe' | 'changed'; readonly message: string }
+    | {
+        readonly kind: 'directory'
+        readonly mode: number
+      }
+    | {
+        readonly kind: 'file' | 'symlink'
+        readonly mode: number
+        readonly bytesBase64: string
+        readonly dev: number
+        readonly ino: number
+        readonly mtimeMs: number
+        readonly ctimeMs: number
+      }
+  > {
+    return this.commitBackend.repositoryAssistedCommitSelectedFileState(
+      repositoryPath,
+      path
+    )
+  }
+
+  async repositoryAssistedCommitReadDir(
+    repositoryPath: string,
+    path: string
+  ): Promise<ReadonlyArray<string> | null> {
+    return this.commitBackend.repositoryAssistedCommitReadDir(
+      repositoryPath,
+      path
+    )
+  }
+
+  async repositoryAssistedCommitPushParentsVerify(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<
+    { readonly kind: 'ok' } | { readonly kind: 'unsafe'; readonly path: string }
+  > {
+    return this.commitBackend.repositoryAssistedCommitPushParentsVerify(
+      repositoryPath,
+      paths
+    )
+  }
+
+  async repositoryAssistedCommitSelectedFilesVerify(
+    repositoryPath: string,
+    files: ReadonlyArray<{
+      readonly path: string
+      readonly expected: {
+        readonly kind: 'missing' | 'directory' | 'file' | 'symlink'
+        readonly mode: number
+        readonly dev: number
+        readonly ino: number
+        readonly mtimeMs: number
+        readonly ctimeMs: number
+      }
+    }>
+  ): Promise<
+    | { readonly kind: 'ok' }
+    | { readonly kind: 'mismatch'; readonly path: string }
+    | { readonly kind: 'unsafe'; readonly path: string }
+  > {
+    return this.commitBackend.repositoryAssistedCommitSelectedFilesVerify(
+      repositoryPath,
+      files
+    )
+  }
+
+  async repositoryAssistedCommitPushDirectoryScan(
+    repositoryPath: string,
+    path: string
+  ): Promise<
+    | { readonly kind: 'ok' }
+    | { readonly kind: 'mismatch'; readonly path: string }
+  > {
+    return this.commitBackend.repositoryAssistedCommitPushDirectoryScan(
+      repositoryPath,
+      path
+    )
+  }
+
+  async repositoryAssistedCommitTreeEntry(
+    repositoryPath: string,
+    tree: string,
+    path: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<
+    | { readonly kind: 'missing' }
+    | { readonly kind: 'unsupported' }
+    | { readonly kind: 'entry'; readonly mode: string; readonly sha: string }
+  > {
+    return this.commitBackend.repositoryAssistedCommitTreeEntry(
+      repositoryPath,
+      tree,
+      path,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitTreeRevision(
+    repositoryPath: string,
+    revision: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<string> {
+    return this.commitBackend.repositoryAssistedCommitTreeRevision(
+      repositoryPath,
+      revision,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitCaptureConfig(
+    repositoryPath: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<{
+    readonly filemode: boolean | null
+    readonly symlinks: boolean | null
+    readonly filterOutput: string
+  }> {
+    return this.commitBackend.repositoryAssistedCommitCaptureConfig(
+      repositoryPath,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitIndexTree(
+    repositoryPath: string,
+    base: string | null,
+    options: {
+      readonly entries?: ReadonlyArray<{
+        readonly path: string
+        readonly entry: { readonly mode: string; readonly sha: string } | null
+      }>
+      readonly indexEntries?: Buffer
+      readonly includeIndex?: boolean
+      readonly useEnvironmentIndex?: boolean
+      readonly environment?: Record<string, string | undefined>
+    } = {}
+  ): Promise<{ readonly tree: string; readonly index: Buffer | null }> {
+    return this.commitBackend.repositoryAssistedCommitIndexTree(
+      repositoryPath,
+      base,
+      options
+    )
+  }
+
+  async repositoryAssistedCommitDiffDriver(
+    repositoryPath: string,
+    path: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<
+    | { readonly kind: 'safe' }
+    | { readonly kind: 'ambiguous-sentinel' }
+    | { readonly kind: 'textconv' }
+    | { readonly kind: 'fallback-textconv' }
+  > {
+    return this.commitBackend.repositoryAssistedCommitDiffDriver(
+      repositoryPath,
+      path,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitBlob(
+    repositoryPath: string,
+    sha: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<Buffer> {
+    return this.commitBackend.repositoryAssistedCommitBlob(
+      repositoryPath,
+      sha,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitHashBlob(
+    repositoryPath: string,
+    bytes: Buffer,
+    path: string | undefined,
+    environment?: Record<string, string | undefined>
+  ): Promise<string> {
+    return this.commitBackend.repositoryAssistedCommitHashBlob(
+      repositoryPath,
+      bytes,
+      path,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitVerifyCreatedCommit(
+    repositoryPath: string,
+    sha: string,
+    parent: string | null,
+    tree: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<{
+    readonly replacementOrGraft: boolean
+    readonly object: Buffer
+    readonly hookIndexTree: string
+  }> {
+    return this.commitBackend.repositoryAssistedCommitVerifyCreatedCommit(
+      repositoryPath,
+      sha,
+      parent,
+      tree,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitValidateMessages(
+    repositoryPath: string,
+    initialSha: string | null,
+    trees: ReadonlyArray<string>,
+    messages: ReadonlyArray<string>,
+    signOff: boolean,
+    environment?: Record<string, string | undefined>,
+    signal?: AbortSignal
+  ): Promise<ReadonlyArray<Buffer>> {
+    return this.commitBackend.repositoryAssistedCommitValidateMessages(
+      repositoryPath,
+      initialSha,
+      trees,
+      messages,
+      signOff,
+      environment,
+      signal
+    )
+  }
+
+  async repositoryAssistedCommitPrivateTip(
+    repositoryPath: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<string | null> {
+    return this.commitBackend.repositoryAssistedCommitPrivateTip(
+      repositoryPath,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitFrozenDiff(
+    repositoryPath: string,
+    base: string,
+    tree: string,
+    paths: ReadonlyArray<string>,
+    environment?: Record<string, string | undefined>
+  ): Promise<Buffer> {
+    return this.commitBackend.repositoryAssistedCommitFrozenDiff(
+      repositoryPath,
+      base,
+      tree,
+      paths,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitCertifyDiff(
+    repositoryPath: string,
+    base: string | null,
+    path: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<Buffer> {
+    return this.commitBackend.repositoryAssistedCommitCertifyDiff(
+      repositoryPath,
+      base,
+      path,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitNativeFullConversion(
+    repositoryPath: string,
+    baseTree: string,
+    revision: string,
+    path: string,
+    bytes: Buffer,
+    mode: string,
+    filterOutput: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<string> {
+    return this.commitBackend.repositoryAssistedCommitNativeFullConversion(
+      repositoryPath,
+      baseTree,
+      revision,
+      path,
+      bytes,
+      mode,
+      filterOutput,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitCreate(
+    repositoryPath: string,
+    message: string,
+    options: {
+      readonly skipHooks: boolean
+      readonly signOff: boolean
+      readonly allowEmpty: boolean
+      readonly environment?: Record<string, string | undefined>
+      readonly signal?: AbortSignal
+      readonly onHookProgress?: (event: {
+        readonly hookName: string
+        readonly status: 'started' | 'finished' | 'failed'
+      }) => void
+      readonly onHookFailure?: (
+        hookName: string,
+        output: Uint8Array
+      ) => Promise<'abort' | 'ignore'>
+      readonly onOutput?: (output: {
+        readonly stream: 'stdout' | 'stderr'
+        readonly bytes: Uint8Array
+      }) => void
     }
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'initial_commit', repository_path: repositoryPath, paths } })
-      : await this.request('create_initial_commit', params)
-    if (!isRecord(value) || typeof value.code !== 'number' || typeof value.stderr !== 'string') {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid initial commit response; inspect the repository before retrying', retryable: false })
+  ): Promise<{
+    readonly code: number
+    readonly stdout: Buffer
+    readonly stderr: Buffer
+  }> {
+    return this.commitBackend.repositoryAssistedCommitCreate(
+      repositoryPath,
+      message,
+      options
+    )
+  }
+
+  async repositoryAssistedCommitGitPath(
+    repositoryPath: string,
+    gitPath: string
+  ): Promise<string> {
+    return this.commitBackend.repositoryAssistedCommitGitPath(
+      repositoryPath,
+      gitPath
+    )
+  }
+
+  async repositoryAssistedCommitPushPaths(
+    repositoryPath: string,
+    branchRef: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<{
+    readonly gitDirectory: string
+    readonly config: string
+    readonly commonDirectory: string
+    readonly branch: string
+    readonly packedRefs: string
+    readonly shallow: string
+    readonly grafts: string
+    readonly replace: string
+  }> {
+    return this.commitBackend.repositoryAssistedCommitPushPaths(
+      repositoryPath,
+      branchRef,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitSafety(
+    repositoryPath: string
+  ): Promise<
+    | { readonly kind: 'ok' }
+    | { readonly kind: 'invalid'; readonly message: string }
+  > {
+    return this.commitBackend.repositoryAssistedCommitSafety(repositoryPath)
+  }
+
+  async repositoryAssistedCommitHead(
+    repositoryPath: string,
+    environment?: Record<string, string | undefined>
+  ): Promise<AssistedCommitHeadResult> {
+    return this.commitBackend.repositoryAssistedCommitHead(
+      repositoryPath,
+      environment
+    )
+  }
+
+  async repositoryAssistedCommitFenceCapture(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>,
+    mode: 'versions' | 'mutable_file' | 'mutable_tree' | 'object_tree',
+    budget = 4096
+  ): Promise<string> {
+    return this.commitBackend.repositoryAssistedCommitFenceCapture(
+      repositoryPath,
+      paths,
+      mode,
+      budget
+    )
+  }
+
+  async repositoryAssistedCommitFenceVerify(
+    repositoryPath: string,
+    fenceId: string
+  ): Promise<string | null> {
+    return this.commitBackend.repositoryAssistedCommitFenceVerify(
+      repositoryPath,
+      fenceId
+    )
+  }
+
+  async repositoryAssistedCommitFenceVerifyMany(
+    repositoryPath: string,
+    fenceIds: ReadonlyArray<string>
+  ): Promise<string | null> {
+    return this.commitBackend.repositoryAssistedCommitFenceVerifyMany(
+      repositoryPath,
+      fenceIds
+    )
+  }
+
+  async repositoryAssistedCommitFenceRelease(
+    repositoryPath: string,
+    fenceId: string
+  ): Promise<void> {
+    return this.commitBackend.repositoryAssistedCommitFenceRelease(
+      repositoryPath,
+      fenceId
+    )
+  }
+
+  async repositoryAssistedCommitLockAcquire(
+    repositoryPath: string,
+    path: string,
+    mode?: number,
+    createParent = false
+  ): Promise<{
+    readonly lockId: number
+    readonly dev: number
+    readonly ino: number
+    readonly mode: number
+  }> {
+    return this.commitBackend.repositoryAssistedCommitLockAcquire(
+      repositoryPath,
+      path,
+      mode,
+      createParent
+    )
+  }
+
+  async repositoryAssistedCommitLockRelease(
+    repositoryPath: string,
+    lockId: number,
+    closeOnly = false
+  ): Promise<void> {
+    return this.commitBackend.repositoryAssistedCommitLockRelease(
+      repositoryPath,
+      lockId,
+      closeOnly
+    )
+  }
+
+  async repositoryAssistedCommitLockConsume(
+    repositoryPath: string,
+    lockId: number
+  ): Promise<void> {
+    return this.commitBackend.repositoryAssistedCommitLockConsume(
+      repositoryPath,
+      lockId
+    )
+  }
+
+  async repositoryAssistedCommitLockWrite(
+    repositoryPath: string,
+    lockId: number,
+    write: {
+      readonly data?: Uint8Array
+      readonly chmod?: number
+      readonly atimeMs?: number
+      readonly mtimeMs?: number
+      readonly sync?: boolean
     }
-    if (value.code !== 0) {
-      throw new BackendError({ code: 'initial_commit_failed', message: `${value.stderr || 'Initial commit failed'}; inspect staged files before retrying`, retryable: false })
+  ): Promise<void> {
+    return this.commitBackend.repositoryAssistedCommitLockWrite(
+      repositoryPath,
+      lockId,
+      write
+    )
+  }
+
+  async repositoryAssistedCommitInstallFile(
+    repositoryPath: string,
+    lockId: number,
+    targetPath: string,
+    expectedPreState: 'unchanged' | 'may_exist' | 'missing'
+  ): Promise<void> {
+    return this.commitBackend.repositoryAssistedCommitInstallFile(
+      repositoryPath,
+      lockId,
+      targetPath,
+      expectedPreState
+    )
+  }
+
+  async repositoryAssistedCommitInitializePrivate(
+    repositoryPath: string,
+    input: {
+      readonly directory: string
+      readonly workTree: string
+      readonly headBase64: string
+      readonly indexPath: string
+      readonly passthrough?: Record<string, string | undefined>
+      readonly externalAttributesBase64?: string
     }
+  ): Promise<
+    | {
+        readonly kind: 'ok'
+        readonly environment: Record<string, string | undefined>
+      }
+    | { readonly kind: 'invalid'; readonly message: string }
+  > {
+    return this.commitBackend.repositoryAssistedCommitInitializePrivate(
+      repositoryPath,
+      input
+    )
+  }
+
+  async repositoryHasMergeCommits(
+    repositoryPath: string,
+    range: string
+  ): Promise<boolean> {
+    return this.commitBackend.repositoryHasMergeCommits(repositoryPath, range)
+  }
+
+  async repositoryRendererCommit(
+    repositoryPath: string,
+    revision: string
+  ): Promise<string | null> {
+    return this.commitBackend.repositoryRendererCommit(repositoryPath, revision)
+  }
+
+  async checkoutDetachedCommit(
+    repositoryPath: string,
+    commit: string,
+    allowFileProtocol: boolean
+  ): Promise<void> {
+    return this.checkoutBackend.checkoutDetachedCommit(
+      repositoryPath,
+      commit,
+      allowFileProtocol
+    )
+  }
+
+  async repositoryRendererCommitChanges(
+    repositoryPath: string,
+    revision: string
+  ): Promise<string> {
+    return this.commitBackend.repositoryRendererCommitChanges(
+      repositoryPath,
+      revision
+    )
+  }
+
+  async repositoryRendererCommitDiff(
+    repositoryPath: string,
+    revision: string,
+    path: string,
+    oldPath: string | undefined,
+    hideWhitespace: boolean
+  ): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array }> {
+    return this.commitBackend.repositoryRendererCommitDiff(
+      repositoryPath,
+      revision,
+      path,
+      oldPath,
+      hideWhitespace
+    )
+  }
+
+  async repositorySelectedCommitPreview(
+    repositoryPath: string,
+    selection: SelectedCommitSelection
+  ): Promise<ISelectedCommitReview> {
+    return this.commitBackend.repositorySelectedCommitPreview(
+      repositoryPath,
+      selection
+    )
+  }
+
+  async prepareSelectedCommit(
+    repositoryPath: string,
+    selection: SelectedCommitSelection,
+    basis: string,
+    options: Pick<BackendRequestOptions, 'signal' | 'deadlineMs'> = {}
+  ): Promise<string> {
+    return this.commitBackend.prepareSelectedCommit(
+      repositoryPath,
+      selection,
+      basis,
+      options
+    )
+  }
+
+  async publishSelectedCommit(
+    repositoryPath: string,
+    id: string,
+    message: string,
+    options: {
+      readonly noVerify?: boolean
+      readonly signOff?: boolean
+      readonly allowLargeFiles?: boolean
+      readonly signal?: AbortSignal
+      readonly deadlineMs?: number
+      readonly onHookProgress?: (progress: ICommitHookProgress) => void
+      readonly onOutput?: (output: {
+        readonly stream: 'stdout' | 'stderr'
+        readonly bytes: Uint8Array
+      }) => void
+    } = {}
+  ): Promise<IPublishedSelectedCommit> {
+    return this.commitBackend.publishSelectedCommit(
+      repositoryPath,
+      id,
+      message,
+      options
+    )
+  }
+
+  async listCommitCheckpoints(
+    repositoryPath: string
+  ): Promise<ReadonlyArray<CommitCheckpoint>> {
+    return this.commitBackend.listCommitCheckpoints(repositoryPath)
+  }
+
+  async forgetCommitCheckpoint(
+    repositoryPath: string,
+    id: string
+  ): Promise<void> {
+    return this.commitBackend.forgetCommitCheckpoint(repositoryPath, id)
+  }
+
+  async inspectCommitCheckpoint(
+    repositoryPath: string,
+    id: string
+  ): Promise<CommitCheckpointInspection> {
+    return this.commitBackend.inspectCommitCheckpoint(repositoryPath, id)
+  }
+
+  async recoverPublishedCommitCheckpoint(
+    repositoryPath: string,
+    id: string
+  ): Promise<string> {
+    return this.commitBackend.recoverPublishedCommitCheckpoint(
+      repositoryPath,
+      id
+    )
+  }
+
+  async closeUnchangedCommitCheckpoint(
+    repositoryPath: string,
+    id: string
+  ): Promise<void> {
+    return this.commitBackend.closeUnchangedCommitCheckpoint(repositoryPath, id)
+  }
+
+  async revalidateCommitCheckpoint(
+    repositoryPath: string,
+    id: string
+  ): Promise<{ readonly basis: string; readonly matches: boolean }> {
+    return this.commitBackend.revalidateCommitCheckpoint(repositoryPath, id)
+  }
+
+  async revertReviewedCommit(
+    repositoryPath: string,
+    commit: string,
+    expected: {
+      readonly head: string
+      readonly branch: string | null
+      readonly merge: boolean
+    }
+  ): Promise<void> {
+    return this.commitBackend.revertReviewedCommit(
+      repositoryPath,
+      commit,
+      expected
+    )
   }
 
   /** Initialize the requested directory without changing the selected repository. */
-  async initializeDesktopRepository(path: string, defaultBranch: string): Promise<void> {
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'initialize_repository', repository_path: path, default_branch: defaultBranch } })
-      : await this.request('initialize_desktop_repository', { path, default_branch: defaultBranch })
+  async initializeDesktopRepository(
+    path: string,
+    defaultBranch: string
+  ): Promise<void> {
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: {
+              type: 'initialize_repository',
+              repository_path: path,
+              default_branch: defaultBranch,
+            },
+          })
+        : await this.request('initialize_desktop_repository', {
+            path,
+            default_branch: defaultBranch,
+          })
     if (value !== null) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid repository initialization response', retryable: false })
+      throw invalidResponse('Invalid repository initialization response')
     }
   }
 
   /** Resolve the author or committer identity Git would use. */
-  async repositoryEffectiveGitIdentity(repositoryPath: string, role: 'author' | 'committer'): Promise<string | null> {
-    const value = this.transport === 'wry'
-      ? await this.repositoryRead(repositoryPath, role === 'author' ? 'git_author_identity' : 'git_committer_identity', {})
-      : await this.request('git_repository_effective_identity', { path: repositoryPath, role })
+  async repositoryEffectiveGitIdentity(
+    repositoryPath: string,
+    role: 'author' | 'committer',
+    environment?: Record<string, string | undefined>
+  ): Promise<string | null> {
+    const serializedEnvironment = serializeGitEnvironment(environment)
+    const value =
+      this.transport === 'wry'
+        ? await this.repositoryRead(
+            repositoryPath,
+            role === 'author'
+              ? 'git_author_identity'
+              : 'git_committer_identity',
+            { environment: serializedEnvironment }
+          )
+        : await this.request('git_repository_effective_identity', {
+            path: repositoryPath,
+            role,
+            environment: serializedEnvironment,
+          })
     if (value !== null && (typeof value !== 'string' || value.length > 65536)) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid effective Git identity response', retryable: false })
+      throw invalidResponse('Invalid effective Git identity response')
     }
     return value
   }
 
   /** Resolve ordinary fetch remotes, or return null for sensitive URL forms. */
-  async repositorySafeFetchRemotes(repositoryPath: string): Promise<ReadonlyArray<{ readonly name: string; readonly url: string }> | null> {
-    const value = this.transport === 'wry'
-      ? await this.repositoryRead(repositoryPath, 'safe_fetch_remotes', {})
-      : await this.request('repository_safe_fetch_remotes', { path: repositoryPath })
-    if (value === null) return null
-    if (!Array.isArray(value) || value.length > 1000 || !value.every(remote =>
-      isRecord(remote) && typeof remote.name === 'string' && remote.name.length > 0 && typeof remote.url === 'string' && remote.url.length > 0
-    )) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid remote discovery response', retryable: false })
-    }
-    return value as Array<{ name: string; url: string }>
+  // Remote domain — delegated to the extracted RemoteBackend module.
+  private readonly remoteBackend = new RemoteBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options),
+    (requestId, decisionId, ignoreFailure) =>
+      this.sendHookDecision(requestId, decisionId, ignoreFailure),
+    (decisionId, ignore) => this.wry!.hookDecision(decisionId, ignore)
+  )
+
+  async repositorySafeFetchRemotes(
+    repositoryPath: string
+  ): Promise<ReadonlyArray<{
+    readonly name: string
+    readonly url: string
+  }> | null> {
+    return this.remoteBackend.repositorySafeFetchRemotes(repositoryPath)
   }
 
-  async repositoryWorktrees(repositoryPath: string, fromGitDir = false): Promise<ReadonlyArray<{ readonly path: string; readonly head: string; readonly branch: string | null; readonly isDetached: boolean; readonly type: 'main' | 'linked'; readonly isLocked: boolean; readonly isPrunable: boolean }>> {
-    const value = this.transport === 'wry'
-      ? await this.repositoryRead(repositoryPath, fromGitDir ? 'worktrees_from_git_dir' : 'worktrees', {})
-      : await this.request(fromGitDir ? 'repository_worktrees_from_git_dir' : 'repository_worktrees', { path: repositoryPath })
-    const invalid = () => new BackendError({ code: 'invalid_response', message: 'Invalid working tree list', retryable: false })
+  async repositorySafeRemoteUrl(
+    repositoryPath: string,
+    name: string
+  ): Promise<
+    | { readonly kind: 'resolved'; readonly url: string }
+    | { readonly kind: 'missing' | 'unsupported' }
+  > {
+    return this.remoteBackend.repositorySafeRemoteUrl(repositoryPath, name)
+  }
+
+  async manageRepositoryRemote(
+    repositoryPath: string,
+    action:
+      | {
+          readonly type: 'add' | 'set_url'
+          readonly name: string
+          readonly url: string
+        }
+      | { readonly type: 'remove'; readonly name: string }
+  ): Promise<'updated' | 'unsupported'> {
+    return this.remoteBackend.manageRepositoryRemote(repositoryPath, action)
+  }
+
+  async repositoryAssistedCommitRemotePushUrls(
+    repositoryPath: string,
+    remote: string,
+    all: boolean,
+    environment?: Record<string, string | undefined>
+  ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    return this.remoteBackend.repositoryAssistedCommitRemotePushUrls(
+      repositoryPath,
+      remote,
+      all,
+      environment
+    )
+  }
+
+  async refreshRepositoryRemoteHead(
+    repositoryPath: string,
+    remote: string,
+    expectedUrl: string,
+    isBackgroundTask: boolean
+  ): Promise<void | 'unsupported'> {
+    return this.remoteBackend.refreshRepositoryRemoteHead(
+      repositoryPath,
+      remote,
+      expectedUrl,
+      isBackgroundTask
+    )
+  }
+
+  async pullRepositoryRemote(
+    repositoryPath: string,
+    request: {
+      readonly remote: string
+      readonly expected_url: string
+      readonly no_verify: boolean
+      readonly report_progress: boolean
+      readonly require_hook_callbacks: boolean
+      readonly expected_saml_owner?: string
+      readonly proxy?: RemoteProxy
+    },
+    onProgress?: (chunk: FetchProgressChunk) => void,
+    onReviewed?: () => void
+  ): Promise<PullFailure | undefined> {
+    return this.remoteBackend.pullRepositoryRemote(
+      repositoryPath,
+      request,
+      onProgress,
+      onReviewed
+    )
+  }
+
+  async fetchRepositoryRemote(
+    repositoryPath: string,
+    remote: string,
+    expectedUrl: string,
+    recurseSubmodules: boolean,
+    isBackgroundTask = false,
+    expectedSamlOwner?: string,
+    onProgress?: (chunk: FetchProgressChunk) => void,
+    refspec?: string,
+    proxy?: RemoteProxy
+  ): Promise<FetchFailure | undefined> {
+    return this.remoteBackend.fetchRepositoryRemote(
+      repositoryPath,
+      remote,
+      expectedUrl,
+      recurseSubmodules,
+      isBackgroundTask,
+      expectedSamlOwner,
+      onProgress,
+      refspec,
+      proxy
+    )
+  }
+
+  async pushRepositoryRemote(
+    repositoryPath: string,
+    request: {
+      readonly fence_ids?: ReadonlyArray<string>
+      readonly remote: string
+      readonly expected_url: string
+      readonly local_branch: string
+      readonly remote_branch: string | null
+      readonly tags: ReadonlyArray<string>
+      readonly force_with_lease: boolean
+      readonly no_verify: boolean
+      readonly report_progress: boolean
+      readonly require_hook_callbacks: boolean
+      readonly interactive_hook_decision?: boolean
+      readonly proxy?: RemoteProxy
+      readonly account?: {
+        readonly host: string
+        readonly login: string
+        readonly id: number
+      }
+      readonly assisted?: {
+        readonly expected_tip: string
+        readonly remote_ref: string
+        readonly raw_push_url: string
+        readonly push_url_source: 'push-url' | 'fetch-url'
+        readonly configured_url: string
+        readonly config_parameters: string
+      }
+    },
+    onProgress?: (chunk: FetchProgressChunk) => void,
+    checkDestinations?: (destinations: ReadonlyArray<string>) => Promise<void>,
+    onHookProgress?: (event: ICommitHookProgress) => void,
+    signal?: AbortSignal,
+    onHookFailure?: (output: Uint8Array) => Promise<'abort' | 'ignore'>,
+    onSpawnVerification?: () => Promise<void>
+  ): Promise<PushFailure | undefined> {
+    return this.remoteBackend.pushRepositoryRemote(
+      repositoryPath,
+      request,
+      onProgress,
+      checkDestinations,
+      onHookProgress,
+      signal,
+      onHookFailure,
+      onSpawnVerification
+    )
+  }
+
+  async repositoryWorktrees(
+    repositoryPath: string,
+    fromGitDir = false
+  ): Promise<
+    ReadonlyArray<{
+      readonly path: string
+      readonly head: string
+      readonly branch: string | null
+      readonly isDetached: boolean
+      readonly type: 'main' | 'linked'
+      readonly isLocked: boolean
+      readonly isPrunable: boolean
+    }>
+  > {
+    const value =
+      this.transport === 'wry'
+        ? await this.repositoryRead(
+            repositoryPath,
+            fromGitDir ? 'worktrees_from_git_dir' : 'worktrees',
+            {}
+          )
+        : await this.request(
+            fromGitDir
+              ? 'repository_worktrees_from_git_dir'
+              : 'repository_worktrees',
+            { path: repositoryPath }
+          )
+    const invalid = () => invalidResponse('Invalid working tree list')
     if (!Array.isArray(value)) throw invalid()
     const seen = new Set<string>()
     return value.map((entry, index) => {
-      if (!isRecord(entry) || !isBackendGitPath(entry.path) || typeof entry.head !== 'string' || !(entry.branch === null || typeof entry.branch === 'string') || typeof entry.detached !== 'boolean' || !(entry.locked === null || typeof entry.locked === 'string') || !(entry.prunable === null || typeof entry.prunable === 'string') || entry.main !== (index === 0) || typeof entry.bare !== 'boolean') throw invalid()
+      if (
+        !isRecord(entry) ||
+        !isBackendGitPath(entry.path) ||
+        typeof entry.head !== 'string' ||
+        !(entry.branch === null || typeof entry.branch === 'string') ||
+        typeof entry.detached !== 'boolean' ||
+        !(entry.locked === null || typeof entry.locked === 'string') ||
+        !(entry.prunable === null || typeof entry.prunable === 'string') ||
+        entry.main !== (index === 0) ||
+        typeof entry.bare !== 'boolean'
+      )
+        throw invalid()
       let path: string
       try {
-        path = typeof entry.path === 'string' ? entry.path : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new Uint8Array(entry.path.bytes))
+        path =
+          typeof entry.path === 'string'
+            ? entry.path
+            : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+                new Uint8Array(entry.path.bytes)
+              )
       } catch {
-        throw new BackendError({ code: 'unsupported_path', message: 'A working tree path cannot be represented safely', retryable: false })
+        throw backendFailure(
+          'unsupported_path',
+          'A working tree path cannot be represented safely'
+        )
       }
       if (!path || path.includes('\0') || seen.has(path)) throw invalid()
       seen.add(path)
-      return { path, head: entry.head, branch: entry.branch, isDetached: entry.detached, type: entry.main ? 'main' : 'linked', isLocked: entry.locked !== null, isPrunable: entry.prunable !== null }
+      return {
+        path,
+        head: entry.head,
+        branch: entry.branch,
+        isDetached: entry.detached,
+        type: entry.main ? 'main' : 'linked',
+        isLocked: entry.locked !== null,
+        isPrunable: entry.prunable !== null,
+      }
     })
   }
 
   /** Resolve one remote, retaining a distinct fallback for sensitive URLs. */
-  async repositorySafeRemoteUrl(repositoryPath: string, name: string): Promise<{ readonly kind: 'resolved'; readonly url: string } | { readonly kind: 'missing' | 'unsupported' }> {
-    const value = this.transport === 'wry'
-      ? await this.repositoryRead(repositoryPath, 'safe_remote_url', { remote_name: name })
-      : await this.request('repository_safe_remote_url', { path: repositoryPath, name })
-    if (isRecord(value) && (value.kind === 'missing' || value.kind === 'unsupported')) return { kind: value.kind }
-    if (isRecord(value) && value.kind === 'resolved' && typeof value.url === 'string' && value.url.length > 0 && value.url.length <= 16384) return { kind: 'resolved', url: value.url }
-    throw new BackendError({ code: 'invalid_response', message: 'Invalid remote URL response', retryable: false })
-  }
-
   /** Apply a supported remote configuration change without echoing its URL. */
-  async manageRepositoryRemote(repositoryPath: string, action: { readonly type: 'add' | 'set_url'; readonly name: string; readonly url: string } | { readonly type: 'remove'; readonly name: string }): Promise<'updated' | 'unsupported'> {
-    const params = { path: repositoryPath, action }
-    if (this.transport !== 'wry' && new TextEncoder().encode(JSON.stringify({ ...params, method: 'manage_repository_remote', id: Number.MAX_SAFE_INTEGER })).length > 65536) {
-      throw new BackendError({ code: 'invalid_request', message: 'Remote update exceeds the bridge request limit', retryable: false })
-    }
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'manage_remote', repository_path: repositoryPath, action } })
-      : await this.request('manage_repository_remote', params)
-    if (!isRecord(value) || (value.kind !== 'updated' && value.kind !== 'unsupported')) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid remote update response; inspect Git configuration before retrying', retryable: false })
-    }
-    return value.kind
+  /**
+   * Read the real index state through the Rust host. `path` must be the
+   * repository's resolved index path; the host rejects anything else.
+   */
+
+  /** Canonicalize an absolute host path; `null` means the entry is missing. */
+  /** lstat an absolute host path; `null` means the entry is missing. */
+  /** Read a bounded regular file; `null` means the entry is missing. */
+  /** Read a symlink's target; `null` means the entry is missing. */
+  /**
+   * Verified open/read/recheck of a regular file. Returns the resolved
+   * physical path and bytes, or nulls when the entry (or its parent chain)
+   * is absent.
+   */
+  /** Verified-read several absolute host paths in one call, order preserved. */
+  /** Create an owned temporary workspace directory. */
+  /** Remove an owned workspace directory after identity proof. */
+  /** Rename an absolute host path onto another. */
+  /** Remove a single non-directory host path. */
+  /**
+   * Capture one selected repository file's identity and contents. The host
+   * verifies ancestors, stats, reads, and re-stats in one operation.
+   */
+  /** List directory entry names; `null` means the directory is missing. */
+  /** Verify absolute parent paths are real directories. */
+  /** Re-verify selected files against snapshot expectations. */
+  /** Verify every entry under a path is a real directory. */
+  // renderer domain — delegated to the extracted RendererBackend module.
+  private readonly rendererBackend = new RendererBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options),
+    this.comparisonSession
+  )
+
+  async repositoryRendererHooks(
+    repositoryPath: string,
+    filter: ReadonlyArray<string> | undefined,
+    environment?: Record<string, string | undefined>
+  ): Promise<{ readonly path: string; readonly hooks: ReadonlyArray<string> }> {
+    return this.rendererBackend.repositoryRendererHooks(
+      repositoryPath,
+      filter,
+      environment
+    )
   }
 
+  async repositoryRendererCredential(
+    repositoryPath: string,
+    command: 'fill' | 'approve' | 'reject',
+    input: string,
+    interactive: boolean,
+    softwareRendering: boolean
+  ): Promise<Buffer> {
+    return this.rendererBackend.repositoryRendererCredential(
+      repositoryPath,
+      command,
+      input,
+      interactive,
+      softwareRendering
+    )
+  }
+
+  async repositoryRendererHistory(
+    repositoryPath: string,
+    revision: string | undefined,
+    limit: number | undefined,
+    skip: number | undefined,
+    firstParent: boolean,
+    excludeRemotes: boolean
+  ): Promise<string | null> {
+    return this.rendererBackend.repositoryRendererHistory(
+      repositoryPath,
+      revision,
+      limit,
+      skip,
+      firstParent,
+      excludeRemotes
+    )
+  }
+
+  async repositoryRendererReflog(
+    repositoryPath: string,
+    kind: 'branches' | 'stash'
+  ): Promise<string | null> {
+    return this.rendererBackend.repositoryRendererReflog(repositoryPath, kind)
+  }
+
+  async repositoryRendererTagRefs(repositoryPath: string): Promise<string> {
+    return this.rendererBackend.repositoryRendererTagRefs(repositoryPath)
+  }
+
+  private async repositoryRendererRequest(
+    repositoryPath: string,
+    method:
+      | 'renderer_commit_diff'
+      | 'renderer_compare_diff'
+      | 'renderer_compare_changes'
+      | 'renderer_staged_diff'
+      | 'renderer_resolution_begin'
+      | 'renderer_resolution_append'
+      | 'renderer_resolution_diff'
+      | 'renderer_compare_diff_chunk'
+      | 'renderer_compare_diff_release'
+      | 'renderer_blob_prefix'
+      | 'renderer_blob_snapshot'
+      | 'renderer_blob_chunk'
+      | 'renderer_working_diff'
+      | 'renderer_working_file'
+      | 'renderer_working_file_metadata'
+      | 'renderer_write_working_file'
+      | 'diff_detail'
+      | 'select_diff'
+      | 'select_renamed_diff'
+      | 'discard_preview'
+      | 'discard'
+      | 'undo_discard'
+      | 'list_discards'
+      | 'forget_discard'
+      | 'discard_batch_preview'
+      | 'discard_batch'
+      | 'conflict_detail'
+      | 'stage_conflict'
+      | 'resolve_conflict',
+    params: Record<string, unknown>
+  ): Promise<unknown> {
+    return this.rendererBackend.repositoryRendererRequest(
+      repositoryPath,
+      method,
+      params
+    )
+  }
+
+  async repositoryRendererCompareDiff(
+    repositoryPath: string,
+    before: string,
+    after: string,
+    mergeBase: boolean,
+    path: string,
+    oldPath: string | undefined,
+    hideWhitespace: boolean
+  ): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array } | null> {
+    return this.rendererBackend.repositoryRendererCompareDiff(
+      repositoryPath,
+      before,
+      after,
+      mergeBase,
+      path,
+      oldPath,
+      hideWhitespace
+    )
+  }
+
+  async repositoryRendererCompareChanges(
+    repositoryPath: string,
+    before: string,
+    after: string,
+    mergeBase: boolean
+  ): Promise<Uint8Array | null> {
+    return this.rendererBackend.repositoryRendererCompareChanges(
+      repositoryPath,
+      before,
+      after,
+      mergeBase
+    )
+  }
+
+  async repositoryRendererWorkingDiff(
+    repositoryPath: string,
+    path: string,
+    base: 'head' | 'index' | 'empty',
+    hideWhitespace: boolean,
+    noTextconv: boolean
+  ): Promise<{ stdout: string; stderr: string }> {
+    return this.rendererBackend.repositoryRendererWorkingDiff(
+      repositoryPath,
+      path,
+      base,
+      hideWhitespace,
+      noTextconv
+    )
+  }
+
+  /** Read the assisted-commit HEAD identity and Git directory through Rust. */
+  /** Read the validated paths and expected value for a parent-owned ref lock. */
+  async repositoryRefLockContext(
+    repositoryPath: string,
+    reference: string,
+    expectedValue: string
+  ): Promise<{
+    readonly paths: ReadonlyArray<string>
+    readonly matches: boolean
+  }> {
+    const value = await this.repositoryRead(
+      repositoryPath,
+      'ref_lock_context',
+      {
+        reference,
+        expected_value: expectedValue,
+      }
+    )
+    if (
+      !isRecord(value) ||
+      !Array.isArray(value.paths) ||
+      value.paths.length < 1 ||
+      value.paths.length > 2 ||
+      !value.paths.every(
+        path =>
+          typeof path === 'string' && path.length > 0 && path.length <= 65536
+      ) ||
+      typeof value.matches !== 'boolean'
+    ) {
+      throw invalidResponse('Invalid ref lock context response')
+    }
+    return { paths: value.paths, matches: value.matches }
+  }
+
+  /** Run one typed assisted-commit file operation through the host. */
+  /** Capture a reusable host metadata/routing certificate. Release after use. */
+  /** Recheck without consuming the fence. Null means all certified paths match. */
+  /** Recheck several fences in one call; null means all certified paths match. */
+  /** Explicitly retire a host-held fence; repeated release is harmless. */
+  /**
+   * Exclusively create a lock file owned by the host and pin its (dev, ino)
+   * identity. The descriptor stays host-side until release or install.
+   */
+  /**
+   * Close the pinned descriptor and, unless the lock was consumed or
+   * `closeOnly` was requested, re-verify identity and unlink the lock path.
+   */
+  /** Mark a lock consumed so a later release cannot unlink a replacement. */
+  /** Apply staged write/chmod/utimes/sync steps on the pinned descriptor. */
+  /**
+   * Verify the lock still owns its pinned inode, check the target pre-state,
+   * close the descriptor and install the staged file with a rename.
+   */
+  /**
+   * Materialize the private assisted-commit Git directory in the Rust host.
+   * `directory` must be a fresh empty directory and `indexPath` must live
+   * directly inside it; the host rejects anything else.
+   */
   /** Read a symbolic ref in the requested repository. */
-  async repositorySymbolicRef(repositoryPath: string, reference: string): Promise<string | null> {
-    const value = this.transport === 'wry'
-      ? await this.repositoryRead(repositoryPath, 'symbolic_ref', { reference })
-      : await this.request('repository_symbolic_ref', { path: repositoryPath, reference })
+  async repositorySymbolicRef(
+    repositoryPath: string,
+    reference: string
+  ): Promise<string | null> {
+    const value =
+      this.transport === 'wry'
+        ? await this.repositoryRead(repositoryPath, 'symbolic_ref', {
+            reference,
+          })
+        : await this.request('repository_symbolic_ref', {
+            path: repositoryPath,
+            reference,
+          })
     if (value !== null && (typeof value !== 'string' || value.length > 65536)) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid symbolic ref response', retryable: false })
+      throw invalidResponse('Invalid symbolic ref response')
     }
     return value
   }
@@ -1843,16 +2410,16 @@ export class BackendClient {
     key: 'user.name' | 'user.email',
     onlyLocal: boolean
   ): Promise<string | null> {
-    const value = await this.repositoryRead(repositoryPath, 'git_identity_value', {
-      key,
-      only_local: onlyLocal,
-    })
+    const value = await this.repositoryRead(
+      repositoryPath,
+      'git_identity_value',
+      {
+        key,
+        only_local: onlyLocal,
+      }
+    )
     if (value !== null && typeof value !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository Git identity response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository Git identity response')
     }
     return value
   }
@@ -1864,14 +2431,22 @@ export class BackendClient {
     value: string | null
   ): Promise<void> {
     if (this.transport === 'wry') {
-      const operation = value === null
-        ? { type: 'unset_repository', repository_path: repositoryPath, key }
-        : { type: 'set_repository', repository_path: repositoryPath, key, value }
-      await this.wry!.request('git_info', { operation }, {})
+      const operation =
+        value === null
+          ? { type: 'unset_repository', repository_path: repositoryPath, key }
+          : {
+              type: 'set_repository',
+              repository_path: repositoryPath,
+              key,
+              value,
+            }
+      await this.request('git_info', { operation }, {})
       return
     }
     await this.repositoryRead(repositoryPath, 'set_git_setting', {
-      scope: 'local', key, value,
+      scope: 'local',
+      key,
+      value,
     })
   }
 
@@ -1904,11 +2479,7 @@ export class BackendClient {
         }
       }
     }
-    throw new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid repository type response',
-      retryable: false,
-    })
+    throw invalidResponse('Invalid repository type response')
   }
 
   /** Check a directory independently of the currently selected repository. */
@@ -1918,11 +2489,7 @@ export class BackendClient {
         ? await this.repositoryRead(path, 'directory_exists', {})
         : await this.request('directory_exists', { path })
     if (typeof value !== 'boolean') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid directory check response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid directory check response')
     }
     return value
   }
@@ -1934,35 +2501,73 @@ export class BackendClient {
         ? await this.repositoryRead(path, 'path_exists', {})
         : await this.request('path_exists', { path })
     if (typeof value !== 'boolean') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid path check response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid path check response')
     }
     return value
   }
 
   /** Describe a clone destination without selecting a repository. */
+  // Clone domain — delegated to the extracted CloneBackend module.
+  private readonly cloneBackend = new CloneBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts)
+  )
+
   async cloneDestinationStatus(
     path: string
-  ): Promise<'missing' | 'empty' | 'not_empty' | 'not_directory' | 'dangling_symlink' | 'unreadable'> {
-    if (this.transport !== 'ws') {
-      throw new BackendError({
-        code: 'unsupported',
-        message: 'Clone destination checks are unavailable on this transport',
-        retryable: false,
-      })
-    }
-    const value = await this.request('clone_destination_status', { path })
-    if (value !== 'missing' && value !== 'empty' && value !== 'not_empty' && value !== 'not_directory' && value !== 'dangling_symlink' && value !== 'unreadable') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid clone destination response',
-        retryable: false,
-      })
-    }
-    return value
+  ): Promise<
+    | 'missing'
+    | 'empty'
+    | 'not_empty'
+    | 'not_directory'
+    | 'dangling_symlink'
+    | 'unreadable'
+  > {
+    return this.cloneBackend.cloneDestinationStatus(path)
+  }
+
+  /** List pending selected-clone recoveries without exposing credentials. */
+  async listNativeCloneRecoveries(): Promise<
+    ReadonlyArray<INativeCloneRecoveryRecord>
+  > {
+    return this.cloneBackend.listNativeCloneRecoveries()
+  }
+
+  /** Clone without a renderer-mediated account through the typed host operation. */
+  async cloneRepository(
+    input: {
+      readonly url: string
+      readonly path: string
+      readonly branch?: string
+      readonly default_branch?: string
+      readonly proxy?: { readonly http?: string; readonly https?: string }
+      readonly allow_protocol?: string
+      readonly config_parameters?: string
+      readonly account?: {
+        readonly host: string
+        readonly login: string
+        readonly id: number
+      }
+    },
+    options: BackendRequestOptions = {}
+  ): Promise<void> {
+    return this.cloneBackend.cloneRepository(input, options)
+  }
+
+  /** Clone into an unselected destination with the explicitly selected account. */
+  async cloneSelectedRepository(
+    input: INativeCloneRequest,
+    options: BackendRequestOptions = {}
+  ): Promise<INativeCloneCompletion> {
+    return this.cloneBackend.cloneSelectedRepository(input, options)
+  }
+
+  /** Recover a ready selected clone while retaining its staging path. */
+  async recoverNativeClone(
+    recoveryId: string,
+    options: BackendRequestOptions = {}
+  ): Promise<INativeCloneRecoveryResult> {
+    return this.cloneBackend.recoverNativeClone(recoveryId, options)
   }
 
   /** Resolve an existing path or a prospective destination through Rust. */
@@ -1972,11 +2577,7 @@ export class BackendClient {
         ? await this.repositoryRead(path, 'canonical_mutation_path', {})
         : await this.request('canonical_mutation_path', { path })
     if (typeof value !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid canonical path response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid canonical path response')
     }
     return value
   }
@@ -1988,11 +2589,7 @@ export class BackendClient {
         ? await this.repositoryRead(path, 'trust_repository', {})
         : await this.request('trust_repository', { path })
     if (!isRecord(value) || value.trusted !== true) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository trust response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository trust response')
     }
   }
 
@@ -2021,11 +2618,7 @@ export class BackendClient {
           typeof branch.oid === 'string'
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid branch enumeration response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid branch enumeration response')
     }
     return value
   }
@@ -2048,11 +2641,7 @@ export class BackendClient {
           typeof item.oid === 'string'
       )
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid merged branches response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid merged branches response')
     }
     return value
   }
@@ -2070,11 +2659,7 @@ export class BackendClient {
       value !== null &&
       (!Array.isArray(value) || !value.every(item => typeof item === 'string'))
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid branches pointing at response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid branches pointing at response')
     }
     return value
   }
@@ -2096,11 +2681,7 @@ export class BackendClient {
       value.ahead < 0 ||
       value.behind < 0
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid ahead/behind response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid ahead/behind response')
     }
     return { ahead: value.ahead, behind: value.behind }
   }
@@ -2114,157 +2695,386 @@ export class BackendClient {
       range,
     })
     if (value !== null && typeof value !== 'string') {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid revision list response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid revision list response')
     }
     return value
   }
 
-  async repositoryHasMergeCommits(
+  async mutateRepositoryWorktree(
     repositoryPath: string,
-    range: string
-  ): Promise<boolean> {
-    const value = await this.repositoryRead(
-      repositoryPath,
-      'has_merge_commits',
-      { range }
+    action:
+      | {
+          kind: 'add'
+          path: string
+          create_branch: string | null
+          commitish: string | null
+        }
+      | { kind: 'remove'; path: string; force: boolean }
+      | { kind: 'move'; from: string; to: string }
+  ): Promise<void> {
+    const call = (
+      method: 'renderer_worktree_preview' | 'renderer_worktree_apply',
+      extra: Record<string, unknown> = {}
+    ) =>
+      this.transport === 'wry'
+        ? this.request('git_info', {
+            operation: {
+              type: 'worktree_mutation',
+              repository_path: repositoryPath,
+              operation: { method, action, ...extra },
+            },
+          })
+        : this.repositoryRead(repositoryPath, method, { action, ...extra })
+    let preview: unknown
+    try {
+      preview = await call('renderer_worktree_preview')
+    } catch (error) {
+      throw backendFailure(
+        'worktree_review_failed',
+        `Unable to review worktree; refresh before retrying: ${toBackendError(error).message}`
+      )
+    }
+    if (
+      !isRecord(preview) ||
+      typeof preview.basis !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(preview.basis)
     )
-    if (typeof value !== 'boolean') {
+      throw backendFailure(
+        'worktree_review_failed',
+        'Invalid worktree review; refresh before retrying'
+      )
+    let result: unknown
+    try {
+      result = await call('renderer_worktree_apply', { basis: preview.basis })
+    } catch (error) {
+      throw backendFailure(
+        'worktree_outcome_uncertain',
+        `Worktree outcome is uncertain; inspect its location before retrying: ${toBackendError(error).message}`
+      )
+    }
+    if (
+      isRecord(result) &&
+      result.kind === 'refused' &&
+      typeof result.message === 'string'
+    )
+      throw backendFailure('git_error', result.message)
+    if (
+      !isRecord(result) ||
+      !Number.isSafeInteger(result.code) ||
+      typeof result.stderr !== 'string'
+    )
       throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid merge commit response',
+        code: 'worktree_outcome_uncertain',
+        message:
+          'Worktree outcome is uncertain; inspect its location before retrying',
         retryable: false,
       })
-    }
-    return value
-  }
-
-  async mutateRepositoryWorktree(repositoryPath: string, action: { kind: 'add'; path: string; create_branch: string | null; commitish: string | null } | { kind: 'remove'; path: string; force: boolean } | { kind: 'move'; from: string; to: string }): Promise<void> {
-    const call = (method: 'renderer_worktree_preview' | 'renderer_worktree_apply', extra: Record<string, unknown> = {}) => this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'worktree_mutation', repository_path: repositoryPath, operation: { method, action, ...extra } } })
-      : this.repositoryRead(repositoryPath, method, { action, ...extra })
-    let preview: unknown
-    try { preview = await call('renderer_worktree_preview') }
-    catch (error) { throw new BackendError({ code: 'worktree_review_failed', message: `Unable to review worktree; refresh before retrying: ${toBackendError(error).message}`, retryable: false }) }
-    if (!isRecord(preview) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'worktree_review_failed', message: 'Invalid worktree review; refresh before retrying', retryable: false })
-    let result: unknown
-    try { result = await call('renderer_worktree_apply', { basis: preview.basis }) }
-    catch (error) { throw new BackendError({ code: 'worktree_outcome_uncertain', message: `Worktree outcome is uncertain; inspect its location before retrying: ${toBackendError(error).message}`, retryable: false }) }
-    if (isRecord(result) && result.kind === 'refused' && typeof result.message === 'string') throw new BackendError({ code: 'git_error', message: result.message, retryable: false })
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || typeof result.stderr !== 'string') throw new BackendError({ code: 'worktree_outcome_uncertain', message: 'Worktree outcome is uncertain; inspect its location before retrying', retryable: false })
-    if (result.code !== 0) throw new BackendError({ code: 'worktree_outcome_uncertain', message: `Worktree operation failed; inspect its location before retrying: ${result.stderr || 'Git reported an error'}`, retryable: false })
+    if (result.code !== 0)
+      throw backendFailure(
+        'worktree_outcome_uncertain',
+        `Worktree operation failed; inspect its location before retrying: ${result.stderr || 'Git reported an error'}`
+      )
   }
 
   /** Read staged paths without losing Git's filename boundaries. */
-  async repositoryIndexChanges(repositoryPath: string): Promise<ReadonlyArray<{ readonly path: string; readonly status: 'A' | 'D' | 'M' | 'T' | 'U' | 'X' }>> {
+  async repositoryIndexChanges(repositoryPath: string): Promise<
+    ReadonlyArray<{
+      readonly path: string
+      readonly status: 'A' | 'D' | 'M' | 'T' | 'U' | 'X'
+    }>
+  > {
     const value = await this.repositoryRead(repositoryPath, 'index_changes', {})
     if (!Array.isArray(value)) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid index changes response', retryable: false })
+      throw invalidResponse('Invalid index changes response')
     }
     const seen = new Set<string>()
     return value.map(entry => {
-      if (!isRecord(entry) || !isBackendGitPath(entry.path) || typeof entry.status !== 'string' || !['A', 'D', 'M', 'T', 'U', 'X'].includes(entry.status)) {
-        throw new BackendError({ code: 'invalid_response', message: 'Invalid index changes response', retryable: false })
+      if (
+        !isRecord(entry) ||
+        !isBackendGitPath(entry.path) ||
+        typeof entry.status !== 'string' ||
+        !['A', 'D', 'M', 'T', 'U', 'X'].includes(entry.status)
+      ) {
+        throw invalidResponse('Invalid index changes response')
       }
       let path: string
       try {
-        path = typeof entry.path === 'string' ? entry.path : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new Uint8Array(entry.path.bytes))
+        path =
+          typeof entry.path === 'string'
+            ? entry.path
+            : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+                new Uint8Array(entry.path.bytes)
+              )
       } catch {
-        throw new BackendError({ code: 'unsupported_path', message: 'A staged filename cannot be represented safely; inspect the index before discarding changes', retryable: false })
+        throw new BackendError({
+          code: 'unsupported_path',
+          message:
+            'A staged filename cannot be represented safely; inspect the index before discarding changes',
+          retryable: false,
+        })
       }
       if (path.length === 0 || path.includes('\0') || seen.has(path)) {
-        throw new BackendError({ code: 'invalid_response', message: 'Invalid or duplicate staged path', retryable: false })
+        throw invalidResponse('Invalid or duplicate staged path')
       }
       seen.add(path)
       return { path, status: entry.status as 'A' | 'D' | 'M' | 'T' | 'U' | 'X' }
     })
   }
 
-  async repositoryAuthors(repositoryPath: string, revisions: ReadonlyArray<string>): Promise<ReadonlyArray<{ readonly oid: string; readonly identity: string }>> {
-    const value = await this.repositoryRead(repositoryPath, 'renderer_authors', { revisions })
-    const invalid = () => new BackendError({ code: 'invalid_response', message: 'Invalid author response', retryable: false })
+  async repositoryAuthors(
+    repositoryPath: string,
+    revisions: ReadonlyArray<string>
+  ): Promise<
+    ReadonlyArray<{ readonly oid: string; readonly identity: string }>
+  > {
+    const value = await this.repositoryRead(
+      repositoryPath,
+      'renderer_authors',
+      { revisions }
+    )
+    const invalid = () => invalidResponse('Invalid author response')
     const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (!isRecord(value) || !Array.isArray(value.resolved) || value.resolved.length !== revisions.length || !Array.isArray(value.authors) || value.authors.length > 500) throw invalid()
+    if (
+      !isRecord(value) ||
+      !Array.isArray(value.resolved) ||
+      value.resolved.length !== revisions.length ||
+      !Array.isArray(value.authors) ||
+      value.authors.length > 500
+    )
+      throw invalid()
     const resolved: string[] = []
     for (const [index, id] of value.resolved.entries()) {
       if (typeof id !== 'string' || !oid.test(id)) throw invalid()
-      if (/^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/.test(revisions[index]) && revisions[index].toLowerCase() !== id) throw invalid()
+      if (
+        /^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/.test(revisions[index]) &&
+        revisions[index].toLowerCase() !== id
+      )
+        throw invalid()
       resolved.push(id)
     }
     const expected = Array.from(new Set(resolved))
     if (value.authors.length !== expected.length) throw invalid()
     return value.authors.map((entry, index) => {
-      if (!isRecord(entry) || typeof entry.oid !== 'string' || entry.oid !== expected[index] || typeof entry.identity !== 'string' || entry.identity.length > 131072) throw invalid()
+      if (
+        !isRecord(entry) ||
+        typeof entry.oid !== 'string' ||
+        entry.oid !== expected[index] ||
+        typeof entry.identity !== 'string' ||
+        entry.identity.length > 131072
+      )
+        throw invalid()
       return { oid: entry.oid, identity: entry.identity }
     })
   }
 
-  async repositoryRendererCommit(repositoryPath: string, revision: string): Promise<string | null> {
-    const value = await this.repositoryRead(repositoryPath, 'renderer_commit', this.transport === 'wry' ? { commitish: revision } : { revision })
-    if (value !== null && (typeof value !== 'string' || value.length > 3_000_000 || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid commit metadata response', retryable: false })
-    }
-    return value as string | null
-  }
-
-  async repositoryRendererHistory(repositoryPath: string, revision: string | undefined, limit: number | undefined, skip: number | undefined, firstParent: boolean, excludeRemotes: boolean): Promise<string | null> {
-    if ([limit, skip].some(value => value !== undefined && (!Number.isSafeInteger(value) || value < 0))) throw new BackendError({ code: 'invalid_request', message: 'Invalid history pagination', retryable: false })
-    const params = { ...(this.transport === 'wry' ? { commitish: revision } : { revision }), limit, skip, first_parent: firstParent, exclude_remotes: excludeRemotes }
-    const value = await this.repositoryRead(repositoryPath, 'renderer_history', params)
-    if (value !== null && (typeof value !== 'string' || value.length > 3_000_000 || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))) throw new BackendError({ code: 'invalid_response', message: 'Invalid history response', retryable: false })
-    return value as string | null
-  }
-
-  async repositoryRendererReflog(repositoryPath: string, kind: 'branches' | 'stash'): Promise<string | null> {
-    const value = await this.repositoryRead(repositoryPath, kind === 'branches' ? 'renderer_recent_branches' : 'renderer_stash_log', {})
-    if (value !== null && (typeof value !== 'string' || value.length > 2 * 1024 * 1024)) throw new BackendError({ code: 'invalid_response', message: 'Invalid reflog response', retryable: false })
-    return value as string | null
-  }
-
-  async repositoryProtectedResources(repositoryPath: string): Promise<{ readonly paths: ReadonlyArray<string>; readonly objectDirectories: ReadonlyArray<string>; readonly objectRoutingDiagnostics: string }> {
-    const value = this.transport === 'wry'
-      ? await this.repositoryRead(repositoryPath, 'protected_resources', {})
-      : await this.request('repository_protected_resources', { path: repositoryPath })
-    if (!isRecord(value) || !Array.isArray(value.paths) || !Array.isArray(value.object_directories) || typeof value.object_routing_diagnostics !== 'string' || value.paths.length < 4 || value.paths.length > 32768 || value.object_directories.length < 1 || value.object_directories.length > 16384 || ![...value.paths, ...value.object_directories].every(path => typeof path === 'string' && path.length > 0 && !path.includes('\0'))) throw new BackendError({ code: 'invalid_response', message: 'Invalid repository resource paths', retryable: false })
+  async repositoryProtectedResources(repositoryPath: string): Promise<{
+    readonly paths: ReadonlyArray<string>
+    readonly objectDirectories: ReadonlyArray<string>
+    readonly objectRoutingDiagnostics: string
+  }> {
+    const value =
+      this.transport === 'wry'
+        ? await this.repositoryRead(repositoryPath, 'protected_resources', {})
+        : await this.request('repository_protected_resources', {
+            path: repositoryPath,
+          })
+    if (
+      !isRecord(value) ||
+      !Array.isArray(value.paths) ||
+      !Array.isArray(value.object_directories) ||
+      typeof value.object_routing_diagnostics !== 'string' ||
+      value.paths.length < 4 ||
+      value.paths.length > 32768 ||
+      value.object_directories.length < 1 ||
+      value.object_directories.length > 16384 ||
+      ![...value.paths, ...value.object_directories].every(
+        path =>
+          typeof path === 'string' && path.length > 0 && !path.includes('\0')
+      )
+    )
+      throw invalidResponse('Invalid repository resource paths')
     const paths = value.paths as string[]
     const objectDirectories = value.object_directories as string[]
-    if (paths.length !== 2 * (3 + objectDirectories.length) || paths[0] !== repositoryPath || !objectDirectories.every((path, index) => paths[3 + index] === path)) throw new BackendError({ code: 'invalid_response', message: 'Incomplete repository resource paths', retryable: false })
-    return { paths, objectDirectories, objectRoutingDiagnostics: value.object_routing_diagnostics }
-  }
-
-  async repositoryBranchCheckouts(repositoryPath: string, afterDate: Date): Promise<string | null> {
-    const value = await this.repositoryRead(repositoryPath, 'renderer_branch_checkouts', { after_date: afterDate.toISOString() })
-    if (value !== null && (typeof value !== 'string' || value.length > 2 * 1024 * 1024)) throw new BackendError({ code: 'invalid_response', message: 'Invalid checkout history response', retryable: false })
-    return value as string | null
-  }
-
-  async repositoryRendererTagRefs(repositoryPath: string): Promise<string> {
-    const value = await this.repositoryRead(repositoryPath, 'renderer_tag_refs', {})
-    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024) throw new BackendError({ code: 'invalid_response', message: 'Invalid tag refs response', retryable: false })
-    return value
-  }
-
-  async repositoryLargeFiles(repositoryPath: string, paths: ReadonlyArray<string>): Promise<ReadonlyArray<boolean>> {
-    if (paths.length > 1000 || new TextEncoder().encode(JSON.stringify({ paths })).length > 60_000) throw new BackendError({ code: 'invalid_request', message: 'File-size review exceeds the request limit', retryable: false })
-    const value = await this.repositoryRead(repositoryPath, 'renderer_large_files', { paths })
-    if (!Array.isArray(value) || value.length !== paths.length || !value.every(entry => typeof entry === 'boolean')) throw new BackendError({ code: 'invalid_response', message: 'Invalid file-size review response', retryable: false })
-    return value
-  }
-
-  async repositoryRendererCommitChanges(repositoryPath: string, revision: string): Promise<string> {
-    const value = await this.repositoryRead(repositoryPath, 'renderer_commit_changes', this.transport === 'wry' ? { commitish: revision } : { revision })
-    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024) throw new BackendError({ code: 'invalid_response', message: 'Invalid changed files response', retryable: false })
-    return value
-  }
-
-  private async repositoryRendererRequest(repositoryPath: string, method: 'renderer_commit_diff' | 'renderer_compare_diff' | 'renderer_compare_changes' | 'renderer_staged_diff' | 'renderer_resolution_begin' | 'renderer_resolution_append' | 'renderer_resolution_diff' | 'renderer_compare_diff_chunk' | 'renderer_compare_diff_release' | 'renderer_blob_prefix' | 'renderer_blob_snapshot' | 'renderer_blob_chunk' | 'renderer_working_diff' | 'renderer_working_file' | 'diff_detail' | 'select_diff' | 'select_renamed_diff' | 'discard_preview' | 'discard' | 'undo_discard' | 'list_discards' | 'forget_discard' | 'discard_batch_preview' | 'discard_batch' | 'conflict_detail' | 'stage_conflict' | 'resolve_conflict', params: Record<string, unknown>): Promise<unknown> {
-    if (this.transport === 'wry') {
-      return this.request('git_info', { operation: { type: 'reviewed_discard', repository_path: repositoryPath, operation: { method, ...params } } })
+    if (
+      paths.length !== 2 * (3 + objectDirectories.length) ||
+      paths[0] !== repositoryPath ||
+      !objectDirectories.every((path, index) => paths[3 + index] === path)
+    )
+      throw invalidResponse('Incomplete repository resource paths')
+    return {
+      paths,
+      objectDirectories,
+      objectRoutingDiagnostics: value.object_routing_diagnostics,
     }
-    return this.repositoryRead(repositoryPath, method, params)
+  }
+
+  // Checkout domain — delegated to the extracted CheckoutBackend module.
+  private readonly checkoutBackend = new CheckoutBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options),
+    (repositoryPath, paths, action) =>
+      this.repositoryMutateIndex(repositoryPath, paths, action)
+  )
+
+  async repositoryBranchCheckouts(
+    repositoryPath: string,
+    afterDate: Date
+  ): Promise<string | null> {
+    return this.checkoutBackend.repositoryBranchCheckouts(
+      repositoryPath,
+      afterDate
+    )
+  }
+
+  async repositoryCheckoutIndex(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<void> {
+    return this.checkoutBackend.repositoryCheckoutIndex(repositoryPath, paths)
+  }
+
+  async repositoryCheckoutHeadPaths(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<void> {
+    return this.checkoutBackend.repositoryCheckoutHeadPaths(
+      repositoryPath,
+      paths
+    )
+  }
+
+  async reviewBranchCheckout(
+    repositoryPath: string,
+    reference: string,
+    expectedTip: string
+  ): Promise<{
+    basis: string
+    dirty: boolean
+    sourceBranch: string | null
+    sourceHead: string | null
+    sourceStash: string | null
+  }> {
+    return this.checkoutBackend.reviewBranchCheckout(
+      repositoryPath,
+      reference,
+      expectedTip
+    )
+  }
+
+  async checkoutReviewedBranch(
+    repositoryPath: string,
+    reference: string,
+    basis: string,
+    strategy: 'AskForConfirmation' | 'StashOnCurrentBranch' | 'MoveToNewBranch',
+    replaceStash: boolean
+  ): Promise<void> {
+    return this.checkoutBackend.checkoutReviewedBranch(
+      repositoryPath,
+      reference,
+      basis,
+      strategy,
+      replaceStash
+    )
+  }
+
+  async checkoutDirectBranch(
+    repositoryPath: string,
+    reference: string,
+    expectedTip: string,
+    allowFileProtocol: boolean
+  ): Promise<void> {
+    return this.checkoutBackend.checkoutDirectBranch(
+      repositoryPath,
+      reference,
+      expectedTip,
+      allowFileProtocol
+    )
+  }
+
+  async repositoryWorkingFileMetadataVersions(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<ReadonlyArray<string | null>> {
+    const value = await this.repositoryRendererRequest(
+      repositoryPath,
+      'renderer_working_file_metadata',
+      { paths }
+    )
+    if (
+      !isRecord(value) ||
+      !Array.isArray(value.versions) ||
+      value.versions.length !== paths.length ||
+      value.versions.some(
+        version =>
+          version !== null &&
+          (typeof version !== 'string' ||
+            version.length === 0 ||
+            version.length > 512 ||
+            [...version].some(character => character.charCodeAt(0) < 0x20))
+      )
+    ) {
+      throw invalidResponse('Invalid working file metadata response')
+    }
+    return value.versions as ReadonlyArray<string | null>
+  }
+
+  async repositoryWriteWorkingFile(
+    repositoryPath: string,
+    path: string,
+    contents: string
+  ): Promise<void> {
+    const content = new TextEncoder().encode(contents)
+    if (content.length > 70_000_000)
+      throw backendFailure(
+        'invalid_request',
+        'Working file contents exceed the supported size'
+      )
+    const upload = await this.repositoryRendererRequest(
+      repositoryPath,
+      'renderer_resolution_begin',
+      {}
+    )
+    if (
+      !isRecord(upload) ||
+      upload.kind !== 'snapshot' ||
+      upload.size !== 0 ||
+      typeof upload.id !== 'string' ||
+      !/^[0-9a-f-]{36}$/.test(upload.id)
+    )
+      throw invalidResponse('Invalid working file upload')
+    const uploadId = upload.id
+    try {
+      for (let offset = 0; offset < content.length; ) {
+        const chunk = content.subarray(offset, offset + 24 * 1024)
+        const data = btoa(String.fromCharCode(...chunk))
+        const result = await this.repositoryRendererRequest(
+          repositoryPath,
+          'renderer_resolution_append',
+          { snapshot_id: uploadId, offset, data }
+        )
+        offset += chunk.length
+        if (!isRecord(result) || result.size !== offset)
+          throw invalidResponse('Invalid working file upload progress')
+      }
+      const value = await this.repositoryRendererRequest(
+        repositoryPath,
+        'renderer_write_working_file',
+        { path, snapshot_id: uploadId, size: content.length }
+      )
+      if (!isRecord(value) || value.written !== true)
+        throw invalidResponse('Working file write outcome is uncertain')
+    } catch (error) {
+      try {
+        await this.repositoryRendererRequest(
+          repositoryPath,
+          'renderer_compare_diff_release',
+          { snapshot_id: uploadId }
+        )
+      } catch {}
+      throw error
+    }
   }
 
   /**
@@ -2284,28 +3094,50 @@ export class BackendClient {
     readonly ours: boolean
     readonly theirs: boolean
   }> {
-    if (maxWorkingBytes !== null && (!Number.isSafeInteger(maxWorkingBytes) || maxWorkingBytes < 0 || maxWorkingBytes > 70_000_000)) {
-      throw new BackendError({ code: 'invalid_request', message: 'Invalid conflict file size limit', retryable: false })
+    if (
+      maxWorkingBytes !== null &&
+      (!Number.isSafeInteger(maxWorkingBytes) ||
+        maxWorkingBytes < 0 ||
+        maxWorkingBytes > 70_000_000)
+    ) {
+      throw backendFailure(
+        'invalid_request',
+        'Invalid conflict file size limit'
+      )
     }
-    const value = await this.repositoryRendererRequest(repositoryPath, 'conflict_detail', {
-      path,
-      ...(maxWorkingBytes === null ? {} : { max_working_bytes: maxWorkingBytes }),
-      certificate_only: true,
-    })
-    const invalid = () => new BackendError({
-      code: 'invalid_response',
-      message: 'Invalid conflict review',
-      retryable: false,
-    })
+    const value = await this.repositoryRendererRequest(
+      repositoryPath,
+      'conflict_detail',
+      {
+        path,
+        ...(maxWorkingBytes === null
+          ? {}
+          : { max_working_bytes: maxWorkingBytes }),
+        certificate_only: true,
+      }
+    )
+    const invalid = () => invalidResponse('Invalid conflict review')
     if (isRecord(value) && value.kind === 'too_large') {
-      throw new BackendError({ code: 'file_too_large', message: 'Conflict file exceeds the supported size', retryable: false })
+      throw backendFailure(
+        'file_too_large',
+        'Conflict file exceeds the supported size'
+      )
     }
-    if (!isRecord(value) || typeof value.basis !== 'string' || !/^[a-f0-9]{64}$/.test(value.basis) || !Array.isArray(value.stages)) {
+    if (
+      !isRecord(value) ||
+      typeof value.basis !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(value.basis) ||
+      !Array.isArray(value.stages)
+    ) {
       throw invalid()
     }
     const stages = new Set<number>()
     for (const item of value.stages) {
-      if (!isRecord(item) || (item.stage !== 1 && item.stage !== 2 && item.stage !== 3) || stages.has(item.stage)) {
+      if (
+        !isRecord(item) ||
+        (item.stage !== 1 && item.stage !== 2 && item.stage !== 3) ||
+        stages.has(item.stage)
+      ) {
         throw invalid()
       }
       stages.add(item.stage)
@@ -2315,18 +3147,40 @@ export class BackendClient {
     }
     const working = value.working
     if (working === null && allowNonRegular) {
-      return { basis: value.basis, sha256: null, size: null, ours: stages.has(2), theirs: stages.has(3) }
+      return {
+        basis: value.basis,
+        sha256: null,
+        size: null,
+        ours: stages.has(2),
+        theirs: stages.has(3),
+      }
     }
-    if (!isRecord(working) || (working.kind !== 'regular' && working.kind !== 'absent' && !(allowNonRegular && working.kind === 'symlink'))) {
-      throw new BackendError({ code: 'unsupported', message: 'Conflict file type cannot be reviewed', retryable: false })
+    if (
+      !isRecord(working) ||
+      (working.kind !== 'regular' &&
+        working.kind !== 'absent' &&
+        !(allowNonRegular && working.kind === 'symlink'))
+    ) {
+      throw backendFailure(
+        'unsupported',
+        'Conflict file type cannot be reviewed'
+      )
     }
     const hashed = working.kind === 'regular' || working.kind === 'symlink'
-    if (hashed && (typeof working.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(working.sha256) || typeof working.size !== 'number' || !Number.isSafeInteger(working.size) || working.size < 0)) {
+    if (
+      hashed &&
+      (typeof working.sha256 !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(working.sha256) ||
+        typeof working.size !== 'number' ||
+        !Number.isSafeInteger(working.size) ||
+        working.size < 0)
+    ) {
       throw invalid()
     }
     return {
       basis: value.basis,
-      sha256: hashed && typeof working.sha256 === 'string' ? working.sha256 : null,
+      sha256:
+        hashed && typeof working.sha256 === 'string' ? working.sha256 : null,
       size: hashed && typeof working.size === 'number' ? working.size : null,
       ours: stages.has(2),
       theirs: stages.has(3),
@@ -2334,1331 +3188,1696 @@ export class BackendClient {
   }
 
   /** Recheck a conflicted path and resolve it with a journaled Rust operation. */
-  async repositoryResolveManualConflict(repositoryPath: string, path: string, choice: 'ours' | 'theirs' | 'delete' | 'edited', expected: { readonly ours: boolean; readonly theirs: boolean }): Promise<void> {
-    const detail = await this.repositoryRendererRequest(repositoryPath, 'conflict_detail', { path })
-    if (!isRecord(detail) || typeof detail.basis !== 'string' || !/^[0-9a-f]{64}$/.test(detail.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid conflict review; refresh the repository', retryable: false })
-    if (!Array.isArray(detail.stages)) throw new BackendError({ code: 'invalid_response', message: 'Invalid conflict stages', retryable: false })
+  async repositoryResolveManualConflict(
+    repositoryPath: string,
+    path: string,
+    choice: 'ours' | 'theirs' | 'delete' | 'edited',
+    expected: { readonly ours: boolean; readonly theirs: boolean }
+  ): Promise<void> {
+    const detail = await this.repositoryRendererRequest(
+      repositoryPath,
+      'conflict_detail',
+      { path }
+    )
+    if (
+      !isRecord(detail) ||
+      typeof detail.basis !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(detail.basis)
+    )
+      throw invalidResponse('Invalid conflict review; refresh the repository')
+    if (!Array.isArray(detail.stages))
+      throw invalidResponse('Invalid conflict stages')
     const stages = new Set<number>()
     for (const stage of detail.stages) {
-      if (!isRecord(stage) || (stage.stage !== 1 && stage.stage !== 2 && stage.stage !== 3) || stages.has(stage.stage)) throw new BackendError({ code: 'invalid_response', message: 'Invalid conflict stages', retryable: false })
+      if (
+        !isRecord(stage) ||
+        (stage.stage !== 1 && stage.stage !== 2 && stage.stage !== 3) ||
+        stages.has(stage.stage)
+      )
+        throw invalidResponse('Invalid conflict stages')
       stages.add(stage.stage)
     }
-    if (stages.has(2) !== expected.ours || stages.has(3) !== expected.theirs) throw new BackendError({ code: 'conflict_changed', message: 'Conflict sides changed; refresh and review the resolution', retryable: false })
+    if (stages.has(2) !== expected.ours || stages.has(3) !== expected.theirs)
+      throw backendFailure(
+        'conflict_changed',
+        'Conflict sides changed; refresh and review the resolution'
+      )
     let result: unknown
     try {
-      result = choice === 'edited'
-        ? await this.repositoryRendererRequest(repositoryPath, 'stage_conflict', { path, basis: detail.basis, allow_markers: true })
-        : await this.repositoryRendererRequest(repositoryPath, 'resolve_conflict', { path, basis: detail.basis, choice })
+      result =
+        choice === 'edited'
+          ? await this.repositoryRendererRequest(
+              repositoryPath,
+              'stage_conflict',
+              { path, basis: detail.basis, allow_markers: true }
+            )
+          : await this.repositoryRendererRequest(
+              repositoryPath,
+              'resolve_conflict',
+              { path, basis: detail.basis, choice }
+            )
     } catch (error) {
       const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the conflict and recovery history before retrying`, retryable: false, recoveryId: cause.recoveryId })
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect the conflict and recovery history before retrying`,
+        retryable: false,
+        recoveryId: cause.recoveryId,
+      })
     }
-    if (!isRecord(result) || result.code !== 0 || typeof result.undo_id !== 'string' || !/^[a-f0-9-]{36}$/.test(result.undo_id)) throw new BackendError({ code: 'invalid_response', message: 'Conflict resolution outcome is uncertain; inspect the conflict and recovery history', retryable: false })
+    if (
+      !isRecord(result) ||
+      result.code !== 0 ||
+      typeof result.undo_id !== 'string' ||
+      !/^[a-f0-9-]{36}$/.test(result.undo_id)
+    )
+      throw new BackendError({
+        code: 'invalid_response',
+        message:
+          'Conflict resolution outcome is uncertain; inspect the conflict and recovery history',
+        retryable: false,
+      })
   }
 
-  async repositoryRendererCommitDiff(repositoryPath: string, revision: string, path: string, oldPath: string | undefined, hideWhitespace: boolean): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array }> {
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => { releaseTurn = resolve })
-    await previous
-    try {
-      const params = { revision, path, old_path: oldPath ?? null, hide_whitespace: hideWhitespace }
-      let value: unknown
-      try {
-        value = await this.repositoryRendererRequest(repositoryPath, 'renderer_commit_diff', { ...params, snapshot: true })
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ''
-        if (!/invalid typed repository request|invalid Git identity request|unknown field [`'“]?snapshot/i.test(message)) throw error
-        value = await this.repositoryRendererRequest(repositoryPath, 'renderer_commit_diff', params)
-      }
-      // Older hosts return a bare base64 string.
-      if (typeof value === 'string') value = { kind: 'diff', data: value }
-      const result = await this.decodeComparisonSnapshot(repositoryPath, value, false)
-      if (result === null) throw new BackendError({ code: 'invalid_response', message: 'Invalid commit diff response', retryable: false })
-      return result
-    } finally { releaseTurn() }
-  }
-
-  async repositoryRendererCompareDiff(repositoryPath: string, before: string, after: string, mergeBase: boolean, path: string, oldPath: string | undefined, hideWhitespace: boolean): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array } | null> {
-    // A transport handles one request at a time. Keep each snapshot and its
-    // chunk reads together so another comparison cannot block their release.
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => { releaseTurn = resolve })
-    await previous
-    try {
-      return await this.readComparisonSnapshot(repositoryPath, before, after, mergeBase, path, oldPath, hideWhitespace)
-    } finally {
-      releaseTurn()
-    }
-  }
-
-  async repositoryRendererCompareChanges(repositoryPath: string, before: string, after: string, mergeBase: boolean): Promise<Uint8Array | null> {
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => { releaseTurn = resolve })
-    await previous
-    try {
-      const result = await this.readComparisonSnapshot(repositoryPath, before, after, mergeBase, '', undefined, false, true)
-      if (result !== null && !(result instanceof Uint8Array)) throw new BackendError({ code: 'invalid_response', message: 'Changed files output exceeds the supported size', retryable: false })
-      return result
-    } finally {
-      releaseTurn()
-    }
-  }
-
-  private async readComparisonSnapshot(repositoryPath: string, before: string, after: string, mergeBase: boolean, path: string, oldPath: string | undefined, hideWhitespace: boolean, changes = false): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array } | null> {
-    const params = changes ? { before, after, merge_base: mergeBase } : { before, after, merge_base: mergeBase, path, old_path: oldPath ?? null, hide_whitespace: hideWhitespace }
-    let value: unknown
-    try {
-      value = await this.repositoryRendererRequest(repositoryPath, changes ? 'renderer_compare_changes' : 'renderer_compare_diff', changes ? params : { ...params, snapshot: true })
-    } catch (error) {
-      // Older hosts reject unknown request fields before executing Git. The
-      // read-only legacy request still has its original 2 MiB output bound.
-      const message = error instanceof Error ? error.message : ''
-      if (changes || !/invalid typed repository request|invalid Git identity request|unknown field [`'“]?snapshot/i.test(message)) throw error
-      value = await this.repositoryRendererRequest(repositoryPath, 'renderer_compare_diff', params)
-    }
-    return this.decodeComparisonSnapshot(repositoryPath, value, !mergeBase)
-  }
-
-  async repositoryReadSnapshot(repositoryPath: string, method: 'renderer_staged_diff' | 'renderer_working_file', params: Record<string, unknown>, expectedSha256?: string): Promise<Uint8Array | null> {
-    if (expectedSha256 !== undefined && (method !== 'renderer_working_file' || !/^[a-f0-9]{64}$/.test(expectedSha256))) {
-      throw new BackendError({ code: 'invalid_request', message: 'Invalid working file certificate', retryable: false })
+  async repositoryReadSnapshot(
+    repositoryPath: string,
+    method: 'renderer_staged_diff' | 'renderer_working_file',
+    params: Record<string, unknown>,
+    expectedSha256?: string
+  ): Promise<Uint8Array | null> {
+    if (
+      expectedSha256 !== undefined &&
+      (method !== 'renderer_working_file' ||
+        !/^[a-f0-9]{64}$/.test(expectedSha256))
+    ) {
+      throw backendFailure(
+        'invalid_request',
+        'Invalid working file certificate'
+      )
     }
     const requestedLimit = params.max_bytes
-    if (requestedLimit !== undefined && (method !== 'renderer_working_file' || typeof requestedLimit !== 'number' || !Number.isSafeInteger(requestedLimit) || requestedLimit < 0 || requestedLimit > 70_000_000)) {
-      throw new BackendError({ code: 'invalid_request', message: 'Invalid working file size limit', retryable: false })
+    if (
+      requestedLimit !== undefined &&
+      (method !== 'renderer_working_file' ||
+        typeof requestedLimit !== 'number' ||
+        !Number.isSafeInteger(requestedLimit) ||
+        requestedLimit < 0 ||
+        requestedLimit > 70_000_000)
+    ) {
+      throw backendFailure('invalid_request', 'Invalid working file size limit')
     }
-    const maxBytes = typeof requestedLimit === 'number' ? requestedLimit : method === 'renderer_staged_diff' ? 10 * 1024 * 1024 : 70_000_000
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => { releaseTurn = resolve })
-    await previous
+    const maxBytes =
+      typeof requestedLimit === 'number'
+        ? requestedLimit
+        : method === 'renderer_staged_diff'
+          ? 10 * 1024 * 1024
+          : 70_000_000
+    const releaseTurn = await this.comparisonSession.acquireTurn()
     try {
-      const value = await this.repositoryRendererRequest(repositoryPath, method, expectedSha256 === undefined ? params : { ...params, sha256: true })
-      if (method === 'renderer_working_file' && requestedLimit !== undefined && isRecord(value) && value.kind === 'too_large') throw new BackendError({ code: 'file_too_large', message: 'Working file exceeds the supported size', retryable: false })
-      const result = await this.decodeComparisonSnapshot(repositoryPath, value, method === 'renderer_staged_diff', maxBytes)
-      if (result !== null && !(result instanceof Uint8Array)) throw new BackendError({ code: 'invalid_response', message: 'Invalid comparison snapshot', retryable: false })
-      if (expectedSha256 !== undefined && (!isRecord(value) || value.sha256 !== expectedSha256)) {
-        throw new BackendError({ code: 'conflict_changed', message: 'Conflict file changed while reading', retryable: false })
+      const value = await this.repositoryRendererRequest(
+        repositoryPath,
+        method,
+        expectedSha256 === undefined ? params : { ...params, sha256: true }
+      )
+      if (
+        method === 'renderer_working_file' &&
+        requestedLimit !== undefined &&
+        isRecord(value) &&
+        value.kind === 'too_large'
+      )
+        throw backendFailure(
+          'file_too_large',
+          'Working file exceeds the supported size'
+        )
+      const result = await this.comparisonSession.decodeComparisonSnapshot(
+        repositoryPath,
+        value,
+        method === 'renderer_staged_diff',
+        maxBytes
+      )
+      if (result !== null && !(result instanceof Uint8Array))
+        throw invalidResponse('Invalid comparison snapshot')
+      if (
+        expectedSha256 !== undefined &&
+        (!isRecord(value) || value.sha256 !== expectedSha256)
+      ) {
+        throw backendFailure(
+          'conflict_changed',
+          'Conflict file changed while reading'
+        )
       }
       return result
-    } finally { releaseTurn() }
+    } finally {
+      releaseTurn()
+    }
   }
 
-  async repositoryResolutionDiff(repositoryPath: string, path: string, options: { content: string } | { stage: 'ours' | 'theirs' }, hideWhitespace: boolean): Promise<{ oldContents: string; newContents: string; raw: Uint8Array }> {
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => { releaseTurn = resolve })
-    await previous
+  async repositoryResolutionDiff(
+    repositoryPath: string,
+    path: string,
+    options: { content: string } | { stage: 'ours' | 'theirs' },
+    hideWhitespace: boolean
+  ): Promise<{ oldContents: string; newContents: string; raw: Uint8Array }> {
+    const releaseTurn = await this.comparisonSession.acquireTurn()
     let uploadId: string | undefined
     try {
-      const content = new TextEncoder().encode('content' in options ? options.content : '')
-      if (content.length > 70_000_000) throw new BackendError({ code: 'invalid_request', message: 'Resolution content exceeds the supported size', retryable: false })
-      const upload = await this.repositoryRendererRequest(repositoryPath, 'renderer_resolution_begin', {})
-      if (!isRecord(upload) || upload.kind !== 'snapshot' || upload.size !== 0 || typeof upload.id !== 'string' || !/^[0-9a-f-]{36}$/.test(upload.id)) throw new BackendError({ code: 'invalid_response', message: 'Invalid resolution upload', retryable: false })
+      const content = new TextEncoder().encode(
+        'content' in options ? options.content : ''
+      )
+      if (content.length > 70_000_000)
+        throw backendFailure(
+          'invalid_request',
+          'Resolution content exceeds the supported size'
+        )
+      const upload = await this.repositoryRendererRequest(
+        repositoryPath,
+        'renderer_resolution_begin',
+        {}
+      )
+      if (
+        !isRecord(upload) ||
+        upload.kind !== 'snapshot' ||
+        upload.size !== 0 ||
+        typeof upload.id !== 'string' ||
+        !/^[0-9a-f-]{36}$/.test(upload.id)
+      )
+        throw invalidResponse('Invalid resolution upload')
       uploadId = upload.id
-      for (let offset = 0; offset < content.length;) {
+      for (let offset = 0; offset < content.length; ) {
         const chunk = content.subarray(offset, offset + 24 * 1024)
         const data = btoa(String.fromCharCode(...chunk))
-        const result = await this.repositoryRendererRequest(repositoryPath, 'renderer_resolution_append', { snapshot_id: uploadId, offset, data })
+        const result = await this.repositoryRendererRequest(
+          repositoryPath,
+          'renderer_resolution_append',
+          { snapshot_id: uploadId, offset, data }
+        )
         offset += chunk.length
-        if (!isRecord(result) || result.size !== offset) throw new BackendError({ code: 'invalid_response', message: 'Invalid resolution upload progress', retryable: false })
+        if (!isRecord(result) || result.size !== offset)
+          throw invalidResponse('Invalid resolution upload progress')
       }
-      const value = await this.repositoryRendererRequest(repositoryPath, 'renderer_resolution_diff', { snapshot_id: uploadId, size: content.length, path, stage: 'stage' in options ? (options.stage === 'ours' ? 2 : 3) : null, hide_whitespace: hideWhitespace })
-      const result = await this.decodeComparisonSnapshot(repositoryPath, value, false)
-      if (!(result instanceof Uint8Array) || result.length < 8) throw new BackendError({ code: 'invalid_response', message: 'Invalid resolution preview', retryable: false })
+      const value = await this.repositoryRendererRequest(
+        repositoryPath,
+        'renderer_resolution_diff',
+        {
+          snapshot_id: uploadId,
+          size: content.length,
+          path,
+          stage: 'stage' in options ? (options.stage === 'ours' ? 2 : 3) : null,
+          hide_whitespace: hideWhitespace,
+        }
+      )
+      const result = await this.comparisonSession.decodeComparisonSnapshot(
+        repositoryPath,
+        value,
+        false
+      )
+      if (!(result instanceof Uint8Array) || result.length < 8)
+        throw invalidResponse('Invalid resolution preview')
       const lengths = new DataView(result.buffer, result.byteOffset, 8)
       const oldLength = lengths.getUint32(0)
       const newLength = lengths.getUint32(4)
       const end = 8 + oldLength + newLength
-      if (end > result.length) throw new BackendError({ code: 'invalid_response', message: 'Invalid resolution preview lengths', retryable: false })
+      if (end > result.length)
+        throw invalidResponse('Invalid resolution preview lengths')
       const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
-      return { oldContents: decoder.decode(result.subarray(8, 8 + oldLength)), newContents: decoder.decode(result.subarray(8 + oldLength, end)), raw: result.subarray(end) }
+      return {
+        oldContents: decoder.decode(result.subarray(8, 8 + oldLength)),
+        newContents: decoder.decode(result.subarray(8 + oldLength, end)),
+        raw: result.subarray(end),
+      }
     } finally {
-      if (uploadId !== undefined) await this.releaseComparisonSnapshot(uploadId)
+      if (uploadId !== undefined)
+        await this.comparisonSession.releaseComparisonSnapshot(uploadId)
       releaseTurn()
     }
   }
 
-  private async releaseComparisonSnapshot(id: string): Promise<void> {
-    await (this.transport === 'ws'
-      ? this.request('release_comparison_snapshot', { snapshot_id: id })
-      : this.request('git_info', { operation: { type: 'release_comparison_snapshot', snapshot_id: id } })).catch(() => {})
-  }
-
-  private async decodeComparisonSnapshot(repositoryPath: string, value: unknown, allowBadRevision: boolean, maxBytes = 70_000_000): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array } | null> {
-    if (isRecord(value) && allowBadRevision && value.kind === 'bad_revision') return null
-    if (isRecord(value) && value.kind === 'diff' && typeof value.data === 'string' && value.data.length <= 2_796_204 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.data)) {
-      const decoded = atob(value.data)
-      if (decoded.length > Math.min(2 * 1024 * 1024, maxBytes)) throw new BackendError({ code: 'invalid_response', message: 'Invalid legacy comparison size', retryable: false })
-      return Uint8Array.from(decoded, character => character.charCodeAt(0))
-    }
-    if (isRecord(value) && value.kind === 'unrenderable' && typeof value.prefix === 'string' && value.prefix.length <= 87384 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.prefix)) {
-      const decoded = atob(value.prefix)
-      return { kind: 'unrenderable', prefix: Uint8Array.from(decoded, character => character.charCodeAt(0)) }
-    }
-    if (!isRecord(value) || value.kind !== 'snapshot' || typeof value.id !== 'string' || !/^[0-9a-f-]{36}$/.test(value.id)) throw new BackendError({ code: 'invalid_response', message: 'Invalid comparison snapshot', retryable: false })
-    const id = value.id
-    try {
-      if (!Number.isSafeInteger(value.size) || (value.size as number) < 0 || (value.size as number) > maxBytes) throw new BackendError({ code: 'invalid_response', message: 'Invalid comparison size', retryable: false })
-      const size = value.size as number
-      const bytes = new Uint8Array(size)
-      for (let offset = 0; offset < size;) {
-        const length = Math.min(512 * 1024, size - offset)
-        const chunk = await this.repositoryRendererRequest(repositoryPath, 'renderer_compare_diff_chunk', { snapshot_id: id, offset, length })
-        if (!isRecord(chunk) || chunk.offset !== offset || chunk.size !== size || typeof chunk.data !== 'string' || chunk.data.length > Math.ceil(length / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(chunk.data)) throw new BackendError({ code: 'invalid_response', message: 'Invalid comparison chunk', retryable: false })
-        const decoded = atob(chunk.data)
-        if (decoded.length !== length) throw new BackendError({ code: 'invalid_response', message: 'Incomplete comparison chunk', retryable: false })
-        for (let index = 0; index < decoded.length; index++) bytes[offset + index] = decoded.charCodeAt(index)
-        offset += length
-      }
-      return bytes
-    } finally {
-      // A disconnected session or failed release is reclaimed by the host's TTL.
-      await this.releaseComparisonSnapshot(id)
-    }
-  }
-
   /** Capture a review basis without publishing the selected index or committing. */
-  async repositorySelectedCommitPreview(repositoryPath: string, selection: SelectedCommitSelection): Promise<ISelectedCommitReview> {
-    const operation = { method: 'selected_commit_preview', paths: selection.paths ?? [], remove_paths: selection.remove_paths ?? [], partial_selections: selection.partial_selections ?? [], allow_empty: selection.allow_empty ?? false, amend_head: selection.amend_head ?? null, expected_head: selection.expected_head ?? null }
-    const size = new TextEncoder().encode(JSON.stringify({ ...operation, id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576)) throw new BackendError({ code: 'invalid_request', message: 'Selected commit review exceeds the request limit', retryable: false })
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'selected_commit_preview', repository_path: repositoryPath, operation } })
-      : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (!isRecord(value) || typeof value.basis !== 'string' || !/^[a-f0-9]{64}$/.test(value.basis) || typeof value.tree !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.tree) || !(value.head === null || (typeof value.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.head))) || !(value.branch === null || (typeof value.branch === 'string' && value.branch.length <= 4096 && !value.branch.includes('\0')))) throw new BackendError({ code: 'invalid_response', message: 'Invalid selected commit review response', retryable: false })
-    const review = value.review
-    const invalid = () => new BackendError({ code: 'invalid_response', message: 'Invalid selected index review', retryable: false })
-    if (!isRecord(review) || typeof review.threshold_bytes !== 'number' || !Number.isSafeInteger(review.threshold_bytes) || review.threshold_bytes <= 0 || !Array.isArray(review.files) || review.files.length > 32768 || !review.files.every(isBackendGitPath) || review.staged_count !== review.files.length || !Array.isArray(review.large_files) || review.large_files.length > 1000) throw invalid()
-    const threshold = review.threshold_bytes
-    const pathKey = (path: BackendGitPath): string => {
-      const bytes = typeof path === 'string' ? [...new TextEncoder().encode(path)] : path.bytes
-      if (bytes.length === 0 || bytes.includes(0)) throw invalid()
-      return bytes.join(',')
+  async verifySelectedIndex(
+    repositoryPath: string,
+    review: Pick<ISelectedCommitReview, 'tree' | 'head' | 'branch'>
+  ): Promise<boolean> {
+    const operation = {
+      method: 'verify_selected_index',
+      tree: review.tree,
+      head: review.head,
+      branch: review.branch,
     }
-    const paths = new Set(review.files.map(pathKey))
-    if (paths.size !== review.files.length) throw invalid()
-    const largePaths = new Set<string>()
-    for (const file of review.large_files) {
-      if (!isRecord(file) || !isBackendGitPath(file.path) || typeof file.display_path !== 'string' || typeof file.oid !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(file.oid) || typeof file.size !== 'number' || !Number.isSafeInteger(file.size) || file.size <= threshold || typeof file.tracked_by_lfs !== 'boolean') throw invalid()
-      const key = pathKey(file.path)
-      if (!paths.has(key) || largePaths.has(key)) throw invalid()
-      largePaths.add(key)
-    }
-    return value as unknown as ISelectedCommitReview
-  }
-
-  async verifySelectedIndex(repositoryPath: string, review: Pick<ISelectedCommitReview, 'tree' | 'head' | 'branch'>): Promise<boolean> {
-    const operation = { method: 'verify_selected_index', tree: review.tree, head: review.head, branch: review.branch }
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'selected_commit_preview', repository_path: repositoryPath, operation } })
-      : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (!isRecord(value) || typeof value.matches !== 'boolean') throw new BackendError({ code: 'invalid_response', message: 'Invalid staged tree verification', retryable: false })
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: {
+              type: 'selected_commit_preview',
+              repository_path: repositoryPath,
+              operation,
+            },
+          })
+        : await this.repositoryRead(repositoryPath, operation.method, operation)
+    if (!isRecord(value) || typeof value.matches !== 'boolean')
+      throw invalidResponse('Invalid staged tree verification')
     return value.matches
   }
 
-  private async commitCheckpointRequest(repositoryPath: string, operation: Record<string, unknown>, options: Pick<BackendRequestOptions, 'signal' | 'deadlineMs' | 'onCommitEvent'> = {}): Promise<unknown> {
-    return this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'commit_checkpoint', repository_path: repositoryPath, operation } }, options)
-      : this.repositoryRead(repositoryPath, operation.method as string, operation, options)
-  }
-
-  async prepareSelectedCommit(repositoryPath: string, selection: SelectedCommitSelection, basis: string, options: Pick<BackendRequestOptions, 'signal' | 'deadlineMs'> = {}): Promise<string> {
-    if (!/^[a-f0-9]{64}$/.test(basis)) throw new BackendError({ code: 'invalid_request', message: 'Invalid commit review basis', retryable: false })
-    const operation = { method: 'prepare_selected_commit', paths: selection.paths ?? [], remove_paths: selection.remove_paths ?? [], partial_selections: selection.partial_selections ?? [], allow_empty: selection.allow_empty ?? false, amend_head: selection.amend_head ?? null, expected_head: selection.expected_head ?? null, basis }
-    const size = new TextEncoder().encode(JSON.stringify({ ...operation, id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576)) throw new BackendError({ code: 'invalid_request', message: 'Selected commit preparation exceeds the transport limit', retryable: false })
-    let value: unknown
-    try { value = await this.commitCheckpointRequest(repositoryPath, operation, options) }
-    catch (error) { const cause = toBackendError(error); throw new BackendError({ code: cause.code, message: `${cause.message}; inspect commit checkpoints before retrying`, retryable: false }) }
-    if (!isRecord(value) || value.state !== 'prepared' || value.basis !== basis || typeof value.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value.id)) throw new BackendError({ code: 'invalid_response', message: 'Preparation outcome is uncertain; inspect commit checkpoints', retryable: false })
-    return value.id
-  }
-
   /** Live output is best-effort and bounded; the result contains the final output tails. */
-  async publishSelectedCommit(repositoryPath: string, id: string, message: string, options: { readonly noVerify?: boolean; readonly signOff?: boolean; readonly allowLargeFiles?: boolean; readonly signal?: AbortSignal; readonly deadlineMs?: number; readonly onHookProgress?: (progress: ICommitHookProgress) => void; readonly onOutput?: (output: { readonly stream: 'stdout' | 'stderr'; readonly bytes: Uint8Array }) => void } = {}): Promise<IPublishedSelectedCommit> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) || message.trim().length === 0 || message.includes('\0')) throw new BackendError({ code: 'invalid_request', message: 'Invalid commit checkpoint or message', retryable: false })
-    if (this.transport === 'wry' && (window as any).__desktop?.supportsCommitRequestProgress !== true) throw new BackendError({ code: 'unsupported', message: 'Request-owned commit progress requires a matching desktop backend', retryable: false })
-    const operation = { method: 'publish_selected_commit', checkpoint_id: id, message, no_verify: options.noVerify ?? false, sign_off: options.signOff ?? false, allow_large_files: options.allowLargeFiles ?? false }
-    const size = new TextEncoder().encode(JSON.stringify({ ...operation, id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576)) throw new BackendError({ code: 'invalid_request', message: 'Commit message exceeds the transport limit', retryable: false })
-    const onCommitEvent = this.transport !== 'wry' && options.onHookProgress === undefined && options.onOutput === undefined ? undefined : (event: unknown) => {
-      if (!isRecord(event) || event.checkpoint_id !== id) return
-      if (event.event === 'commit_hook_progress' && typeof event.hook_name === 'string' && ['pre-commit', 'prepare-commit-msg', 'commit-msg', 'post-commit', 'post-rewrite', 'pre-auto-gc'].includes(event.hook_name) && (event.status === 'started' || event.status === 'finished' || event.status === 'failed')) {
-        options.onHookProgress?.({ hookName: event.hook_name, status: event.status })
-      } else if (event.event === 'commit_output' && (event.stream === 'stdout' || event.stream === 'stderr') && typeof event.data === 'string' && event.data.length <= 10924 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(event.data)) {
-        const decoded = atob(event.data)
-        options.onOutput?.({ stream: event.stream, bytes: Uint8Array.from(decoded, character => character.charCodeAt(0)) })
-      }
+  async repositoryInterpretTrailers(
+    repositoryPath: string,
+    message: string,
+    trailers: ReadonlyArray<{ readonly token: string; readonly value: string }>,
+    parse: boolean,
+    unfold: boolean,
+    environment?: Record<string, string | undefined>
+  ): Promise<string> {
+    const operation = {
+      method: 'interpret_trailers',
+      message,
+      trailers,
+      parse,
+      unfold,
+      environment: serializeGitEnvironment(environment),
     }
-    let value: unknown
-    try { value = await this.commitCheckpointRequest(repositoryPath, operation, { signal: options.signal, deadlineMs: options.deadlineMs, onCommitEvent }) }
-    catch (error) { const cause = toBackendError(error); throw new BackendError({ code: cause.code, message: `${cause.message}; inspect commit checkpoints before retrying`, retryable: false }) }
-    if (!isRecord(value) || value.id !== id || value.state !== 'complete' || typeof value.oid !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.oid) || typeof value.stdout !== 'string' || value.stdout.length > 131_072 || typeof value.stderr !== 'string' || value.stderr.length > 131_072 || typeof value.output_truncated !== 'boolean') throw new BackendError({ code: 'invalid_response', message: 'Commit outcome is uncertain; inspect commit checkpoints', retryable: false })
-    return { oid: value.oid, stdout: value.stdout, stderr: value.stderr, outputTruncated: value.output_truncated }
-  }
-
-  async listCommitCheckpoints(repositoryPath: string): Promise<ReadonlyArray<CommitCheckpoint>> {
-    const value = await this.commitCheckpointRequest(repositoryPath, { method: 'list_commit_checkpoints' })
-    if (!isRecord(value) || !Array.isArray(value.checkpoints) || value.checkpoints.length > 1000) throw new BackendError({ code: 'invalid_response', message: 'Invalid commit checkpoint history', retryable: false })
-    const ids = new Set<string>()
-    for (const item of value.checkpoints) {
-      if (!isRecord(item) || typeof item.id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(item.id) || (item.state !== 'invalid' && (!isCommitCheckpointState(item.state) || !(item.head === null || (typeof item.head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(item.head))) || !(item.branch === null || (typeof item.branch === 'string' && item.branch.length <= 4096 && !item.branch.includes('\0')))))) throw new BackendError({ code: 'invalid_response', message: 'Invalid commit checkpoint history', retryable: false })
-      if (ids.has(item.id)) throw new BackendError({ code: 'invalid_response', message: 'Duplicate commit checkpoint ID', retryable: false })
-      ids.add(item.id)
-    }
-    return value.checkpoints as CommitCheckpoint[]
-  }
-
-  async forgetCommitCheckpoint(repositoryPath: string, id: string): Promise<void> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new BackendError({ code: 'invalid_request', message: 'Invalid commit checkpoint ID', retryable: false })
-    let value: unknown
-    try { value = await this.commitCheckpointRequest(repositoryPath, { method: 'forget_commit_checkpoint', checkpoint_id: id }) }
-    catch (error) { const cause = toBackendError(error); throw new BackendError({ code: cause.code, message: `${cause.message}; inspect commit checkpoints before retrying`, retryable: false }) }
-    if (!isRecord(value) || value.id !== id || value.forgotten !== true) throw new BackendError({ code: 'invalid_response', message: 'Checkpoint deletion outcome is uncertain; inspect commit checkpoints', retryable: false })
-  }
-
-  async inspectCommitCheckpoint(repositoryPath: string, id: string): Promise<CommitCheckpointInspection> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new BackendError({ code: 'invalid_request', message: 'Invalid commit checkpoint ID', retryable: false })
-    const value = await this.commitCheckpointRequest(repositoryPath, { method: 'inspect_commit_checkpoint', checkpoint_id: id })
-    if (!isRecord(value) || value.id !== id || !isCommitCheckpointState(value.state) || typeof value.basis !== 'string' || !/^[a-f0-9]{64}$/.test(value.basis) || !(value.prepared_oid === null || (typeof value.prepared_oid === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.prepared_oid))) || value.recorded_files_verified !== true || value.index_coverage_verified !== true || ![value.objects_verified, value.lfs_verified, value.shared_indexes_verified].every(count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 && count <= 65536) || ![value.head_matches, value.branch_matches, value.index_matches, value.operation_matches].every(flag => typeof flag === 'boolean')) throw new BackendError({ code: 'invalid_response', message: 'Invalid commit checkpoint inspection', retryable: false })
-    return value as unknown as CommitCheckpointInspection
-  }
-
-  async recoverPublishedCommitCheckpoint(repositoryPath: string, id: string): Promise<string> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new BackendError({ code: 'invalid_request', message: 'Invalid commit checkpoint ID', retryable: false })
-    let value: unknown
-    try { value = await this.commitCheckpointRequest(repositoryPath, { method: 'recover_published_commit_checkpoint', checkpoint_id: id }) }
-    catch (error) { const cause = toBackendError(error); throw new BackendError({ code: cause.code, message: `${cause.message}; inspect commit checkpoints before retrying`, retryable: false }) }
-    if (!isRecord(value) || value.id !== id || value.state !== 'complete' || typeof value.oid !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.oid)) throw new BackendError({ code: 'invalid_response', message: 'Recovery outcome is uncertain; inspect commit checkpoints', retryable: false })
-    return value.oid
-  }
-
-  async closeUnchangedCommitCheckpoint(repositoryPath: string, id: string): Promise<void> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new BackendError({ code: 'invalid_request', message: 'Invalid commit checkpoint ID', retryable: false })
-    let value: unknown
-    try { value = await this.commitCheckpointRequest(repositoryPath, { method: 'close_unchanged_commit_checkpoint', checkpoint_id: id }) }
-    catch (error) { const cause = toBackendError(error); throw new BackendError({ code: cause.code, message: `${cause.message}; inspect commit checkpoints before retrying`, retryable: false }) }
-    if (!isRecord(value) || value.id !== id || value.state !== 'closed') throw new BackendError({ code: 'invalid_response', message: 'Checkpoint outcome is uncertain; inspect commit checkpoints', retryable: false })
-  }
-
-  async revalidateCommitCheckpoint(repositoryPath: string, id: string): Promise<{ readonly basis: string; readonly matches: boolean }> {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new BackendError({ code: 'invalid_request', message: 'Invalid commit checkpoint ID', retryable: false })
-    const value = await this.commitCheckpointRequest(repositoryPath, { method: 'revalidate_commit_checkpoint', checkpoint_id: id })
-    if (!isRecord(value) || value.id !== id || typeof value.basis !== 'string' || !/^[a-f0-9]{64}$/.test(value.basis) || typeof value.matches !== 'boolean') throw new BackendError({ code: 'invalid_response', message: 'Invalid commit checkpoint revalidation', retryable: false })
-    return { basis: value.basis, matches: value.matches }
-  }
-
-  async repositoryInterpretTrailers(repositoryPath: string, message: string, trailers: ReadonlyArray<{ readonly token: string; readonly value: string }>, parse: boolean, unfold: boolean): Promise<string> {
-    const operation = { method: 'interpret_trailers', message, trailers, parse, unfold }
-    const size = new TextEncoder().encode(JSON.stringify({ ...operation, id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576)) throw new BackendError({ code: 'invalid_request', message: 'Commit trailer request exceeds the transport limit', retryable: false })
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'interpret_trailers', repository_path: repositoryPath, operation } })
-      : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024) throw new BackendError({ code: 'invalid_response', message: 'Invalid Git trailer response', retryable: false })
+    const size = new TextEncoder().encode(
+      JSON.stringify({
+        ...operation,
+        id: Number.MAX_SAFE_INTEGER,
+        repository_id: 'f'.repeat(64),
+      })
+    ).length
+    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
+      throw backendFailure(
+        'invalid_request',
+        'Commit trailer request exceeds the transport limit'
+      )
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: {
+              type: 'interpret_trailers',
+              repository_path: repositoryPath,
+              operation,
+            },
+          })
+        : await this.repositoryRead(repositoryPath, operation.method, operation)
+    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
+      throw invalidResponse('Invalid Git trailer response')
     return value
   }
 
-  async repositoryCheckoutIndex(repositoryPath: string, paths: ReadonlyArray<string>): Promise<void> {
-    return this.repositoryMutateIndex(repositoryPath, paths, 'checkout')
+  // index domain — delegated to the extracted IndexBackend module.
+  private readonly indexBackend = new IndexBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options),
+    (repositoryPath, method, params) =>
+      this.repositoryRendererRequest(
+        repositoryPath,
+        method as 'renderer_resolution_begin',
+        params
+      ),
+    (repositoryPath, paths, action) =>
+      this.repositoryMutateIndex(repositoryPath, paths, action)
+  )
+
+  async repositoryResetIndex(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<void> {
+    return this.indexBackend.repositoryResetIndex(repositoryPath, paths)
   }
 
-  async repositoryResetIndex(repositoryPath: string, paths: ReadonlyArray<string>): Promise<void> {
-    return this.repositoryMutateIndex(repositoryPath, paths, 'reset')
-  }
-
-  async repositoryUpdateIndex(repositoryPath: string, paths: ReadonlyArray<string>, forceRemove: boolean): Promise<void> {
-    if (paths.length === 0 || paths.length > 4096) throw new BackendError({ code: 'invalid_request', message: 'Invalid index selection', retryable: false })
-    const operation = { method: 'renderer_update_index', paths, force_remove: forceRemove }
-    const size = new TextEncoder().encode(JSON.stringify({ ...operation, id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576)) throw new BackendError({ code: 'invalid_request', message: 'Index selection exceeds the request limit', retryable: false })
-    let value: unknown
-    try {
-      value = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'update_index', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the index before retrying`, retryable: false })
-    }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || typeof value.stdout !== 'string' || typeof value.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Index update outcome is uncertain; inspect the index', retryable: false })
-    if (value.code !== 0) throw new BackendError({ code: 'git_error', message: `${value.stderr || 'Unable to update the index'}; inspect the index`, retryable: false })
-  }
-
-  async repositoryCheckoutHeadPaths(repositoryPath: string, paths: ReadonlyArray<string>): Promise<void> {
-    return this.repositoryMutateIndex(repositoryPath, paths, 'head')
+  async repositoryUpdateIndex(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>,
+    forceRemove: boolean
+  ): Promise<void> {
+    return this.indexBackend.repositoryUpdateIndex(
+      repositoryPath,
+      paths,
+      forceRemove
+    )
   }
 
   async repositoryUnstageAll(repositoryPath: string): Promise<void> {
-    return this.repositoryClearIndex(repositoryPath, false)
+    return this.indexBackend.repositoryUnstageAll(repositoryPath)
+  }
+
+  private async repositoryClearIndex(
+    repositoryPath: string,
+    remove: boolean
+  ): Promise<void> {
+    return this.indexBackend.repositoryClearIndex(repositoryPath, remove)
+  }
+
+  async repositoryResetSubmodules(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<void> {
+    return this.indexBackend.repositoryResetSubmodules(repositoryPath, paths)
+  }
+
+  async repositoryDiscardBatchPreview(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>
+  ): Promise<{
+    readonly basis: string
+    readonly files: ReadonlyArray<string>
+  }> {
+    return this.indexBackend.repositoryDiscardBatchPreview(
+      repositoryPath,
+      paths
+    )
+  }
+
+  async repositoryDiscardBatch(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>,
+    basis: string
+  ): Promise<string> {
+    return this.indexBackend.repositoryDiscardBatch(
+      repositoryPath,
+      paths,
+      basis
+    )
+  }
+
+  async repositoryDiscardHistory(
+    repositoryPath: string
+  ): Promise<ReadonlyArray<IDiscardRecoveryRecord>> {
+    return this.indexBackend.repositoryDiscardHistory(repositoryPath)
+  }
+
+  async repositoryStageSelectedLines(
+    repositoryPath: string,
+    path: string,
+    basis: string,
+    lines: ReadonlyArray<number>
+  ): Promise<void> {
+    return this.indexBackend.repositoryStageSelectedLines(
+      repositoryPath,
+      path,
+      basis,
+      lines
+    )
+  }
+
+  async repositoryStageRenamedLines(
+    repositoryPath: string,
+    path: string,
+    originalPath: string,
+    basis: string,
+    lines: ReadonlyArray<number>,
+    preserveSource = false
+  ): Promise<void> {
+    return this.indexBackend.repositoryStageRenamedLines(
+      repositoryPath,
+      path,
+      originalPath,
+      basis,
+      lines,
+      preserveSource
+    )
+  }
+
+  async repositoryDiscardSelection(
+    repositoryPath: string,
+    path: string,
+    selection: { readonly basis: string; readonly lines: ReadonlyArray<number> }
+  ): Promise<string> {
+    return this.indexBackend.repositoryDiscardSelection(
+      repositoryPath,
+      path,
+      selection
+    )
   }
 
   async repositoryRemoveIndexAll(repositoryPath: string): Promise<void> {
     return this.repositoryClearIndex(repositoryPath, true)
   }
 
-  async repositoryDeleteInitialHead(repositoryPath: string, expectedOid: string): Promise<void> {
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expectedOid)) throw new BackendError({ code: 'invalid_request', message: 'Invalid expected commit ID', retryable: false })
-    const operation = { method: 'renderer_delete_initial_head', expected_oid: expectedOid }
-    let value: unknown
-    try {
-      value = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'delete_initial_head', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect HEAD and the index before retrying`, retryable: false })
+  /** Run a prepared ref transaction while the owning renderer verifies state. */
+  async repositoryUpdateRefWithVerification(
+    repositoryPath: string,
+    input: {
+      readonly reference: string
+      readonly old_value: string
+      readonly new_value: string | null
+      readonly reason?: string
+      readonly environment?: Record<string, string | undefined>
+    },
+    verify: () => Promise<void>,
+    options: BackendRequestOptions = {}
+  ): Promise<void> {
+    const validOid = (value: string) =>
+      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value)
+    const validReference = (value: string) =>
+      value === 'HEAD' ||
+      (value.startsWith('refs/') &&
+        value.length <= 4096 &&
+        value.split('/').every(
+          part =>
+            part.length > 0 &&
+            !part.startsWith('.') &&
+            !part.endsWith('.') &&
+            !part.endsWith('.lock') &&
+            !part.includes('..') &&
+            [...part].every(character => {
+              const code = character.charCodeAt(0)
+              return (
+                code > 0x20 && code !== 0x7f && !'~^:?*[\\'.includes(character)
+              )
+            })
+        ))
+    if (
+      !validReference(input.reference) ||
+      !validOid(input.old_value) ||
+      (input.new_value !== null && !validOid(input.new_value)) ||
+      (input.reason !== undefined &&
+        (input.reason.length === 0 ||
+          input.reason.length > 4096 ||
+          [...input.reason].some(
+            character =>
+              character.charCodeAt(0) < 0x20 || character.charCodeAt(0) === 0x7f
+          )))
+    ) {
+      throw backendFailure('invalid_request', 'Invalid guarded ref transaction')
     }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || typeof value.stdout !== 'string' || typeof value.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'HEAD deletion outcome is uncertain; inspect HEAD and the index', retryable: false })
-    if (value.code !== 0) throw new BackendError({ code: 'git_error', message: `${value.stderr || 'Unable to delete HEAD'}; inspect HEAD and the index`, retryable: false })
+
+    let verification: Promise<void> | undefined
+    let verificationError: unknown
+    let verificationFailed = false
+    const onCommitEvent = (event: unknown) => {
+      if (
+        !isRecord(event) ||
+        event.event !== 'hook_decision' ||
+        typeof event.decision_id !== 'string' ||
+        !/^[0-9a-f-]{36}$/.test(event.decision_id)
+      ) {
+        return
+      }
+      const decisionId = event.decision_id
+      const requestId = event.request_id
+      const respond = (verified: boolean) => {
+        this.respondHookDecision(requestId, decisionId, verified)
+      }
+      if (verification !== undefined) {
+        respond(false)
+        return
+      }
+      verification = (async () => {
+        try {
+          await verify()
+          respond(true)
+        } catch (error) {
+          verificationError = error
+          verificationFailed = true
+          respond(false)
+        }
+      })()
+    }
+
+    const operation = {
+      method: 'renderer_update_ref_transaction',
+      reference: input.reference,
+      old_value: input.old_value,
+      new_value: input.new_value,
+      ...(input.reason === undefined ? {} : { reason: input.reason }),
+      environment: serializeGitEnvironment(input.environment),
+    }
+    const requestOptions: BackendRequestOptions = {
+      ...options,
+      deadlineMs: 125_000,
+      onCommitEvent,
+    }
+    let operationError: unknown
+    try {
+      if (this.transport === 'wry') {
+        await this.request(
+          'git_info',
+          {
+            operation: {
+              type: 'update_ref_transaction',
+              repository_path: repositoryPath,
+              operation,
+            },
+          },
+          requestOptions
+        )
+      } else {
+        await this.repositoryRead(
+          repositoryPath,
+          operation.method,
+          operation,
+          requestOptions
+        )
+      }
+    } catch (error) {
+      operationError = toBackendError(error)
+    }
+    await verification
+    if (operationError !== undefined) {
+      if (verificationFailed) {
+        throw new AggregateError(
+          [operationError, verificationError],
+          'Git ref guard and guarded work failed'
+        )
+      }
+      throw operationError
+    }
+    if (verificationFailed) {
+      throw verificationError
+    }
+    if (verification === undefined) {
+      throw invalidResponse('Git ref transaction did not prepare')
+    }
   }
 
-  private async repositoryClearIndex(repositoryPath: string, remove: boolean): Promise<void> {
-    const operation = { method: remove ? 'renderer_remove_index_all' : 'renderer_unstage_all' }
+  async repositoryDeleteInitialHead(
+    repositoryPath: string,
+    expectedOid: string
+  ): Promise<void> {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expectedOid))
+      throw backendFailure('invalid_request', 'Invalid expected commit ID')
+    const operation = {
+      method: 'renderer_delete_initial_head',
+      expected_oid: expectedOid,
+    }
     let value: unknown
     try {
-      value = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'reset_index', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
+      value =
+        this.transport === 'wry'
+          ? await this.request('git_info', {
+              operation: {
+                type: 'delete_initial_head',
+                repository_path: repositoryPath,
+                operation,
+              },
+            })
+          : await this.repositoryRead(
+              repositoryPath,
+              operation.method,
+              operation
+            )
     } catch (error) {
       const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the index before retrying`, retryable: false })
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect HEAD and the index before retrying`,
+        retryable: false,
+      })
     }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || typeof value.stdout !== 'string' || typeof value.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Unstage outcome is uncertain; inspect the index', retryable: false })
-    if (value.code !== 0) throw new BackendError({ code: 'git_error', message: `${value.stderr || 'Unable to unstage files'}; inspect the index`, retryable: false })
+    if (
+      !isRecord(value) ||
+      !Number.isSafeInteger(value.code) ||
+      typeof value.stdout !== 'string' ||
+      typeof value.stderr !== 'string'
+    )
+      throw new BackendError({
+        code: 'invalid_response',
+        message:
+          'HEAD deletion outcome is uncertain; inspect HEAD and the index',
+        retryable: false,
+      })
+    if (value.code !== 0)
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Unable to delete HEAD'}; inspect HEAD and the index`
+      )
   }
 
-  private async repositoryMutateIndex(repositoryPath: string, paths: ReadonlyArray<string>, action: 'checkout' | 'reset' | 'head'): Promise<void> {
-    if ((paths.length === 0 && action !== 'head') || paths.length > 4096) throw new BackendError({ code: 'invalid_request', message: 'Invalid index selection', retryable: false })
-    const operation = { method: action === 'checkout' ? 'renderer_checkout_index' : action === 'head' ? 'renderer_checkout_head_paths' : 'renderer_reset_index', paths }
-    const size = new TextEncoder().encode(JSON.stringify({ ...operation, id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576)) throw new BackendError({ code: 'invalid_request', message: 'Index selection exceeds the request limit', retryable: false })
+  private async repositoryMutateIndex(
+    repositoryPath: string,
+    paths: ReadonlyArray<string>,
+    action: 'checkout' | 'reset' | 'head'
+  ): Promise<void> {
+    if ((paths.length === 0 && action !== 'head') || paths.length > 4096)
+      throw backendFailure('invalid_request', 'Invalid index selection')
+    const operation = {
+      method:
+        action === 'checkout'
+          ? 'renderer_checkout_index'
+          : action === 'head'
+            ? 'renderer_checkout_head_paths'
+            : 'renderer_reset_index',
+      paths,
+    }
+    const size = new TextEncoder().encode(
+      JSON.stringify({
+        ...operation,
+        id: Number.MAX_SAFE_INTEGER,
+        repository_id: 'f'.repeat(64),
+      })
+    ).length
+    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
+      throw backendFailure(
+        'invalid_request',
+        'Index selection exceeds the request limit'
+      )
     let value: unknown
     try {
-      value = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: action === 'reset' ? 'reset_index' : 'checkout_index', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
+      value =
+        this.transport === 'wry'
+          ? await this.request('git_info', {
+              operation: {
+                type: action === 'reset' ? 'reset_index' : 'checkout_index',
+                repository_path: repositoryPath,
+                operation,
+              },
+            })
+          : await this.repositoryRead(
+              repositoryPath,
+              operation.method,
+              operation
+            )
     } catch (error) {
       const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the selected files before retrying`, retryable: false })
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect the selected files before retrying`,
+        retryable: false,
+      })
     }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || typeof value.stdout !== 'string' || typeof value.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Index operation outcome is uncertain; inspect the selected files', retryable: false })
-    if (value.code !== 0 && (action !== 'checkout' || value.code !== 1)) throw new BackendError({ code: 'git_error', message: `${value.stderr || 'Index operation failed'}; inspect the selected files`, retryable: false })
+    if (
+      !isRecord(value) ||
+      !Number.isSafeInteger(value.code) ||
+      typeof value.stdout !== 'string' ||
+      typeof value.stderr !== 'string'
+    )
+      throw new BackendError({
+        code: 'invalid_response',
+        message:
+          'Index operation outcome is uncertain; inspect the selected files',
+        retryable: false,
+      })
+    if (value.code !== 0 && (action !== 'checkout' || value.code !== 1))
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Index operation failed'}; inspect the selected files`
+      )
   }
 
   async repositorySubmoduleStatus(repositoryPath: string): Promise<string> {
     const operation = { method: 'renderer_submodule_status' }
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'submodule_status', repository_path: repositoryPath, operation } })
-      : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024) throw new BackendError({ code: 'invalid_response', message: 'Invalid submodule status response', retryable: false })
+    const value =
+      this.transport === 'wry'
+        ? await this.request('git_info', {
+            operation: {
+              type: 'submodule_status',
+              repository_path: repositoryPath,
+              operation,
+            },
+          })
+        : await this.repositoryRead(repositoryPath, operation.method, operation)
+    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
+      throw invalidResponse('Invalid submodule status response')
     return value
   }
 
-  async repositoryResetSubmodules(repositoryPath: string, paths: ReadonlyArray<string>): Promise<void> {
-    if (paths.length === 0 || paths.length > 4096 || new Set(paths).size !== paths.length) throw new BackendError({ code: 'invalid_request', message: 'Select distinct submodule paths', retryable: false })
-    const operation = { method: 'renderer_reset_submodules', paths }
-    const size = new TextEncoder().encode(JSON.stringify({ ...operation, id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576)) throw new BackendError({ code: 'invalid_request', message: 'Submodule selection exceeds the request limit', retryable: false })
+  async repositoryUpdateSubmodules(
+    repositoryPath: string,
+    allowFileProtocol: boolean
+  ): Promise<void> {
+    const operation = {
+      method: 'renderer_update_submodules',
+      allow_file_protocol: allowFileProtocol,
+    }
     let value: unknown
     try {
-      value = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'reset_submodules', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
+      value =
+        this.transport === 'wry'
+          ? await this.request('git_info', {
+              operation: {
+                type: 'update_submodules',
+                repository_path: repositoryPath,
+                operation,
+              },
+            })
+          : await this.repositoryRead(
+              repositoryPath,
+              operation.method,
+              operation
+            )
     } catch (error) {
       const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the selected submodules before retrying`, retryable: false })
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect submodules before retrying`,
+        retryable: false,
+      })
     }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || typeof value.stdout !== 'string' || typeof value.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Submodule reset outcome is uncertain; inspect the selected submodules', retryable: false })
-    if (value.code !== 0) throw new BackendError({ code: 'git_error', message: `${value.stderr || 'Submodule reset failed'}; inspect the selected submodules`, retryable: false })
+    if (
+      !isRecord(value) ||
+      !Number.isSafeInteger(value.code) ||
+      typeof value.stdout !== 'string' ||
+      typeof value.stderr !== 'string'
+    )
+      throw invalidResponse(
+        'Submodule update outcome is uncertain; inspect submodules'
+      )
+    if (value.code !== 0)
+      throw backendFailure(
+        'git_error',
+        `${value.stderr || 'Submodule update failed'}; inspect submodules`
+      )
   }
 
-  async repositoryUpdateSubmodules(repositoryPath: string, allowFileProtocol: boolean): Promise<void> {
-    const operation = { method: 'renderer_update_submodules', allow_file_protocol: allowFileProtocol }
+  // Merge domain — delegated to the extracted MergeBackend module.
+  private readonly mergeBackend = new MergeBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
+  async repositoryMergeBase(
+    repositoryPath: string,
+    first: string,
+    second: string
+  ): Promise<string | null> {
+    return this.mergeBackend.repositoryMergeBase(repositoryPath, first, second)
+  }
+
+  async repositoryMergeTreePreview(
+    repositoryPath: string,
+    ours: string,
+    theirs: string
+  ): Promise<
+    | { readonly kind: 'clean' | 'invalid' }
+    | { readonly kind: 'conflicts'; readonly conflictedFiles: number }
+  > {
+    return this.mergeBackend.repositoryMergeTreePreview(
+      repositoryPath,
+      ours,
+      theirs
+    )
+  }
+
+  async finishRepositoryMergeCommit(repositoryPath: string): Promise<string> {
+    return this.mergeBackend.finishRepositoryMergeCommit(repositoryPath)
+  }
+
+  async abortRepositorySquashMerge(
+    repositoryPath: string,
+    expectedHead: string,
+    expectedBranch: string
+  ): Promise<void> {
+    return this.mergeBackend.abortRepositorySquashMerge(
+      repositoryPath,
+      expectedHead,
+      expectedBranch
+    )
+  }
+
+  async fastForwardRepositoryBranches(
+    repositoryPath: string,
+    branches: ReadonlyArray<{
+      readonly ref: string
+      readonly sha: string
+      readonly upstreamRef: string
+      readonly upstreamSha: string
+    }>,
+    recurseSubmodules: boolean
+  ): Promise<void> {
+    return this.mergeBackend.fastForwardRepositoryBranches(
+      repositoryPath,
+      branches,
+      recurseSubmodules
+    )
+  }
+
+  async startRepositoryMerge(
+    repositoryPath: string,
+    request: {
+      readonly source_ref: string
+      readonly source_head: string
+      readonly current_ref: string
+      readonly current_head: string
+      readonly squash: boolean
+      readonly no_verify: boolean
+    }
+  ): Promise<'complete' | 'conflict' | 'up_to_date'> {
+    return this.mergeBackend.startRepositoryMerge(repositoryPath, request)
+  }
+
+  async mutateRepositoryTag(
+    repositoryPath: string,
+    operation:
+      | {
+          readonly method: 'tag_create_annotated'
+          readonly name: string
+          readonly target: string
+        }
+      | { readonly method: 'tag_delete'; readonly name: string }
+  ): Promise<void> {
+    if (
+      operation.name.length === 0 ||
+      operation.name.length > 4096 ||
+      operation.name.includes('\0') ||
+      (operation.method === 'tag_create_annotated' &&
+        (operation.target.length === 0 ||
+          operation.target.length > 4096 ||
+          operation.target.includes('\0')))
+    )
+      throw backendFailure('invalid_request', 'Invalid tag request')
     let value: unknown
     try {
-      value = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'update_submodules', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
+      value =
+        this.transport === 'wry'
+          ? await this.request('git_info', {
+              operation: {
+                type: 'tag_mutation',
+                repository_path: repositoryPath,
+                operation,
+              },
+            })
+          : await this.repositoryRead(
+              repositoryPath,
+              operation.method,
+              operation
+            )
     } catch (error) {
       const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect submodules before retrying`, retryable: false })
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect tags before retrying`,
+        retryable: false,
+      })
     }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || typeof value.stdout !== 'string' || typeof value.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Submodule update outcome is uncertain; inspect submodules', retryable: false })
-    if (value.code !== 0) throw new BackendError({ code: 'git_error', message: `${value.stderr || 'Submodule update failed'}; inspect submodules`, retryable: false })
+    if (
+      !isRecord(value) ||
+      !Number.isSafeInteger(value.code) ||
+      typeof value.stdout !== 'string' ||
+      typeof value.stderr !== 'string'
+    )
+      throw new BackendError({
+        code: 'invalid_response',
+        message:
+          'Tag operation outcome is uncertain; inspect tags before retrying',
+        retryable: false,
+      })
+    if (value.code !== 0)
+      throw backendFailure(
+        'git_error',
+        value.stderr || 'Git tag operation failed'
+      )
   }
 
-  async repositoryMergeBase(repositoryPath: string, first: string, second: string): Promise<string | null> {
-    if ([first, second].some(revision => revision.length === 0 || revision.length > 4096 || revision.includes('\0'))) throw new BackendError({ code: 'invalid_request', message: 'Invalid merge-base revision', retryable: false })
-    const operation = { method: 'merge_base', first, second }
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'merge_base', repository_path: repositoryPath, operation } })
-      : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (value !== null && (typeof value !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value))) throw new BackendError({ code: 'invalid_response', message: 'Invalid merge-base result', retryable: false })
-    return value as string | null
+  // Branch-lifecycle domain — delegated to the extracted BranchBackend module.
+  private readonly branchBackend = new BranchBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
+  async createRepositoryBranch(
+    repositoryPath: string,
+    name: string,
+    startPoint: string | null,
+    noTrack: boolean
+  ): Promise<void> {
+    return this.branchBackend.createRepositoryBranch(
+      repositoryPath,
+      name,
+      startPoint,
+      noTrack
+    )
   }
 
-  async repositoryMergeTreePreview(repositoryPath: string, ours: string, theirs: string): Promise<{ readonly kind: 'clean' | 'invalid' } | { readonly kind: 'conflicts'; readonly conflictedFiles: number }> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i
-    if (!oid.test(ours) || !oid.test(theirs) || ours.length !== theirs.length) throw new BackendError({ code: 'invalid_request', message: 'Invalid merge commit IDs', retryable: false })
-    const operation = { method: 'merge_tree_preview', ours, theirs }
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'merge_tree_preview', repository_path: repositoryPath, operation } })
-      : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (isRecord(value) && (value.kind === 'clean' || value.kind === 'invalid')) return { kind: value.kind }
-    if (isRecord(value) && value.kind === 'conflicts' && typeof value.conflicted_files === 'number' && Number.isSafeInteger(value.conflicted_files) && value.conflicted_files > 0 && value.conflicted_files <= 1_000_000) return { kind: 'conflicts', conflictedFiles: value.conflicted_files }
-    throw new BackendError({ code: 'invalid_response', message: 'Invalid merge preview response', retryable: false })
+  async previewRemoteBranchDeletion(
+    repositoryPath: string,
+    remote: string,
+    branch: string
+  ): Promise<IRemoteBranchDeletionReview> {
+    return this.branchBackend.previewRemoteBranchDeletion(
+      repositoryPath,
+      remote,
+      branch
+    )
   }
 
-  async mutateRepositoryTag(repositoryPath: string, operation: { readonly method: 'tag_create_annotated'; readonly name: string; readonly target: string } | { readonly method: 'tag_delete'; readonly name: string }): Promise<void> {
-    if (operation.name.length === 0 || operation.name.length > 4096 || operation.name.includes('\0') || (operation.method === 'tag_create_annotated' && (operation.target.length === 0 || operation.target.length > 4096 || operation.target.includes('\0')))) throw new BackendError({ code: 'invalid_request', message: 'Invalid tag request', retryable: false })
-    let value: unknown
-    try {
-      value = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'tag_mutation', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect tags before retrying`, retryable: false })
-    }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || typeof value.stdout !== 'string' || typeof value.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Tag operation outcome is uncertain; inspect tags before retrying', retryable: false })
-    if (value.code !== 0) throw new BackendError({ code: 'git_error', message: value.stderr || 'Git tag operation failed', retryable: false })
+  async previewCombinedBranchDeletion(
+    repositoryPath: string,
+    name: string,
+    tip: string,
+    checkout: string | null,
+    remote: string,
+    branch: string
+  ): Promise<IRemoteBranchDeletionReview> {
+    return this.branchBackend.previewCombinedBranchDeletion(
+      repositoryPath,
+      name,
+      tip,
+      checkout,
+      remote,
+      branch
+    )
   }
 
-  async createRepositoryBranch(repositoryPath: string, name: string, startPoint: string | null, noTrack: boolean): Promise<void> {
-    const params = { name, start_point: startPoint, no_track: noTrack, checkout: false }
-    const call = (method: 'create_branch_preview' | 'create_branch', extra: Record<string, unknown> = {}) =>
-      this.transport === 'wry'
-        ? this.request('git_info', { operation: { type: 'branch_creation', repository_path: repositoryPath, operation: { method, ...params, ...extra } } })
-        : this.repositoryRead(repositoryPath, method, { ...params, ...extra })
-    const preview = await call('create_branch_preview')
-    if (!isRecord(preview) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid branch creation review', retryable: false })
-    let result: unknown
-    try {
-      result = await call('create_branch', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the branch and checkout recovery history before retrying`, retryable: false })
-    }
-    if (!isRecord(result) || result.code !== 0 || result.created !== true || result.checked_out !== false || typeof result.receipt_id !== 'string' || !/^[a-f0-9-]{36}$/.test(result.receipt_id)) throw new BackendError({ code: 'invalid_response', message: 'Branch creation outcome is uncertain; inspect the branch and checkout recovery history', retryable: false })
+  async applyRemoteBranchDeletion(
+    repositoryPath: string,
+    review: IRemoteBranchDeletionReview
+  ): Promise<IRemoteBranchDeletionResult> {
+    return this.branchBackend.applyRemoteBranchDeletion(repositoryPath, review)
   }
 
-  private async branchDeletionRequest(repositoryPath: string, remote: boolean, method: string, params: Record<string, unknown>): Promise<unknown> {
-    return this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: remote ? 'remote_branch_deletion' : 'branch_deletion', repository_path: repositoryPath, operation: { method, ...params } } })
-      : this.repositoryRead(repositoryPath, method, params)
+  async remoteBranchDeletionHistory(repositoryPath: string): Promise<
+    ReadonlyArray<{
+      readonly id: string
+      readonly reference: string
+      readonly phase: string
+      readonly endpoints: ReadonlyArray<{
+        readonly index: number
+        readonly destination: string
+        readonly displaySafe: boolean
+        readonly phase: string
+        readonly backupOid: string | null
+      }>
+    }>
+  > {
+    return this.branchBackend.remoteBranchDeletionHistory(repositoryPath)
   }
 
-  private parseRemoteDeletionReview(value: unknown, remote: string, reference: string): IRemoteBranchDeletionReview {
-    if (!isRecord(value) || typeof value.basis !== 'string' || !/^[a-f0-9]{64}$/.test(value.basis) || value.remote !== remote || value.reference !== reference || !Array.isArray(value.endpoints) || value.endpoints.length < 1 || value.endpoints.length > 32) throw new BackendError({ code: 'invalid_response', message: 'Invalid remote deletion review', retryable: false })
-    const endpoints = value.endpoints.map((entry, index) => {
-      if (!isRecord(entry) || entry.index !== index || typeof entry.destination !== 'string' || entry.destination.length > 16384 || typeof entry.display_safe !== 'boolean' || !(entry.expected === null || (typeof entry.expected === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.expected))) || typeof entry.available_locally !== 'boolean') throw new BackendError({ code: 'invalid_response', message: 'Invalid remote deletion destination', retryable: false })
-      return { index, destination: entry.destination, displaySafe: entry.display_safe, expected: entry.expected as string | null, availableLocally: entry.available_locally }
-    })
-    return { basis: value.basis, remote, reference, endpoints }
+  async restoreRemoteBranchTip(
+    repositoryPath: string,
+    receiptId: string,
+    endpoint: number,
+    name: string
+  ): Promise<void> {
+    return this.branchBackend.restoreRemoteBranchTip(
+      repositoryPath,
+      receiptId,
+      endpoint,
+      name
+    )
   }
 
-  async previewRemoteBranchDeletion(repositoryPath: string, remote: string, branch: string): Promise<IRemoteBranchDeletionReview> {
-    const request = { remote, branch, expected: null, fetch_backup: false }
-    const value = await this.branchDeletionRequest(repositoryPath, true, 'remote_branch_delete_preview', { request })
-    return this.parseRemoteDeletionReview(value, remote, `refs/heads/${branch}`)
+  async deleteRepositoryBranch(
+    repositoryPath: string,
+    name: string,
+    expectedTip: string
+  ): Promise<void> {
+    return this.branchBackend.deleteRepositoryBranch(
+      repositoryPath,
+      name,
+      expectedTip
+    )
   }
 
-  async previewCombinedBranchDeletion(repositoryPath: string, name: string, tip: string, checkout: string | null, remote: string, branch: string): Promise<IRemoteBranchDeletionReview> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(tip)) throw new BackendError({ code: 'invalid_request', message: 'A reviewed branch tip is required', retryable: false })
-    const value = await this.branchDeletionRequest(repositoryPath, false, 'delete_branch_preview', { name: `refs/heads/${name}`, to_checkout: checkout, upstream: { expected: null, fetch_backup: false } })
-    if (!isRecord(value) || !isRecord(value.branch) || value.branch.ref !== `refs/heads/${name}` || value.branch.oid !== tip || typeof value.basis !== 'string' || !isRecord(value.upstream)) throw new BackendError({ code: 'branch_changed', message: 'Branch changed; refresh before deleting', retryable: false })
-    const upstream = this.parseRemoteDeletionReview(value.upstream, remote, `refs/heads/${branch}`)
-    if (!/^[a-f0-9]{64}$/.test(value.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid branch deletion review', retryable: false })
-    return { ...upstream, basis: value.basis, local: { name, tip, checkout } }
+  async renameRepositoryBranch(
+    repositoryPath: string,
+    name: string,
+    newName: string,
+    expectedTip: string
+  ): Promise<void> {
+    return this.branchBackend.renameRepositoryBranch(
+      repositoryPath,
+      name,
+      newName,
+      expectedTip
+    )
   }
 
-  async applyRemoteBranchDeletion(repositoryPath: string, review: IRemoteBranchDeletionReview): Promise<IRemoteBranchDeletionResult> {
-    if (!/^[a-f0-9]{64}$/.test(review.basis) || !review.reference.startsWith('refs/heads/') || review.endpoints.some(endpoint => !endpoint.displaySafe)) throw new BackendError({ code: 'invalid_request', message: 'Each push destination must be visible before deletion', retryable: false })
-    const upstream = { expected: null, fetch_backup: false }
-    const params = review.local === undefined
-      ? { request: { remote: review.remote, branch: review.reference.slice('refs/heads/'.length), ...upstream }, basis: review.basis }
-      : { name: `refs/heads/${review.local.name}`, to_checkout: review.local.checkout, upstream, basis: review.basis, force: true, ref_only: false, strategy: 'AskForConfirmation', replace_stash: false, restore_index: false }
-    let value: unknown
-    try { value = await this.branchDeletionRequest(repositoryPath, review.local === undefined, review.local === undefined ? 'delete_remote_branch' : 'delete_branch', params) }
-    catch (error) { const cause = toBackendError(error); throw new BackendError({ code: cause.code, message: `${cause.message}; inspect local and remote branches and deletion recovery before retrying`, retryable: false }) }
-    const receipt = isRecord(value) ? (review.local === undefined ? value.receipt_id : value.remote_deletion_receipt_id) : undefined
-    if (!isRecord(value) || value.code !== 0 || typeof receipt !== 'string' || !/^[a-f0-9-]{36}$/.test(receipt)) throw new BackendError({ code: 'branch_delete_uncertain', message: 'Branch deletion did not complete; inspect local and remote branches and deletion recovery before retrying', retryable: false })
-    const remoteResult = review.local === undefined ? value : value.upstream_result
-    if (!isRecord(remoteResult) || !Array.isArray(remoteResult.warnings) || !remoteResult.warnings.every((warning: unknown) => typeof warning === 'string')) throw new BackendError({ code: 'branch_delete_uncertain', message: 'Deletion completed but its warnings could not be read; inspect deletion recovery', retryable: false })
-    return { receipt, warnings: remoteResult.warnings }
+  // Stash domain — delegated to the extracted StashBackend module.
+  private readonly stashBackend = new StashBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
+  async repositoryStashChanges(
+    repositoryPath: string,
+    oid: string
+  ): Promise<string> {
+    return this.stashBackend.repositoryStashChanges(repositoryPath, oid)
   }
 
-  async remoteBranchDeletionHistory(repositoryPath: string): Promise<ReadonlyArray<{ readonly id: string; readonly reference: string; readonly phase: string; readonly endpoints: ReadonlyArray<{ readonly index: number; readonly destination: string; readonly displaySafe: boolean; readonly phase: string; readonly backupOid: string | null }> }>> {
-    const value = await this.branchDeletionRequest(repositoryPath, true, 'remote_deletion_history', {})
-    if (!Array.isArray(value) || value.length > 1000) throw new BackendError({ code: 'invalid_response', message: 'Invalid remote deletion history', retryable: false })
-    return value.map(record => {
-      if (!isRecord(record) || typeof record.id !== 'string' || !/^[a-f0-9-]{36}$/.test(record.id)) throw new BackendError({ code: 'invalid_response', message: 'Invalid remote deletion record', retryable: false })
-      if (typeof record.error === 'string' && !Array.isArray(record.endpoints)) return { id: record.id, reference: 'Unreadable recovery record', phase: 'unreadable', endpoints: [] }
-      if (typeof record.reference !== 'string' || typeof record.phase !== 'string' || !Array.isArray(record.endpoints) || record.endpoints.length > 32) throw new BackendError({ code: 'invalid_response', message: 'Invalid remote deletion record', retryable: false })
-      return { id: record.id, reference: record.reference, phase: record.phase, endpoints: record.endpoints.map((entry, index) => {
-        if (!isRecord(entry) || entry.index !== index || typeof entry.destination !== 'string' || entry.destination.length > 16384 || typeof entry.display_safe !== 'boolean' || typeof entry.phase !== 'string' || !(entry.backup_oid === null || (typeof entry.backup_oid === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.backup_oid)))) throw new BackendError({ code: 'invalid_response', message: 'Invalid remote deletion recovery', retryable: false })
-        return { index, destination: entry.destination, displaySafe: entry.display_safe, phase: entry.phase, backupOid: entry.backup_oid as string | null }
-      }) }
-    })
+  async saveDesktopStash(
+    repositoryPath: string,
+    branch: string
+  ): Promise<boolean> {
+    return this.stashBackend.saveDesktopStash(repositoryPath, branch)
   }
 
-  async restoreRemoteBranchTip(repositoryPath: string, receiptId: string, endpoint: number, name: string): Promise<void> {
-    if (!/^[a-f0-9-]{36}$/.test(receiptId) || !Number.isSafeInteger(endpoint) || endpoint < 0 || endpoint >= 32 || name.length === 0 || name.length > 4096 || /[\0\r\n]/.test(name)) throw new BackendError({ code: 'invalid_request', message: 'Invalid recovery request', retryable: false })
-    let value: unknown
-    try { value = await this.branchDeletionRequest(repositoryPath, true, 'restore_remote_tip', { receipt_id: receiptId, endpoint, name }) }
-    catch (error) { const cause = toBackendError(error); throw new BackendError({ code: cause.code, message: `${cause.message}; inspect branches and recovery history before retrying`, retryable: false }) }
-    if (!isRecord(value) || value.code !== 0) throw new BackendError({ code: 'branch_restore_uncertain', message: 'Recovery outcome is uncertain; inspect branches before retrying', retryable: false })
+  async mutateDesktopStash(
+    repositoryPath: string,
+    oid: string,
+    action: 'pop' | 'drop'
+  ): Promise<void> {
+    return this.stashBackend.mutateDesktopStash(repositoryPath, oid, action)
   }
 
-  async deleteRepositoryBranch(repositoryPath: string, name: string, expectedTip: string): Promise<void> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedTip)) throw new BackendError({ code: 'invalid_request', message: 'A reviewed branch tip is required', retryable: false })
-    const ref = `refs/heads/${name}`
-    const params = { name: ref, to_checkout: null, upstream: null }
-    const call = (method: 'delete_branch_preview' | 'delete_branch', extra: Record<string, unknown> = {}) =>
-      this.transport === 'wry'
-        ? this.request('git_info', { operation: { type: 'branch_deletion', repository_path: repositoryPath, operation: { method, ...params, ...extra } } })
-        : this.repositoryRead(repositoryPath, method, { ...params, ...extra })
-    const preview = await call('delete_branch_preview')
-    if (!isRecord(preview) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis) || !isRecord(preview.branch) || preview.branch.ref !== ref || preview.branch.oid !== expectedTip || preview.current !== false || preview.checkout !== null || preview.in_use_worktree !== null) throw new BackendError({ code: 'branch_changed', message: 'Branch or checkout changed; refresh before deleting', retryable: false })
-    let result: unknown
-    try {
-      result = await call('delete_branch', { basis: preview.basis, ref_only: true, force: true })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the branch and deletion recovery history before retrying`, retryable: false })
-    }
-    if (!isRecord(result) || result.code !== 0 || typeof result.receipt_id !== 'string' || !/^[a-f0-9-]{36}$/.test(result.receipt_id) || result.backup_ref !== `refs/desktop/deleted-branches/${result.receipt_id}`) throw new BackendError({ code: 'invalid_response', message: 'Branch deletion outcome is uncertain; inspect the branch and deletion recovery history', retryable: false })
+  async repositoryBlobSnapshot(
+    repositoryPath: string,
+    revision: string,
+    path: string
+  ): Promise<Uint8Array | null | 'unsupported'> {
+    return this.blobBackend.repositoryBlobSnapshot(
+      repositoryPath,
+      revision,
+      path
+    )
   }
 
-  async renameRepositoryBranch(repositoryPath: string, name: string, newName: string, expectedTip: string): Promise<void> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedTip)) throw new BackendError({ code: 'invalid_request', message: 'A reviewed branch tip is required', retryable: false })
-    const params = { name: `refs/heads/${name}`, new_name: newName }
-    const call = (method: 'rename_branch_preview' | 'rename_branch', extra: Record<string, unknown> = {}) =>
-      this.transport === 'wry'
-        ? this.request('git_info', { operation: { type: 'branch_rename', repository_path: repositoryPath, operation: { method, ...params, ...extra } } })
-        : this.repositoryRead(repositoryPath, method, { ...params, ...extra })
-    const preview = await call('rename_branch_preview')
-    if (!isRecord(preview) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis) || preview.name !== name || preview.new_name !== newName || preview.oid !== expectedTip) throw new BackendError({ code: 'branch_changed', message: 'Branch changed; refresh before renaming', retryable: false })
-    let result: unknown
-    try {
-      result = await call('rename_branch', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect branches, saved changes and rename history before retrying`, retryable: false })
-    }
-    if (isRecord(result) && result.code === 0 && name === newName && result.unchanged === true) return
-    if (!isRecord(result) || result.code !== 0 || !isRecord(result.receipt) || typeof result.receipt.id !== 'string' || !/^[a-f0-9-]{36}$/.test(result.receipt.id) || result.receipt.phase !== 'complete' || result.receipt.name !== name || result.receipt.new_name !== newName || result.receipt.oid !== expectedTip) throw new BackendError({ code: 'invalid_response', message: 'Branch rename outcome is uncertain; inspect branches, saved changes and rename history', retryable: false })
+  async repositoryBlobPrefix(
+    repositoryPath: string,
+    revision: string,
+    path: string,
+    length: number
+  ): Promise<string | null> {
+    return this.blobBackend.repositoryBlobPrefix(
+      repositoryPath,
+      revision,
+      path,
+      length
+    )
   }
 
-  private async desktopStashRequest(repositoryPath: string, method: 'stash_list' | 'renderer_stash_changes' | 'renderer_stash_save' | 'renderer_stash_pop' | 'renderer_stash_drop', params: Record<string, unknown>): Promise<unknown> {
-    return this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'stash_workflow', repository_path: repositoryPath, operation: { method, ...params } } })
-      : this.repositoryRead(repositoryPath, method, params)
+  async repositoryBlobChunk(
+    repositoryPath: string,
+    revision: string,
+    path: string,
+    offset: number,
+    length: number,
+    expectedOid: string | null
+  ): Promise<{ oid: string; size: number; data: string } | null> {
+    return this.blobBackend.repositoryBlobChunk(
+      repositoryPath,
+      revision,
+      path,
+      offset,
+      length,
+      expectedOid
+    )
   }
 
-  async repositoryStashChanges(repositoryPath: string, oid: string): Promise<string> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)) throw new BackendError({ code: 'invalid_request', message: 'Invalid stash object ID', retryable: false })
-    const value = await this.desktopStashRequest(repositoryPath, 'renderer_stash_changes', { oid })
-    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024) throw new BackendError({ code: 'invalid_response', message: 'Invalid stash changes response', retryable: false })
-    return value
-  }
-
-  async saveDesktopStash(repositoryPath: string, branch: string): Promise<boolean> {
-    let value: unknown
-    try { value = await this.desktopStashRequest(repositoryPath, 'renderer_stash_save', { branch }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect saved changes and the index before retrying`, retryable: false })
-    }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || typeof value.created !== 'boolean' || typeof value.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Stash save outcome is uncertain; inspect saved changes and the index', retryable: false })
-    if (value.code !== 0) throw new BackendError({ code: 'git_error', message: `${value.stderr || 'Stash save failed'}; inspect saved changes and the index`, retryable: false })
-    return value.created
-  }
-
-  async mutateDesktopStash(repositoryPath: string, oid: string, action: 'pop' | 'drop'): Promise<void> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid)) throw new BackendError({ code: 'invalid_request', message: 'Invalid stash object ID', retryable: false })
-    const listing = await this.desktopStashRequest(repositoryPath, 'stash_list', {})
-    if (!isRecord(listing) || typeof listing.basis !== 'string' || !/^[a-f0-9]{64}$/.test(listing.basis) || typeof listing.has_more !== 'boolean' || !Array.isArray(listing.entries) || listing.entries.length > 1000) throw new BackendError({ code: 'invalid_response', message: 'Invalid stash list', retryable: false })
-    let selected: number | undefined
-    for (const [position, entry] of listing.entries.entries()) {
-      if (!isRecord(entry) || entry.index !== position || typeof entry.oid !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.oid) || !(entry.branch === null || typeof entry.branch === 'string')) throw new BackendError({ code: 'invalid_response', message: 'Invalid stash entry', retryable: false })
-      if (selected === undefined && entry.oid === oid && typeof entry.branch === 'string' && entry.branch.length > 0) selected = position
-    }
-    if (selected === undefined) {
-      if (listing.has_more) throw new BackendError({ code: 'unsupported', message: 'The selected stash is outside the supported list; refresh saved changes', retryable: false })
-      return
-    }
-    let value: unknown
-    try { value = await this.desktopStashRequest(repositoryPath, action === 'pop' ? 'renderer_stash_pop' : 'renderer_stash_drop', { oid, index: selected, basis: listing.basis }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the working tree and saved changes before retrying`, retryable: false })
-    }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || typeof value.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Stash outcome is uncertain; inspect the working tree and saved changes', retryable: false })
-    if (action === 'pop') {
-      if (value.code === 1 && value.conflicted === true && value.retained === true) return
-      if (value.code === 0 && value.retained === false) return
-      if (value.code === 0 && value.retained === true) throw new BackendError({ code: 'stash_retained', message: 'Changes were restored, but the saved stash was retained; inspect it before retrying', retryable: false })
-    } else if (value.code === 0) return
-    throw new BackendError({ code: 'git_error', message: `${value.stderr || 'Stash operation failed'}; inspect the working tree and saved changes`, retryable: false })
-  }
-
-  async reviewBranchCheckout(repositoryPath: string, reference: string, expectedTip: string): Promise<{ basis: string; dirty: boolean; sourceBranch: string | null; sourceHead: string | null; sourceStash: string | null }> {
-    if (!/^(?:refs\/heads\/|refs\/remotes\/)/.test(reference) || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedTip)) throw new BackendError({ code: 'invalid_request', message: 'Invalid branch checkout target', retryable: false })
-    const params = { branch: reference }
-    const value = this.transport === 'wry'
-      ? await this.request('git_info', { operation: { type: 'branch_checkout', repository_path: repositoryPath, operation: { method: 'checkout_preview', ...params } } })
-      : await this.repositoryRead(repositoryPath, 'checkout_preview', params)
-    if (!isRecord(value) || typeof value.basis !== 'string' || !/^[a-f0-9]{64}$/.test(value.basis) || typeof value.dirty !== 'boolean' || !isRecord(value.target) || value.target.reference !== reference || value.target.oid !== expectedTip || !(value.source_branch === null || typeof value.source_branch === 'string') || !(value.source_head === null || (typeof value.source_head === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.source_head))) || !(value.source_stash === null || (isRecord(value.source_stash) && typeof value.source_stash.oid === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.source_stash.oid)))) throw new BackendError({ code: 'branch_changed', message: 'Branch checkout state changed; refresh and review it again', retryable: false })
-    if (value.occupied_worktree !== null) throw new BackendError({ code: 'branch_in_use', message: 'The branch is checked out in another worktree; refresh worktrees', retryable: false })
-    const sourceStash = isRecord(value.source_stash) && typeof value.source_stash.oid === 'string' ? value.source_stash.oid : null
-    return { basis: value.basis, dirty: value.dirty, sourceBranch: value.source_branch, sourceHead: value.source_head, sourceStash }
-  }
-
-  async checkoutReviewedBranch(repositoryPath: string, reference: string, basis: string, strategy: 'AskForConfirmation' | 'StashOnCurrentBranch' | 'MoveToNewBranch', replaceStash: boolean): Promise<void> {
-    if (!/^[a-f0-9]{64}$/.test(basis)) throw new BackendError({ code: 'invalid_request', message: 'Invalid checkout review', retryable: false })
-    const operation = { method: 'checkout', branch: reference, strategy, basis, replace_stash: replaceStash, restore_index: false }
-    let value: unknown
-    try {
-      value = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'branch_checkout', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, 'checkout', operation)
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the branch, working tree and checkout history before retrying`, retryable: false })
-    }
-    if (isRecord(value) && value.code === 0 && value.unchanged === true) return
-    if (!isRecord(value) || value.code !== 0 || value.checked_out !== true || typeof value.receipt_id !== 'string' || !/^[a-f0-9-]{36}$/.test(value.receipt_id)) throw new BackendError({ code: 'checkout_unconfirmed', message: 'Checkout did not complete; inspect the branch and checkout history before retrying', retryable: false })
-  }
-
-  async checkoutDirectBranch(repositoryPath: string, reference: string, expectedTip: string, allowFileProtocol: boolean): Promise<void> {
-    const review = await this.reviewBranchCheckout(repositoryPath, reference, expectedTip)
-    const operation = { method: 'renderer_checkout_direct', branch: reference, basis: review.basis, allow_file_protocol: allowFileProtocol }
-    let value: unknown
-    try {
-      value = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'branch_checkout', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the branch, working tree and checkout history before retrying`, retryable: false })
-    }
-    if (isRecord(value) && value.code === 0 && value.unchanged === true) return
-    if (!isRecord(value) || value.code !== 0 || value.checked_out !== true || typeof value.receipt_id !== 'string' || !/^[a-f0-9-]{36}$/.test(value.receipt_id)) throw new BackendError({ code: 'checkout_unconfirmed', message: 'Checkout did not complete; inspect the branch and checkout history before retrying', retryable: false })
-  }
-
-  async checkoutDetachedCommit(repositoryPath: string, commit: string, allowFileProtocol: boolean): Promise<void> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new BackendError({ code: 'invalid_request', message: 'A complete commit object ID is required', retryable: false })
-    const call = (method: 'renderer_detach_preview' | 'renderer_detach', extra: Record<string, unknown> = {}) =>
-      this.transport === 'wry'
-        ? this.request('git_info', { operation: { type: 'branch_checkout', repository_path: repositoryPath, operation: { method, commit, ...extra } } })
-        : this.repositoryRead(repositoryPath, method, { commit, ...extra })
-    const preview = await call('renderer_detach_preview')
-    if (!isRecord(preview) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis) || !isRecord(preview.target) || preview.target.detached !== true || preview.target.oid !== commit) throw new BackendError({ code: 'invalid_response', message: 'Invalid commit checkout review', retryable: false })
-    let value: unknown
-    try { value = await call('renderer_detach', { basis: preview.basis, allow_file_protocol: allowFileProtocol }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect HEAD, the working tree and checkout history before retrying`, retryable: false })
-    }
-    if (isRecord(value) && value.code === 0 && value.unchanged === true) return
-    if (!isRecord(value) || value.code !== 0 || value.checked_out !== true || typeof value.receipt_id !== 'string' || !/^[a-f0-9-]{36}$/.test(value.receipt_id)) throw new BackendError({ code: 'checkout_unconfirmed', message: 'Commit checkout outcome is uncertain; inspect HEAD and checkout history', retryable: false })
-  }
-
-  async revertReviewedCommit(repositoryPath: string, commit: string, expected: { readonly head: string; readonly branch: string | null; readonly merge: boolean }): Promise<void> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (!oid.test(commit) || !oid.test(expected.head) || (expected.branch !== null && !expected.branch.startsWith('refs/heads/'))) throw new BackendError({ code: 'invalid_request', message: 'A reviewed commit and current branch are required', retryable: false })
-    const call = (method: 'renderer_revert_preview' | 'renderer_revert', extra: Record<string, unknown> = {}) =>
-      this.transport === 'wry'
-        ? this.request('git_info', { operation: { type: 'revert_commit', repository_path: repositoryPath, operation: { method, commit, ...extra } } })
-        : this.repositoryRead(repositoryPath, method, { commit, ...extra })
-    const preview = await call('renderer_revert_preview')
-    if (!isRecord(preview) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis) || preview.commit !== commit || preview.head !== expected.head || preview.branch !== expected.branch || preview.mainline !== (expected.merge ? 1 : null)) throw new BackendError({ code: 'revert_changed', message: 'The selected commit or current branch changed; refresh before reverting', retryable: false })
-    let value: unknown
-    try { value = await call('renderer_revert', { basis: preview.basis }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect HEAD, conflicts and revert state before retrying`, retryable: false })
-    }
-    if (!isRecord(value) || !Number.isSafeInteger(value.code) || value.commit !== commit || value.head_before !== expected.head || typeof value.head_after !== 'string' || !oid.test(value.head_after) || typeof value.stderr !== 'string' || typeof value.stdout !== 'string' || !['complete', 'conflict', 'failed'].includes(String(value.outcome))) throw new BackendError({ code: 'invalid_response', message: 'Revert outcome is uncertain; inspect HEAD and revert state', retryable: false })
-    if (value.outcome === 'complete' && value.code === 0 && value.head_after !== expected.head) return
-    if (value.outcome === 'conflict' && value.code !== 0 && value.head_after === expected.head) throw new BackendError({ code: 'revert_conflict', message: 'Revert has conflicts; resolve them or abort the revert before continuing', retryable: false })
-    throw new BackendError({ code: 'revert_failed', message: `${value.stderr || 'Revert did not complete'}; inspect HEAD and revert state before retrying`, retryable: false })
-  }
-
-  async repositoryBlobSnapshot(repositoryPath: string, revision: string, path: string): Promise<Uint8Array | null | 'unsupported'> {
-    const previous = this.comparisonTurn
-    let releaseTurn!: () => void
-    this.comparisonTurn = new Promise(resolve => { releaseTurn = resolve })
-    await previous
-    try {
-      let value: unknown
-      try {
-        value = await this.repositoryRendererRequest(repositoryPath, 'renderer_blob_snapshot', { revision, path })
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ''
-        if (/invalid typed repository request|invalid Git identity request|unknown variant [`'“]?renderer_blob_snapshot/i.test(message)) return 'unsupported'
-        throw error
-      }
-      if (value === null) return null
-      if (isRecord(value) && value.kind === 'too_large') return 'unsupported'
-      const result = await this.decodeComparisonSnapshot(repositoryPath, value, false)
-      if (!(result instanceof Uint8Array)) throw new BackendError({ code: 'invalid_response', message: 'Invalid blob snapshot', retryable: false })
-      return result
-    } finally { releaseTurn() }
-  }
-
-  async repositoryBlobPrefix(repositoryPath: string, revision: string, path: string, length: number): Promise<string | null> {
-    if (!Number.isSafeInteger(length) || length < 0 || length > 1024 * 1024) throw new BackendError({ code: 'invalid_request', message: 'Invalid blob preview length', retryable: false })
-    const value = await this.repositoryRendererRequest(repositoryPath, 'renderer_blob_prefix', { revision, path, length })
-    if (value !== null && (typeof value !== 'string' || value.length > Math.ceil(length / 3) * 4 || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))) throw new BackendError({ code: 'invalid_response', message: 'Invalid blob preview response', retryable: false })
-    if (typeof value === 'string' && value.length / 4 * 3 - (value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0) > length) throw new BackendError({ code: 'invalid_response', message: 'Oversized blob preview response', retryable: false })
-    return value as string | null
-  }
-
-  async repositoryBlobChunk(repositoryPath: string, revision: string, path: string, offset: number, length: number, expectedOid: string | null): Promise<{ oid: string; size: number; data: string } | null> {
-    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > 1024 * 1024 || (expectedOid !== null && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedOid))) throw new BackendError({ code: 'invalid_request', message: 'Invalid blob chunk request', retryable: false })
-    const value = await this.repositoryRendererRequest(repositoryPath, 'renderer_blob_chunk', { revision, path, offset, length, expected_oid: expectedOid })
-    if (value === null && expectedOid === null && offset === 0) return null
-    if (!isRecord(value) || typeof value.oid !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(value.oid) || (expectedOid !== null && value.oid !== expectedOid) || !Number.isSafeInteger(value.size) || (value.size as number) < offset || typeof value.data !== 'string' || value.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value.data)) throw new BackendError({ code: 'invalid_response', message: 'Invalid blob chunk response', retryable: false })
-    const bytes = value.data.length / 4 * 3 - (value.data.endsWith('==') ? 2 : value.data.endsWith('=') ? 1 : 0)
-    if (bytes !== Math.min(length, (value.size as number) - offset)) throw new BackendError({ code: 'invalid_response', message: 'Incomplete blob chunk response', retryable: false })
-    return { oid: value.oid, size: value.size as number, data: value.data }
-  }
-
-  async repositoryRendererWorkingDiff(repositoryPath: string, path: string, base: 'head' | 'index' | 'empty', hideWhitespace: boolean, noTextconv: boolean): Promise<{ stdout: string; stderr: string }> {
-    const value = await this.repositoryRendererRequest(repositoryPath, 'renderer_working_diff', { path, base, hide_whitespace: hideWhitespace, no_textconv: noTextconv })
-    const valid = (v: unknown): v is string => typeof v === 'string' && v.length <= 3_000_000 && v.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(v)
-    if (!isRecord(value) || !valid(value.stdout) || !valid(value.stderr)) throw new BackendError({ code: 'invalid_response', message: 'Invalid working diff response', retryable: false })
-    return { stdout: value.stdout, stderr: value.stderr }
-  }
-
-  async repositoryDiscardBatchPreview(repositoryPath: string, paths: ReadonlyArray<string>): Promise<{ readonly basis: string; readonly files: ReadonlyArray<string> }> {
-    if (paths.length === 0 || paths.length > 4096 || new Set(paths).size !== paths.length) throw new BackendError({ code: 'invalid_request', message: 'Select distinct files to discard', retryable: false })
-    if (this.transport === 'ws' && new TextEncoder().encode(JSON.stringify({ method: 'discard_batch', paths, basis: 'f'.repeat(64), id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length > 65536) throw new BackendError({ code: 'invalid_request', message: 'The selected files exceed the bridge request limit', retryable: false })
-    const value = await this.repositoryRendererRequest(repositoryPath, 'discard_batch_preview', { paths })
-    if (!isRecord(value) || typeof value.basis !== 'string' || !/^[a-f0-9]{64}$/.test(value.basis) || !Array.isArray(value.files) || value.files.length === 0 || value.files.length > 8192) throw new BackendError({ code: 'invalid_response', message: 'Invalid discard review', retryable: false })
-    const seen = new Set<string>()
-    const files = value.files.map(entry => {
-      if (!isRecord(entry) || !isBackendGitPath(entry.path)) throw new BackendError({ code: 'invalid_response', message: 'Invalid discard review path', retryable: false })
-      let path: string
-      try { path = typeof entry.path === 'string' ? entry.path : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(new Uint8Array(entry.path.bytes)) }
-      catch { throw new BackendError({ code: 'unsupported_path', message: 'An affected filename cannot be represented safely; review it using the command line', retryable: false }) }
-      if (!path || path.includes('\0') || seen.has(path)) throw new BackendError({ code: 'invalid_response', message: 'Invalid discard review path', retryable: false })
-      seen.add(path)
-      return path
-    })
-    if (paths.some(path => !seen.has(path))) throw new BackendError({ code: 'invalid_response', message: 'Discard review omitted a selected path', retryable: false })
-    return { basis: value.basis, files }
-  }
-
-  async repositoryDiscardBatch(repositoryPath: string, paths: ReadonlyArray<string>, basis: string): Promise<string> {
-    let result: unknown
-    try { result = await this.repositoryRendererRequest(repositoryPath, 'discard_batch', { paths, basis }) }
-    catch (error) { const cause = toBackendError(error); throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the files and recovery history before retrying`, retryable: false, recoveryId: cause.recoveryId }) }
-    if (!isRecord(result) || result.code !== 0 || typeof result.undo_id !== 'string' || !/^[a-f0-9-]{36}$/.test(result.undo_id)) throw new BackendError({ code: 'invalid_response', message: 'Discard outcome is uncertain; inspect the files and recovery history', retryable: false })
-    return result.undo_id
-  }
-
-  async repositoryDiscardHistory(repositoryPath: string): Promise<ReadonlyArray<IDiscardRecoveryRecord>> {
-    const value = await this.repositoryRendererRequest(repositoryPath, 'list_discards', {})
-    const invalid = () => new BackendError({ code: 'invalid_response', message: 'Invalid discard recovery history', retryable: false })
-    if (!Array.isArray(value) || value.length > 1000) throw invalid()
-    const ids = new Set<string>()
-    return value.map(entry => {
-      if (!isRecord(entry) || typeof entry.id !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(entry.id) || ids.has(entry.id) || typeof entry.state !== 'string' || !['applied', 'prepared', 'undone', 'invalid'].includes(entry.state) || typeof entry.created_ns !== 'number' || !Number.isFinite(entry.created_ns) || entry.created_ns < 0 || entry.created_ns / 1_000_000 > 8_640_000_000_000_000) throw invalid()
-      ids.add(entry.id)
-      if (entry.state === 'invalid') return { id: entry.id, state: 'invalid', createdMs: 0, purpose: 'unknown', files: [], unavailableLfs: 0 }
-      if (!Array.isArray(entry.files) || !entry.files.every(file => isRecord(file) && typeof file.display_path === 'string') || typeof entry.purpose !== 'string' || !['discard', 'conflict_choice', 'conflict_stage'].includes(entry.purpose) || typeof entry.lfs_payloads_unavailable !== 'number' || !Number.isSafeInteger(entry.lfs_payloads_unavailable) || entry.lfs_payloads_unavailable < 0) throw invalid()
-      return { id: entry.id, state: entry.state as IDiscardRecoveryRecord['state'], createdMs: Math.floor(entry.created_ns / 1_000_000), purpose: entry.purpose as IDiscardRecoveryRecord['purpose'], files: entry.files.map(file => file.display_path as string), unavailableLfs: entry.lfs_payloads_unavailable }
-    })
-  }
-
-  async repositoryWorkingDiff(repositoryPath: string, path: string): Promise<ICopilotCommitDiff> {
-    const result = await this.repositoryRendererRequest(repositoryPath, 'diff_detail', { path, staged: false })
-    if (!isCopilotCommitDiff(result)) throw new BackendError({ code: 'invalid_response', message: 'Invalid working diff response', retryable: false })
+  async repositoryWorkingDiff(
+    repositoryPath: string,
+    path: string
+  ): Promise<ICopilotCommitDiff> {
+    const result = await this.repositoryRendererRequest(
+      repositoryPath,
+      'diff_detail',
+      { path, staged: false }
+    )
+    if (!isCopilotCommitDiff(result))
+      throw invalidResponse('Invalid working diff response')
     return result
   }
 
-  async repositoryStageSelectedLines(repositoryPath: string, path: string, basis: string, lines: ReadonlyArray<number>): Promise<void> {
-    return this.repositoryStageLines(repositoryPath, path, undefined, basis, lines)
-  }
-
-  async repositoryStageRenamedLines(repositoryPath: string, path: string, originalPath: string, basis: string, lines: ReadonlyArray<number>, preserveSource = false): Promise<void> {
-    return this.repositoryStageLines(repositoryPath, path, originalPath, basis, lines, preserveSource)
-  }
-
-  private async repositoryStageLines(repositoryPath: string, path: string, originalPath: string | undefined, basis: string, lines: ReadonlyArray<number>, preserveSource = false): Promise<void> {
-    if (!/^[a-f0-9]{64}$/.test(basis) || lines.length === 0 || lines.some(line => !Number.isSafeInteger(line) || line < 0) || new Set(lines).size !== lines.length) throw new BackendError({ code: 'invalid_request', message: 'Invalid line selection', retryable: false })
-    const method = originalPath === undefined ? 'select_diff' : 'select_renamed_diff'
-    const params = originalPath === undefined ? { path, staged: false, basis, lines } : { path, original_path: originalPath, basis, lines, preserve_source: preserveSource }
-    const size = new TextEncoder().encode(JSON.stringify({ method, ...params, id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576)) throw new BackendError({ code: 'invalid_request', message: 'Line selection exceeds the request limit', retryable: false })
-    let result: unknown
-    try { result = await this.repositoryRendererRequest(repositoryPath, method, params) }
-    catch (error) { const cause = toBackendError(error); throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the index before retrying`, retryable: false }) }
-    if (!isRecord(result) || result.code !== 0 || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Line staging outcome is uncertain; inspect the index', retryable: false })
-  }
-
-  async repositoryDiscardSelection(repositoryPath: string, path: string, selection: { readonly basis: string; readonly lines: ReadonlyArray<number> }): Promise<string> {
-    const params = { path, scope: 'working_tree', selection }
-    if (this.transport === 'ws' && new TextEncoder().encode(JSON.stringify({ ...params, method: 'discard', basis: 'f'.repeat(64), id: Number.MAX_SAFE_INTEGER, repository_id: 'f'.repeat(64) })).length > 65536) {
-      throw new BackendError({ code: 'invalid_request', message: 'The selected lines exceed the bridge request limit', retryable: false })
-    }
-    const preview = await this.repositoryRendererRequest(repositoryPath, 'discard_preview', params)
-    if (!isRecord(preview) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid discard preview', retryable: false })
-    }
+  async undoRepositoryDiscard(
+    repositoryPath: string,
+    undoId: string
+  ): Promise<void> {
     let result: unknown
     try {
-      result = await this.repositoryRendererRequest(repositoryPath, 'discard', { ...params, basis: preview.basis })
+      result = await this.repositoryRendererRequest(
+        repositoryPath,
+        'undo_discard',
+        { undo_id: undoId }
+      )
     } catch (error) {
       const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the file and recovery history before retrying`, retryable: false, recoveryId: cause.recoveryId })
-    }
-    if (!isRecord(result) || result.code !== 0 || typeof result.undo_id !== 'string' || !/^[a-f0-9-]{36}$/.test(result.undo_id)) {
-      throw new BackendError({ code: 'invalid_response', message: 'Discard outcome is uncertain; inspect the file and recovery history', retryable: false })
-    }
-    return result.undo_id
-  }
-
-  async undoRepositoryDiscard(repositoryPath: string, undoId: string): Promise<void> {
-    let result: unknown
-    try {
-      result = await this.repositoryRendererRequest(repositoryPath, 'undo_discard', { undo_id: undoId })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the file and recovery history before retrying`, retryable: false, recoveryId: cause.recoveryId })
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect the file and recovery history before retrying`,
+        retryable: false,
+        recoveryId: cause.recoveryId,
+      })
     }
     if (!isRecord(result) || result.code !== 0) {
-      throw new BackendError({ code: 'invalid_response', message: 'Undo outcome is uncertain; inspect the file and recovery history', retryable: false })
+      throw new BackendError({
+        code: 'invalid_response',
+        message:
+          'Undo outcome is uncertain; inspect the file and recovery history',
+        retryable: false,
+      })
     }
   }
 
-  async forgetRepositoryDiscard(repositoryPath: string, undoId: string): Promise<void> {
+  async forgetRepositoryDiscard(
+    repositoryPath: string,
+    undoId: string
+  ): Promise<void> {
     let result: unknown
     try {
-      result = await this.repositoryRendererRequest(repositoryPath, 'forget_discard', { undo_id: undoId })
+      result = await this.repositoryRendererRequest(
+        repositoryPath,
+        'forget_discard',
+        { undo_id: undoId }
+      )
     } catch (error) {
       const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect recovery history before retrying`, retryable: false })
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect recovery history before retrying`,
+        retryable: false,
+      })
     }
     if (!isRecord(result) || result.code !== 0) {
-      throw new BackendError({ code: 'invalid_response', message: 'Backup deletion outcome is uncertain; inspect recovery history', retryable: false })
+      throw new BackendError({
+        code: 'invalid_response',
+        message:
+          'Backup deletion outcome is uncertain; inspect recovery history',
+        retryable: false,
+      })
     }
   }
 
   /** Complete an existing merge or squash with Git's prepared message. */
-  async finishRepositoryMergeCommit(repositoryPath: string): Promise<string> {
-    const operation = { method: 'renderer_finish_merge_commit' }
-    let result: unknown
-    try {
-      result = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'finish_merge_commit', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect HEAD and the index before retrying`, retryable: false })
-    }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Merge commit outcome is uncertain; inspect HEAD and the index', retryable: false })
-    if (result.code !== 0) throw new BackendError({ code: 'git_error', message: `${result.stderr || 'Unable to complete the merge'}; inspect HEAD and the index`, retryable: false })
-    return result.stdout
-  }
-
   /** Abort a squash only if the reviewed branch and tip are still current. */
-  async abortRepositorySquashMerge(repositoryPath: string, expectedHead: string, expectedBranch: string): Promise<void> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expectedHead) || !expectedBranch.startsWith('refs/heads/') || /[\0\r\n]/.test(expectedBranch)) throw new BackendError({ code: 'invalid_request', message: 'Invalid squash abort basis', retryable: false })
-    const operation = { method: 'renderer_abort_squash', expected_head: expectedHead, expected_branch: expectedBranch }
-    let result: unknown
-    try {
-      result = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'abort_git_operation', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the branch, index and working files before retrying`, retryable: false })
-    }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Squash abort outcome is uncertain; inspect the repository', retryable: false })
-    if (result.code !== 0) throw new BackendError({ code: 'git_error', message: `${result.stderr || 'Unable to abort the squash'}; inspect the repository`, retryable: false })
-  }
-
   /** Refresh a named remote's HEAD after reviewing its configuration and refs. */
-  async refreshRepositoryRemoteHead(repositoryPath: string, remote: string, expectedUrl: string, isBackgroundTask: boolean): Promise<void | 'unsupported'> {
-    const request = { remote, expected_url: expectedUrl, recurse_submodules: false, is_background_task: isBackgroundTask }
-    const call = (method: 'renderer_remote_head_preview' | 'renderer_remote_head', extra: Record<string, unknown> = {}) => this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'fetch_remote', repository_path: repositoryPath, operation: { method, request, ...extra } } }, method === 'renderer_remote_head' ? { deadlineMs: 3_600_000 } : {})
-      : this.repositoryRead(repositoryPath, method, { request, ...extra }, method === 'renderer_remote_head' ? { deadlineMs: 3_600_000 } : {})
-    const preview = await call('renderer_remote_head_preview')
-    if (isRecord(preview) && preview.kind === 'unsupported') {
-      if (this.transport === 'wry') return 'unsupported'
-      throw new BackendError({ code: 'unsupported', message: 'Remote HEAD cannot be reviewed by this backend', retryable: false })
-    }
-    if (!isRecord(preview) || preview.remote !== remote || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid remote HEAD review', retryable: false })
-    let result: unknown
-    try { result = await call('renderer_remote_head', { basis: preview.basis }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: 'Remote HEAD outcome is uncertain; inspect the remote reference before retrying', retryable: false })
-    }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || ![0, 1, 128].includes(result.code as number)) throw new BackendError({ code: 'git_error', message: 'Unable to update remote HEAD; inspect the remote reference before retrying', retryable: false })
-  }
-
   /** Pull a reviewed remote once; a failed invocation must never be retried automatically. */
-  async pullRepositoryRemote(repositoryPath: string, request: {
-    readonly remote: string
-    readonly expected_url: string
-    readonly no_verify: boolean
-    readonly report_progress: boolean
-    readonly require_hook_callbacks: boolean
-    readonly expected_saml_owner?: string
-  }, onProgress?: (chunk: FetchProgressChunk) => void): Promise<PullFailure | undefined> {
-    if (onProgress && this.transport === 'wry' && typeof (window as any).__desktop?.invokeWithProgress !== 'function') {
-      throw new FetchPreviewUnsupported('Native pull progress is unavailable')
-    }
-    const call = (method: 'renderer_pull_preview' | 'renderer_pull', extra: Record<string, unknown> = {}) => {
-      const options = method === 'renderer_pull' ? { onProgress, deadlineMs: 3_600_000 } : {}
-      return this.transport === 'wry'
-        ? this.request('git_info', { operation: { type: 'fetch_remote', repository_path: repositoryPath, operation: { method, request, ...extra } } }, options)
-        : this.repositoryRead(repositoryPath, method, { request, ...extra }, options)
-    }
-    let preview: unknown
-    try {
-      preview = await call('renderer_pull_preview')
-    } catch (error) {
-      // Older Wry hosts reject an unknown operation while decoding this
-      // read-only preview. No Git mutation has been admitted at this point.
-      if (this.transport === 'wry' && toBackendError(error).message.endsWith('invalid Git identity request')) {
-        throw new FetchPreviewUnsupported('Native pull is unavailable in this host')
-      }
-      throw error
-    }
-    if (isRecord(preview) && ['unsupported', 'unsupported_hooks', 'unsupported_submodules'].includes(String(preview.kind))) {
-      throw new FetchPreviewUnsupported('Pull requires functionality not available in the native backend')
-    }
-    if (!isRecord(preview) || preview.remote !== request.remote || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid pull review', retryable: false })
-    }
-    let result: unknown
-    try {
-      result = await call('renderer_pull', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: 'Pull outcome is uncertain; inspect the repository before retrying', retryable: false })
-    }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || (result.error_kind !== null && !(typeof result.error_kind === 'string' && (fetchErrorKinds.includes(result.error_kind as FetchErrorKind) || ['merge_conflicts', 'rebase_conflicts', 'merge_local_changes', 'rebase_local_changes', 'local_changes_overwritten', 'unrelated_histories', 'config_lock_exists', 'no_matching_remote_branch', 'no_existing_remote_branch', 'missing_upstream'].includes(result.error_kind))))) {
-      throw new BackendError({ code: 'invalid_response', message: 'Pull outcome is uncertain; inspect the repository', retryable: false })
-    }
-    if (result.code === 0) {
-      if (result.error_kind !== null) throw new BackendError({ code: 'invalid_response', message: 'Invalid pull result; inspect the repository', retryable: false })
-      return
-    }
-    return { exitCode: result.code as number, errorKind: result.error_kind as PullFailure['errorKind'] }
-  }
-
   /** Fetch a named remote after reviewing its configuration and repository state. */
-  async fetchRepositoryRemote(repositoryPath: string, remote: string, expectedUrl: string, recurseSubmodules: boolean, isBackgroundTask = false, expectedSamlOwner?: string, onProgress?: (chunk: FetchProgressChunk) => void, refspec?: string): Promise<FetchFailure | undefined> {
-    if (onProgress && this.transport === 'wry' && typeof (window as any).__desktop?.invokeWithProgress !== 'function') {
-      throw new BackendError({ code: 'unsupported', message: 'Native fetch progress is unavailable', retryable: false })
-    }
-    const request = { remote, expected_url: expectedUrl, recurse_submodules: recurseSubmodules, is_background_task: isBackgroundTask, report_progress: onProgress !== undefined, ...(expectedSamlOwner === undefined ? {} : { expected_saml_owner: expectedSamlOwner }), ...(refspec === undefined ? {} : { refspec }) }
-    const call = (method: 'renderer_fetch_preview' | 'renderer_fetch', extra: Record<string, unknown> = {}) => {
-      const options = method === 'renderer_fetch' ? { onProgress, deadlineMs: 3_600_000 } : {}
-      return this.transport === 'wry'
-        ? this.request('git_info', { operation: { type: 'fetch_remote', repository_path: repositoryPath, operation: { method, request, ...extra } } }, options)
-        : this.repositoryRead(repositoryPath, method, { request, ...extra }, options)
-    }
-    const preview = await call('renderer_fetch_preview')
-    if (isRecord(preview) && preview.kind === 'unsupported') throw new FetchPreviewUnsupported('Fetch URL cannot be safely reviewed')
-    if (!isRecord(preview) || preview.remote !== remote || preview.recurse_submodules !== recurseSubmodules || (refspec !== undefined && preview.refspec !== refspec) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid fetch review', retryable: false })
-    let result: unknown
-    try { result = await call('renderer_fetch', { basis: preview.basis }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: 'Fetch outcome is uncertain; inspect remote refs and FETCH_HEAD before retrying', retryable: false })
-    }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || (result.error_kind !== null && !(typeof result.error_kind === 'string' && fetchErrorKinds.includes(result.error_kind as FetchErrorKind)))) throw new BackendError({ code: 'invalid_response', message: 'Fetch outcome is uncertain; inspect remote refs and FETCH_HEAD', retryable: false })
-    if (result.code === 0) {
-      if (result.error_kind !== null) throw new BackendError({ code: 'invalid_response', message: 'Invalid fetch result', retryable: false })
-      return
-    }
-    return { exitCode: result.code as number, errorKind: result.error_kind as FetchErrorKind | null }
-  }
-
   /** Push a reviewed branch and selected tags using the repository's assigned account. */
-  async pushRepositoryRemote(repositoryPath: string, request: {
-    readonly remote: string
-    readonly expected_url: string
-    readonly local_branch: string
-    readonly remote_branch: string | null
-    readonly tags: ReadonlyArray<string>
-    readonly force_with_lease: boolean
-    readonly no_verify: boolean
-    readonly report_progress: boolean
-    readonly require_hook_callbacks: boolean
-    readonly interactive_hook_decision?: boolean
-  }, onProgress?: (chunk: FetchProgressChunk) => void, checkDestinations?: (destinations: ReadonlyArray<string>) => Promise<void>, onHookProgress?: (event: ICommitHookProgress) => void, signal?: AbortSignal, onHookFailure?: (output: Uint8Array) => Promise<'abort' | 'ignore'>): Promise<PushFailure | undefined> {
-    if ((onProgress || request.require_hook_callbacks) && this.transport === 'wry' && typeof (window as any).__desktop?.invokeWithProgress !== 'function') {
-      throw new BackendError({ code: 'unsupported', message: 'Native push progress is unavailable', retryable: false })
-    }
-    const call = (method: 'renderer_push_preview' | 'renderer_push', extra: Record<string, unknown> = {}) => {
-      const options = method === 'renderer_push' ? {
-        onProgress,
-        signal,
-        deadlineMs: 3_600_000,
-        onCommitEvent: request.require_hook_callbacks ? (event: unknown) => {
-          if (isRecord(event) && event.event === 'commit_hook_progress' && event.checkpoint_id === 'push' && event.hook_name === 'pre-push' && (event.status === 'started' || event.status === 'finished' || event.status === 'failed')) {
-            onHookProgress?.({ hookName: event.hook_name, status: event.status })
-          } else if (isRecord(event) && event.event === 'hook_decision' && typeof event.decision_id === 'string' && /^[0-9a-f-]{36}$/.test(event.decision_id)) {
-            const decisionId = event.decision_id
-            const requestId = event.request_id
-            const respond = (ignore: boolean) => {
-              if (this.transport === 'wry') {
-                this.wry!.hookDecision(decisionId, ignore)
-              } else if (this.transport === 'ws' && typeof requestId === 'number') {
-                this.ws!.hookDecision(requestId, decisionId, ignore)
-              }
-            }
-            try {
-              if (typeof event.output !== 'string' || event.output.length > 32768) { respond(false); return }
-              const output = Uint8Array.from(atob(event.output), character => character.charCodeAt(0))
-              Promise.resolve(onHookFailure?.(output) ?? 'abort').then(value => respond(value === 'ignore'), () => respond(false))
-            } catch { respond(false) }
-          }
-        } : undefined,
-      } : {}
-      return this.transport === 'wry'
-        ? this.request('git_info', { operation: { type: 'fetch_remote', repository_path: repositoryPath, operation: { method, request, ...extra } } }, options)
-        : this.repositoryRead(repositoryPath, method, { request, ...extra }, options)
-    }
-    const preview = await call('renderer_push_preview')
-    if (isRecord(preview) && preview.kind === 'unsupported') throw new FetchPreviewUnsupported('Push URL cannot be safely reviewed')
-    if (isRecord(preview) && preview.kind === 'unsupported_hooks') throw new NativePushHooksUnsupported('This push requires pre-push hook interaction, which is not yet supported in the Rust shell')
-    if (!isRecord(preview) || !isRecord(preview.request) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis) || !Array.isArray(preview.destinations) || preview.destinations.length === 0 || preview.destinations.length > 32 || preview.destinations.some(value => typeof value !== 'string')) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid push review', retryable: false })
-    }
-    const reviewedRequest = preview.request
-    if (Object.entries(request).some(([key, value]) => key === 'tags' ? !Array.isArray(reviewedRequest.tags) || JSON.stringify(reviewedRequest.tags) !== JSON.stringify(value) : reviewedRequest[key] !== value)) {
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid push review', retryable: false })
-    }
-    await checkDestinations?.(preview.destinations)
-    let result: unknown
-    try { result = await call('renderer_push', { basis: preview.basis }) }
-    catch {
-      throw new BackendError({ code: 'push_outcome_uncertain', message: 'Push outcome is uncertain; inspect the remote before retrying', retryable: false })
-    }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || (result.hook_failed !== undefined && typeof result.hook_failed !== 'boolean') || (result.error_kind !== null && !(typeof result.error_kind === 'string' && (fetchErrorKinds.includes(result.error_kind as FetchErrorKind) || pushErrorKinds.includes(result.error_kind as PushErrorKind))))) throw new BackendError({ code: 'push_outcome_uncertain', message: 'Push outcome is uncertain; inspect the remote', retryable: false })
-    if (result.code === 0) {
-      if (result.error_kind !== null || result.hook_failed === true) throw new BackendError({ code: 'push_outcome_uncertain', message: 'Invalid push result; inspect the remote', retryable: false })
-      return
-    }
-    return { exitCode: result.code as number, errorKind: result.error_kind as FetchErrorKind | PushErrorKind | null, hookFailed: result.hook_failed === true }
-  }
-
   /** Fast-forward reviewed local tracking branches without rewriting FETCH_HEAD. */
-  async fastForwardRepositoryBranches(repositoryPath: string, branches: ReadonlyArray<{ readonly ref: string; readonly sha: string; readonly upstreamRef: string; readonly upstreamSha: string }>, recurseSubmodules: boolean): Promise<void> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (branches.length === 0 || branches.length > 4096 || branches.some(branch => !branch.ref.startsWith('refs/heads/') || !branch.upstreamRef.startsWith('refs/remotes/') || !oid.test(branch.sha) || !oid.test(branch.upstreamSha) || branch.sha.length !== branch.upstreamSha.length)) throw new BackendError({ code: 'invalid_request', message: 'Reviewed tracking branches are required', retryable: false })
-    const request = { branches: branches.map(branch => ({ ref: branch.ref, sha: branch.sha, upstream_ref: branch.upstreamRef, upstream_sha: branch.upstreamSha })), recurse_submodules: recurseSubmodules }
-    const call = (method: 'renderer_fast_forward_preview' | 'renderer_fast_forward', extra: Record<string, unknown> = {}) => this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'fast_forward_branches', repository_path: repositoryPath, operation: { method, request, ...extra } } })
-      : this.repositoryRead(repositoryPath, method, { request, ...extra })
-    const preview = await call('renderer_fast_forward_preview')
-    if (!isRecord(preview) || !isRecord(preview.request) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis) || preview.request.recurse_submodules !== recurseSubmodules || !Array.isArray(preview.request.branches) || preview.request.branches.length !== request.branches.length) throw new BackendError({ code: 'invalid_response', message: 'Invalid fast-forward review', retryable: false })
-    if (preview.request.branches.some((branch, index) => !isRecord(branch) || Object.entries(request.branches[index]).some(([key, value]) => branch[key] !== value))) throw new BackendError({ code: 'invalid_response', message: 'Invalid fast-forward review', retryable: false })
+  /** Reset HEAD to a reviewed commit using a destructive mode owned by Rust. */
+  async resetRepository(
+    repositoryPath: string,
+    target: string,
+    mode: 'hard' | 'soft'
+  ): Promise<void> {
+    if (
+      target.length === 0 ||
+      target.length > 1024 ||
+      target.includes('\0') ||
+      (mode !== 'hard' && mode !== 'soft')
+    )
+      throw backendFailure(
+        'invalid_request',
+        'A valid reset target and mode are required'
+      )
+    const call = (
+      method: 'renderer_reset_preview' | 'renderer_reset',
+      extra: Record<string, unknown> = {}
+    ) =>
+      this.transport === 'wry'
+        ? this.request('git_info', {
+            operation: {
+              type: 'reset',
+              repository_path: repositoryPath,
+              operation: { method, target, mode, ...extra },
+            },
+          })
+        : this.repositoryRead(repositoryPath, method, {
+            target,
+            mode,
+            ...extra,
+          })
+    const preview = await call('renderer_reset_preview')
+    if (
+      !isRecord(preview) ||
+      preview.target !== target ||
+      preview.mode !== mode ||
+      typeof preview.resolved !== 'string' ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(preview.resolved) ||
+      typeof preview.basis !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(preview.basis)
+    )
+      throw invalidResponse('Invalid reset review')
     let result: unknown
-    try { result = await call('renderer_fast_forward', { basis: preview.basis }) }
-    catch (error) {
+    try {
+      result = await call('renderer_reset', { basis: preview.basis })
+    } catch (error) {
       const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect tracking branches before retrying`, retryable: false })
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect HEAD, index and working files before retrying`,
+        retryable: false,
+      })
     }
-    if (!isRecord(result) || (result.code !== 0 && result.code !== 1)) throw new BackendError({ code: 'invalid_response', message: 'Fast-forward outcome is uncertain; inspect tracking branches', retryable: false })
+    if (
+      !isRecord(result) ||
+      !Number.isSafeInteger(result.code) ||
+      result.target !== target ||
+      result.mode !== mode ||
+      result.resolved !== preview.resolved ||
+      typeof result.stdout !== 'string' ||
+      typeof result.stderr !== 'string'
+    )
+      throw invalidResponse(
+        'Reset outcome is uncertain; inspect the repository'
+      )
+    if (result.code !== 0)
+      throw backendFailure(
+        'git_error',
+        `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`
+      )
   }
 
   /** Reset HEAD and the index after reviewing the exact current repository state. */
-  async mixedResetRepository(repositoryPath: string, request: { readonly target: string; readonly head: string; readonly branch: string | null; readonly undo: boolean }): Promise<void> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (!oid.test(request.target) || !oid.test(request.head) || request.target.length !== request.head.length || (request.branch !== null && !request.branch.startsWith('refs/heads/'))) throw new BackendError({ code: 'invalid_request', message: 'Reviewed current and target commits are required', retryable: false })
-    const call = (method: 'renderer_mixed_reset_preview' | 'renderer_mixed_reset', extra: Record<string, unknown> = {}) => this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'mixed_reset', repository_path: repositoryPath, operation: { method, request, ...extra } } })
-      : this.repositoryRead(repositoryPath, method, { request, ...extra })
-    const preview = await call('renderer_mixed_reset_preview')
-    if (!isRecord(preview) || !isRecord(preview.request) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid reset review', retryable: false })
-    const reviewed = preview.request
-    if (Object.entries(request).some(([key, value]) => reviewed[key] !== value)) throw new BackendError({ code: 'invalid_response', message: 'Invalid reset review', retryable: false })
-    let result: unknown
-    try { result = await call('renderer_mixed_reset', { basis: preview.basis }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect HEAD, index and working files before retrying`, retryable: false })
+  async mixedResetRepository(
+    repositoryPath: string,
+    request: {
+      readonly target: string
+      readonly head: string
+      readonly branch: string | null
+      readonly undo: boolean
     }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || result.target !== request.target || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Reset outcome is uncertain; inspect the repository', retryable: false })
-    if (result.code !== 0) throw new BackendError({ code: 'git_error', message: `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`, retryable: false })
+  ): Promise<void> {
+    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+    if (
+      !oid.test(request.target) ||
+      !oid.test(request.head) ||
+      request.target.length !== request.head.length ||
+      (request.branch !== null && !request.branch.startsWith('refs/heads/'))
+    )
+      throw backendFailure(
+        'invalid_request',
+        'Reviewed current and target commits are required'
+      )
+    const call = (
+      method: 'renderer_mixed_reset_preview' | 'renderer_mixed_reset',
+      extra: Record<string, unknown> = {}
+    ) =>
+      this.transport === 'wry'
+        ? this.request('git_info', {
+            operation: {
+              type: 'mixed_reset',
+              repository_path: repositoryPath,
+              operation: { method, request, ...extra },
+            },
+          })
+        : this.repositoryRead(repositoryPath, method, { request, ...extra })
+    const preview = await call('renderer_mixed_reset_preview')
+    if (
+      !isRecord(preview) ||
+      !isRecord(preview.request) ||
+      typeof preview.basis !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(preview.basis)
+    )
+      throw invalidResponse('Invalid reset review')
+    const reviewed = preview.request
+    if (Object.entries(request).some(([key, value]) => reviewed[key] !== value))
+      throw invalidResponse('Invalid reset review')
+    let result: unknown
+    try {
+      result = await call('renderer_mixed_reset', { basis: preview.basis })
+    } catch (error) {
+      const cause = toBackendError(error)
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect HEAD, index and working files before retrying`,
+        retryable: false,
+      })
+    }
+    if (
+      !isRecord(result) ||
+      !Number.isSafeInteger(result.code) ||
+      result.target !== request.target ||
+      typeof result.stdout !== 'string' ||
+      typeof result.stderr !== 'string'
+    )
+      throw invalidResponse(
+        'Reset outcome is uncertain; inspect the repository'
+      )
+    if (result.code !== 0)
+      throw backendFailure(
+        'git_error',
+        `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`
+      )
   }
 
   /** Start a reviewed merge without replaying an uncertain result. */
-  async startRepositoryMerge(repositoryPath: string, request: { readonly source_ref: string; readonly source_head: string; readonly current_ref: string; readonly current_head: string; readonly squash: boolean; readonly no_verify: boolean }): Promise<'complete' | 'conflict' | 'up_to_date'> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (!oid.test(request.current_head) || !oid.test(request.source_head) || request.source_head.length !== request.current_head.length || !(request.source_ref.startsWith('refs/heads/') || request.source_ref.startsWith('refs/remotes/')) || !request.current_ref.startsWith('refs/heads/')) throw new BackendError({ code: 'invalid_request', message: 'Reviewed source and current branches are required', retryable: false })
-    const call = (method: 'renderer_merge_start_preview' | 'renderer_merge_start', extra: Record<string, unknown> = {}) => this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'start_merge', repository_path: repositoryPath, operation: { method, request, ...extra } } })
-      : this.repositoryRead(repositoryPath, method, { request, ...extra })
-    const preview = await call('renderer_merge_start_preview')
-    if (!isRecord(preview) || !isRecord(preview.request) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid merge review', retryable: false })
-    const reviewed = preview.request
-    if (Object.entries(request).some(([key, value]) => reviewed[key] !== value)) throw new BackendError({ code: 'invalid_response', message: 'Invalid merge review', retryable: false })
-    let result: unknown
-    try { result = await call('renderer_merge_start', { basis: preview.basis }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect merge state, branch and history before retrying`, retryable: false })
-    }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Merge outcome is uncertain; inspect the repository', retryable: false })
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code === 0 && result.outcome === 'up_to_date') return 'up_to_date'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({ code: 'git_error', message: `${result.stderr || 'Unable to complete merge'}; inspect merge state, branch and history before retrying`, retryable: false })
+  /** Run a renderer-generated interactive rebase program on the host. */
+  // Rebase domain — delegated to the extracted RebaseBackend module.
+  private readonly rebaseBackend = new RebaseBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
+  async repositoryRebaseInteractive(
+    repositoryPath: string,
+    request: {
+      readonly todo: string
+      readonly retained_commit: string | null
+      readonly expected_head: string
+      readonly no_verify: boolean
+      readonly commit_message: string | null
+    },
+    onProgress?: (chunk: FetchProgressChunk) => void
+  ): Promise<{
+    readonly outcome: 'complete' | 'conflict' | 'up_to_date' | 'failed'
+    readonly code: number
+    readonly stdout: string
+    readonly stderr: string
+  }> {
+    return this.rebaseBackend.repositoryRebaseInteractive(
+      repositoryPath,
+      request,
+      onProgress
+    )
+  }
+
+  async startRepositoryRebase(
+    repositoryPath: string,
+    request: {
+      readonly base_ref: string
+      readonly base_head: string
+      readonly target_ref: string
+      readonly target_head: string
+      readonly current_head: string
+      readonly current_branch: string | null
+    },
+    onProgress?: (chunk: FetchProgressChunk) => void
+  ): Promise<'complete' | 'conflict' | 'up_to_date'> {
+    return this.rebaseBackend.startRepositoryRebase(
+      repositoryPath,
+      request,
+      onProgress
+    )
+  }
+
+  async continueRepositoryRebase(
+    repositoryPath: string,
+    expected: string,
+    empty: boolean,
+    noVerify: boolean,
+    onProgress?: (chunk: FetchProgressChunk) => void
+  ): Promise<'complete' | 'conflict'> {
+    return this.rebaseBackend.continueRepositoryRebase(
+      repositoryPath,
+      expected,
+      empty,
+      noVerify,
+      onProgress
+    )
+  }
+
+  async repositoryRebaseState(repositoryPath: string): Promise<{
+    readonly head: string
+    readonly backend: 'merge' | 'apply'
+    readonly progress: {
+      readonly original: string | null
+      readonly branch: string | null
+      readonly onto: string | null
+      readonly current: string | null
+      readonly total: string | null
+    } | null
+  } | null> {
+    return this.rebaseBackend.repositoryRebaseState(repositoryPath)
   }
 
   /** Start a reviewed rebase without replaying an uncertain result. */
-  async startRepositoryRebase(repositoryPath: string, request: { readonly base_ref: string; readonly base_head: string; readonly target_ref: string; readonly target_head: string; readonly current_head: string; readonly current_branch: string | null }): Promise<'complete' | 'conflict' | 'up_to_date'> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (!oid.test(request.current_head) || !oid.test(request.base_head) || !oid.test(request.target_head) || request.base_head.length !== request.current_head.length || request.target_head.length !== request.current_head.length || !(request.base_ref.startsWith('refs/heads/') || request.base_ref.startsWith('refs/remotes/')) || !request.target_ref.startsWith('refs/heads/') || (request.current_branch !== null && !request.current_branch.startsWith('refs/heads/'))) throw new BackendError({ code: 'invalid_request', message: 'Reviewed branches and current HEAD are required', retryable: false })
-    const call = (method: 'renderer_rebase_start_preview' | 'renderer_rebase_start', extra: Record<string, unknown> = {}) => this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'start_rebase', repository_path: repositoryPath, operation: { method, request, ...extra } } })
-      : this.repositoryRead(repositoryPath, method, { request, ...extra })
-    const preview = await call('renderer_rebase_start_preview')
-    if (!isRecord(preview) || !isRecord(preview.request) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid rebase review', retryable: false })
-    const reviewed = preview.request
-    if (Object.entries(request).some(([key, value]) => reviewed[key] !== value)) throw new BackendError({ code: 'invalid_response', message: 'Invalid rebase review', retryable: false })
-    let result: unknown
-    try { result = await call('renderer_rebase_start', { basis: preview.basis }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect rebase state, branch and history before retrying`, retryable: false })
-    }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Rebase outcome is uncertain; inspect the repository', retryable: false })
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code === 0 && result.outcome === 'up_to_date') return 'up_to_date'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({ code: 'git_error', message: `${result.stderr || 'Unable to start rebase'}; inspect the repository`, retryable: false })
-  }
-
   /** Continue a reviewed rebase without replaying an uncertain result. */
-  async continueRepositoryRebase(repositoryPath: string, expected: string, empty: boolean, noVerify: boolean): Promise<'complete' | 'conflict'> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected)) throw new BackendError({ code: 'invalid_request', message: 'A reviewed rebase is required', retryable: false })
-    const call = (method: 'renderer_rebase_continue_preview' | 'renderer_rebase_continue', extra: Record<string, unknown> = {}) => this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'continue_rebase', repository_path: repositoryPath, operation: { method, expected, ...extra } } })
-      : this.repositoryRead(repositoryPath, method, { expected, ...extra })
-    const preview = await call('renderer_rebase_continue_preview')
-    if (!isRecord(preview) || preview.head !== expected || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid rebase review', retryable: false })
-    let result: unknown
-    try { result = await call('renderer_rebase_continue', { basis: preview.basis, empty, no_verify: noVerify }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect rebase state and history before retrying`, retryable: false })
-    }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Rebase outcome is uncertain; inspect the repository', retryable: false })
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({ code: 'git_error', message: `${result.stderr || 'Unable to continue rebase'}; inspect the repository`, retryable: false })
-  }
-
   /** Start a reviewed cherry-pick without replaying an uncertain result. */
-  async startRepositoryCherryPick(repositoryPath: string, commits: readonly string[], expected: { readonly head: string; readonly branch: string | null }): Promise<'complete' | 'conflict'> {
+  async startRepositoryCherryPick(
+    repositoryPath: string,
+    commits: readonly string[],
+    expected: { readonly head: string; readonly branch: string | null },
+    onProgress?: (chunk: FetchProgressChunk) => void
+  ): Promise<'complete' | 'conflict'> {
     const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (!oid.test(expected.head) || commits.length === 0 || commits.length > 4096 || commits.some(id => !oid.test(id) || id.length !== expected.head.length) || (expected.branch !== null && !expected.branch.startsWith('refs/heads/'))) throw new BackendError({ code: 'invalid_request', message: 'Reviewed commit IDs and current branch are required', retryable: false })
-    const call = (method: 'renderer_cherry_pick_start_preview' | 'renderer_cherry_pick_start', extra: Record<string, unknown> = {}) => this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'start_cherry_pick', repository_path: repositoryPath, operation: { method, commits, expected_head: expected.head, expected_branch: expected.branch, ...extra } } })
-      : this.repositoryRead(repositoryPath, method, { commits, expected_head: expected.head, expected_branch: expected.branch, ...extra })
-    const preview = await call('renderer_cherry_pick_start_preview')
-    if (!isRecord(preview) || preview.head !== expected.head || preview.branch !== expected.branch || !Array.isArray(preview.commits) || preview.commits.length !== commits.length || preview.commits.some((id, i) => id !== commits[i]) || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid cherry-pick review', retryable: false })
-    let result: unknown
-    try { result = await call('renderer_cherry_pick_start', { basis: preview.basis }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect cherry-pick state and history before retrying`, retryable: false })
+    if (
+      !oid.test(expected.head) ||
+      commits.length === 0 ||
+      commits.length > 4096 ||
+      commits.some(id => !oid.test(id) || id.length !== expected.head.length) ||
+      (expected.branch !== null && !expected.branch.startsWith('refs/heads/'))
+    )
+      throw backendFailure(
+        'invalid_request',
+        'Reviewed commit IDs and current branch are required'
+      )
+    const call = (
+      method:
+        | 'renderer_cherry_pick_start_preview'
+        | 'renderer_cherry_pick_start',
+      extra: Record<string, unknown> = {}
+    ) => {
+      const options =
+        method === 'renderer_cherry_pick_start' ? { onProgress } : {}
+      return this.transport === 'wry'
+        ? this.request(
+            'git_info',
+            {
+              operation: {
+                type: 'start_cherry_pick',
+                repository_path: repositoryPath,
+                operation: {
+                  method,
+                  commits,
+                  expected_head: expected.head,
+                  expected_branch: expected.branch,
+                  ...extra,
+                },
+              },
+            },
+            options
+          )
+        : this.repositoryRead(
+            repositoryPath,
+            method,
+            {
+              commits,
+              expected_head: expected.head,
+              expected_branch: expected.branch,
+              ...extra,
+            },
+            options
+          )
     }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Cherry-pick outcome is uncertain; inspect the repository', retryable: false })
+    const preview = await call('renderer_cherry_pick_start_preview')
+    if (
+      !isRecord(preview) ||
+      preview.head !== expected.head ||
+      preview.branch !== expected.branch ||
+      !Array.isArray(preview.commits) ||
+      preview.commits.length !== commits.length ||
+      preview.commits.some((id, i) => id !== commits[i]) ||
+      typeof preview.basis !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(preview.basis)
+    )
+      throw invalidResponse('Invalid cherry-pick review')
+    let result: unknown
+    try {
+      result = await call('renderer_cherry_pick_start', {
+        basis: preview.basis,
+      })
+    } catch (error) {
+      const cause = toBackendError(error)
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect cherry-pick state and history before retrying`,
+        retryable: false,
+      })
+    }
+    if (
+      !isRecord(result) ||
+      !Number.isSafeInteger(result.code) ||
+      typeof result.stdout !== 'string' ||
+      typeof result.stderr !== 'string'
+    )
+      throw invalidResponse(
+        'Cherry-pick outcome is uncertain; inspect the repository'
+      )
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({ code: 'git_error', message: `${result.stderr || 'Unable to start cherry-pick'}; inspect the repository`, retryable: false })
+    throw backendFailure(
+      'git_error',
+      `${result.stderr || 'Unable to start cherry-pick'}; inspect the repository`
+    )
   }
 
   /** Continue a reviewed cherry-pick without replaying an uncertain result. */
-  async continueRepositoryCherryPick(repositoryPath: string, expected: string, empty: boolean): Promise<'complete' | 'conflict'> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected)) throw new BackendError({ code: 'invalid_request', message: 'A reviewed cherry-pick is required', retryable: false })
-    const call = (method: 'renderer_cherry_pick_continue_preview' | 'renderer_cherry_pick_continue', extra: Record<string, unknown> = {}) => this.transport === 'wry'
-      ? this.request('git_info', { operation: { type: 'continue_cherry_pick', repository_path: repositoryPath, operation: { method, expected, ...extra } } })
-      : this.repositoryRead(repositoryPath, method, { expected, ...extra })
-    const preview = await call('renderer_cherry_pick_continue_preview')
-    if (!isRecord(preview) || preview.head !== expected || typeof preview.basis !== 'string' || !/^[a-f0-9]{64}$/.test(preview.basis)) throw new BackendError({ code: 'invalid_response', message: 'Invalid cherry-pick review', retryable: false })
-    let result: unknown
-    try { result = await call('renderer_cherry_pick_continue', { basis: preview.basis, empty }) }
-    catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect cherry-pick state and history before retrying`, retryable: false })
+  async continueRepositoryCherryPick(
+    repositoryPath: string,
+    expected: string,
+    empty: boolean,
+    onProgress?: (chunk: FetchProgressChunk) => void
+  ): Promise<'complete' | 'conflict'> {
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
+      throw backendFailure(
+        'invalid_request',
+        'A reviewed cherry-pick is required'
+      )
+    const call = (
+      method:
+        | 'renderer_cherry_pick_continue_preview'
+        | 'renderer_cherry_pick_continue',
+      extra: Record<string, unknown> = {}
+    ) => {
+      const options =
+        method === 'renderer_cherry_pick_continue' ? { onProgress } : {}
+      return this.transport === 'wry'
+        ? this.request(
+            'git_info',
+            {
+              operation: {
+                type: 'continue_cherry_pick',
+                repository_path: repositoryPath,
+                operation: { method, expected, ...extra },
+              },
+            },
+            options
+          )
+        : this.repositoryRead(
+            repositoryPath,
+            method,
+            { expected, ...extra },
+            options
+          )
     }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Cherry-pick outcome is uncertain; inspect the repository', retryable: false })
+    const preview = await call('renderer_cherry_pick_continue_preview')
+    if (
+      !isRecord(preview) ||
+      preview.head !== expected ||
+      typeof preview.basis !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(preview.basis)
+    )
+      throw invalidResponse('Invalid cherry-pick review')
+    let result: unknown
+    try {
+      result = await call('renderer_cherry_pick_continue', {
+        basis: preview.basis,
+        empty,
+      })
+    } catch (error) {
+      const cause = toBackendError(error)
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect cherry-pick state and history before retrying`,
+        retryable: false,
+      })
+    }
+    if (
+      !isRecord(result) ||
+      !Number.isSafeInteger(result.code) ||
+      typeof result.stdout !== 'string' ||
+      typeof result.stderr !== 'string'
+    )
+      throw invalidResponse(
+        'Cherry-pick outcome is uncertain; inspect the repository'
+      )
     if (result.code === 0 && result.outcome === 'complete') return 'complete'
     if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw new BackendError({ code: 'git_error', message: `${result.stderr || 'Unable to continue cherry-pick'}; inspect the repository`, retryable: false })
+    throw backendFailure(
+      'git_error',
+      `${result.stderr || 'Unable to continue cherry-pick'}; inspect the repository`
+    )
   }
 
   /** Abort only the named in-progress Git operation; never replay an uncertain result. */
-  async abortRepositoryGitOperation(repositoryPath: string, kind: 'merge' | 'rebase' | 'cherry_pick'): Promise<void> {
+  async abortRepositoryGitOperation(
+    repositoryPath: string,
+    kind: 'merge' | 'rebase' | 'cherry_pick'
+  ): Promise<void> {
     const operation = { method: 'recover', kind, action: 'abort' }
     let result: unknown
     try {
-      result = this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'abort_git_operation', repository_path: repositoryPath, operation } })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
+      result =
+        this.transport === 'wry'
+          ? await this.request('git_info', {
+              operation: {
+                type: 'abort_git_operation',
+                repository_path: repositoryPath,
+                operation,
+              },
+            })
+          : await this.repositoryRead(
+              repositoryPath,
+              operation.method,
+              operation
+            )
     } catch (error) {
       const cause = toBackendError(error)
-      throw new BackendError({ code: cause.code, message: `${cause.message}; inspect the repository before retrying`, retryable: false })
+      throw new BackendError({
+        code: cause.code,
+        message: `${cause.message}; inspect the repository before retrying`,
+        retryable: false,
+      })
     }
-    if (!isRecord(result) || !Number.isSafeInteger(result.code) || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') throw new BackendError({ code: 'invalid_response', message: 'Abort outcome is uncertain; inspect the repository', retryable: false })
-    if (result.code !== 0) throw new BackendError({ code: 'git_error', message: `${result.stderr || 'Unable to abort the Git operation'}; inspect the repository`, retryable: false })
+    if (
+      !isRecord(result) ||
+      !Number.isSafeInteger(result.code) ||
+      typeof result.stdout !== 'string' ||
+      typeof result.stderr !== 'string'
+    )
+      throw invalidResponse(
+        'Abort outcome is uncertain; inspect the repository'
+      )
+    if (result.code !== 0)
+      throw backendFailure(
+        'git_error',
+        `${result.stderr || 'Unable to abort the Git operation'}; inspect the repository`
+      )
   }
 
   /** Read the active rebase and its fixed progress files from the Rust host. */
-  async repositoryRebaseState(repositoryPath: string): Promise<{ readonly head: string; readonly backend: 'merge' | 'apply'; readonly progress: { readonly original: string | null; readonly branch: string | null; readonly onto: string | null; readonly current: string | null; readonly total: string | null } | null } | null> {
-    const value = await this.repositoryRead(repositoryPath, 'renderer_rebase_state', {})
-    if (value === null) return null
-    if (!isRecord(value) || typeof value.head !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.head) || (value.backend !== 'merge' && value.backend !== 'apply')) throw new BackendError({ code: 'invalid_response', message: 'Invalid rebase state', retryable: false })
-    if (value.progress === null) return { head: value.head, backend: value.backend, progress: null }
-    if (!isRecord(value.progress)) throw new BackendError({ code: 'invalid_response', message: 'Invalid rebase progress', retryable: false })
-    const progress = value.progress
-    const read = (key: string): string | null => {
-      const field = progress[key]
-      if (field === null || (typeof field === 'string' && field.length <= 8192)) return field
-      throw new BackendError({ code: 'invalid_response', message: 'Invalid rebase progress field', retryable: false })
-    }
-    return { head: value.head, backend: value.backend, progress: { original: read('original'), branch: read('branch'), onto: read('onto'), current: read('current'), total: read('total') } }
-  }
-
   /** Read the active cherry-pick sequencer from its repository-owned Git directory. */
-  async repositoryCherryPickState(repositoryPath: string): Promise<{ readonly head: string; readonly sequence: { readonly head: string; readonly abortSafety: string; readonly todo: string } | null } | null> {
-    const value = await this.repositoryRead(repositoryPath, 'renderer_cherry_pick_state', {})
+  async repositoryCherryPickState(repositoryPath: string): Promise<{
+    readonly head: string
+    readonly sequence: {
+      readonly head: string
+      readonly abortSafety: string
+      readonly todo: string
+    } | null
+  } | null> {
+    const value = await this.repositoryRead(
+      repositoryPath,
+      'renderer_cherry_pick_state',
+      {}
+    )
     if (value === null) return null
-    if (!isRecord(value) || typeof value.head !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.head)) throw new BackendError({ code: 'invalid_response', message: 'Invalid cherry-pick state', retryable: false })
+    if (
+      !isRecord(value) ||
+      typeof value.head !== 'string' ||
+      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.head)
+    )
+      throw invalidResponse('Invalid cherry-pick state')
     if (value.sequence === null) return { head: value.head, sequence: null }
-    if (!isRecord(value.sequence) || typeof value.sequence.head !== 'string' || value.sequence.head.length > 128 || typeof value.sequence.abort_safety !== 'string' || value.sequence.abort_safety.length > 128 || typeof value.sequence.todo !== 'string' || value.sequence.todo.length > 1_048_576) throw new BackendError({ code: 'invalid_response', message: 'Invalid cherry-pick sequence', retryable: false })
-    return { head: value.head, sequence: { head: value.sequence.head, abortSafety: value.sequence.abort_safety, todo: value.sequence.todo } }
+    if (
+      !isRecord(value.sequence) ||
+      typeof value.sequence.head !== 'string' ||
+      value.sequence.head.length > 128 ||
+      typeof value.sequence.abort_safety !== 'string' ||
+      value.sequence.abort_safety.length > 128 ||
+      typeof value.sequence.todo !== 'string' ||
+      value.sequence.todo.length > 1_048_576
+    )
+      throw invalidResponse('Invalid cherry-pick sequence')
+    return {
+      head: value.head,
+      sequence: {
+        head: value.sequence.head,
+        abortSafety: value.sequence.abort_safety,
+        todo: value.sequence.todo,
+      },
+    }
   }
 
-  async repositoryLastFetch(repositoryPath: string): Promise<{ readonly kind: 'empty' | 'unavailable' } | { readonly kind: 'fetched'; readonly time: number }> {
-    const value = await this.repositoryRead(repositoryPath, 'renderer_last_fetch', {})
-    if (isRecord(value) && (value.kind === 'empty' || value.kind === 'unavailable')) return { kind: value.kind }
-    if (isRecord(value) && value.kind === 'fetched' && Number.isSafeInteger(value.time) && Math.abs(value.time as number) <= 8_640_000_000_000_000) return { kind: 'fetched', time: value.time as number }
-    throw new BackendError({ code: 'invalid_response', message: 'Invalid last fetch time', retryable: false })
+  async repositoryLastFetch(
+    repositoryPath: string
+  ): Promise<
+    | { readonly kind: 'empty' | 'unavailable' }
+    | { readonly kind: 'fetched'; readonly time: number }
+  > {
+    const value = await this.repositoryRead(
+      repositoryPath,
+      'renderer_last_fetch',
+      {}
+    )
+    if (
+      isRecord(value) &&
+      (value.kind === 'empty' || value.kind === 'unavailable')
+    )
+      return { kind: value.kind }
+    if (
+      isRecord(value) &&
+      value.kind === 'fetched' &&
+      Number.isSafeInteger(value.time) &&
+      Math.abs(value.time as number) <= 8_640_000_000_000_000
+    )
+      return { kind: 'fetched', time: value.time as number }
+    throw invalidResponse('Invalid last fetch time')
   }
 
-  async repositoryStatusContext(repositoryPath: string, creation = false): Promise<{
+  async repositoryStatusContext(
+    repositoryPath: string,
+    creation = false
+  ): Promise<{
     readonly mergeHeadFound: boolean
     readonly squashMsgFound: boolean
     readonly isCherryPickingHeadFound: boolean
@@ -3668,24 +4887,20 @@ export class BackendClient {
       readonly baseBranchTip: string
     } | null
   }> {
-    const value = creation && this.transport === 'ws'
-      ? await this.request('read_repository_creation_status', { path: repositoryPath, action: { type: 'context' } })
-      : await this.repositoryRead(
-      repositoryPath,
-      'status_context',
-      {}
-    )
+    const value =
+      creation && this.transport === 'ws'
+        ? await this.request('read_repository_creation_status', {
+            path: repositoryPath,
+            action: { type: 'context' },
+          })
+        : await this.repositoryRead(repositoryPath, 'status_context', {})
     if (
       !isRecord(value) ||
       typeof value.mergeHeadFound !== 'boolean' ||
       typeof value.squashMsgFound !== 'boolean' ||
       typeof value.isCherryPickingHeadFound !== 'boolean'
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid repository status context response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid repository status context response')
     }
     const rebase = value.rebaseInternalState
     let rebaseInternalState = null
@@ -3696,11 +4911,7 @@ export class BackendClient {
         typeof rebase.targetBranch !== 'string' ||
         typeof rebase.baseBranchTip !== 'string'
       ) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message: 'Invalid repository rebase context response',
-          retryable: false,
-        })
+        throw invalidResponse('Invalid repository rebase context response')
       }
       rebaseInternalState = {
         originalBranchTip: rebase.originalBranchTip,
@@ -3725,24 +4936,22 @@ export class BackendClient {
     readonly numstat: string
     readonly attributes: string
   }> {
-    const value = creation && this.transport === 'ws'
-      ? await this.request('read_repository_creation_status', { path: repositoryPath, action: { type: 'conflict_details', kind } })
-      : await this.repositoryRead(
-      repositoryPath,
-      'status_conflict_details',
-      { kind }
-    )
+    const value =
+      creation && this.transport === 'ws'
+        ? await this.request('read_repository_creation_status', {
+            path: repositoryPath,
+            action: { type: 'conflict_details', kind },
+          })
+        : await this.repositoryRead(repositoryPath, 'status_conflict_details', {
+            kind,
+          })
     if (
       !isRecord(value) ||
       typeof value.check !== 'string' ||
       typeof value.numstat !== 'string' ||
       typeof value.attributes !== 'string'
     ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid conflict details response',
-        retryable: false,
-      })
+      throw invalidResponse('Invalid conflict details response')
     }
     return {
       check: value.check,
@@ -3759,7 +4968,14 @@ export class BackendClient {
     creation = false
   ): Promise<ReadonlyArray<DetailedStatusRecord>> {
     if (creation && this.transport === 'ws') {
-      return this.request('read_repository_creation_status', { path: repositoryPath, action: { type: 'detailed', include_untracked: includeUntracked } }, options) as Promise<ReadonlyArray<DetailedStatusRecord>>
+      return this.request(
+        'read_repository_creation_status',
+        {
+          path: repositoryPath,
+          action: { type: 'detailed', include_untracked: includeUntracked },
+        },
+        options
+      ) as Promise<ReadonlyArray<DetailedStatusRecord>>
     }
     return this.repositoryRead(
       repositoryPath,
@@ -3777,59 +4993,6 @@ export class BackendClient {
   // provider, rules and diff-selection behavior has migrated.
   // ---------------------------------------------------------------------------
 
-  copilotProbe(
-    runtimeRoot?: string
-  ): Promise<{ available: boolean; reason: string; sdk_version: string }> {
-    return this.request(
-      'copilot_probe',
-      runtimeRoot ? { runtime_root: runtimeRoot } : {}
-    )
-  }
-
-  copilotCreateSession(
-    opts: {
-      model?: string
-      reasoning_effort?: string
-      account?: ICopilotAccount
-    } = {}
-  ): Promise<{ id: string; connection_id: string; model: string }> {
-    return this.request('copilot_create_session', {
-      model: opts.model,
-      reasoning_effort: opts.reasoning_effort,
-      account: opts.account,
-    })
-  }
-
-  copilotSendMessage(
-    sessionId: string,
-    message: string,
-    opts: BackendRequestOptions = {}
-  ): Promise<{ content: string; session_id: string }> {
-    return this.request(
-      'copilot_send_message',
-      { session_id: sessionId, message },
-      opts
-    )
-  }
-
-  copilotCloseSession(
-    sessionId: string,
-    opts: BackendRequestOptions = {}
-  ): Promise<{ closed: boolean }> {
-    return this.request(
-      'copilot_close_session',
-      { session_id: sessionId },
-      opts
-    )
-  }
-
-  copilotCommitDiffDetail(
-    path: BackendGitPath,
-    opts: BackendRequestOptions = {}
-  ): Promise<ICopilotCommitDiff> {
-    return this.request('copilot_commit_diff_detail', { path }, opts)
-  }
-
   private async repositoryCopilot(
     repositoryPath: string,
     method: 'copilot_commit_diff_detail' | 'copilot_generate_commit_message',
@@ -3837,7 +5000,7 @@ export class BackendClient {
     options: BackendRequestOptions
   ): Promise<unknown> {
     if (this.transport === 'wry') {
-      return this.wry!.request(
+      return this.request(
         'copilot',
         { repository_path: repositoryPath, operation: { ...params, method } },
         options
@@ -3846,29 +5009,83 @@ export class BackendClient {
     return this.repositoryRead(repositoryPath, method, params, options)
   }
 
+  // Copilot domain — delegated to the extracted CopilotBackend module.
+  private readonly copilotBackend = new CopilotBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryCopilot(repositoryPath, method, params, options)
+  )
+
+  async copilotProbe(runtimeRoot?: string): Promise<{
+    available: boolean
+    reason: string
+    runtime_path: string | null
+    sdk_version: string
+    min_protocol_version: number
+  }> {
+    return this.copilotBackend.copilotProbe(runtimeRoot)
+  }
+
+  async copilotListModels(
+    account: ICopilotAccount
+  ): Promise<ReadonlyArray<Record<string, unknown>>> {
+    return this.copilotBackend.copilotListModels(account)
+  }
+
+  async copilotQuotaSnapshots(
+    account: ICopilotAccount
+  ): Promise<Record<string, Record<string, unknown>>> {
+    return this.copilotBackend.copilotQuotaSnapshots(account)
+  }
+
+  copilotCreateSession(
+    opts: {
+      model?: string
+      reasoning_effort?: string
+      system_message?: string
+      account?: ICopilotAccount
+      provider?: ICopilotCommitOptions['provider']
+    } = {},
+    requestOptions: BackendRequestOptions = {}
+  ): Promise<{ id: string; connection_id: string; model: string }> {
+    return this.copilotBackend.copilotCreateSession(opts, requestOptions)
+  }
+
+  copilotSendMessage(
+    sessionId: string,
+    message: string,
+    opts: BackendRequestOptions & { readonly timeout_ms?: number } = {}
+  ): Promise<{ content: string; session_id: string }> {
+    return this.copilotBackend.copilotSendMessage(sessionId, message, opts)
+  }
+
+  copilotCloseSession(
+    sessionId: string,
+    opts: BackendRequestOptions = {}
+  ): Promise<{ closed: boolean }> {
+    return this.copilotBackend.copilotCloseSession(sessionId, opts)
+  }
+
+  copilotCommitDiffDetail(
+    path: BackendGitPath,
+    opts: BackendRequestOptions = {}
+  ): Promise<ICopilotCommitDiff> {
+    return this.copilotBackend.copilotCommitDiffDetail(path, opts)
+  }
+
   async copilotCommitDiffForRepository(
     repositoryPath: string,
     path: BackendGitPath,
     options: BackendRequestOptions = {},
     originalPath?: BackendGitPath
   ): Promise<ICopilotCommitDiff> {
-    const result = await this.repositoryCopilot(
+    return this.copilotBackend.copilotCommitDiffForRepository(
       repositoryPath,
-      'copilot_commit_diff_detail',
-      {
-        path,
-        ...(originalPath === undefined ? {} : { original_path: originalPath }),
-      },
-      options
+      path,
+      options,
+      originalPath
     )
-    if (!isCopilotCommitDiff(result)) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Copilot diff response',
-        retryable: false,
-      })
-    }
-    return result
   }
 
   async copilotGenerateForRepository(
@@ -3876,59 +5093,18 @@ export class BackendClient {
     opts: ICopilotCommitOptions & { readonly account: ICopilotAccount },
     options: BackendRequestOptions = {}
   ): Promise<{ summary: string; description: string; basis: string }> {
-    const result = await this.repositoryCopilot(
+    return this.copilotBackend.copilotGenerateForRepository(
       repositoryPath,
-      'copilot_generate_commit_message',
-      { ...opts, paths: opts.paths ?? [] },
-      copilotDeadline(opts.timeout_ms, options)
+      opts,
+      options
     )
-    if (
-      !isRecord(result) ||
-      typeof result.summary !== 'string' ||
-      result.summary.trim().length === 0 ||
-      typeof result.description !== 'string' ||
-      (result.basis !== 'staged_diff' && result.basis !== 'working_tree_diff')
-    ) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message: 'Invalid Copilot commit message response',
-        retryable: false,
-      })
-    }
-    return {
-      summary: result.summary,
-      description: result.description,
-      basis: result.basis,
-    }
   }
 
   copilotGenerateCommitMessage(
     opts: ICopilotCommitOptions = {},
     backendOpts: BackendRequestOptions = {}
   ): Promise<{ summary: string; description: string; basis: string }> {
-    const requestOptions =
-      this.transportKind === 'ws'
-        ? copilotDeadline(opts.timeout_ms, backendOpts)
-        : backendOpts
-    return this.request(
-      'copilot_generate_commit_message',
-      {
-        paths: opts.paths ?? [],
-        remove_paths: opts.remove_paths,
-        system_prompt: opts.system_prompt,
-        source: opts.source,
-        partial_selections: opts.partial_selections,
-        amend_head: opts.amend_head,
-        expected_head: opts.expected_head,
-        rule_descriptions: opts.rule_descriptions,
-        account: opts.account,
-        model: opts.model,
-        reasoning_effort: opts.reasoning_effort,
-        timeout_ms: opts.timeout_ms,
-        provider: opts.provider,
-      },
-      requestOptions
-    )
+    return this.copilotBackend.copilotGenerateCommitMessage(opts, backendOpts)
   }
 }
 
@@ -3937,4 +5113,12 @@ let singleton: BackendClient | null = null
 export function backend(): BackendClient {
   if (!singleton) singleton = new BackendClient()
   return singleton
+}
+
+/**
+ * Test seam: route `backend()` to a specific client (for example one attached
+ * to a real Rust server), or restore the default with `null`.
+ */
+export function overrideBackendForTests(client: BackendClient | null): void {
+  singleton = client
 }

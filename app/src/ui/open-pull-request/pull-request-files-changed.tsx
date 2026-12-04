@@ -1,11 +1,15 @@
 import * as React from 'react'
-import * as Path from 'path'
 import { IDiff, ImageDiffType } from '../../models/diff'
 import { Repository } from '../../models/repository'
 import { CommittedFileChange } from '../../models/status'
 import { SeamlessDiffSwitcher } from '../diff/seamless-diff-switcher'
 import { Dispatcher } from '../dispatcher'
 import { openFile } from '../lib/open-file'
+import {
+  gitPathExtension,
+  gitPathToHostPath,
+  joinRepositoryFilePath,
+} from '../../lib/path-basename'
 import { Resizable } from '../resizable'
 import { FileList } from '../history/file-list'
 import { IMenuItem, showContextualMenu } from '../../lib/menu-item'
@@ -84,7 +88,7 @@ export class PullRequestFilesChanged extends React.Component<
   }
 
   private onOpenFile = (path: string) => {
-    const fullPath = Path.join(this.props.repository.path, path)
+    const fullPath = joinRepositoryFilePath(this.props.repository.path, path)
     this.onOpenBinaryFile(fullPath)
   }
 
@@ -159,7 +163,7 @@ export class PullRequestFilesChanged extends React.Component<
 
     const { repository } = this.props
 
-    const fullPath = Path.join(repository.path, file.path)
+    const fullPath = joinRepositoryFilePath(repository.path, file.path)
     const fileExistsOnDisk = await pathExists(fullPath)
     if (!fileExistsOnDisk) {
       showContextualMenu([
@@ -175,7 +179,7 @@ export class PullRequestFilesChanged extends React.Component<
 
     const { externalEditorLabel, dispatcher } = this.props
 
-    const extension = Path.extname(file.path)
+    const extension = gitPathExtension(file.path)
     const isSafeExtension = isSafeFileExtension(extension)
     const openInExternalEditor =
       externalEditorLabel !== undefined
@@ -190,7 +194,8 @@ export class PullRequestFilesChanged extends React.Component<
       },
       {
         label: openInExternalEditor,
-        action: () => dispatcher.openInExternalEditor(fullPath),
+        action: () =>
+          dispatcher.openRepositoryFileInExternalEditor(repository, file.path),
         enabled: fileExistsOnDisk,
       },
       {
@@ -205,7 +210,7 @@ export class PullRequestFilesChanged extends React.Component<
       },
       {
         label: CopyRelativeFilePathLabel,
-        action: () => writeClipboardText(Path.normalize(file.path)),
+        action: () => writeClipboardText(gitPathToHostPath(file.path)),
       },
       { type: 'separator' },
     ]

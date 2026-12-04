@@ -1,7 +1,10 @@
 //! Repository workflows shared by the CLI and browser/native transports.
 pub mod application;
 pub mod copilot;
+mod copilot_app;
 mod copilot_bridge;
+pub use copilot_bridge::{copilot_list_models, copilot_quota_snapshots, copilot_runtime_probe};
+pub mod executable;
 pub mod migration;
 pub mod secret_store;
 pub mod updater;
@@ -21,9 +24,19 @@ mod repo_rules;
 pub use repo_rules::{NameRuleFailure, NameRulesActor, NameRulesPolicy};
 mod branch_policy;
 mod terminals;
-pub use terminals::{available_terminals, open_registered_terminal};
+pub use terminals::{
+    DesktopCustomTerminal, available_terminals, open_registered_custom_terminal,
+    open_registered_terminal,
+};
+mod assisted_head;
+mod assisted_objects;
+mod assisted_private;
 mod file_manager;
+pub(crate) mod host_fs;
+mod release_notes;
 pub use file_manager::reveal_registered_repository;
+pub use release_notes::{ReleaseNotesChannel, release_changelog};
+pub mod askpass;
 pub mod cancellation;
 pub mod comparison_snapshots;
 pub mod hook_decision;
@@ -41,6 +54,10 @@ mod hook_proxy {
 }
 #[cfg(unix)]
 mod hook_trace;
+mod hooks;
+pub mod printenvz;
+mod renderer_credential;
+mod shell_env;
 pub use branch_policy::{BranchPermissions, BranchPolicy, DefaultBranch};
 mod commit;
 mod commit_checkpoint;
@@ -48,7 +65,11 @@ mod commit_ref_guard;
 pub use commit_ref_guard::CommitReferenceGuard;
 mod diff;
 mod editors;
-pub use editors::{EditorLaunch, ExternalEditor, available_editors, open_global_git_config_editor};
+pub use editors::{
+    DesktopCustomEditor, EditorLaunch, ExternalEditor, available_editors,
+    open_global_git_config_custom_editor, open_global_git_config_editor,
+    parse_windows_integration_arguments, resolve_macos_app_path, validate_custom_integration_path,
+};
 mod discard;
 mod discard_fs;
 mod fetch_error;
@@ -67,6 +88,9 @@ pub use lfs_operations::{LfsTransferRequest, lfs_install, lfs_tool_status};
 mod paths;
 mod remote_discovery;
 pub use remote_discovery::{ManagedRemoteAction, safe_fetch_remotes, safe_remote_url};
+mod file_version_fence;
+mod owned_lock;
+mod ref_lock;
 mod refs;
 mod renderer_cherry_pick;
 mod renderer_fast_forward;
@@ -78,6 +102,7 @@ mod renderer_push;
 mod renderer_rebase;
 mod renderer_reset;
 mod renderer_revert;
+mod renderer_update_ref;
 mod renderer_working_file;
 pub mod renderer_worktree;
 mod resolution_diff;
@@ -99,7 +124,7 @@ mod shared_index_backup;
 mod storage;
 pub use paths::{
     canonical_mutation_path, clone_destination_status, directory_exists, directory_path,
-    path_exists,
+    path_exists, user_host_path,
 };
 mod submodules;
 mod worktrees;
@@ -119,7 +144,13 @@ pub use state::OperationState;
 mod process;
 mod push_error;
 mod stream_redaction;
+pub use copilot_app::open_copilot_app;
+pub use executable::{
+    git_for_windows_install_path, resolve_executable, windows_copilot_install_metadata,
+    windows_shell_registry_metadata,
+};
 pub use github::{GitHubAction, GitHubRequest, execute_github};
+pub use shell_env::renderer_shell_env;
 mod protocol;
 mod registry;
 mod status;
@@ -166,11 +197,38 @@ impl Repository {
         Self::open_pinned(&path).await
     }
 
+    /// Resolve the working tree root with the typed routing environment an
+    /// assisted repository operation explicitly carries across the host boundary.
+    pub async fn open_with_environment(
+        path: &Path,
+        environment: &std::collections::BTreeMap<String, Option<String>>,
+    ) -> Result<Self> {
+        let path = path.canonicalize().context("resolve repository path")?;
+        Self::open_pinned_with_environment(&path, environment).await
+    }
+
     /// Run Git discovery from the supplied path without resolving it first.
     /// Selected clone uses this only with a held directory descriptor path.
     pub(crate) async fn open_pinned(path: &Path) -> Result<Self> {
-        let output =
-            process::run_bound_discovery(path, &args(&["rev-parse", "--show-toplevel"])).await?;
+        Self::open_pinned_with_environment(path, &Default::default()).await
+    }
+
+    pub(crate) async fn open_pinned_with_environment(
+        path: &Path,
+        environment: &std::collections::BTreeMap<String, Option<String>>,
+    ) -> Result<Self> {
+        for key in environment.keys() {
+            anyhow::ensure!(
+                crate::assisted_head::assisted_push_config_environment_key(key),
+                "unsupported repository discovery environment key"
+            );
+        }
+        let output = process::run_bound_discovery_with_environment(
+            path,
+            &args(&["rev-parse", "--show-toplevel"]),
+            environment,
+        )
+        .await?;
         if output.code != 0 {
             bail!("not a working tree: {}", output.text().stderr.trim());
         }
@@ -312,6 +370,18 @@ impl Repository {
 
     /// Serialize operations across sessions sharing this repository handle.
     pub async fn execute(&self, operation: Operation) -> Result<Value> {
+        // A prepared ref transaction waits for renderer verification while Git
+        // already holds its ref locks. Holding this handle's gate across that
+        // round trip would deadlock the verification reads; Git's locks and the
+        // compare-and-swap provide the mutation boundary instead.
+        if matches!(operation, Operation::RendererUpdateRefTransaction { .. }) {
+            return git_credentials::scope(
+                self,
+                &operation,
+                Box::pin(self.execute_inner(operation.clone())),
+            )
+            .await;
+        }
         let _guard = cancellation::wait(self.gate.lock()).await?;
         cancellation::Cancellation::current().check()?;
         if let Operation::ManageRemote { action } = &operation
@@ -358,9 +428,10 @@ impl Repository {
                 parse,
                 unfold,
                 trailers,
+                environment,
             } => {
                 return self
-                    .interpret_trailers(message, parse, unfold, trailers)
+                    .interpret_trailers(message, parse, unfold, trailers, &environment)
                     .await;
             }
             Operation::SelectedCommitPreview {
@@ -504,6 +575,24 @@ impl Repository {
             Operation::RendererDeleteInitialHead { expected_oid } => {
                 return self.renderer_delete_initial_head(&expected_oid).await;
             }
+            Operation::RendererUpdateRefTransaction {
+                reference,
+                old_value,
+                new_value,
+                reason,
+                environment,
+            } => {
+                return self
+                    .renderer_update_ref_transaction(
+                        &reference,
+                        &old_value,
+                        new_value.as_deref(),
+                        reason.as_deref(),
+                        &environment,
+                    )
+                    .await
+                    .map(|()| Value::Null);
+            }
             Operation::VerifySelectedIndex { tree, head, branch } => {
                 return self
                     .verify_selected_index(&tree, head.as_deref(), branch.as_deref())
@@ -571,8 +660,390 @@ impl Repository {
             Operation::RendererCommitChanges { revision } => {
                 return self.renderer_commit_changes(&revision).await;
             }
-            Operation::RendererLargeFiles { paths } => {
-                return self.renderer_large_files(paths).await;
+            Operation::RefLockContext {
+                reference,
+                expected_value,
+            } => {
+                return self.ref_lock_context(&reference, &expected_value).await;
+            }
+            Operation::AssistedCommitHead { environment } => {
+                return self.assisted_commit_head(&environment).await;
+            }
+            Operation::AssistedCommitSafety => {
+                return self.assisted_commit_safety().await;
+            }
+            Operation::AssistedCommitConfig => {
+                return self.assisted_commit_config().await;
+            }
+            Operation::AssistedCommitPushConfig { environment } => {
+                return self.assisted_commit_push_config(&environment).await;
+            }
+            Operation::AssistedCommitConfigValues { key, environment } => {
+                return self.assisted_commit_config_values(&key, &environment).await;
+            }
+            Operation::AssistedCommitRemotePushUrls {
+                remote,
+                all,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_remote_push_urls(&remote, all, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitConfigPath {
+                variable,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_config_path(&variable, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitAttributeSource {
+                variable,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_attribute_source(&variable, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitStagedConfigValues {
+                key,
+                snapshot_id,
+                size,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_staged_config_values(&key, &snapshot_id, size, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitRefFormat { reference } => {
+                return self.assisted_commit_ref_format(&reference).await;
+            }
+            Operation::AssistedCommitRefs => {
+                return self.assisted_commit_refs().await;
+            }
+            Operation::AssistedCommitIndexEntries => {
+                return self.assisted_commit_index_entries().await;
+            }
+            Operation::AssistedCommitIndexState { path } => {
+                return self.assisted_commit_index_state(path).await;
+            }
+            Operation::AssistedCommitRealpath { path } => {
+                return self.assisted_commit_realpath(path).await;
+            }
+            Operation::AssistedCommitStat { path } => {
+                return self.assisted_commit_stat(path).await;
+            }
+            Operation::AssistedCommitReadFile { path, max_bytes } => {
+                return self.assisted_commit_read_file(path, max_bytes).await;
+            }
+            Operation::AssistedCommitReadLink { path } => {
+                return self.assisted_commit_read_link(path).await;
+            }
+            Operation::AssistedCommitVerifiedRead { path, max_bytes } => {
+                return self.assisted_commit_verified_read(path, max_bytes).await;
+            }
+            Operation::AssistedCommitVerifiedReadMany { paths, max_bytes } => {
+                return self
+                    .assisted_commit_verified_read_many(paths, max_bytes)
+                    .await;
+            }
+            Operation::AssistedCommitWorkspaceCreate => {
+                return self.assisted_commit_workspace_create().await;
+            }
+            Operation::AssistedCommitWorkspaceRemove { path, dev, ino } => {
+                return self.assisted_commit_workspace_remove(path, dev, ino).await;
+            }
+            Operation::AssistedCommitRename { from, to } => {
+                return self.assisted_commit_rename(from, to).await;
+            }
+            Operation::AssistedCommitUnlink { path } => {
+                return self.assisted_commit_unlink(path).await;
+            }
+            Operation::AssistedCommitSelectedFileState { path } => {
+                return self.assisted_commit_selected_file_state(path).await;
+            }
+            Operation::AssistedCommitReadDir { path } => {
+                return self.assisted_commit_read_dir(path).await;
+            }
+            Operation::AssistedCommitPushParentsVerify { paths } => {
+                return self.assisted_commit_push_parents_verify(paths).await;
+            }
+            Operation::AssistedCommitSelectedFilesVerify { files } => {
+                return self.assisted_commit_selected_files_verify(files).await;
+            }
+            Operation::AssistedCommitPushDirectoryScan { path } => {
+                return self.assisted_commit_push_directory_scan(path).await;
+            }
+            Operation::AssistedCommitGitPath { git_path } => {
+                return self.assisted_commit_git_path(&git_path).await;
+            }
+            Operation::RendererCredential {
+                command,
+                input_base64,
+                interactive,
+                software_rendering,
+            } => {
+                return self
+                    .renderer_credential(&command, &input_base64, interactive, software_rendering)
+                    .await;
+            }
+            Operation::RendererHooks {
+                filter,
+                environment,
+            } => {
+                return self.renderer_hooks(&filter, &environment).await;
+            }
+            Operation::AssistedCommitTreeEntry {
+                tree,
+                path,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_tree_entry(&tree, path, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitBlob { sha, environment } => {
+                return self.assisted_commit_blob(&sha, &environment).await;
+            }
+            Operation::AssistedCommitHashBlob {
+                bytes_base64,
+                snapshot_id,
+                size,
+                path,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_hash_blob(
+                        &bytes_base64,
+                        snapshot_id.as_deref(),
+                        size,
+                        path,
+                        &environment,
+                    )
+                    .await;
+            }
+            Operation::AssistedCommitVerifyCreatedCommit {
+                sha,
+                parent,
+                tree,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_verify_created_commit(
+                        &sha,
+                        parent.as_deref(),
+                        &tree,
+                        &environment,
+                    )
+                    .await;
+            }
+            Operation::AssistedCommitPrivateTip { environment } => {
+                return self.assisted_commit_private_tip(&environment).await;
+            }
+            Operation::AssistedCommitFrozenDiff {
+                base,
+                tree,
+                paths,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_frozen_diff(&base, &tree, &paths, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitCertifyDiff {
+                base,
+                path,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_certify_diff(base.as_deref(), &path, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitNativeFullConversion {
+                base_tree,
+                revision,
+                path,
+                bytes_base64,
+                snapshot_id,
+                size,
+                mode,
+                filter_output,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_native_full_conversion(
+                        &base_tree,
+                        &revision,
+                        &path,
+                        &bytes_base64,
+                        snapshot_id.as_deref(),
+                        size,
+                        &mode,
+                        &filter_output,
+                        &environment,
+                    )
+                    .await;
+            }
+            Operation::AssistedCommitCreate {
+                message_base64,
+                skip_hooks,
+                sign_off,
+                allow_empty,
+                environment,
+                interactive_hook_decision,
+            } => {
+                return self
+                    .assisted_commit_create(
+                        &message_base64,
+                        skip_hooks,
+                        sign_off,
+                        allow_empty,
+                        &environment,
+                        interactive_hook_decision,
+                    )
+                    .await;
+            }
+            Operation::AssistedCommitValidateMessages {
+                initial_sha,
+                trees,
+                messages,
+                sign_off,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_validate_messages(
+                        initial_sha.as_deref(),
+                        &trees,
+                        &messages,
+                        sign_off,
+                        &environment,
+                    )
+                    .await;
+            }
+            Operation::AssistedCommitCaptureConfig { environment } => {
+                return self.assisted_commit_capture_config(&environment).await;
+            }
+            Operation::AssistedCommitIndexTree {
+                base,
+                entries,
+                index_entries_base64,
+                include_index,
+                use_environment_index,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_index_tree(
+                        base.as_deref(),
+                        &entries,
+                        index_entries_base64.as_deref(),
+                        include_index,
+                        use_environment_index,
+                        &environment,
+                    )
+                    .await;
+            }
+            Operation::AssistedCommitTreeRevision {
+                revision,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_tree_revision(&revision, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitDiffDriver { path, environment } => {
+                return self.assisted_commit_diff_driver(path, &environment).await;
+            }
+            Operation::AssistedCommitPushPaths {
+                branch_ref,
+                environment,
+            } => {
+                return self
+                    .assisted_commit_push_paths(&branch_ref, &environment)
+                    .await;
+            }
+            Operation::AssistedCommitFenceCapture {
+                paths,
+                mode,
+                budget,
+            } => {
+                return self
+                    .assisted_commit_fence_capture(paths, mode, budget)
+                    .await;
+            }
+            Operation::AssistedCommitFenceVerify { fence_id } => {
+                return self.assisted_commit_fence_verify(fence_id).await;
+            }
+            Operation::AssistedCommitFenceVerifyMany { fence_ids } => {
+                return self.assisted_commit_fence_verify_many(fence_ids).await;
+            }
+            Operation::AssistedCommitFenceRelease { fence_id } => {
+                return self.assisted_commit_fence_release(&fence_id);
+            }
+            Operation::AssistedCommitLockAcquire {
+                path,
+                mode,
+                create_parent,
+            } => {
+                return self
+                    .assisted_commit_lock_acquire(&path, mode, create_parent)
+                    .await;
+            }
+            Operation::AssistedCommitLockRelease {
+                lock_id,
+                close_only,
+            } => {
+                return self.assisted_commit_lock_release(lock_id, close_only).await;
+            }
+            Operation::AssistedCommitLockConsume { lock_id } => {
+                return self.assisted_commit_lock_consume(lock_id).await;
+            }
+            Operation::AssistedCommitLockWrite {
+                lock_id,
+                data_base64,
+                chmod,
+                atime_ms,
+                mtime_ms,
+                sync,
+            } => {
+                return self
+                    .assisted_commit_lock_write(
+                        lock_id,
+                        data_base64,
+                        chmod,
+                        atime_ms,
+                        mtime_ms,
+                        sync,
+                    )
+                    .await;
+            }
+            Operation::AssistedCommitInstallFile {
+                lock_id,
+                target_path,
+                expected_pre_state,
+            } => {
+                return self
+                    .assisted_commit_install_file(lock_id, &target_path, expected_pre_state)
+                    .await;
+            }
+            Operation::AssistedCommitInitializePrivate {
+                directory,
+                work_tree,
+                head_base64,
+                index_path,
+                passthrough,
+                external_attributes_base64,
+            } => {
+                return self
+                    .assisted_commit_initialize_private(
+                        &directory,
+                        &work_tree,
+                        &head_base64,
+                        &index_path,
+                        &passthrough,
+                        external_attributes_base64.as_deref(),
+                    )
+                    .await;
             }
             Operation::RendererCommitDiff {
                 revision,
@@ -684,6 +1155,18 @@ impl Repository {
                     .renderer_working_file_with_digest(path, max_bytes, sha256, prefix)
                     .await;
             }
+            Operation::RendererWorkingFileMetadata { paths } => {
+                return self.renderer_working_file_metadata(paths).await;
+            }
+            Operation::RendererWriteWorkingFile {
+                path,
+                snapshot_id,
+                size,
+            } => {
+                return self
+                    .renderer_write_working_file(path, snapshot_id, size)
+                    .await;
+            }
             Operation::RendererWorkingDiff {
                 path,
                 base,
@@ -735,8 +1218,8 @@ impl Repository {
             Operation::GitIdentityValue { key, only_local } => {
                 return settings::git_identity_value(&self.path, &key, only_local).await;
             }
-            Operation::GitEffectiveIdentity { role } => {
-                return settings::git_effective_identity(&self.path, role).await;
+            Operation::GitEffectiveIdentity { role, environment } => {
+                return settings::git_effective_identity(&self.path, role, &environment).await;
             }
             Operation::SetGitSetting { scope, key, value } => {
                 return set_git_setting(&self.path, scope, &key, value).await;
@@ -841,6 +1324,14 @@ impl Repository {
             Operation::RendererMixedResetPreview { request } => {
                 return self.renderer_mixed_reset_preview(&request).await;
             }
+            Operation::RendererResetPreview { target, mode } => {
+                return self.renderer_reset_preview(&target, mode).await;
+            }
+            Operation::RendererReset {
+                target,
+                mode,
+                basis,
+            } => return self.renderer_reset(&target, mode, &basis).await,
             Operation::RendererFastForwardPreview { request } => {
                 return self.renderer_fast_forward_preview(&request).await;
             }
@@ -879,6 +1370,9 @@ impl Repository {
             }
             Operation::RendererRebaseStart { request, basis } => {
                 return self.renderer_rebase_start(&request, &basis).await;
+            }
+            Operation::RendererRebaseInteractive { request } => {
+                return self.renderer_rebase_interactive(&request).await;
             }
             Operation::RendererRebaseContinue {
                 expected,
@@ -1219,10 +1713,18 @@ impl Repository {
             Operation::CopilotCreateSession {
                 model,
                 reasoning_effort,
+                system_message,
                 account,
+                provider,
             } => {
                 return self
-                    .copilot_create_session(model, reasoning_effort, account)
+                    .copilot_create_session(
+                        model,
+                        reasoning_effort,
+                        system_message,
+                        account,
+                        provider,
+                    )
                     .await;
             }
             Operation::CopilotSendMessage {
@@ -1286,6 +1788,14 @@ impl Repository {
 
     async fn run(&self, command: &[OsString]) -> Result<process::RawOutput> {
         process::run(&self.path, command).await
+    }
+
+    async fn run_with_environment(
+        &self,
+        command: &[OsString],
+        environment: &std::collections::BTreeMap<String, Option<String>>,
+    ) -> Result<process::RawOutput> {
+        process::run_git_with_environment(&self.path, command, None, None, environment).await
     }
 
     async fn command(&self, operation: Operation) -> Result<Vec<OsString>> {
@@ -1376,7 +1886,63 @@ impl Repository {
             | RendererStashLog
             | RendererTagRefs
             | RendererCommitChanges { .. }
-            | RendererLargeFiles { .. }
+            | RefLockContext { .. }
+            | AssistedCommitHead { .. }
+            | AssistedCommitSafety
+            | AssistedCommitConfig
+            | AssistedCommitPushConfig { .. }
+            | AssistedCommitConfigValues { .. }
+            | AssistedCommitRemotePushUrls { .. }
+            | AssistedCommitConfigPath { .. }
+            | AssistedCommitStagedConfigValues { .. }
+            | AssistedCommitRefFormat { .. }
+            | AssistedCommitRefs
+            | AssistedCommitIndexEntries
+            | AssistedCommitIndexState { .. }
+            | AssistedCommitRealpath { .. }
+            | AssistedCommitStat { .. }
+            | AssistedCommitReadFile { .. }
+            | AssistedCommitReadLink { .. }
+            | AssistedCommitVerifiedRead { .. }
+            | AssistedCommitVerifiedReadMany { .. }
+            | AssistedCommitWorkspaceCreate
+            | AssistedCommitWorkspaceRemove { .. }
+            | AssistedCommitRename { .. }
+            | AssistedCommitUnlink { .. }
+            | AssistedCommitSelectedFileState { .. }
+            | AssistedCommitReadDir { .. }
+            | AssistedCommitPushParentsVerify { .. }
+            | AssistedCommitSelectedFilesVerify { .. }
+            | AssistedCommitPushDirectoryScan { .. }
+            | AssistedCommitGitPath { .. }
+            | AssistedCommitFenceCapture { .. }
+            | AssistedCommitFenceVerify { .. }
+            | AssistedCommitFenceVerifyMany { .. }
+            | AssistedCommitFenceRelease { .. }
+            | AssistedCommitLockAcquire { .. }
+            | AssistedCommitLockRelease { .. }
+            | AssistedCommitLockConsume { .. }
+            | AssistedCommitLockWrite { .. }
+            | AssistedCommitInstallFile { .. }
+            | AssistedCommitInitializePrivate { .. }
+            | AssistedCommitAttributeSource { .. }
+            | AssistedCommitTreeEntry { .. }
+            | AssistedCommitBlob { .. }
+            | AssistedCommitHashBlob { .. }
+            | AssistedCommitVerifyCreatedCommit { .. }
+            | AssistedCommitValidateMessages { .. }
+            | AssistedCommitPrivateTip { .. }
+            | AssistedCommitFrozenDiff { .. }
+            | AssistedCommitCertifyDiff { .. }
+            | AssistedCommitNativeFullConversion { .. }
+            | AssistedCommitCreate { .. }
+            | AssistedCommitDiffDriver { .. }
+            | AssistedCommitCaptureConfig { .. }
+            | AssistedCommitIndexTree { .. }
+            | AssistedCommitTreeRevision { .. }
+            | RendererHooks { .. }
+            | RendererCredential { .. }
+            | AssistedCommitPushPaths { .. }
             | MergeBase { .. }
             | MergeTreePreview { .. }
             | InterpretTrailers { .. }
@@ -1387,6 +1953,8 @@ impl Repository {
             | RendererStagedDiff { .. }
             | RendererWorkingDiff { .. }
             | RendererWorkingFile { .. }
+            | RendererWorkingFileMetadata { .. }
+            | RendererWriteWorkingFile { .. }
             | RendererBlobPrefix { .. }
             | RendererBlobSnapshot { .. }
             | RendererBlobChunk { .. }
@@ -1412,6 +1980,7 @@ impl Repository {
             | RendererUnstageAll
             | RendererRemoveIndexAll
             | RendererDeleteInitialHead { .. }
+            | RendererUpdateRefTransaction { .. }
             | VerifySelectedIndex { .. }
             | RendererSubmoduleStatus
             | RendererResetSubmodules { .. }
@@ -1547,6 +2116,8 @@ impl Repository {
             | RendererRebaseStartPreview { .. }
             | RendererMergeStartPreview { .. }
             | RendererMixedResetPreview { .. }
+            | RendererResetPreview { .. }
+            | RendererReset { .. }
             | RendererFastForwardPreview { .. }
             | RendererFetchPreview { .. }
             | RendererFetch { .. }
@@ -1560,6 +2131,7 @@ impl Repository {
             | RendererMixedReset { .. }
             | RendererMergeStart { .. }
             | RendererRebaseStart { .. }
+            | RendererRebaseInteractive { .. }
             | RendererRebaseContinue { .. }
             | CheckoutHistory
             | AcknowledgeCheckout { .. } => unreachable!("handled by execute"),

@@ -2,9 +2,8 @@ import { seed } from './assisted-commit'
 import { writeFile } from 'fs/promises'
 import { getWorkingDirectoryDiff } from '../../src/lib/git/diff'
 import assert from 'node:assert'
-import { TestContext } from 'node:test'
 import { join } from 'path'
-import { ipcRenderer } from 'electron'
+import { hostIpc } from '../../src/web/host-bridge'
 import { AppStore } from '../../src/lib/stores/app-store'
 import { AccountsStore } from '../../src/lib/stores/accounts-store'
 import { AliveStore } from '../../src/lib/stores/alive-store'
@@ -15,7 +14,10 @@ import { StatsStore } from '../../src/lib/stats'
 import { Repository } from '../../src/models/repository'
 import { ICopilotAssistedCommitRequest } from '../../src/models/copilot-assisted-commit'
 import { DiffSelectionType, DiffType } from '../../src/models/diff'
-import { createTestStores } from './app-store-test-harness'
+import {
+  createTestRepositoriesStore,
+  createTestStores,
+} from './app-store-test-harness'
 import { TestStatsDatabase } from './databases/test-stats-database'
 import { TestActivityMonitor } from './test-activity-monitor'
 import { fakePost } from '../fake-stats-post'
@@ -24,22 +26,36 @@ import {
   makeCopilotAccount,
   wholeSelectionResponse,
 } from './copilot-assisted-commit'
+import { vi } from 'vitest'
+import { onTestCleanup, type TestCleanupContext } from './temp'
+
+let harnessDatabaseSequence = 0
 
 /** Real AppStore/Dispatcher and Git, with synthetic model/auth and UI clock only. */
 export async function createAssistedCommitRunHarness(
-  t: TestContext,
+  t: TestCleanupContext,
   accountsStore?: AccountsStore
 ) {
-  const previousSend = ipcRenderer.send
-  ipcRenderer.send = () => {}
-  t.after(() => {
-    ipcRenderer.send = previousSend
+  const previousSend = hostIpc.send
+  hostIpc.send = () => {}
+  onTestCleanup(t, () => {
+    hostIpc.send = previousSend
   })
-  t.mock.method(window, 'setTimeout', () => 0)
-  t.mock.method(window, 'addEventListener', () => {})
+  const setTimeoutSpy = vi
+    .spyOn(window, 'setTimeout')
+    .mockImplementation(
+      () => 0 as unknown as ReturnType<typeof window.setTimeout>
+    )
+  const addEventListenerSpy = vi
+    .spyOn(window, 'addEventListener')
+    .mockImplementation(() => {})
+  onTestCleanup(t, () => {
+    setTimeoutSpy.mockRestore()
+    addEventListenerSpy.mockRestore()
+  })
   const previousPreviewFeatures = process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
   process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = '1'
-  t.after(() => {
+  onTestCleanup(t, () => {
     localStorage.clear()
     if (previousPreviewFeatures === undefined) {
       delete process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
@@ -47,29 +63,32 @@ export async function createAssistedCommitRunHarness(
       process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = previousPreviewFeatures
     }
   })
-  const stores = createTestStores(accountsStore)
+  const databaseSequence = ++harnessDatabaseSequence
+  const stores = createTestStores(
+    accountsStore,
+    createTestRepositoriesStore(
+      `TestRepositoriesDatabase-assisted-${databaseSequence}`
+    )
+  )
   const account = await stores.accountsStore.addAccount(makeCopilotAccount())
   if (account === null) {
     throw new Error('Could not install the synthetic credential session')
   }
-  await stores.repositoriesStore['db'].delete()
-  await stores.repositoriesStore['db'].open()
-  t.after(() => stores.repositoriesStore['db'].close())
-  const statsDb = new TestStatsDatabase()
-  await statsDb.reset()
+  const statsDb = new TestStatsDatabase(
+    `TestStatsDatabase-assisted-${databaseSequence}`
+  )
   const statsStore = new StatsStore(
     statsDb,
     new TestActivityMonitor(),
     fakePost
   )
-  t.after(() => statsDb.close())
-  const commits = t.mock.method(statsStore, 'recordCommit')
+  const commits = vi.spyOn(statsStore, 'recordCommit')
   const coordinator = new PullRequestCoordinator(
     stores.pullRequestStore,
     stores.repositoriesStore
   )
   const alive = new AliveStore(stores.accountsStore)
-  t.mock.method(alive, 'setEnabled', () => {})
+  vi.spyOn(alive, 'setEnabled').mockImplementation(() => {})
   const notifications = new NotificationsStore(
     stores.accountsStore,
     alive,
@@ -78,20 +97,18 @@ export async function createAssistedCommitRunHarness(
     stores.repositoriesStore
   )
   const planner = createMockPlanner(t)
-  const runtime = t.mock.method(
-    planner.store,
-    'isAssistedCommitRuntimeAvailable',
-    async () => true
-  )
+  const runtime = vi
+    .spyOn(planner.store, 'isAssistedCommitRuntimeAvailable')
+    .mockImplementation(async () => true)
   const defaultProposal: typeof planner.store.proposeAssistedCommitPlan =
     async (_account, analysis) =>
       wholeSelectionResponse(analysis, 'Commit selected changes')
-  const propose = t.mock.method(
-    planner.store,
-    'proposeAssistedCommitPlan',
-    defaultProposal
+  const propose = vi
+    .spyOn(planner.store, 'proposeAssistedCommitPlan')
+    .mockImplementation(defaultProposal)
+  vi.spyOn(planner.store, 'getQuotaSnapshots').mockImplementation(
+    async () => null
   )
-  t.mock.method(planner.store, 'getQuotaSnapshots', async () => null)
   const appStore = new AppStore(
     stores.gitHubUserStore,
     stores.cloningRepositoriesStore,
@@ -184,7 +201,7 @@ export async function createAssistedCommitRunHarness(
 
 /** Create a real two-hunk change with only one hunk selected. */
 export async function partialSelectionFixture(
-  t: TestContext,
+  t: TestCleanupContext,
   selectedHunk = 0,
   whitespaceSuffix = false
 ) {

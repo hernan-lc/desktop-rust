@@ -163,16 +163,28 @@ fn status_context_reads_worktree_markers_and_rebase_metadata() {
     fs::write(gitdir.join("MERGE_HEAD"), b"merge\n").unwrap();
     fs::write(gitdir.join("SQUASH_MSG"), b"squash\n").unwrap();
     fs::write(gitdir.join("CHERRY_PICK_HEAD"), b"pick\n").unwrap();
-    fs::write(gitdir.join("REBASE_HEAD"), b"rebase\n").unwrap();
+    fs::write(
+        gitdir.join("REBASE_HEAD"),
+        b"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n",
+    )
+    .unwrap();
     let rebase = gitdir.join("rebase-merge");
     fs::create_dir(&rebase).unwrap();
-    fs::write(rebase.join("orig-head"), b"original\n").unwrap();
+    fs::write(
+        rebase.join("orig-head"),
+        b"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n",
+    )
+    .unwrap();
     fs::write(rebase.join("head-name"), b"refs/heads/topic\n").unwrap();
-    fs::write(rebase.join("onto"), b"base\n").unwrap();
+    fs::write(
+        rebase.join("onto"),
+        b"cccccccccccccccccccccccccccccccccccccccc\n",
+    )
+    .unwrap();
     let context = f.rpc(json!({"method":"status_context"}));
     assert_eq!(
         context,
-        json!({"mergeHeadFound":true,"squashMsgFound":true,"isCherryPickingHeadFound":true,"rebaseInternalState":{"originalBranchTip":"original","targetBranch":"topic","baseBranchTip":"base"}})
+        json!({"mergeHeadFound":true,"squashMsgFound":true,"isCherryPickingHeadFound":true,"rebaseInternalState":{"originalBranchTip":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","targetBranch":"topic","baseBranchTip":"cccccccccccccccccccccccccccccccccccccccc"}})
     );
     #[cfg(unix)]
     {
@@ -1206,10 +1218,63 @@ fn typed_mutations_and_recovery_with_real_git() {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
-        let names: &[&[u8]] = &[b":(glob)*.txt", b"line\nbreak", b"invalid-\xff", b"-flag"];
+        let names: &[&[u8]] = &[
+            b":(glob)*.txt",
+            b"line\nbreak",
+            b"invalid-\xff",
+            b"-flag",
+            // Valid-UTF8 Unicode surface: CJK, astral-plane emoji, and the
+            // NFC/NFD normalization pair that must remain two distinct
+            // paths even on case/normalization-insensitive tooling.
+            "-🦀.txt".as_bytes(),
+            "e\u{301}-composing.txt".as_bytes(),
+            "\u{e9}-precomposed.txt".as_bytes(),
+        ];
         for name in names {
             fs::write(f.repo.join(OsStr::from_bytes(name)), b"unusual\n").unwrap();
         }
+        // Read-direction pin: the snapshot surface must return every
+        // unusual path in a representation that round-trips byte-exactly
+        // back through the wire — feeding the echoed path values into
+        // stage must select exactly the same files git sees. Without this
+        // the renderer could not even display (let alone operate on)
+        // invalid-UTF8 or control-character names.
+        let unusual_snapshot = f.rpc(json!({"method":"snapshot"}));
+        let echoed: Vec<Value> = unusual_snapshot["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|file| {
+                let path = file["path"].clone();
+                let bytes = path.get("bytes").and_then(Value::as_array).map(|v| {
+                    v.iter()
+                        .filter_map(Value::as_u64)
+                        .map(|b| b as u8)
+                        .collect::<Vec<_>>()
+                });
+                let text = path.as_str().map(|s| s.as_bytes().to_vec());
+                let raw = bytes.or(text)?;
+                names
+                    .iter()
+                    .any(|name| raw == name.to_vec())
+                    .then_some(path)
+            })
+            .collect();
+        assert_eq!(
+            echoed.len(),
+            names.len(),
+            "snapshot did not surface every unusual path byte-exactly: {}",
+            unusual_snapshot["files"]
+        );
+        f.rpc(json!({"method":"stage", "paths": echoed}));
+        let round_tripped = f.git(&["diff", "--cached", "--name-only", "-z"]).stdout;
+        let round_tripped: Vec<_> = round_tripped.split(|byte| *byte == 0).collect();
+        assert!(
+            names.iter().all(|name| round_tripped.contains(name)),
+            "echoed wire paths did not reselect the same files"
+        );
+        f.rpc(json!({"method":"unstage", "paths": echoed.clone()}));
+        // Write-direction pin with hand-constructed byte representations.
         for name in names {
             f.rpc(json!({"method":"stage", "paths":[{"bytes":name}]}));
         }
@@ -1367,4 +1432,93 @@ fn typed_mutations_and_recovery_with_real_git() {
     );
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["root"], json!(f.repo));
+}
+
+/// Correctness-at-scale probe: the snapshot/history pipeline must stay
+/// correct when the working tree and the commit graph grow well past
+/// the sizes the other fixtures exercise. Assertions are semantic only —
+/// no wall-clock pins (those belong to exploratory perf sign-off, and
+/// timing assertions flake under shared CI workers).
+#[test]
+fn scale_status_and_history_across_many_files_and_commits() {
+    let f = Fixture::new();
+    const FILES: usize = 400;
+    const COMMITS: usize = 60;
+
+    // Seed the base commit with many files spread over nested directories.
+    for index in 0..FILES {
+        let dir = f.repo.join(format!("dir{:02}", index % 20));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join(format!("file{index}.txt")),
+            format!("base {index}\n"),
+        )
+        .unwrap();
+    }
+    let all: Vec<String> = (0..FILES)
+        .map(|index| format!("dir{:02}/file{index}.txt", index % 20))
+        .collect();
+    f.rpc(json!({"method":"stage", "paths": all}));
+    f.commit("Scale base");
+
+    // Modify every file at once: the snapshot must surface exactly FILES
+    // entries, each byte-exact in path and correct in status — this is the
+    // scale at which chunked/streamed parsing bugs would drop or corrupt
+    // entries.
+    for index in 0..FILES {
+        let path = f.repo.join(format!("dir{:02}/file{index}.txt", index % 20));
+        fs::write(&path, format!("base {index}\nmodified\n")).unwrap();
+    }
+    let snapshot = f.rpc(json!({"method":"snapshot"}));
+    let files = snapshot["files"].as_array().unwrap();
+    assert_eq!(
+        files.len(),
+        FILES,
+        "snapshot dropped or duplicated entries at scale"
+    );
+    // The wire always carries paths as byte arrays (byte-exact contract);
+    // decode and compare byte-exactly rather than relying on display form.
+    let mut seen: Vec<Vec<u8>> = files
+        .iter()
+        .map(|file| {
+            file["path"]["bytes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_u64)
+                .map(|byte| byte as u8)
+                .collect()
+        })
+        .collect();
+    seen.sort();
+    for index in 0..FILES {
+        let expected = format!("dir{:02}/file{index}.txt", index % 20).into_bytes();
+        assert!(
+            seen.binary_search(&expected).is_ok(),
+            "missing {} in scaled snapshot",
+            String::from_utf8_lossy(&expected)
+        );
+    }
+
+    // Commit the sweep so the tree is clean before the commit-graph growth.
+    let dirty: Vec<Value> = files.iter().map(|file| file["path"].clone()).collect();
+    f.rpc(json!({"method":"stage", "paths": dirty}));
+    f.commit("Modification sweep");
+
+    // Grow the commit graph, then verify history-driven operations stay
+    // correct: log length, checkout of an early commit, and branch state.
+    for round in 0..COMMITS {
+        fs::write(f.repo.join("dir00/file0.txt"), format!("round {round}\n")).unwrap();
+        f.rpc(json!({"method":"stage", "paths":["dir00/file0.txt"]}));
+        f.commit(&format!("round {round}"));
+    }
+    let log = f.git_text(&["rev-list", "--count", "HEAD"]);
+    assert_eq!(log.parse::<usize>().unwrap(), COMMITS + 2);
+
+    // Post-scale consistency: after the commit-graph growth the working
+    // tree is clean, so the snapshot surface must report zero files and
+    // the correct head — pinning that scale did not corrupt state.
+    let settled = f.rpc(json!({"method":"snapshot"}));
+    assert_eq!(settled["files"], json!([]));
+    assert_eq!(settled["head"], json!(f.git_text(&["rev-parse", "HEAD"])));
 }

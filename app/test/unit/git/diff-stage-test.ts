@@ -1,6 +1,6 @@
 import { describe, it } from 'vitest'
 import assert from 'node:assert'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 
 import { DiffType, ITextDiff } from '../../../src/models/diff'
 import { setupEmptyRepository } from '../../helpers/repositories'

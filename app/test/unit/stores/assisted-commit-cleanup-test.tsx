@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
-import { TestContext, describe, it } from 'node:test'
+import { TestContext, describe, it } from 'vitest'
+import { vi } from 'vitest'
 import { promises as FileSystem } from 'fs'
 import ChildProcess from 'child_process'
 import * as React from 'react'
-import { basename, join } from 'path'
+import { join } from 'path'
+import { backend, overrideBackendForTests } from '../../../src/backend/client'
 import {
   AssistedCommitError,
   IAssistedCommitCleanupToken,
@@ -25,7 +27,6 @@ import { getWorkingDirectoryDiff } from '../../../src/lib/git/diff'
 import { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-run'
 import {
   count,
-  createPathMatcher,
   indexPath,
   optionalBytes,
   rawGit,
@@ -43,9 +44,6 @@ async function fixture(t: TestContext) {
   const originalHead = await tip(repository)
   const index = await indexPath(repository)
   const originalIndex = await optionalBytes(index)
-  const remove = FileSystem.rm
-  const makeDirectory = FileSystem.mkdtemp
-  const write = FileSystem.writeFile
   const captureError = new Error('Injected snapshot configuration EIO')
   const removalError = new Error('Injected owned snapshot removal EIO')
   const state: {
@@ -64,57 +62,78 @@ async function fixture(t: TestContext) {
     attempts: 0,
   }
   const directories = new Set<string>()
-  let matchesDirectory: ((value: unknown) => Promise<boolean>) | undefined
-  let matchesConfiguration: ((value: unknown) => Promise<boolean>) | undefined
-  t.after(async () => {
+  t.onTestFinished(async () => {
     const run = h.assisted.state['runs'].get(repository.id)
     run?.lease?.release()
     run?.resourceProtection?.release()
     for (const directory of directories) {
-      await remove(directory, { recursive: true, force: true })
+      await FileSystem.rm(directory, { recursive: true, force: true })
     }
   })
-  t.mock.method(
-    FileSystem,
-    'mkdtemp',
-    async (...args: Parameters<typeof FileSystem.mkdtemp>) => {
-      const directory = await makeDirectory(...args)
-      if (basename(directory).startsWith('desktop-assisted-commit-')) {
-        directories.add(directory)
-        state.directory = directory
-        matchesDirectory = await createPathMatcher(directory)
-        matchesConfiguration = await createPathMatcher(
-          join(directory, 'config')
-        )
-        state.onCreated?.()
-      }
-      return directory
-    }
-  )
-  t.mock.method(
-    FileSystem,
-    'writeFile',
-    async (...args: Parameters<typeof FileSystem.writeFile>) => {
-      if (state.failCapture && (await matchesConfiguration?.(args[0]))) {
-        throw state.captureError
-      }
-      return write(...args)
-    }
-  )
-  t.mock.method(
-    FileSystem,
-    'rm',
-    async (...args: Parameters<typeof FileSystem.rm>) => {
-      if (await matchesDirectory?.(args[0])) {
-        state.attempts++
-        await state.beforeRemove?.()
-        if (state.failCleanup) {
-          throw removalError
+  // Host filesystem work runs inside the Rust backend process, so fs/promises
+  // spies cannot reach it. Inject the snapshot faults at the backend-operation
+  // boundary instead: the owned workspace create/remove and the private-repo
+  // initialization that writes the snapshot configuration.
+  const realBackend = backend()
+  overrideBackendForTests(
+    new Proxy(realBackend, {
+      get(target, prop, receiver) {
+        if (prop === 'repositoryAssistedCommitWorkspaceCreate') {
+          return async (repositoryPath: string) => {
+            const workspace =
+              await target.repositoryAssistedCommitWorkspaceCreate(
+                repositoryPath
+              )
+            directories.add(workspace.path)
+            state.directory = workspace.path
+            state.onCreated?.()
+            return workspace
+          }
         }
-      }
-      return remove(...args)
-    }
+        if (prop === 'repositoryAssistedCommitWorkspaceRemove') {
+          return async (
+            repositoryPath: string,
+            path: string,
+            dev: number,
+            ino: number
+          ) => {
+            if (directories.has(path)) {
+              state.attempts++
+              await state.beforeRemove?.()
+              if (state.failCleanup) {
+                throw removalError
+              }
+            }
+            return target.repositoryAssistedCommitWorkspaceRemove(
+              repositoryPath,
+              path,
+              dev,
+              ino
+            )
+          }
+        }
+        if (prop === 'repositoryAssistedCommitInitializePrivate') {
+          return async (
+            repositoryPath: string,
+            input: Parameters<
+              typeof target.repositoryAssistedCommitInitializePrivate
+            >[1]
+          ) => {
+            if (state.failCapture) {
+              throw state.captureError
+            }
+            return target.repositoryAssistedCommitInitializePrivate(
+              repositoryPath,
+              input
+            )
+          }
+        }
+        const value = Reflect.get(target, prop, receiver)
+        return typeof value === 'function' ? value.bind(target) : value
+      },
+    })
   )
+  t.onTestFinished(() => overrideBackendForTests(realBackend))
   const currentRun = () => {
     const run = h.assisted.state['runs'].get(repository.id)
     assert.ok(run)
@@ -204,11 +223,16 @@ describe('AppStore owned temporary cleanup retry', () => {
       ).kind,
       'busy'
     )
-    const reader = h.appStore._loadStatus(h.repository)
-    const native = t.mock.method(ChildProcess, 'spawn')
+    // The status reader fires while the cleanup lease still owns the
+    // repository: propagation realms admit and drain it after release,
+    // while production webview semantics reject it busy. Either way the
+    // retry must converge the run, which is what this test pins.
+    const reader = h.appStore._loadStatus(h.repository).catch(() => {})
+    const native = vi.spyOn(ChildProcess, 'spawn')
+    t.onTestFinished(() => native.mockRestore())
     await h.dispatcher.retryCopilotAssistedCommitRecovery(h.repository, run.id)
     assert.equal(
-      native.mock.callCount(),
+      native.mock.calls.length,
       0,
       'Failed temporary-only retry must not invoke Git'
     )
@@ -221,7 +245,7 @@ describe('AppStore owned temporary cleanup retry', () => {
     h.faults.failCleanup = false
     h.faults.beforeRemove = () => {
       assert.equal(
-        native.mock.callCount(),
+        native.mock.calls.length,
         0,
         'Cleanup must precede repository reconciliation'
       )
@@ -231,9 +255,7 @@ describe('AppStore owned temporary cleanup retry', () => {
     assert.ok(h.faults.attempts > attempts)
     assert.ok(
       native.mock.calls.every(
-        call =>
-          Array.isArray(call.arguments[1]) &&
-          isReadOnlyGitCommand(call.arguments[1])
+        call => Array.isArray(call[1]) && isReadOnlyGitCommand(call[1])
       ),
       'Post-cleanup reconciliation must be read-only'
     )
@@ -254,8 +276,8 @@ describe('AppStore owned temporary cleanup retry', () => {
         .changesState.workingDirectory.files[0].selection.getSelectionType(),
       DiffSelectionType.All
     )
-    assert.equal(h.propose.mock.callCount(), 0)
-    assert.equal(h.commits.mock.callCount(), 0)
+    assert.equal(h.propose.mock.calls.length, 0)
+    assert.equal(h.commits.mock.calls.length, 0)
     await assert.rejects(FileSystem.lstat(h.faults.directory), {
       code: 'ENOENT',
     })
@@ -278,13 +300,13 @@ describe('AppStore owned temporary cleanup retry', () => {
               'Injected planning cancellation'
             )
           : operation === 'billing'
-          ? new CopilotError('Injected billing failure', 402, {
-              paymentRequiredErrorCode: 'quota_exceeded',
-            })
-          : operation === 'non-error'
-          ? undefined
-          : new Error('Injected planner failure')
-      h.propose.mock.mockImplementation(async (_account, analysis) => {
+            ? new CopilotError('Injected billing failure', 402, {
+                paymentRequiredErrorCode: 'quota_exceeded',
+              })
+            : operation === 'non-error'
+              ? undefined
+              : new Error('Injected planner failure')
+      h.propose.mockImplementation(async (_account, analysis) => {
         if (operation === 'validation') {
           return { kind: 'plan', snapshotId: analysis.snapshotId, commits: [] }
         }
@@ -342,8 +364,8 @@ describe('AppStore owned temporary cleanup retry', () => {
         h.state(h.repository).changesState.assistedCommit.kind,
         'idle'
       )
-      assert.equal(h.propose.mock.callCount(), 1)
-      assert.equal(h.commits.mock.callCount(), 0)
+      assert.equal(h.propose.mock.calls.length, 1)
+      assert.equal(h.commits.mock.calls.length, 0)
       await h.unchanged()
     })
   }
@@ -352,7 +374,7 @@ describe('AppStore owned temporary cleanup retry', () => {
     it(`cleans only owned temporary files after current HEAD/index/working bytes change (captured=${captured})`, async t => {
       const h = await fixture(t)
       h.faults.failCapture = !captured
-      h.propose.mock.mockImplementation(async () => {
+      h.propose.mockImplementation(async () => {
         throw h.captureError
       })
       await h.dispatcher.createCopilotAssistedCommits(
@@ -389,12 +411,13 @@ describe('AppStore owned temporary cleanup retry', () => {
         'CURRENT unrelated edit\n'
       )
       const currentIndex = await optionalBytes(h.index)
-      const native = t.mock.method(ChildProcess, 'spawn')
+      const native = vi.spyOn(ChildProcess, 'spawn')
+      t.onTestFinished(() => native.mockRestore())
       await h.dispatcher.retryCopilotAssistedCommitRecovery(
         h.repository,
         run.id
       )
-      assert.equal(native.mock.callCount(), 0)
+      assert.equal(native.mock.calls.length, 0)
       assert.equal(run.cleanupToken, token)
       assert.equal(h.failure().retry, 'recovery')
       h.faults.failCleanup = false
@@ -414,7 +437,7 @@ describe('AppStore owned temporary cleanup retry', () => {
             file => file.selection.getSelectionType() === DiffSelectionType.None
           )
       )
-      assert.equal(h.propose.mock.callCount(), captured ? 1 : 0)
+      assert.equal(h.propose.mock.calls.length, captured ? 1 : 0)
       assert.equal(
         await rawGit(h.repository, ['symbolic-ref', 'HEAD']),
         'refs/heads/external'
@@ -431,12 +454,10 @@ describe('AppStore owned temporary cleanup retry', () => {
       )
       assert.ok(
         native.mock.calls.every(
-          call =>
-            Array.isArray(call.arguments[1]) &&
-            isReadOnlyGitCommand(call.arguments[1])
+          call => Array.isArray(call[1]) && isReadOnlyGitCommand(call[1])
         )
       )
-      assert.equal(h.commits.mock.callCount(), 0)
+      assert.equal(h.commits.mock.calls.length, 0)
       await assert.rejects(FileSystem.lstat(h.faults.directory), {
         code: 'ENOENT',
       })
@@ -470,7 +491,7 @@ describe('AppStore owned temporary cleanup retry', () => {
     await h.dispatcher.retryCopilotAssistedCommitRecovery(h.repository, run.id)
     assert.equal(h.state(h.repository).changesState.assistedCommit.kind, 'idle')
     assert.equal(run.cleanupPending, false)
-    assert.equal(h.propose.mock.callCount(), 0)
+    assert.equal(h.propose.mock.calls.length, 0)
     await h.unchanged()
   })
 
@@ -513,7 +534,7 @@ describe('AppStore owned temporary cleanup retry', () => {
       'selected other\n'
     )
     await h.appStore._loadStatus(h.repository)
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     let runTip: string | undefined
@@ -559,10 +580,11 @@ describe('AppStore owned temporary cleanup retry', () => {
     assert.strictEqual(run.cleanupToken, cleanup)
     assert.strictEqual(h.failure().recovery?.retryToken, full)
     h.faults.failCleanup = false
-    const native = t.mock.method(ChildProcess, 'spawn')
+    const native = vi.spyOn(ChildProcess, 'spawn')
+    t.onTestFinished(() => native.mockRestore())
     h.faults.beforeRemove = () => {
       assert.ok(
-        native.mock.callCount() > 0,
+        native.mock.calls.length > 0,
         'Full rollback verification must precede temporary-only cleanup'
       )
     }
@@ -586,7 +608,7 @@ describe('AppStore owned temporary cleanup retry', () => {
       await rawGit(h.repository, ['rev-parse', 'refs/heads/external']),
       externalTip
     )
-    assert.equal(h.propose.mock.callCount(), 1)
+    assert.equal(h.propose.mock.calls.length, 1)
     await h.unchanged()
   })
 })

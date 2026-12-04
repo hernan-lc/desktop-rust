@@ -26,11 +26,7 @@ export async function setupOwnershipCheck(t: TestCleanupContext) {
         process.env[name] = previous
       }
     }
-    if ('after' in t) {
-      t.after(restore)
-    } else {
-      t.onTestFinished(restore)
-    }
+    t.onTestFinished(restore)
     process.env[name] = value
   }
 

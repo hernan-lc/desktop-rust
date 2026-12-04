@@ -1,7 +1,12 @@
 import assert from 'node:assert'
 import { afterEach, beforeEach, describe, it } from 'vitest'
 import * as React from 'react'
-import { render, screen, fireEvent, within } from '../../helpers/ui/vitest-render'
+import {
+  render,
+  screen,
+  fireEvent,
+  within,
+} from '../../helpers/ui/vitest-render'
 import { TestCopilotSnapshotCardDialog } from '../../../src/ui/preferences/test-copilot-snapshot-card-dialog'
 import { Account } from '../../../src/models/account'
 
@@ -27,11 +32,11 @@ function renderDialog(accounts: ReadonlyArray<Account> = []) {
 
 describe('TestCopilotSnapshotCardDialog', () => {
   beforeEach(async () => {
-    const electron = await import('electron')
-    const previousSend = electron.ipcRenderer.send
-    electron.ipcRenderer.send = () => {}
+    const hostBridge = await import('../../../src/web/host-bridge')
+    const previousSend = hostBridge.hostIpc.send
+    hostBridge.hostIpc.send = () => {}
     restoreIpcSend = () => {
-      electron.ipcRenderer.send = previousSend
+      hostBridge.hostIpc.send = previousSend
     }
   })
 

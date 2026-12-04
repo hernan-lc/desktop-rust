@@ -1,5 +1,5 @@
 import * as React from 'react'
-import classNames from 'classnames'
+import { classNames } from '../../lib/classnames'
 
 import { Octicon } from '../octicons'
 import * as octicons from '../octicons/octicons.generated'
@@ -79,7 +79,7 @@ interface IMenuListItemProps {
 }
 
 /**
- * Returns a platform specific human readable version of an Electron
+ * Returns a platform specific human readable version of a host
  * accelerator string. See getPlatformSpecificNameOrSymbolForModifier
  * for more information.
  */
@@ -178,8 +178,8 @@ export class MenuListItem extends React.Component<IMenuListItemProps, {}> {
     const role = this.props.hasNoRole
       ? undefined
       : type === 'checkbox'
-      ? 'menuitemradio'
-      : 'menuitem'
+        ? 'menuitemradio'
+        : 'menuitem'
     const ariaChecked = type === 'checkbox' ? item.checked : undefined
 
     return (

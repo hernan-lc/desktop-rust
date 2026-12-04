@@ -1,5 +1,5 @@
 import * as React from 'react'
-import classNames from 'classnames'
+import { classNames } from '../../lib/classnames'
 
 import {
   ClickSource,
@@ -301,7 +301,7 @@ const supportedKeys = [
   'Enter',
   ' ',
 ] as const
-const isSupportedKey = (key: string): key is typeof supportedKeys[number] =>
+const isSupportedKey = (key: string): key is (typeof supportedKeys)[number] =>
   (supportedKeys as readonly string[]).includes(key)
 
 const isPrintableCharacterKey = (key: string) =>

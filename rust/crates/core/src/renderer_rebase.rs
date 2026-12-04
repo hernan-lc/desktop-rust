@@ -1,12 +1,169 @@
 //! Reviewed continuation of a conflicted rebase.
 //!
 //! External Git writers can still race between review and Git taking locks.
-use crate::{GitPath, RendererRebaseStartRequest, Repository, args, process};
+use crate::{
+    GitPath, RendererInteractiveRebaseRequest, RendererRebaseStartRequest, Repository, args,
+    process,
+};
 use anyhow::Result;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+/// Quote one path for the limited shell command language Git uses for editors.
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
 impl Repository {
+    /// Run a renderer-generated interactive rebase program without exposing a
+    /// shell editor string or renderer temporary path across the host boundary.
+    pub(crate) async fn renderer_rebase_interactive(
+        &self,
+        request: &RendererInteractiveRebaseRequest,
+    ) -> Result<Value> {
+        for variable in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_NAMESPACE",
+            "GIT_SHALLOW_FILE",
+        ] {
+            anyhow::ensure!(
+                std::env::var_os(variable).is_none(),
+                "Cannot run interactive rebase with {variable} set"
+            );
+        }
+        let oid = |value: &str| {
+            matches!(value.len(), 40 | 64)
+                && value
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if let Some(retained) = &request.retained_commit {
+            anyhow::ensure!(oid(retained), "Invalid retained commit object ID");
+        }
+        anyhow::ensure!(
+            oid(&request.expected_head),
+            "Invalid expected HEAD object ID"
+        );
+        if let Some(retained) = &request.retained_commit {
+            anyhow::ensure!(
+                retained.len() == request.expected_head.len(),
+                "Interactive rebase object IDs use different hash algorithms"
+            );
+        }
+        anyhow::ensure!(
+            !request.todo.is_empty()
+                && request.todo.len() <= 1024 * 1024
+                && request.todo.ends_with('\n')
+                && request.todo.lines().count() <= 10_000,
+            "Invalid interactive rebase todo"
+        );
+        for line in request.todo.lines() {
+            let mut fields = line.splitn(3, ' ');
+            let action = fields.next().unwrap_or_default();
+            let commit = fields.next().unwrap_or_default();
+            anyhow::ensure!(
+                matches!(action, "pick" | "squash") && oid(commit) && !line.contains(['\0', '\r']),
+                "Unsupported interactive rebase todo entry"
+            );
+        }
+        if let Some(message) = &request.commit_message {
+            anyhow::ensure!(
+                message.len() <= 1024 * 1024 && !message.contains('\0'),
+                "Invalid interactive rebase commit message"
+            );
+        }
+        let head = self
+            .run(&args(&["rev-parse", "--verify", "HEAD^{commit}"]))
+            .await?;
+        anyhow::ensure!(
+            head.code == 0
+                && head.stdout.strip_suffix(b"\n") == Some(request.expected_head.as_bytes()),
+            "HEAD changed; refresh before rebasing"
+        );
+        anyhow::ensure!(
+            self.operation_state().await?.is_none(),
+            "Finish or abort the current Git operation first"
+        );
+
+        struct TemporaryRebaseFiles(std::path::PathBuf);
+        impl Drop for TemporaryRebaseFiles {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let directory = std::env::temp_dir().join(format!(
+            "desktop-interactive-rebase-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir(&directory)?;
+        let _temporary = TemporaryRebaseFiles(directory.clone());
+        let todo_path = directory.join("todo");
+        std::fs::write(&todo_path, request.todo.as_bytes())?;
+        let editor_command = |path: &std::path::Path| -> Result<String> {
+            let path = path
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Temporary rebase path is not UTF-8"))?;
+            anyhow::ensure!(
+                !path.contains(['"', '\r', '\n', '\0']),
+                "Temporary rebase path cannot be represented safely"
+            );
+            Ok(format!("cat {} >", shell_quote(path)))
+        };
+        let sequence_editor = editor_command(&todo_path)?;
+        let editor = match &request.commit_message {
+            Some(message) => {
+                let message_path = directory.join("message");
+                std::fs::write(&message_path, message.as_bytes())?;
+                editor_command(&message_path)?
+            }
+            None => ":".into(),
+        };
+
+        let mut command = vec![
+            std::ffi::OsString::from("-c"),
+            std::ffi::OsString::from(format!("sequence.editor={sequence_editor}")),
+            std::ffi::OsString::from("rebase"),
+        ];
+        if request.no_verify {
+            command.push(std::ffi::OsString::from("--no-verify"));
+        }
+        command.push(std::ffi::OsString::from("-i"));
+        command.push(std::ffi::OsString::from(
+            request.retained_commit.as_deref().unwrap_or("--root"),
+        ));
+        let output = process::run_bound_editor(&self.path, &command, &editor).await?;
+        let unmerged = self.run(&args(&["ls-files", "--unmerged", "-z"])).await?;
+        anyhow::ensure!(unmerged.code == 0, "Cannot inspect rebase outcome");
+        let state = self.renderer_rebase_state().await?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let outcome = if output.code == 0
+            && stdout
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with("current branch ")
+            && stdout
+                .trim()
+                .to_ascii_lowercase()
+                .ends_with(" is up to date.")
+        {
+            "up_to_date"
+        } else if output.code == 0 {
+            "complete"
+        } else if !unmerged.stdout.is_empty() && !state.is_null() {
+            "conflict"
+        } else {
+            "failed"
+        };
+        Ok(
+            json!({"outcome":outcome,"code":output.code,"stdout":stdout,"stderr":String::from_utf8_lossy(&output.stderr)}),
+        )
+    }
+
     async fn renderer_rebase_start_review(
         &self,
         request: &RendererRebaseStartRequest,
@@ -176,7 +333,7 @@ impl Repository {
             &request.base_head,
             short,
         ]);
-        let output = process::run_bound_noninteractive(&self.path, &command).await?;
+        let output = process::run_bound_noninteractive_with_progress(&self.path, &command).await?;
         if output.code == 0 {
             let branch = self
                 .run(&args(&["symbolic-ref", "--quiet", "HEAD"]))
@@ -303,7 +460,7 @@ impl Repository {
         if no_verify {
             command.extend(args(&["--no-verify"]));
         }
-        let output = process::run_bound_noninteractive(&self.path, &command).await?;
+        let output = process::run_bound_noninteractive_with_progress(&self.path, &command).await?;
         let unmerged = self.run(&args(&["ls-files", "--unmerged", "-z"])).await?;
         anyhow::ensure!(unmerged.code == 0, "Cannot inspect rebase outcome");
         let state = self.renderer_rebase_state().await?;
@@ -407,11 +564,34 @@ mod tests {
             let request = start_request(&f, name);
             let repo = Repository::open(&f.0).await.unwrap();
             let preview = repo.renderer_rebase_start_preview(&request).await.unwrap();
-            let result = repo
-                .renderer_rebase_start(&request, preview["basis"].as_str().unwrap())
-                .await
-                .unwrap();
+            let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
+            let result = crate::hook_progress::scope(
+                sender,
+                42,
+                repo.renderer_rebase_start(&request, preview["basis"].as_str().unwrap()),
+            )
+            .await
+            .unwrap();
             assert_eq!(result["outcome"], "complete");
+            if name == "-CaseSensitive" {
+                use base64::{Engine as _, engine::general_purpose::STANDARD};
+                let mut stderr = String::new();
+                while let Ok((request_id, event)) = receiver.try_recv() {
+                    assert_eq!(request_id, 42);
+                    if let crate::hook_progress::CommitEvent::FetchOutput {
+                        stream: "stderr",
+                        data,
+                    } = event
+                    {
+                        stderr
+                            .push_str(&String::from_utf8(STANDARD.decode(data).unwrap()).unwrap());
+                    }
+                }
+                assert!(
+                    stderr.contains("Rebasing (1/1)"),
+                    "missing live rebase progress in {stderr:?}"
+                );
+            }
             assert_eq!(
                 f.git(&["symbolic-ref", "HEAD"]),
                 format!("refs/heads/{name}")
@@ -590,6 +770,39 @@ mod tests {
         assert_eq!(result["outcome"], "complete");
         assert_eq!(f.git(&["show", "HEAD:file"]), "main");
         assert!(repo.renderer_rebase_state().await.unwrap().is_null());
+    }
+
+    #[test]
+    fn shell_quote_preserves_shell_metacharacters_as_data() {
+        assert_eq!(shell_quote("/tmp/plain"), "'/tmp/plain'");
+        assert_eq!(
+            shell_quote("/tmp/$(touch nope)/it's here"),
+            "'/tmp/$(touch nope)/it'\\''s here'"
+        );
+    }
+
+    #[tokio::test]
+    async fn interactive_rebase_refuses_a_changed_head_before_starting() {
+        let (f, _) = Fixture::new();
+        f.git(&["rebase", "--abort"]);
+        let head = f.git(&["rev-parse", "HEAD"]);
+        let parent = f.git(&["rev-parse", "HEAD^"]);
+        let other = f.git(&["rev-parse", "main"]);
+        assert_ne!(head, other);
+        let request = RendererInteractiveRebaseRequest {
+            todo: format!("pick {head} source\n"),
+            retained_commit: Some(parent),
+            expected_head: other,
+            no_verify: false,
+            commit_message: None,
+        };
+        let repo = Repository::open(&f.0).await.unwrap();
+        let error = repo
+            .renderer_rebase_interactive(&request)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("HEAD changed"));
+        assert_eq!(f.git(&["rev-parse", "HEAD"]), head);
     }
 
     #[tokio::test]

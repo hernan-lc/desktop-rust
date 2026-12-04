@@ -129,8 +129,14 @@ it('allows bounded fetch, push and clone mutations to extend the IPC timeout', a
     window.__desktop.invoke('desktop.backend.git_info', mutation),
     window.__desktop.invoke('desktop.backend.git_info', head),
     window.__desktop.invoke('desktop.backend.git_info', push),
-    window.__desktop.invoke('desktop.backend.git_info', { operation: { type: 'clone_selected' }, deadline_ms: 3_600_000 }),
-    window.__desktop.invoke('desktop.backend.git_info', { operation: { type: 'recover_clone' }, deadline_ms: 3_600_000 }),
+    window.__desktop.invoke('desktop.backend.git_info', {
+      operation: { type: 'clone_selected' },
+      deadline_ms: 3_600_000,
+    }),
+    window.__desktop.invoke('desktop.backend.git_info', {
+      operation: { type: 'recover_clone' },
+      deadline_ms: 3_600_000,
+    }),
     window.__desktop.invoke('desktop.backend.git_info', preview),
     window.__desktop.invoke('desktop.backend.git_info', {
       ...mutation,
@@ -169,36 +175,68 @@ it('refuses request-owned progress before attempting the HTTP fallback', async (
 })
 
 it('reports when the native cancellation transport disappears', () => {
-  const dom = new JSDOM('', { url: 'http://localhost/', runScripts: 'outside-only' })
+  const dom = new JSDOM('', {
+    url: 'http://localhost/',
+    runScripts: 'outside-only',
+  })
   const window = dom.window as any
   window.fetch = vi.fn()
-  window.XMLHttpRequest = class { open() {} send() {} }
+  window.XMLHttpRequest = class {
+    open() {}
+    send() {}
+  }
   window.ipc = { postMessage: vi.fn() }
   window.eval(bootstrap)
   delete window.ipc
-  expect(() => window.__desktop.send('desktop.backend.cancel', { request_id: 'id' })).toThrow('Cancellation transport is unavailable')
+  expect(() =>
+    window.__desktop.send('desktop.backend.cancel', { request_id: 'id' })
+  ).toThrow('Cancellation transport is unavailable')
   dom.window.close()
 })
 
 it('reports an uncertain submission when native IPC throws', async () => {
-  const dom = new JSDOM('', { url: 'http://localhost/', runScripts: 'outside-only' })
+  const dom = new JSDOM('', {
+    url: 'http://localhost/',
+    runScripts: 'outside-only',
+  })
   const window = dom.window as any
   window.fetch = vi.fn()
-  window.XMLHttpRequest = class { open() {} send() {} }
-  window.ipc = { postMessage: () => { throw new Error('transport failed') } }
+  window.XMLHttpRequest = class {
+    open() {}
+    send() {}
+  }
+  window.ipc = {
+    postMessage: () => {
+      throw new Error('transport failed')
+    },
+  }
   window.eval(bootstrap)
-  await expect(window.__desktop.invoke('desktop.backend.git_info', { operation: { type: 'clone_selected' } })).rejects.toMatchObject({ code: 'disconnected' })
+  await expect(
+    window.__desktop.invoke('desktop.backend.git_info', {
+      operation: { type: 'clone_selected' },
+    })
+  ).rejects.toMatchObject({ code: 'disconnected' })
   dom.window.close()
 })
 
 it('does not send clone recovery through the uncancellable HTTP fallback', async () => {
-  const dom = new JSDOM('', { url: 'http://localhost/', runScripts: 'outside-only' })
+  const dom = new JSDOM('', {
+    url: 'http://localhost/',
+    runScripts: 'outside-only',
+  })
   const window = dom.window as any
   const nativeFetch = vi.fn()
   window.fetch = nativeFetch
-  window.XMLHttpRequest = class { open() {} send() {} }
+  window.XMLHttpRequest = class {
+    open() {}
+    send() {}
+  }
   window.eval(bootstrap)
-  await expect(window.__desktop.invoke('desktop.backend.git_info', { operation: { type: 'recover_clone' } })).rejects.toMatchObject({ code: 'unsupported' })
+  await expect(
+    window.__desktop.invoke('desktop.backend.git_info', {
+      operation: { type: 'recover_clone' },
+    })
+  ).rejects.toMatchObject({ code: 'unsupported' })
   expect(nativeFetch).not.toHaveBeenCalled()
   dom.window.close()
 })
@@ -224,36 +262,6 @@ it('buffers events until the renderer subscribes and becomes ready', () => {
   window.__desktop.removeListener('state-changed', listener)
   window.__desktop.emit('state-changed', [{ selected: 8 }])
   expect(listener).toHaveBeenCalledTimes(1)
-  dom.window.close()
-})
-
-it('returns the selected nested context-menu index path', async () => {
-  const dom = new JSDOM('<html><head></head><body></body></html>', {
-    url: 'http://localhost/',
-    runScripts: 'outside-only',
-  })
-  const window = dom.window as any
-  window.fetch = vi.fn()
-  window.XMLHttpRequest = class {
-    open() {}
-    send() {}
-  }
-  window.eval(bootstrap)
-  const choice = window.__desktop.invoke('show-contextual-menu', [
-    {
-      label: 'Group',
-      submenu: [{ label: 'Disabled', enabled: false }, { label: 'Choose' }],
-    },
-  ])
-  const rows = Array.from(
-    window.document.querySelectorAll('.gd-row')
-  ) as HTMLElement[]
-  const disabled = rows.find(row => row.textContent === 'Disabled')
-  const selected = rows.find(row => row.textContent === 'Choose')
-  expect(disabled?.classList.contains('disabled')).toBe(true)
-  selected?.click()
-  expect(await choice).toEqual([0, 1])
-  expect(window.document.querySelector('.gd-ctx')).toBeNull()
   dom.window.close()
 })
 

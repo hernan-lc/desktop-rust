@@ -53,7 +53,9 @@ describe('symbolic refs', () => {
           '/repo',
           'read',
           expect.any(Function),
-          true
+          true,
+          undefined,
+          undefined
         )
     }
   )
@@ -74,17 +76,5 @@ describe('symbolic refs', () => {
     )
     expect(mocks.read).not.toHaveBeenCalled()
     expect(mocks.git).not.toHaveBeenCalled()
-  })
-
-  it('preserves the Electron path', async () => {
-    mocks.transport = 'none'
-    mocks.git.mockResolvedValueOnce({
-      exitCode: 0,
-      stdout: 'refs/heads/main\n',
-    })
-    await expect(getSymbolicRef(repository, 'HEAD')).resolves.toBe(
-      'refs/heads/main'
-    )
-    expect(mocks.read).not.toHaveBeenCalled()
   })
 })

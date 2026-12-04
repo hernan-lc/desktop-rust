@@ -1,10 +1,13 @@
 import * as React from 'react'
-import * as Path from 'path'
 import { clamp } from '../../lib/clamp'
 import { Tooltip } from './tooltip'
 import { createObservableRef } from './observable-ref'
 import { IMatches } from '../../lib/fuzzy-find'
 import { HighlightText } from './highlight-text'
+import {
+  gitPathToHostPath,
+  platformPathBasename,
+} from '../../lib/path-basename'
 
 interface IPathTextProps {
   /**
@@ -117,7 +120,9 @@ export function truncatePath(path: string, length: number) {
     return '…'
   }
 
-  const lastSeparator = path.lastIndexOf(Path.sep)
+  const lastSeparator = path.lastIndexOf(
+    __WIN32__ ? String.fromCharCode(92) : '/'
+  )
 
   // No directory prefix, fall back to middle ellipsis
   if (lastSeparator === -1) {
@@ -150,11 +155,13 @@ export function extract(normalizedPath: string): {
   // for untracked submodules the status entry is returned as a path with a
   // trailing path separator which causes the directory to be trimmed in a weird
   // way below. let's try to resolve this here
-  normalizedPath = normalizedPath.endsWith(Path.sep)
+  normalizedPath = normalizedPath.endsWith(
+    __WIN32__ ? String.fromCharCode(92) : '/'
+  )
     ? normalizedPath.substring(0, normalizedPath.length - 1)
     : normalizedPath
 
-  const normalizedFileName = Path.basename(normalizedPath)
+  const normalizedFileName = platformPathBasename(normalizedPath)
   const normalizedDirectory = normalizedPath.substring(
     0,
     normalizedPath.length - normalizedFileName.length
@@ -212,7 +219,10 @@ function createPathDisplayState(
 
         // Do we have one more character to read? Is is a path separator?
         if (truncatedPath.length > nextTruncatedIx) {
-          if (truncatedPath[nextTruncatedIx] === Path.sep) {
+          if (
+            truncatedPath[nextTruncatedIx] ===
+            (__WIN32__ ? String.fromCharCode(92) : '/')
+          ) {
             directoryLength++
           }
         }
@@ -228,7 +238,7 @@ function createPathDisplayState(
 }
 
 function createState(path: string, length?: number): IPathTextState {
-  const normalizedPath = Path.normalize(path)
+  const normalizedPath = gitPathToHostPath(path)
   return {
     longestFit: 0,
     shortestNonFit: undefined,

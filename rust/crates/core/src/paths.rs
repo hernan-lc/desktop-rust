@@ -2,7 +2,46 @@
 use crate::GitPath;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+/// Lexically normalize `.` and `..` components without resolving symlinks.
+pub(crate) fn lexically_normal(path: PathBuf) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let can_pop = matches!(
+                    normalized.components().next_back(),
+                    Some(Component::Normal(_))
+                );
+                if can_pop {
+                    normalized.pop();
+                } else if !normalized.has_root() {
+                    normalized.push(component.as_os_str());
+                }
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
+}
+
+/// Resolve a user-supplied host path against the host process directory.
+///
+/// Repository-independent filesystem operations receive renderer input before
+/// a repository has been selected. Ownership of the current-directory base and
+/// lexical normalization belongs in the host rather than in a renderer copy of
+/// Node's `path` module. This does not resolve symlinks.
+pub fn user_host_path(path: GitPath) -> Result<PathBuf> {
+    let path = directory_path(path)?;
+    let absolute = if path.is_absolute() {
+        path
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    Ok(lexically_normal(absolute))
+}
 
 /// Check a directory without requiring a selected repository.
 pub async fn directory_exists(path: &Path) -> Result<bool> {
@@ -288,7 +327,7 @@ mod clone_destination_tests {
             use std::os::unix::fs::PermissionsExt;
             let private = root.join("private");
             tokio::fs::create_dir(&private).await.unwrap();
-            tokio::fs::set_permissions(&private, std::fs::Permissions::from_mode(0))
+            tokio::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o0))
                 .await
                 .unwrap();
             if tokio::fs::read_dir(&private).await.is_err() {
@@ -302,5 +341,35 @@ mod clone_destination_tests {
                 .unwrap();
         }
         tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod user_path_tests {
+    use super::{lexically_normal, user_host_path};
+    use crate::GitPath;
+    use std::path::PathBuf;
+
+    #[test]
+    fn relative_user_paths_resolve_against_the_host_directory_lexically() {
+        let cwd = std::env::current_dir().unwrap();
+        let resolved = user_host_path(GitPath::Text("alpha/../beta".into())).unwrap();
+        assert_eq!(resolved, lexically_normal(cwd.join("beta")));
+    }
+
+    #[test]
+    fn relative_user_paths_do_not_escape_above_the_host_root() {
+        let cwd = std::env::current_dir().unwrap();
+        let resolved =
+            user_host_path(GitPath::Text("../".repeat(cwd.components().count() + 4))).unwrap();
+        assert!(resolved.is_absolute());
+        assert!(resolved.parent().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn absolute_user_paths_are_normalized_without_canonicalization() {
+        let resolved = user_host_path(GitPath::Text("/tmp/../alpha".into())).unwrap();
+        assert_eq!(resolved, PathBuf::from("/alpha"));
     }
 }

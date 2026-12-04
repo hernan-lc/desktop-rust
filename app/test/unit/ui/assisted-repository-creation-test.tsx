@@ -1,5 +1,6 @@
+import { vi } from 'vitest'
 import assert from 'node:assert'
-import { before, describe, it, mock } from 'node:test'
+import { beforeAll as before, describe, it } from 'vitest'
 import { join } from 'path'
 import { unlink, writeFile } from 'fs/promises'
 import * as React from 'react'
@@ -18,12 +19,14 @@ import { fireEvent, render, screen, waitFor } from '../../helpers/ui/render'
 let creation: typeof import('../../../src/ui/add-repository/create-repository')
 
 before(async () => {
-  mock.module('../../../src/ui/add-repository/gitignores.ts', {
-    namedExports: { ...GitIgnores, getGitIgnoreNames: async () => [] },
-  })
-  mock.module('../../../src/ui/add-repository/licenses.ts', {
-    namedExports: { ...Licenses, getLicenses: async () => [] },
-  })
+  vi.doMock('../../../src/ui/add-repository/gitignores.ts', async () => ({
+    ...GitIgnores,
+    getGitIgnoreNames: async () => [],
+  }))
+  vi.doMock('../../../src/ui/add-repository/licenses.ts', async () => ({
+    ...Licenses,
+    getLicenses: async () => [],
+  }))
   creation = await import('../../../src/ui/add-repository/create-repository')
 })
 
@@ -33,7 +36,10 @@ describe('repository creation during assisted runs', () => {
     await writeFile(join(source.path, 'nested/README.md'), 'selected edits\n')
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
-    t.mock.method(h.appStore, '_selectRepository', async () => {})
+    const selectRepository = vi
+      .spyOn(h.appStore, '_selectRepository')
+      .mockResolvedValue(null)
+    t.onTestFinished(() => selectRepository.mockRestore())
     const root = join(repository.path, 'nested')
     const ref = React.createRef<CreateRepositoryComponent>()
     const view = render(
@@ -68,7 +74,7 @@ describe('repository creation during assisted runs', () => {
     view.unmount()
     const planning = deferred<void>()
     const finishPlanning = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       planning.resolve()
       await finishPlanning.promise
       return wholeSelectionResponse(analysis)
@@ -95,7 +101,7 @@ describe('repository creation during assisted runs', () => {
       await creating
     }
     assert.strictEqual(admission, 'busy')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
     assert.match(
       (await optionalBytes(join(root, 'README.md')))?.toString() ?? '',
@@ -109,12 +115,15 @@ describe('repository creation during assisted runs', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     const errors: Error[] = []
-    t.mock.method(h.dispatcher, 'postError', (error: Error) => {
-      errors.push(error)
-    })
+    const postError = vi
+      .spyOn(h.dispatcher, 'postError')
+      .mockImplementation(async (error: Error) => {
+        errors.push(error)
+      })
+    t.onTestFinished(() => postError.mockRestore())
     const entered = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)

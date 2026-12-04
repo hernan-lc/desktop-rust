@@ -1,7 +1,6 @@
 import { mkdtemp, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import type { TestContext as NodeTestContext } from 'node:test'
 import type { TestContext as VitestTestContext } from 'vitest'
 import { sleep } from '../../src/lib/promise'
 import { isErrnoException } from '../../src/lib/errno-exception'
@@ -17,17 +16,18 @@ const clean = async (path: string, n = 1): Promise<void> =>
       : Promise.reject(e)
   )
 
-/** The cleanup lifecycle used by both the legacy and Vitest runners. */
-export type TestCleanupContext =
-  | Pick<NodeTestContext, 'after'>
-  | Pick<VitestTestContext, 'onTestFinished'>
+/** The cleanup lifecycle used by Vitest tests and test helpers. */
+export type TestCleanupContext = Pick<VitestTestContext, 'onTestFinished'>
+
+export const onTestCleanup = (
+  t: TestCleanupContext,
+  fn: () => void | Promise<void>
+) => {
+  t.onTestFinished(fn)
+}
 
 export const createTempDirectory = (t: TestCleanupContext) =>
   mkdtemp(join(tmpdir(), 'desktop-test-')).then(path => {
-    if ('after' in t) {
-      t.after(() => clean(path))
-    } else {
-      t.onTestFinished(() => clean(path))
-    }
+    t.onTestFinished(() => clean(path))
     return path
   })

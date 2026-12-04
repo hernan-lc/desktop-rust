@@ -19,7 +19,7 @@ import {
   ListItemInsertionOverlay,
 } from './list-item-insertion-overlay'
 import { DragData, DragType } from '../../../models/drag-drop'
-import memoizeOne from 'memoize-one'
+import { memoizeOne } from '../../../lib/memoize-one'
 import {
   getTotalRowCount,
   globalIndexToRowIndexPath,
@@ -32,6 +32,7 @@ import {
 } from './list-row-index-path'
 import { range } from '../../../lib/range'
 import { sendNonFatalException } from '../../../lib/helpers/non-fatal-exception'
+import { cancelImmediate, scheduleImmediate } from '../../../lib/immediate'
 
 /**
  * Describe the first argument given to the cellRenderer,
@@ -441,7 +442,7 @@ export class SectionList extends React.Component<
   private rootGrid: Grid | null = null
   private grids = new Map<number, Grid>()
   private readonly resizeObserver: ResizeObserver | null = null
-  private updateSizeTimeoutId: NodeJS.Immediate | null = null
+  private updateSizeTimeoutId: number | null = null
 
   /**
    * Get the props for the inner scroll container (called containerProps on the
@@ -482,10 +483,10 @@ export class SectionList extends React.Component<
             // when we're reacting to a resize so we'll defer it until after
             // react is done with this frame.
             if (this.updateSizeTimeoutId !== null) {
-              clearImmediate(this.updateSizeTimeoutId)
+              cancelImmediate(this.updateSizeTimeoutId)
             }
 
-            this.updateSizeTimeoutId = setImmediate(
+            this.updateSizeTimeoutId = scheduleImmediate(
               this.onResized,
               this.list,
               contentRect
@@ -565,7 +566,7 @@ export class SectionList extends React.Component<
       // This is a custom event that desktop emits through <App />
       // when the user selects the Edit > Select all menu item. We
       // hijack it and select all list items rather than let it bubble
-      // to electron's default behavior which is to select all selectable
+      // to the webview's default behavior which is to select all selectable
       // text in the renderer.
       element.addEventListener('select-all', this.onSelectAll)
     }
@@ -628,7 +629,7 @@ export class SectionList extends React.Component<
       event.preventDefault()
     } else if (!__DARWIN__ && event.key === 'a' && event.ctrlKey) {
       // On Windows Chromium will steal the Ctrl+A shortcut before
-      // Electron gets its hands on it meaning that the Select all
+      // the webview gets its hands on it meaning that the Select all
       // menu item can't be invoked by means of keyboard shortcuts
       // on Windows. Clicking on the menu item still emits the
       // 'select-all' custom DOM event.
@@ -1125,7 +1126,7 @@ export class SectionList extends React.Component<
 
   public componentWillUnmount() {
     if (this.updateSizeTimeoutId !== null) {
-      clearImmediate(this.updateSizeTimeoutId)
+      cancelImmediate(this.updateSizeTimeoutId)
       this.updateSizeTimeoutId = null
     }
 

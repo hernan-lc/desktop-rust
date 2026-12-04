@@ -1,7 +1,43 @@
 import assert from 'node:assert'
-import { afterEach, beforeEach, describe, it, TestContext } from 'node:test'
+import {
+  afterEach,
+  beforeAll as before,
+  beforeEach,
+  describe,
+  it,
+  TestContext,
+} from 'vitest'
+import { vi } from 'vitest'
 import { promises as FileSystem } from 'fs'
+
+// Under Vitest the ESM namespace of `fs/promises` cannot be patched in place
+// with `t.mock.method`, so route the four methods the fault injection needs
+// through spies that delegate to the real functions by default.
+const fsSpies = vi.hoisted(() => ({
+  mkdtemp: vi.fn(),
+  writeFile: vi.fn(),
+  rm: vi.fn(),
+  lstat: vi.fn(),
+}))
+let realFs: typeof import('fs/promises')
+vi.mock('fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('fs/promises')>()
+  fsSpies.mkdtemp.mockImplementation(actual.mkdtemp)
+  fsSpies.writeFile.mockImplementation(actual.writeFile)
+  fsSpies.rm.mockImplementation(actual.rm)
+  fsSpies.lstat.mockImplementation(actual.lstat)
+  return {
+    ...actual,
+    mkdtemp: (...args: Parameters<typeof actual.mkdtemp>) =>
+      fsSpies.mkdtemp(...args),
+    writeFile: (...args: Parameters<typeof actual.writeFile>) =>
+      fsSpies.writeFile(...args),
+    rm: (...args: Parameters<typeof actual.rm>) => fsSpies.rm(...args),
+    lstat: (...args: Parameters<typeof actual.lstat>) => fsSpies.lstat(...args),
+  }
+})
 import { basename, join } from 'path'
+import { backend, type BackendClient } from '../../../src/backend/client'
 import {
   AssistedCommitError,
   captureAssistedCommitSnapshot,
@@ -17,10 +53,10 @@ import {
   withAssistedCommitSnapshot,
 } from '../../../src/lib/git/assisted-commit'
 import { getSnapshotData } from '../../../src/lib/git/assisted-commit/state'
+import { isErrnoException } from '../../../src/lib/errno-exception'
 import { setHooksEnvEnabled } from '../../../src/lib/hooks/config'
 import {
   count,
-  createPathMatcher,
   indexPath,
   optionalBytes,
   rawGit,
@@ -29,6 +65,10 @@ import {
   tip,
 } from '../../helpers/assisted-commit'
 import { createTempDirectory } from '../../helpers/temp'
+import {
+  installNodeHostBridge,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 
 interface ICleanupFaultState {
   directory: string
@@ -38,6 +78,16 @@ interface ICleanupFaultState {
   onCreated?: () => void
   beforeRemove?: () => Promise<void>
 }
+
+let originalInitializePrivate:
+  | BackendClient['repositoryAssistedCommitInitializePrivate']
+  | undefined
+let originalWorkspaceCreate:
+  | BackendClient['repositoryAssistedCommitWorkspaceCreate']
+  | undefined
+let originalWorkspaceRemove:
+  | BackendClient['repositoryAssistedCommitWorkspaceRemove']
+  | undefined
 
 function containsCause(error: unknown, expected: unknown): boolean {
   return (
@@ -81,9 +131,7 @@ async function fixture(t: TestContext) {
   const original = await tip(repository)
   const index = await indexPath(repository)
   const originalIndex = await FileSystem.readFile(index)
-  const remove = FileSystem.rm
-  const makeTemporaryDirectory = FileSystem.mkdtemp
-  const write = FileSystem.writeFile
+  const remove = realFs.rm
   const state: ICleanupFaultState = {
     directory: '',
     fail: true,
@@ -91,57 +139,71 @@ async function fixture(t: TestContext) {
   }
   const removalError = new Error('Injected owned temporary cleanup EIO')
   const directories = new Set<string>()
-  let matchesDirectory: ((path: unknown) => Promise<boolean>) | undefined
-  let matchesConfiguration: ((path: unknown) => Promise<boolean>) | undefined
-  t.after(async () => {
+  t.onTestFinished(async () => {
     for (const directory of directories) {
       await remove(directory, { recursive: true, force: true })
     }
   })
-  t.mock.method(
-    FileSystem,
-    'mkdtemp',
-    async (...args: Parameters<typeof FileSystem.mkdtemp>) => {
-      const directory = await makeTemporaryDirectory(...args)
-      if (basename(directory).startsWith('desktop-assisted-commit-')) {
-        directories.add(directory)
-        state.directory = directory
-        matchesDirectory = await createPathMatcher(directory)
-        matchesConfiguration = await createPathMatcher(
-          join(directory, 'config')
-        )
-        state.onCreated?.()
-      }
-      return directory
+  // The private directory is materialized and removed by the Rust host now,
+  // so directory lifecycle faults are injected at that boundary. The spies
+  // survive across fixtures, so bind the real methods only once.
+  originalWorkspaceCreate ??=
+    backend().repositoryAssistedCommitWorkspaceCreate.bind(backend())
+  vi.spyOn(
+    backend(),
+    'repositoryAssistedCommitWorkspaceCreate'
+  ).mockImplementation(async repositoryPath => {
+    const workspace = await originalWorkspaceCreate!(repositoryPath)
+    if (basename(workspace.path).startsWith('desktop-assisted-commit-')) {
+      directories.add(workspace.path)
+      state.directory = workspace.path
+      state.onCreated?.()
     }
-  )
-  t.mock.method(
-    FileSystem,
-    'writeFile',
-    async (...args: Parameters<typeof FileSystem.writeFile>) => {
-      if (
-        state.captureError !== undefined &&
-        (await matchesConfiguration?.(args[0]))
-      ) {
-        throw state.captureError
+    return workspace
+  })
+  originalWorkspaceRemove ??=
+    backend().repositoryAssistedCommitWorkspaceRemove.bind(backend())
+  vi.spyOn(
+    backend(),
+    'repositoryAssistedCommitWorkspaceRemove'
+  ).mockImplementation(async (repositoryPath, path, dev, ino) => {
+    // Mirror the host's ownership check so faults only fire for the owned
+    // directory; an unowned or missing root must not count as an rm attempt.
+    let owned = false
+    try {
+      const current = await realFs.lstat(path)
+      owned =
+        current.isDirectory() &&
+        Number(current.dev) === dev &&
+        Number(current.ino) === ino
+    } catch (error) {
+      if (!isErrnoException(error) || error.code !== 'ENOENT') {
+        throw error
       }
-      return write(...args)
     }
-  )
-  t.mock.method(
-    FileSystem,
-    'rm',
-    async (...args: Parameters<typeof FileSystem.rm>) => {
-      if (await matchesDirectory?.(args[0])) {
-        state.attempts++
-        await state.beforeRemove?.()
-        if (state.fail) {
-          throw removalError
-        }
+    if (owned) {
+      state.attempts++
+      await state.beforeRemove?.()
+      if (state.fail) {
+        throw removalError
       }
-      return remove(...args)
     }
-  )
+    return originalWorkspaceRemove!(repositoryPath, path, dev, ino)
+  })
+  // The private directory is materialized by the Rust host now, so the
+  // capture fault is injected at that boundary instead of a renderer write.
+  // The spy survives across fixtures, so bind the real method only once.
+  originalInitializePrivate ??=
+    backend().repositoryAssistedCommitInitializePrivate.bind(backend())
+  vi.spyOn(
+    backend(),
+    'repositoryAssistedCommitInitializePrivate'
+  ).mockImplementation(async (repositoryPath, initialization) => {
+    if (state.captureError !== undefined) {
+      throw state.captureError
+    }
+    return originalInitializePrivate!(repositoryPath, initialization)
+  })
   const assertUnchanged = async () => {
     assert.strictEqual(await tip(repository), original)
     assert.strictEqual(await count(repository), 1)
@@ -166,8 +228,22 @@ async function fixture(t: TestContext) {
 }
 
 describe('git/assisted-commit cleanup-only retry', () => {
-  beforeEach(() => setHooksEnvEnabled(false))
-  afterEach(() => localStorage.removeItem('git-hooks-env-enabled'))
+  before(async () => {
+    realFs = await vi.importActual('fs/promises')
+  })
+
+  beforeEach(() => {
+    installNodeHostBridge()
+    setHooksEnvEnabled(false)
+    fsSpies.mkdtemp.mockReset().mockImplementation(realFs.mkdtemp)
+    fsSpies.writeFile.mockReset().mockImplementation(realFs.writeFile)
+    fsSpies.rm.mockReset().mockImplementation(realFs.rm)
+    fsSpies.lstat.mockReset().mockImplementation(realFs.lstat)
+  })
+  afterEach(() => {
+    uninstallNodeHostBridge()
+    localStorage.removeItem('git-hooks-env-enabled')
+  })
 
   for (const failure of ['capture', 'capture-cancellation']) {
     it(`retains owned cleanup before a snapshot or callback exists (${failure})`, async t => {
@@ -573,47 +649,22 @@ describe('git/assisted-commit cleanup-only retry', () => {
     await assertUnchanged()
   })
 
-  it('retains a pre-snapshot obligation when initial directory identity cannot be observed', async t => {
+  it('fails capture when the owned workspace cannot be created', async t => {
     const { repository, input, state, assertUnchanged } = await fixture(t)
-    const stat = FileSystem.lstat
-    const observationError = new Error('Injected initial temporary inode EIO')
-    let matchesDirectory: ((path: unknown) => Promise<boolean>) | undefined
-    let failed = false
-    t.mock.method(
-      FileSystem,
-      'lstat',
-      async (...args: Parameters<typeof FileSystem.lstat>) => {
-        if (state.directory.length > 0 && matchesDirectory === undefined) {
-          matchesDirectory = await createPathMatcher(state.directory)
-        }
-        if (!failed && (await matchesDirectory?.(args[0]))) {
-          failed = true
-          throw observationError
-        }
-        return stat(...args)
-      }
-    )
+    const createError = new Error('Injected workspace creation EIO')
+    vi.spyOn(
+      backend(),
+      'repositoryAssistedCommitWorkspaceCreate'
+    ).mockRejectedValueOnce(createError)
     let called = false
-    const error = await cleanupFailure(
+    await assert.rejects(
       withAssistedCommitSnapshot(repository, input, async () => {
         called = true
-      })
+      }),
+      error => containsCause(error, createError)
     )
-    assert.ok(failed, 'The initial owned-directory observation fault must fire')
     assert.strictEqual(called, false)
-    assert.ok(containsCause(error, observationError))
-    const token = cleanupToken(error)
-    const retry = await cleanupFailure(retryAssistedCommitCleanup(token))
-    assert.strictEqual(cleanupToken(retry), token)
-    assert.strictEqual(
-      state.attempts,
-      0,
-      'Unverified ownership must never reach rm'
-    )
+    assert.strictEqual(state.attempts, 0)
     await assertUnchanged()
-    state.fail = false
-    await FileSystem.rm(state.directory, { recursive: true, force: true })
-    await retryAssistedCommitCleanup(token)
-    await retryAssistedCommitCleanup(token)
   })
 })

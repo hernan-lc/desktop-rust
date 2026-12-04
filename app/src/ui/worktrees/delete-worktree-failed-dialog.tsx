@@ -1,5 +1,5 @@
 import * as React from 'react'
-import * as Path from 'path'
+import { platformPathBasename } from '../../lib/path-basename'
 
 import { Dialog, DialogContent, DialogFooter } from '../dialog'
 import { Ref } from '../lib/ref'
@@ -47,7 +47,7 @@ export class DeleteWorktreeFailedDialog extends React.Component<
   }
 
   public render() {
-    const name = Path.basename(this.props.worktreePath)
+    const name = platformPathBasename(this.props.worktreePath)
 
     return (
       <Dialog

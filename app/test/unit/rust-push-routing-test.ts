@@ -9,11 +9,11 @@ const mocks = vi.hoisted(() => ({
     async (_path: string, _kind: string, run: () => Promise<unknown>) => run()
   ),
   detached: false,
-  without: vi.fn((run: () => void) => {
+  without: vi.fn((run: () => unknown) => {
     const previous = mocks.detached
     mocks.detached = true
     try {
-      run()
+      return run()
     } finally {
       mocks.detached = previous
     }
@@ -29,7 +29,10 @@ const mocks = vi.hoisted(() => ({
   ),
   PreviewUnsupported: class extends Error {},
   BackendError: class extends Error {
-    constructor(public code: string, message: string) {
+    constructor(
+      public code: string,
+      message: string
+    ) {
       super(message)
     }
   },
@@ -47,13 +50,15 @@ vi.mock('../../src/backend/client', () => ({
     pushRepositoryRemote: mocks.push,
   }),
   FetchPreviewUnsupported: mocks.PreviewUnsupported,
+  NativePushHooksUnsupported: class extends Error {},
   BackendError: mocks.BackendError,
 }))
 vi.mock('../../src/lib/git/core', () => ({
   git: mocks.git,
   GitError: mocks.GitError,
 }))
-vi.mock('../../src/lib/git/environment', () => ({
+vi.mock('../../src/lib/git/environment', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../src/lib/git/environment')>()),
   envForRemoteOperation: mocks.environment,
   envForProxy: mocks.proxy,
 }))
@@ -133,7 +138,9 @@ describe('Rust push routing', () => {
         '/repo',
         'mutation',
         expect.any(Function),
-        true
+        true,
+        undefined,
+        undefined
       )
       expect(mocks.push).toHaveBeenCalledWith(
         '/repo',
@@ -150,8 +157,9 @@ describe('Rust push routing', () => {
           interactive_hook_decision: false,
         },
         expect.any(Function),
-        transport === 'wry' ? expect.any(Function) : undefined,
+        undefined,
         expect.any(Function),
+        undefined,
         undefined,
         undefined
       )
@@ -182,18 +190,91 @@ describe('Rust push routing', () => {
     }
   )
 
-  it('falls back before mutation if a Wry destination needs a proxy', async () => {
+  it('uses native hook decisions without setting up a renderer proxy', async () => {
+    mocks.transport = 'wry'
+    const onHookFailure = vi.fn(async () => 'ignore' as const)
+    await push(repository, remote, 'main', 'main', [], { onHookFailure })
+    expect(mocks.git).not.toHaveBeenCalled()
+    const call = mocks.push.mock.calls[0]
+    expect(call[1]).toMatchObject({
+      require_hook_callbacks: true,
+      interactive_hook_decision: true,
+    })
+    expect(call[1]).not.toHaveProperty('hook_environment')
+    expect(await call[6](new Uint8Array([65]))).toBe('ignore')
+    expect(onHookFailure).toHaveBeenCalledExactlyOnceWith(
+      'pre-push',
+      Buffer.from('A')
+    )
+  })
+
+  it.each(['ws', 'wry'])(
+    'forwards an explicit account through the native %s push contract',
+    async transport => {
+      mocks.transport = transport
+      await push(repository, remote, 'main', null, [], {
+        account: {
+          endpoint: 'https://api.github.com',
+          login: 'alice',
+          id: 42,
+        },
+      })
+      expect(mocks.git).not.toHaveBeenCalled()
+      expect(mocks.push).toHaveBeenCalledWith(
+        '/repo',
+        expect.objectContaining({
+          account: { host: 'github.com', login: 'alice', id: 42 },
+        }),
+        undefined,
+        undefined,
+        expect.any(Function),
+        undefined,
+        undefined,
+        undefined
+      )
+      expect(mocks.push.mock.calls[0][1]).not.toHaveProperty('trampoline')
+    }
+  )
+
+  it('preserves an enterprise account host in the native push contract', async () => {
+    await push(repository, remote, 'main', null, [], {
+      account: {
+        endpoint: 'https://ghe.example.com/api/v3',
+        login: 'alice',
+        id: 42,
+      },
+    })
+    expect(mocks.push).toHaveBeenCalledWith(
+      '/repo',
+      expect.objectContaining({
+        account: { host: 'ghe.example.com', login: 'alice', id: 42 },
+      }),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      undefined
+    )
+  })
+
+  it('forwards an explicitly resolved proxy through the native push contract', async () => {
     mocks.transport = 'wry'
     mocks.proxy.mockResolvedValue({ https_proxy: 'http://proxy.invalid' })
-    mocks.push.mockImplementation(
-      async (_path, _request, _onProgress, checkDestinations) => {
-        await checkDestinations(['https://example.invalid/alternate'])
-      }
-    )
     await push(repository, remote, 'main', null, [])
-    expect(mocks.git).toHaveBeenCalledTimes(1)
-    expect(mocks.proxy).toHaveBeenCalledWith(
-      'https://example.invalid/alternate'
+    expect(mocks.git).not.toHaveBeenCalled()
+    expect(mocks.proxy).toHaveBeenCalledWith(remote.url)
+    expect(mocks.push).toHaveBeenCalledWith(
+      '/repo',
+      expect.objectContaining({
+        proxy: { https: 'http://proxy.invalid' },
+      }),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      undefined
     )
   })
 

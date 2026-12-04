@@ -12,21 +12,6 @@ const mocks = vi.hoisted(() => ({
   deleteRef: vi.fn(),
   clearIndex: vi.fn(),
 }))
-vi.mock('keytar', () => ({
-  getPassword: vi.fn(),
-  setPassword: vi.fn(),
-  deletePassword: vi.fn(),
-}))
-vi.mock('../../src/lib/trampoline/trampoline-environment', () => ({
-  withTrampolineEnv: vi.fn(),
-  getIsBackgroundTaskEnvironment: vi.fn(),
-  getDesktopAskpassTrampolinePath: vi.fn(),
-  getSSHWrapperPath: vi.fn(),
-  getTrampolineEnvironmentPath: vi.fn(),
-  getTrampolineFallbackAccount: vi.fn(),
-  holdCredentialLease: vi.fn(),
-  setHasRejectedCredentialsForEndpoint: vi.fn(),
-}))
 vi.mock('../../src/lib/git', () => ({
   getStatus: mocks.status,
   checkoutPaths: mocks.checkout,

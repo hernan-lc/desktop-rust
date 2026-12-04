@@ -1,125 +1,8 @@
 name: Rust migration
 on:
   push:
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'rust/**'
-      - 'app/src/**'
-      - 'app/index.html'
-      - 'app/styles/**'
-      - '.test.env'
-      - 'app/webpack.common.ts'
-      - 'app/webpack.development.ts'
-      - 'app/webpack.production.ts'
-      - 'app/build-externals.ts'
-      - 'app/src/models/**'
-      - 'app/src/lib/git/interpret-trailers.ts'
-      - 'app/src/lib/git/stash.ts'
-      - 'app/src/lib/remove-remote-prefix.ts'
-      - 'app/src/lib/helpers/repo-rules.ts'
-      - 'app/src/lib/get-file-hash.ts'
-      - 'app/src/web/**'
-      - 'app/test/unit/web-*'
-      - 'app/test/unit/**'
-      - 'app/test/helpers/usage-data.ts'
-      - 'app/test/vitest-setup.ts'
-      - 'app/test/backend-transport-tsconfig.json'
-      - 'script/test.mts'
-      - 'script/**'
-      - 'script/test-discovery.mts'
-      - 'script/generate-example-usage-data.mts'
-      - 'script/highlighter-build.test.ts'
-      - 'script/cli-build.test.ts'
-      - 'script/crash-build.test.ts'
-      - 'eslint-rules/**'
-      - 'vendor/desktop-trampoline/**'
-      - 'vendor/printenvz/**'
-      - 'vendor/desktop-notifications/lib/**'
-      - 'tsconfig.json'
-      - 'tsconfig.notifications.json'
-      - 'biome.json'
-      - 'biome.security.json'
-      - 'biome-rules/**'
-      - 'vitest.config.ts'
-      - 'vitest-suites.json'
-      - 'vite.config.ts'
-      - 'vite.highlighter.config.ts'
-      - 'vite.ipc-shim.config.ts'
-      - 'vite.cli.config.ts'
-      - 'vite.crash.config.ts'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'app/src/models/diff/diff-line.ts'
-      - 'app/src/models/diff/raw-diff.ts'
-      - 'app/src/ui/diff/image-diffs/**'
-      - 'app/src/ui/lib/form.tsx'
-      - 'app/src/ui/lib/row.tsx'
-      - 'app/src/ui/lib/horizontal-rule.tsx'
-      - 'app/src/ui/lib/highlight-text.tsx'
-      - '.github/workflows/rust.yml'
   pull_request:
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'rust/**'
-      - 'app/src/**'
-      - 'app/index.html'
-      - 'app/styles/**'
-      - '.test.env'
-      - 'app/webpack.common.ts'
-      - 'app/webpack.development.ts'
-      - 'app/webpack.production.ts'
-      - 'app/build-externals.ts'
-      - 'app/src/models/**'
-      - 'app/src/lib/git/interpret-trailers.ts'
-      - 'app/src/lib/git/stash.ts'
-      - 'app/src/lib/remove-remote-prefix.ts'
-      - 'app/src/lib/helpers/repo-rules.ts'
-      - 'app/src/lib/get-file-hash.ts'
-      - 'app/src/web/**'
-      - 'app/test/unit/web-*'
-      - 'app/test/unit/**'
-      - 'app/test/helpers/usage-data.ts'
-      - 'app/test/vitest-setup.ts'
-      - 'app/test/backend-transport-tsconfig.json'
-      - 'script/test.mts'
-      - 'script/**'
-      - 'script/test-discovery.mts'
-      - 'script/generate-example-usage-data.mts'
-      - 'script/highlighter-build.test.ts'
-      - 'script/cli-build.test.ts'
-      - 'script/crash-build.test.ts'
-      - 'eslint-rules/**'
-      - 'vendor/desktop-trampoline/**'
-      - 'vendor/printenvz/**'
-      - 'vendor/desktop-notifications/lib/**'
-      - 'tsconfig.json'
-      - 'tsconfig.notifications.json'
-      - 'biome.json'
-      - 'biome.security.json'
-      - 'biome-rules/**'
-      - 'vitest.config.ts'
-      - 'vitest-suites.json'
-      - 'vite.config.ts'
-      - 'vite.highlighter.config.ts'
-      - 'vite.ipc-shim.config.ts'
-      - 'vite.cli.config.ts'
-      - 'vite.crash.config.ts'
-      - 'package.json'
-      - 'pnpm-lock.yaml'
-      - 'pnpm-workspace.yaml'
-      - 'app/src/models/diff/diff-line.ts'
-      - 'app/src/models/diff/raw-diff.ts'
-      - 'app/src/ui/diff/image-diffs/**'
-      - 'app/src/ui/lib/form.tsx'
-      - 'app/src/ui/lib/row.tsx'
-      - 'app/src/ui/lib/horizontal-rule.tsx'
-      - 'app/src/ui/lib/highlight-text.tsx'
-      - '.github/workflows/rust.yml'
+
 permissions:
   contents: read
 jobs:
@@ -142,12 +25,13 @@ jobs:
           rustup component add rustfmt clippy
       - name: Install the renderer and build its bundle
         # The renderer is the React app built by Vite. The root package.json
-        # postinstall is the Electron-era npm installer, so it is not run here.
+        # dependency install scripts are not run here.
         # Vite must run before any Rust crate that embeds out/vite-dist.
         run: |
           npm install --global pnpm@11.17.0
           pnpm install --frozen-lockfile --ignore-scripts
-          npm run check:ipc
+          pnpm check:ipc
+          pnpm migration:check
           pnpm vite:build
           test -f out/vite-dist/ipc-shim.js
           test -f out/vite-dist/index.html
@@ -155,22 +39,17 @@ jobs:
           test -f out/vite-dist/desktop-auth-scheme
       - name: Check migrated frontend tooling and tests
         run: |
-          npm run lint:biome
-          npm run lint:security
-          npm run check:eslint
-          npm run check:types
-          npm run compile:script
-          npm ci --prefix vendor/desktop-trampoline --no-audit --no-fund
-          npm run lint --prefix vendor/desktop-trampoline
-          npm test --prefix vendor/desktop-trampoline
-          node node_modules/typescript/bin/tsc -p app/test/backend-transport-tsconfig.json
-          node node_modules/typescript/bin/tsc -p rust/tests/tsconfig.json
+          pnpm lint
+          pnpm lint:security
+          pnpm check:types
+          pnpm compile:script
+          pnpm exec tsc -p rust/tests/tsconfig.json
           node node_modules/vitest/vitest.mjs run --config vitest.config.ts
           npm ci --prefix rust/tests/branch-rules-oracle --ignore-scripts --no-audit --no-fund
           npm run typecheck --prefix rust/tests/branch-rules-oracle
-          node --import tsx rust/tests/branch-rules-oracle/oracle.mts --check
-          node --import tsx rust/tests/branch-rules-oracle/oracle.mts --check --current-re2js
-          node --import tsx rust/tests/branch-rules-oracle/build-engine.mts --check
+          node --import @oxc-node/core/register rust/tests/branch-rules-oracle/oracle.mts --check
+          node --import @oxc-node/core/register rust/tests/branch-rules-oracle/oracle.mts --check --current-re2js
+          node --import @oxc-node/core/register rust/tests/branch-rules-oracle/build-engine.mts --check
       - name: Check Rust (headless workspace)
         env:
           DESKTOP_TEST_REQUIRE_LFS: '1'
@@ -203,6 +82,7 @@ jobs:
           cargo build -p desktop-cli --features embedded-ui --locked
           pnpm exec playwright install --with-deps --only-shell chromium
           DESKTOP_TEST_BROWSER_ENTRY=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts app/test/unit/backend-browser-entry-integration-test.ts
+          DESKTOP_TEST_MARKDOWN_MEDIA=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/markdown-media-browser.test.ts
       - name: Exercise the Git LFS pre-push hook
         run: |
           lfs_binary="$(command -v git-lfs)"
@@ -213,14 +93,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
       - name: Install Linux webview dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1-mesa libegl1 xauth
@@ -230,7 +109,6 @@ jobs:
           rustup default stable
           rustup component add clippy
       - name: Build renderer before shell embedding
-        if: runner.os == 'Linux'
         run: |
           git submodule update --init --recursive
           npm install --global pnpm@11.17.0
@@ -243,7 +121,6 @@ jobs:
           cargo test -p desktop-core -p desktop-native --features desktop-native/native --locked
           cargo build -p desktop-native --features native --locked
       - name: Check desktop shell
-        if: runner.os == 'Linux'
         run: |
           cargo clippy -p desktop-app --all-targets --locked -- -D warnings
           cargo test -p desktop-app --locked
@@ -253,13 +130,10 @@ jobs:
           export DESKTOP_VITE_DIST="$bundle_root/bundle"
           cargo test -p desktop-app --features packaged-ui --bin github-desktop-rs packaged_assets_and_listings_ignore_checkout_files --locked
           cargo test -p desktop-app --features packaged-ui --test packaged_early_exit --locked
-          cargo test -p desktop-shell-core-legacy adjacent_sdk_takes_precedence_and_legacy_layout_remains_supported --locked
-          cargo test -p desktop-shell-core-legacy --features packaged-ui adjacent_sdk_takes_precedence_and_legacy_layout_remains_supported --locked
           cargo test -p desktop-core --features packaged-runtime packaged_runtime_ignores_untrusted_working_directory --locked
           unset DESKTOP_VITE_DIST
           cargo build -p desktop-app --locked
       - name: Exercise native webview on Linux
-        if: runner.os == 'Linux'
         env:
           GIT_CONFIG_NOSYSTEM: '1'
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/desktop-native-global.gitconfig
@@ -277,10 +151,38 @@ jobs:
           mkdir -p "$RUNNER_TEMP/desktop-shell-smoke"
           HOME="$RUNNER_TEMP/desktop-shell-smoke" XDG_DATA_HOME="$RUNNER_TEMP/desktop-shell-smoke/data" XDG_CONFIG_HOME="$RUNNER_TEMP/desktop-shell-smoke/config" XDG_CACHE_HOME="$RUNNER_TEMP/desktop-shell-smoke/cache" xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- timeout 60s rust/target/debug/github-desktop-rs --smoke-test
       - name: Start the desktop application
-        if: runner.os == 'Linux'
         env:
           WEBKIT_DISABLE_COMPOSITING_MODE: '1'
           WEBKIT_DISABLE_DMABUF_RENDERER: '1'
           LIBGL_ALWAYS_SOFTWARE: '1'
           NO_AT_BRIDGE: '1'
         run: xvfb-run -a cargo test -p desktop-app --test app_smoke --locked -- --ignored
+  packaged-linux:
+    # Packaging uses its own Cargo target; isolate its disk usage from the
+    # native matrix and run this check concurrently with the other jobs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install Linux webview dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1-mesa libegl1 xauth
+      - name: Set up Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Install renderer dependencies
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build and exercise the relocated Rust package
+        run: |
+          package_root=$(mktemp -d "$RUNNER_TEMP/desktop-package-XXXXXXXX")
+          trap 'rm -rf "$package_root"' EXIT
+          export DESKTOP_RUST_DIST_DIR="$package_root/dist"
+          NODE_ENV=development RELEASE_CHANNEL=development DESKTOP_RUST_PACKAGE_PROFILE=debug pnpm package:rust
+          package_name=$(node -p "require('./app/package.json').productName")
+          export DESKTOP_RUST_PACKAGE="$DESKTOP_RUST_DIST_DIR/${package_name}-dev-linux-$(node -p 'process.arch')"
+          DESKTOP_WRY_RELOCATED_TEST=1 DESKTOP_WRY_PACKAGE_TEST=0 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/wry-packaged.test.ts

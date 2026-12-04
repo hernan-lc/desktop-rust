@@ -1,5 +1,5 @@
 import * as React from 'react'
-import classnames from 'classnames'
+import { classNames as classnames } from '../../lib/classnames'
 
 import { SectionList, ClickSource } from '../lib/list/section-list'
 import {
@@ -240,7 +240,7 @@ interface IAugmentedSectionFilterListState<T extends IFilterListItem> {
 
 /** A List which includes the ability to filter based on its contents. */
 export class AugmentedSectionFilterList<
-  T extends IFilterListItem
+  T extends IFilterListItem,
 > extends React.Component<
   IAugmentedSectionFilterListProps<T>,
   IAugmentedSectionFilterListState<T>

@@ -33,8 +33,6 @@ export type ExceptionKinds =
   | 'tutorialRepoCreation'
   | 'multiCommitOperation'
   | 'PullRequestState'
-  | 'trampolineCommandParser'
-  | 'trampolineServer'
   | 'PopupNoId'
   | 'FailedToStartPullRequest'
   | 'unhandledRejection'

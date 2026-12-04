@@ -78,6 +78,9 @@ pub struct CopilotProvider {
     pub bearer_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub azure: Option<CopilotProviderAzure>,
+    /// Explicit provider wire model; wins over the 'auto' alias default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wire_model: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -102,6 +105,37 @@ pub struct PublishPreviewRequest {
     pub name: String,
     pub description: String,
     pub private: bool,
+}
+
+/// Required state of the rename target before an assisted-commit install.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistedCommitInstallPreState {
+    /// The target must still exist.
+    Unchanged,
+    /// The target may or may not exist.
+    MayExist,
+    /// The target must not exist.
+    Missing,
+}
+
+/// One typed addition or deletion in an assisted-commit scratch index.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssistedCommitIndexTreeEntry {
+    pub path: GitPath,
+    pub mode: Option<String>,
+    pub sha: Option<String>,
+}
+
+/// Metadata certification policy for reusable assisted-commit fences.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssistedCommitFenceMode {
+    Versions,
+    MutableFile,
+    MutableTree,
+    ObjectTree,
 }
 
 /// Typed operations shared by the CLI, browser transport, and native shell.
@@ -321,6 +355,15 @@ pub enum Operation {
     RendererMixedResetPreview {
         request: RendererMixedResetRequest,
     },
+    RendererResetPreview {
+        target: String,
+        mode: RendererResetMode,
+    },
+    RendererReset {
+        target: String,
+        mode: RendererResetMode,
+        basis: String,
+    },
     RendererMixedReset {
         request: RendererMixedResetRequest,
         basis: String,
@@ -364,6 +407,9 @@ pub enum Operation {
         request: RendererRebaseStartRequest,
         basis: String,
     },
+    RendererRebaseInteractive {
+        request: RendererInteractiveRebaseRequest,
+    },
     RendererRebaseContinue {
         expected: String,
         basis: String,
@@ -401,6 +447,8 @@ pub enum Operation {
     },
     GitEffectiveIdentity {
         role: GitIdentityRole,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
     },
     GitDescription,
     IndexChanges,
@@ -428,8 +476,314 @@ pub enum Operation {
     RendererCommitChanges {
         revision: String,
     },
-    RendererLargeFiles {
+    RefLockContext {
+        reference: String,
+        expected_value: String,
+    },
+    AssistedCommitHead {
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitSafety,
+    AssistedCommitConfig,
+    AssistedCommitPushConfig {
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitConfigValues {
+        key: String,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitRemotePushUrls {
+        remote: String,
+        all: bool,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitConfigPath {
+        variable: String,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitAttributeSource {
+        variable: String,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitStagedConfigValues {
+        key: String,
+        snapshot_id: String,
+        size: u64,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitRefFormat {
+        reference: String,
+    },
+    AssistedCommitRefs,
+    AssistedCommitIndexEntries,
+    /// Read the real index state, confined to the repository's resolved index.
+    AssistedCommitIndexState {
+        path: GitPath,
+    },
+    /// Canonicalize an absolute host path; missing entries are data.
+    AssistedCommitRealpath {
+        path: GitPath,
+    },
+    /// lstat an absolute host path without following the final symlink.
+    AssistedCommitStat {
+        path: GitPath,
+    },
+    /// Read a bounded regular file as base64.
+    AssistedCommitReadFile {
+        path: GitPath,
+        max_bytes: u64,
+    },
+    /// Read a symlink's target bytes.
+    AssistedCommitReadLink {
+        path: GitPath,
+    },
+    /// Verified open/read/recheck of a regular file for config certification.
+    AssistedCommitVerifiedRead {
+        path: GitPath,
+        max_bytes: u64,
+    },
+    /// Verified-read several absolute host paths in one call.
+    AssistedCommitVerifiedReadMany {
         paths: Vec<GitPath>,
+        max_bytes: u64,
+    },
+    /// Create an owned temporary workspace directory.
+    AssistedCommitWorkspaceCreate,
+    /// Remove an owned workspace directory after identity proof.
+    AssistedCommitWorkspaceRemove {
+        path: GitPath,
+        dev: u64,
+        ino: u64,
+    },
+    /// Rename an absolute host path onto another.
+    AssistedCommitRename {
+        from: GitPath,
+        to: GitPath,
+    },
+    /// Remove a single non-directory host path.
+    AssistedCommitUnlink {
+        path: GitPath,
+    },
+    /// Capture one selected repository file's identity and contents.
+    AssistedCommitSelectedFileState {
+        path: GitPath,
+    },
+    /// List directory entry names for routing verification.
+    AssistedCommitReadDir {
+        path: GitPath,
+    },
+    /// Verify absolute parent paths are real directories.
+    AssistedCommitPushParentsVerify {
+        paths: Vec<GitPath>,
+    },
+    /// Re-verify selected files against snapshot expectations.
+    AssistedCommitSelectedFilesVerify {
+        files: Vec<crate::host_fs::SelectedFileExpectation>,
+    },
+    /// Verify every entry under a path is a real directory.
+    AssistedCommitPushDirectoryScan {
+        path: GitPath,
+    },
+    AssistedCommitGitPath {
+        git_path: String,
+    },
+    RendererHooks {
+        filter: Option<Vec<String>>,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    RendererCredential {
+        command: String,
+        input_base64: String,
+        interactive: bool,
+        software_rendering: bool,
+    },
+    AssistedCommitTreeEntry {
+        tree: String,
+        path: GitPath,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitBlob {
+        sha: String,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitHashBlob {
+        bytes_base64: String,
+        #[serde(default)]
+        snapshot_id: Option<String>,
+        #[serde(default)]
+        size: Option<u64>,
+        #[serde(default)]
+        path: Option<GitPath>,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitVerifyCreatedCommit {
+        sha: String,
+        parent: Option<String>,
+        tree: String,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitPrivateTip {
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitFrozenDiff {
+        base: String,
+        tree: String,
+        paths: Vec<GitPath>,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitCertifyDiff {
+        base: Option<String>,
+        path: GitPath,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitNativeFullConversion {
+        #[serde(rename = "base")]
+        base_tree: String,
+        revision: String,
+        path: GitPath,
+        bytes_base64: String,
+        #[serde(default)]
+        snapshot_id: Option<String>,
+        #[serde(default)]
+        size: Option<u64>,
+        mode: String,
+        filter_output: String,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitCreate {
+        message_base64: String,
+        skip_hooks: bool,
+        sign_off: bool,
+        allow_empty: bool,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+        #[serde(default)]
+        interactive_hook_decision: bool,
+    },
+    AssistedCommitValidateMessages {
+        initial_sha: Option<String>,
+        trees: Vec<String>,
+        messages: Vec<String>,
+        sign_off: bool,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitCaptureConfig {
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitIndexTree {
+        base: Option<String>,
+        #[serde(default)]
+        entries: Vec<AssistedCommitIndexTreeEntry>,
+        #[serde(default)]
+        index_entries_base64: Option<String>,
+        #[serde(default)]
+        include_index: bool,
+        #[serde(default)]
+        use_environment_index: bool,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitTreeRevision {
+        revision: String,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitDiffDriver {
+        path: GitPath,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    AssistedCommitPushPaths {
+        branch_ref: String,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
+    },
+    /// Capture a reusable host-held metadata/routing certification.
+    AssistedCommitFenceCapture {
+        paths: Vec<String>,
+        mode: AssistedCommitFenceMode,
+        budget: u32,
+    },
+    /// Recheck a certification without consuming it.
+    AssistedCommitFenceVerify {
+        fence_id: String,
+    },
+    /// Recheck several certifications in one call; returns the first mismatch.
+    AssistedCommitFenceVerifyMany {
+        fence_ids: Vec<String>,
+    },
+    /// Retire a certification after its transaction has finished.
+    AssistedCommitFenceRelease {
+        fence_id: String,
+    },
+    /// Exclusively create a lock file and pin its (dev, ino) identity.
+    AssistedCommitLockAcquire {
+        path: String,
+        #[serde(default)]
+        mode: Option<u32>,
+        #[serde(default)]
+        create_parent: bool,
+    },
+    /// Close the pinned handle and, unless consumed, verify identity then unlink.
+    AssistedCommitLockRelease {
+        lock_id: u64,
+        #[serde(default)]
+        close_only: bool,
+    },
+    /// Mark a lock consumed so a later release cannot unlink a replacement.
+    AssistedCommitLockConsume {
+        lock_id: u64,
+    },
+    /// Write, chmod, utimes and/or sync a pinned lock handle in one call.
+    AssistedCommitLockWrite {
+        lock_id: u64,
+        #[serde(default)]
+        data_base64: Option<String>,
+        #[serde(default)]
+        chmod: Option<u32>,
+        #[serde(default)]
+        atime_ms: Option<f64>,
+        #[serde(default)]
+        mtime_ms: Option<f64>,
+        #[serde(default)]
+        sync: bool,
+    },
+    /// Verify lock identity, check the target's pre-state, then close and rename.
+    AssistedCommitInstallFile {
+        lock_id: u64,
+        target_path: String,
+        expected_pre_state: AssistedCommitInstallPreState,
+    },
+    /// Materialize the private assisted-commit Git directory host-side.
+    AssistedCommitInitializePrivate {
+        directory: String,
+        work_tree: String,
+        head_base64: String,
+        index_path: String,
+        #[serde(default)]
+        passthrough: std::collections::BTreeMap<String, Option<String>>,
+        /// Renderer-resolved external attribute bytes; when present the host
+        /// skips its own `git var` attribute-source lookup.
+        #[serde(default)]
+        external_attributes_base64: Option<String>,
     },
     MergeBase {
         first: String,
@@ -447,6 +801,8 @@ pub enum Operation {
         unfold: bool,
         #[serde(default)]
         trailers: Vec<CommitTrailer>,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
     },
     RendererCommitDiff {
         revision: String,
@@ -513,6 +869,14 @@ pub enum Operation {
         sha256: bool,
         #[serde(default)]
         prefix: bool,
+    },
+    RendererWorkingFileMetadata {
+        paths: Vec<GitPath>,
+    },
+    RendererWriteWorkingFile {
+        path: GitPath,
+        snapshot_id: String,
+        size: u64,
     },
     RendererBlobPrefix {
         revision: String,
@@ -608,6 +972,14 @@ pub enum Operation {
     RendererRemoveIndexAll,
     RendererDeleteInitialHead {
         expected_oid: String,
+    },
+    RendererUpdateRefTransaction {
+        reference: String,
+        old_value: String,
+        new_value: Option<String>,
+        reason: Option<String>,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
     },
     VerifySelectedIndex {
         tree: String,
@@ -975,7 +1347,11 @@ pub enum Operation {
         #[serde(default)]
         reasoning_effort: Option<String>,
         #[serde(default)]
+        system_message: Option<String>,
+        #[serde(default)]
         account: Option<CopilotAccount>,
+        #[serde(default)]
+        provider: Option<Box<CopilotProvider>>,
     },
     CopilotSendMessage {
         session_id: String,
@@ -1101,6 +1477,18 @@ pub struct RendererRebaseStartRequest {
     pub current_branch: Option<String>,
 }
 
+/// A renderer-generated interactive rebase program. The host owns the temporary
+/// editor files so shell editor strings and renderer temporary paths leave the wire.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererInteractiveRebaseRequest {
+    pub todo: String,
+    pub retained_commit: Option<String>,
+    pub expected_head: String,
+    pub no_verify: bool,
+    pub commit_message: Option<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RendererMergeStartRequest {
@@ -1110,6 +1498,13 @@ pub struct RendererMergeStartRequest {
     pub current_head: String,
     pub squash: bool,
     pub no_verify: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RendererResetMode {
+    Hard,
+    Soft,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1128,6 +1523,39 @@ pub struct RendererFastForwardRequest {
     pub recurse_submodules: bool,
 }
 
+/// Proxy settings explicitly resolved for one remote operation. Values may
+/// contain credentials and must never appear in diagnostics.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererProxy {
+    #[serde(default)]
+    pub http: Option<String>,
+    #[serde(default)]
+    pub https: Option<String>,
+}
+
+impl RendererProxy {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        for value in [&self.http, &self.https].into_iter().flatten() {
+            anyhow::ensure!(
+                !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control),
+                "Invalid proxy URL"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for RendererProxy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RendererProxy")
+            .field("http", &self.http.as_ref().map(|_| "<redacted>"))
+            .field("https", &self.https.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RendererFetchRequest {
@@ -1142,11 +1570,43 @@ pub struct RendererFetchRequest {
     pub expected_saml_owner: Option<String>,
     #[serde(default)]
     pub refspec: Option<String>,
+    #[serde(default)]
+    pub proxy: Option<RendererProxy>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererAssistedPush {
+    pub expected_tip: String,
+    pub remote_ref: String,
+    pub raw_push_url: String,
+    pub push_url_source: String,
+    /// Exact configured fetch URL used to prove the remote identity. The
+    /// request-level expected URL remains the effective push destination.
+    pub configured_url: String,
+    /// Renderer-owned inherited configuration plus the exact assisted remote pin.
+    pub config_parameters: String,
+}
+
+impl std::fmt::Debug for RendererAssistedPush {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RendererAssistedPush")
+            .field("expected_tip", &self.expected_tip)
+            .field("remote_ref", &self.remote_ref)
+            .field("raw_push_url", &"<redacted>")
+            .field("push_url_source", &self.push_url_source)
+            .field("configured_url", &"<redacted>")
+            .field("config_parameters", &"<redacted>")
+            .finish()
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RendererPushRequest {
+    /// Host certificates rechecked after renderer entry approval and before spawn.
+    #[serde(default)]
+    pub fence_ids: Vec<String>,
     pub remote: String,
     pub expected_url: String,
     pub local_branch: String,
@@ -1158,6 +1618,16 @@ pub struct RendererPushRequest {
     pub require_hook_callbacks: bool,
     #[serde(default)]
     pub interactive_hook_decision: bool,
+    #[serde(default)]
+    pub proxy: Option<RendererProxy>,
+    /// An explicitly chosen stored GitHub account for a repository that cannot
+    /// yet resolve its saved assignment, such as a not-yet-registered tutorial
+    /// repository. Only the account identity crosses this boundary; the
+    /// credential broker opens the stored session natively.
+    #[serde(default)]
+    pub account: Option<crate::CloneAccount>,
+    #[serde(default)]
+    pub assisted: Option<RendererAssistedPush>,
 }
 
 impl std::fmt::Debug for RendererPushRequest {
@@ -1174,6 +1644,9 @@ impl std::fmt::Debug for RendererPushRequest {
             .field("report_progress", &self.report_progress)
             .field("require_hook_callbacks", &self.require_hook_callbacks)
             .field("interactive_hook_decision", &self.interactive_hook_decision)
+            .field("proxy", &self.proxy)
+            .field("account", &self.account)
+            .field("assisted", &self.assisted)
             .finish()
     }
 }
@@ -1189,6 +1662,7 @@ impl std::fmt::Debug for RendererFetchRequest {
             .field("report_progress", &self.report_progress)
             .field("expected_saml_owner", &self.expected_saml_owner)
             .field("refspec", &self.refspec.as_ref().map(|_| "<redacted>"))
+            .field("proxy", &self.proxy)
             .finish()
     }
 }
@@ -1263,6 +1737,46 @@ pub enum ChangesStrategy {
 mod compatibility_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn renderer_proxy_validation_and_debug_protect_credentials() {
+        let valid = RendererProxy {
+            http: Some("http://user:proxy-secret@proxy.invalid:8080".into()),
+            https: None,
+        };
+        valid.validate().unwrap();
+        let debug = format!("{valid:?}");
+        assert!(!debug.contains("proxy-secret"));
+        assert!(!debug.contains("proxy.invalid"));
+        for invalid in ["", "http://proxy.invalid/\nforge", &"x".repeat(4097)] {
+            assert!(
+                RendererProxy {
+                    http: Some(invalid.into()),
+                    https: None,
+                }
+                .validate()
+                .is_err()
+            );
+        }
+
+        let mut push: RendererPushRequest = serde_json::from_value(json!({
+            "remote":"origin",
+            "expected_url":"https://example.invalid/owner/repo",
+            "local_branch":"main",
+            "remote_branch":null,
+            "tags":[],
+            "force_with_lease":false,
+            "no_verify":false,
+            "report_progress":false,
+            "require_hook_callbacks":false
+        }))
+        .unwrap();
+        assert!(push.proxy.is_none());
+        push.proxy = Some(valid);
+        let debug = format!("{push:?}");
+        assert!(!debug.contains("proxy-secret"));
+        assert!(!debug.contains("proxy.invalid"));
+    }
 
     #[test]
     fn old_conflict_and_working_file_requests_keep_their_defaults() {

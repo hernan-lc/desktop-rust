@@ -11,10 +11,10 @@ const native = vi.hoisted(() => ({
   requestPermission: vi.fn(),
 }))
 
-vi.mock('desktop-notifications', () => ({
-  supportsNotifications: () => native.supported,
-  supportsNotificationsPermissionRequest: () => native.canRequest,
-  getNotificationSettingsUrl: () => native.settingsUrl,
+vi.mock('../../src/lib/notifications/native-notification-capabilities', () => ({
+  supportsNativeNotifications: () => native.supported,
+  supportsNativeNotificationPermissionRequest: () => native.canRequest,
+  getNativeNotificationSettingsUrl: () => native.settingsUrl,
 }))
 vi.mock('../../src/ui/main-process-proxy', () => ({
   getNotificationsPermission: native.getPermission,
@@ -124,7 +124,7 @@ describe('notification preferences', () => {
     expect(root.textContent).not.toContain('grant permission')
   })
 
-  it('keeps the native permission flow for supported Electron platforms', async () => {
+  it('keeps the native permission flow for supported platforms', async () => {
     native.supported = true
     native.canRequest = true
     native.settingsUrl = 'ms-settings:notifications'

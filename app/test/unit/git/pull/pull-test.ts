@@ -2,9 +2,9 @@ import { describe, it, type TestContext } from 'vitest'
 import assert from 'node:assert'
 import * as Path from 'path'
 import { setupEmptyRepository } from '../../../helpers/repositories'
-import { pull } from '../../../../src/lib/git'
+import { pull } from '../../../helpers/pull'
 import { IRemote } from '../../../../src/models/remote'
-import { exec } from 'dugite'
+import { exec } from '../../../helpers/host-git-exec'
 import { Repository } from '../../../../src/models/repository'
 import {
   cloneRepository,

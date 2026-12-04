@@ -32,8 +32,8 @@ const host =
   process.platform === 'darwin'
     ? 'macos'
     : process.platform === 'win32'
-    ? 'windows'
-    : 'linux'
+      ? 'windows'
+      : 'linux'
 const suffix = process.platform === 'win32' ? '.exe' : ''
 const report = process.report?.getReport() as
   | { header?: { glibcVersionRuntime?: string } }
@@ -105,7 +105,7 @@ beforeEach(() => {
     const [command, values, options] = args as [
       string,
       string[],
-      { cwd: string; env?: NodeJS.ProcessEnv }
+      { cwd: string; env?: NodeJS.ProcessEnv },
     ]
     if (command === 'rustc') {
       const rustArch = process.arch === 'x64' ? 'x86_64' : 'aarch64'
@@ -113,10 +113,10 @@ beforeEach(() => {
         host === 'macos'
           ? 'apple-darwin'
           : host === 'windows'
-          ? 'pc-windows-msvc'
-          : linuxMusl
-          ? 'unknown-linux-musl'
-          : 'unknown-linux-gnu'
+            ? 'pc-windows-msvc'
+            : linuxMusl
+              ? 'unknown-linux-musl'
+              : 'unknown-linux-gnu'
       return { status: 0, stdout: `host: ${rustArch}-${rustOs}\n`, stderr: '' }
     }
     if (command === 'cargo') {
@@ -180,7 +180,8 @@ beforeEach(() => {
     if (
       command === process.execPath &&
       values[0]?.endsWith('vite.js') &&
-      values.length === 2
+      // The renderer bundle build; the highlighter and IPC bootstrap pass -c.
+      !values.includes('-c')
     ) {
       const output = options.env?.DESKTOP_VITE_DIST
       if (!output) throw new Error('Missing isolated Vite output')
@@ -403,16 +404,25 @@ describe('Rust packaging', () => {
     })
     expect(spawn.mock.calls.map(call => call[1])).toEqual([
       ['-vV'],
-      [path.join(root, 'node_modules/vite/bin/vite.js'), 'build'],
       [
         path.join(root, 'node_modules/vite/bin/vite.js'),
         'build',
+        '--configLoader',
+        'runner',
+      ],
+      [
+        path.join(root, 'node_modules/vite/bin/vite.js'),
+        'build',
+        '--configLoader',
+        'runner',
         '-c',
         'vite.highlighter.config.ts',
       ],
       [
         path.join(root, 'node_modules/vite/bin/vite.js'),
         'build',
+        '--configLoader',
+        'runner',
         '-c',
         'vite.ipc-shim.config.ts',
       ],

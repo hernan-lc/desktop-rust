@@ -24,9 +24,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
 
-use desktop_core::error::{AppError, Result};
-use desktop_core::ipc::protocol::{Host, RpcResult, WindowAction, WindowQuery};
-use desktop_core::models::WindowState;
+use crate::error::{AppError, Result};
+use crate::ipc::protocol::{Host, RpcResult, WindowAction, WindowQuery};
+use crate::models::WindowState;
 
 /// Reply channel used by modal actions that must return a value to the caller.
 pub type ActionReply = mpsc::SyncSender<Result<Value>>;
@@ -203,7 +203,7 @@ impl Host for TaoHost {
             // Snapshots replace the one before them when nothing sits between
             // the two, so the renderer applies the latest state without
             // reordering any other event.
-            let replaceable = channel == desktop_core::app::STATE_CHANGED
+            let replaceable = channel == crate::app::STATE_CHANGED
                 && outbox.last().is_some_and(|(last, _)| last == channel);
             if replaceable {
                 if let Some(last) = outbox.last_mut() {
@@ -228,7 +228,7 @@ impl Host for TaoHost {
         }
 
         // Modal dialogs and context menus must run on the UI thread and must
-        // return a value. Block only for these four actions. All callers reach
+        // return a value. Block only for these three actions. All callers reach
         // this from a worker thread (see `Bridge::ipc_handler`), so the event
         // loop is free to answer.
         let needs_reply = matches!(
@@ -236,7 +236,6 @@ impl Host for TaoHost {
             WindowAction::ShowOpenDialog(_)
                 | WindowAction::ShowSaveDialog(_)
                 | WindowAction::ShowMessageBox(_)
-                | WindowAction::ShowContextMenu(_)
         );
 
         if needs_reply {

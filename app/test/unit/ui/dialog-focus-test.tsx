@@ -17,11 +17,11 @@ let restoreIpcSend: (() => void) | null = null
 
 describe('Dialog focus', () => {
   beforeEach(async () => {
-    const electron = await import('electron')
-    const previousSend = electron.ipcRenderer.send
-    electron.ipcRenderer.send = () => {}
+    const hostBridge = await import('../../../src/web/host-bridge')
+    const previousSend = hostBridge.hostIpc.send
+    hostBridge.hostIpc.send = () => {}
     restoreIpcSend = () => {
-      electron.ipcRenderer.send = previousSend
+      hostBridge.hostIpc.send = previousSend
       restoreIpcSend = null
     }
 

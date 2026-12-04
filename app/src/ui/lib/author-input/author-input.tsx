@@ -1,5 +1,5 @@
 import * as React from 'react'
-import classNames from 'classnames'
+import { classNames } from '../../../lib/classnames'
 import {
   UserAutocompletionProvider,
   AutocompletingInput,
@@ -13,7 +13,7 @@ import {
   UnknownAuthor,
 } from '../../../models/author'
 import { getLegacyStealthEmailForUser } from '../../../lib/email'
-import memoizeOne from 'memoize-one'
+import { memoizeOne } from '../../../lib/memoize-one'
 import { FocusContainer } from '../focus-container'
 import { AuthorHandle } from './author-handle'
 import { getFullTextForAuthor } from './author-text'
@@ -334,7 +334,7 @@ export class AuthorInput extends React.Component<
     const authors = this.authorsForUpdate
     const authorToRemove = isKnownAuthor(selectedAuthor)
       ? selectedAuthor
-      : this.pendingAuthorResolutions.get(selectedAuthor) ?? selectedAuthor
+      : (this.pendingAuthorResolutions.get(selectedAuthor) ?? selectedAuthor)
     const currentIndex = authors.indexOf(authorToRemove)
     if (currentIndex < 0) {
       return
@@ -395,7 +395,7 @@ export class AuthorInput extends React.Component<
     return authors.map(author =>
       isKnownAuthor(author)
         ? author
-        : this.pendingAuthorResolutions.get(author) ?? author
+        : (this.pendingAuthorResolutions.get(author) ?? author)
     )
   }
 

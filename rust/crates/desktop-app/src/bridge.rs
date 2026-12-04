@@ -1,6 +1,6 @@
 //! The wry <-> Rust transport.
 //!
-//! Three pieces replace Electron's `nodeIntegration: true` renderer:
+//! Three pieces replace the legacy shell's `nodeIntegration: true` renderer:
 //!
 //! * a `desktop://` custom protocol serving the web layer (no `file://`, no
 //!   Node filesystem access from JavaScript),
@@ -23,12 +23,12 @@ use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
 use wry::RequestAsyncResponder;
 
-use desktop_core::app::DesktopApp;
-use desktop_core::io::Lane;
-use desktop_core::io::executor::{Executor, ExecutorStats, Outcome, Task};
-use desktop_core::io::limits::MIB;
-use desktop_core::ipc::channels::{event, send as tx};
-use desktop_core::ipc::protocol::{IpcMessage, RpcResult};
+use crate::app::DesktopApp;
+use crate::io::Lane;
+use crate::io::executor::{Executor, ExecutorStats, Outcome, Task};
+use crate::io::limits::MIB;
+use crate::ipc::channels::{event, send as tx};
+use crate::ipc::protocol::{IpcMessage, RpcResult};
 
 use include_dir::{Dir, include_dir};
 
@@ -40,7 +40,7 @@ const DEV_VITE_DIST: &str = env!("DESKTOP_EMBEDDED_UI_DIR");
 
 /// Injected before any page script runs. It defines `window.__desktop`,
 /// `window.desktop` and an `ipcRenderer`-shaped object so the web frontend (or
-/// a browser build of the legacy React renderer) needs no Electron globals.
+/// a browser build of the legacy React renderer) needs no legacy shell globals.
 pub const INIT_SCRIPT: &str =
     include_str!(concat!(env!("DESKTOP_EMBEDDED_UI_DIR"), "/ipc-shim.js"));
 
@@ -116,8 +116,8 @@ fn requires_commit_progress(channel: &str, args: &[Value]) -> bool {
             })
 }
 
-fn commit_progress_required() -> desktop_core::error::AppError {
-    desktop_core::error::AppError::Coded {
+fn commit_progress_required() -> crate::error::AppError {
+    crate::error::AppError::Coded {
         code: "unsupported".into(),
         message: "Request-owned commit progress is required; reload the renderer".into(),
     }
@@ -200,10 +200,10 @@ impl Bridge {
         ) {
             return &self.long;
         }
-        if !desktop_core::io::handles(channel) {
+        if !crate::io::handles(channel) {
             return &self.state;
         }
-        match desktop_core::io::lane(channel) {
+        match crate::io::lane(channel) {
             Lane::Control => &self.control,
             Lane::Short => &self.short,
             Lane::Long => &self.long,
@@ -343,6 +343,17 @@ impl Bridge {
             }
             return;
         }
+        if channel == "desktop.backend.askpass_reply" {
+            if let Some(value) = args.first() {
+                if let Some(id) = value.get("prompt_id").and_then(Value::as_str) {
+                    let secret = value
+                        .get("secret")
+                        .and_then(|secret| secret.as_str().map(str::to_owned));
+                    desktop_backend::askpass::resolve(id, secret);
+                }
+            }
+            return;
+        }
         if channel == "desktop.backend.cancel" {
             if let Err(error) = self.backend.cancel(&args) {
                 tracing::warn!(%error, "invalid backend cancellation");
@@ -358,8 +369,8 @@ impl Bridge {
             Instant::now() + SEND_DEADLINE,
             move |outcome| match outcome {
                 Outcome::Run => {
-                    let sent = if desktop_core::io::handles(&channel) {
-                        desktop_core::io::invoke(&app, &channel, &args).map(|_| ())
+                    let sent = if crate::io::handles(&channel) {
+                        crate::io::invoke(&app, &channel, &args).map(|_| ())
                     } else {
                         app.send(&channel, args)
                     };
@@ -409,7 +420,7 @@ impl Bridge {
                 "long": lane_json(self.long.stats()),
                 "sync": lane_json(self.sync.stats()),
             },
-            "io": desktop_core::io::diagnostics(&self.app),
+            "io": crate::io::diagnostics(&self.app),
         })
     }
 
@@ -458,7 +469,7 @@ impl Bridge {
                 responder.respond(response(
                     405,
                     JSON,
-                    RpcResult::err(desktop_core::error::AppError::msg("__invoke requires POST"))
+                    RpcResult::err(crate::error::AppError::msg("__invoke requires POST"))
                         .to_bytes(),
                 ));
                 return;
@@ -502,8 +513,8 @@ impl Bridge {
                 ));
                 return;
             }
-            if sync && !desktop_core::io::allowed_synchronously(&channel, &message.args) {
-                let error = desktop_core::error::AppError::Coded {
+            if sync && !crate::io::allowed_synchronously(&channel, &message.args) {
+                let error = crate::error::AppError::Coded {
                     code: "EINVAL".into(),
                     message: format!("EINVAL: {channel} is long work; use the asynchronous API"),
                 };
@@ -612,9 +623,14 @@ fn run_channel(
                 desktop_backend::hook_progress::CommitEvent::HookDecision {
                     decision_id,
                     output,
+                    hook_name,
                 } => {
                     if let Some((proxy, id)) = &progress_target {
-                        let _ = proxy.send_event(AppEvent::RpcProgress { id: *id, payload: json!({"event":"hook_decision","decision_id":decision_id,"output":output}) });
+                        let mut payload = json!({"event":"hook_decision","decision_id":decision_id,"output":output});
+                        if let Some(hook_name) = hook_name {
+                            payload["hook_name"] = json!(hook_name);
+                        }
+                        let _ = proxy.send_event(AppEvent::RpcProgress { id: *id, payload });
                     }
                 }
                 desktop_backend::hook_progress::CommitEvent::Output {
@@ -631,6 +647,17 @@ fn run_channel(
                         let _ = proxy.send_event(AppEvent::RpcProgress {
                             id: *id,
                             payload: json!({"stream":stream,"data":data}),
+                        });
+                    }
+                }
+                desktop_backend::hook_progress::CommitEvent::AskpassPrompt {
+                    prompt_id,
+                    prompt,
+                } => {
+                    if let Some((proxy, id)) = &progress_target {
+                        let _ = proxy.send_event(AppEvent::RpcProgress {
+                            id: *id,
+                            payload: json!({"event":"askpass_prompt","prompt_id":prompt_id,"prompt":prompt}),
                         });
                     }
                 }
@@ -652,18 +679,18 @@ fn run_channel(
 /// The answer for a request that never ran.
 fn refused(channel: &str, outcome: Outcome) -> RpcResult {
     let error = match outcome {
-        Outcome::Expired => desktop_core::error::AppError::Coded {
+        Outcome::Expired => crate::error::AppError::Coded {
             code: "ETIMEDOUT".into(),
             message: format!("ETIMEDOUT: {channel} was still queued when its deadline passed"),
         },
-        Outcome::Rejected => desktop_core::error::AppError::Coded {
+        Outcome::Rejected => crate::error::AppError::Coded {
             code: "EBUSY".into(),
             message: format!("EBUSY: QUEUE_FULL, {channel} was not admitted"),
         },
-        Outcome::Shutdown => desktop_core::error::AppError::msg(format!(
+        Outcome::Shutdown => crate::error::AppError::msg(format!(
             "{channel} was cancelled: the application is closing"
         )),
-        Outcome::Run => desktop_core::error::AppError::msg("internal: a run outcome was refused"),
+        Outcome::Run => crate::error::AppError::msg("internal: a run outcome was refused"),
     };
     RpcResult::err(error)
 }

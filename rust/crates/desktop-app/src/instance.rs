@@ -3,15 +3,13 @@
 //! The OAuth callback and "Open in Desktop" links arrive as a *new* process
 //! launched by the OS with the URL as an argument. That process must hand the
 //! URL to the window that is already running (it holds the pending sign-in)
-//! and exit, as Electron's `requestSingleInstanceLock` did.
+//! and exit, as the legacy shell's `requestSingleInstanceLock` did.
 
 use std::path::Path;
 
 /// Arguments worth forwarding to a running instance.
 pub fn is_forwardable(arg: &str) -> bool {
-    desktop_core::app::is_app_url(arg)
-        || arg.starts_with("--cli-open=")
-        || arg.starts_with("--cli-clone=")
+    crate::app::is_app_url(arg) || arg.starts_with("--cli-open=") || arg.starts_with("--cli-clone=")
 }
 
 #[cfg(target_os = "linux")]
@@ -70,19 +68,27 @@ mod imp {
         }
         let mut marker = String::new();
         for line in lines {
-            let Some((device, inode)) = line.split_once(':') else {
-                return Err(refused("invalid instance marker"));
+            let inode = match line.split_once(':') {
+                Some((device, inode)) => {
+                    if device.parse::<u64>().is_err() || inode.parse::<u64>().is_err() {
+                        return Err(refused("invalid instance marker"));
+                    }
+                    inode
+                }
+                None => {
+                    if line.parse::<u64>().is_err() {
+                        return Err(refused("invalid instance marker"));
+                    }
+                    line
+                }
             };
-            if device.parse::<u64>().is_err() || inode.parse::<u64>().is_err() {
-                return Err(refused("invalid instance marker"));
-            }
-            marker = line.to_owned();
+            marker = inode.to_owned();
         }
         Ok((marker, (complete.len() + 1) as u64))
     }
 
     /// Accept only a socket recorded in a private application lock file.
-    fn socket_identity(socket: &Path) -> io::Result<(u64, u64)> {
+    fn socket_identity(socket: &Path) -> io::Result<u64> {
         private_parent(socket)?;
         let uid = unsafe { libc::geteuid() };
         let socket_info = std::fs::symlink_metadata(socket)?;
@@ -106,8 +112,8 @@ mod imp {
             return Err(refused("instance lock is not a private owned file"));
         }
         let (marker, _) = read_marker(&mut file)?;
-        let identity = (socket_info.dev(), socket_info.ino());
-        if marker != format!("{}:{}", identity.0, identity.1) {
+        let identity = socket_info.ino();
+        if marker != identity.to_string() {
             return Err(refused("instance socket does not match its marker"));
         }
         Ok(identity)
@@ -214,11 +220,11 @@ mod imp {
         Ok(())
     }
 
-    fn write_marker(file: &mut File, identity: (u64, u64)) -> io::Result<()> {
+    fn write_marker(file: &mut File, identity: u64) -> io::Result<()> {
         // Append and sync rather than truncate: a crash partway through the
         // next record cannot destroy the last complete socket identity.
         file.seek(SeekFrom::End(0))?;
-        writeln!(file, "{}:{}", identity.0, identity.1)?;
+        writeln!(file, "{identity}")?;
         file.sync_data()
     }
 
@@ -264,8 +270,17 @@ mod imp {
                         "another process is listening on the instance socket",
                     ));
                 }
-                if marker != format!("{}:{}", metadata.dev(), metadata.ino()) {
-                    return Err(refused("refusing to remove an unrecognized socket"));
+                if marker != metadata.ino().to_string() {
+                    // Only a socket this application recorded may be removed. A
+                    // stale one left by another build is reported with its
+                    // path so it can be deleted by hand when nothing runs.
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!(
+                            "refusing to remove an unrecognized socket; if no GitHub Desktop is running, delete {}",
+                            socket.display()
+                        ),
+                    ));
                 }
                 let current = std::fs::symlink_metadata(socket)?;
                 if current.dev() != metadata.dev() || current.ino() != metadata.ino() {
@@ -291,13 +306,24 @@ mod imp {
         let result: io::Result<()> = (|| {
             std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))?;
             let metadata = std::fs::symlink_metadata(&staging)?;
-            write_marker(lock, (metadata.dev(), metadata.ino()))?;
+            write_marker(lock, metadata.ino())?;
             std::fs::hard_link(&staging, socket)?;
             Ok(())
         })();
         let _ = std::fs::remove_file(&staging);
         result?;
         Ok(listener)
+    }
+
+    /// Whether the path is a marked but inactive socket owned by this application.
+    /// The primary startup path revalidates this under the instance lock before
+    /// removing it; this probe only decides whether a callback launch may proceed.
+    pub fn has_recoverable_stale_socket(socket: &Path) -> bool {
+        socket_identity(socket).is_ok()
+            && matches!(
+                connect_with_timeout(socket),
+                Err(ref error) if error.kind() == io::ErrorKind::ConnectionRefused
+            )
     }
 
     /// Hand `args` only to a marked instance. Older unmarked instances must be
@@ -368,6 +394,10 @@ mod imp {
     use std::path::Path;
     use std::time::Duration;
 
+    pub fn has_recoverable_stale_socket(_socket: &Path) -> bool {
+        false
+    }
+
     pub fn forward(socket: &Path, args: &[String]) -> bool {
         let Ok(mut stream) = UnixStream::connect(socket) else {
             return false;
@@ -419,6 +449,10 @@ mod imp {
     use std::path::Path;
 
     // Not implemented for this platform yet: every launch opens its own window.
+    pub fn has_recoverable_stale_socket(_socket: &Path) -> bool {
+        false
+    }
+
     pub fn forward(_socket: &Path, _args: &[String]) -> bool {
         false
     }
@@ -428,6 +462,10 @@ mod imp {
     ) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+pub fn has_recoverable_stale_socket(socket: &Path) -> bool {
+    imp::has_recoverable_stale_socket(socket)
 }
 
 pub fn forward(socket: &Path, args: &[String]) -> bool {
@@ -445,6 +483,7 @@ pub fn listen(
 mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
     use std::process::{Child, Command, Stdio};
@@ -782,6 +821,43 @@ mod tests {
         let args = vec!["--cli-open=/tmp/repository".to_owned()];
         assert!(forward(&socket, &args));
         assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), args);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn recovers_a_marked_socket_when_the_device_number_changes() {
+        let directory = test_directory();
+        let socket = directory.join("instance.sock");
+        let stale = UnixListener::bind(&socket).unwrap();
+        let metadata = std::fs::symlink_metadata(&socket).unwrap();
+        drop(stale);
+        let different_device = if metadata.dev() == 0 {
+            1
+        } else {
+            metadata.dev() - 1
+        };
+        let lock = directory.join("instance.sock.lock");
+        std::fs::write(
+            &lock,
+            format!(
+                "github-desktop-rs-instance-v1\n{}:{}\n",
+                different_device,
+                metadata.ino()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(has_recoverable_stale_socket(&socket));
+
+        let (sender, receiver) = mpsc::channel();
+        listen(&socket, move |args| {
+            let _ = sender.send(args);
+        })
+        .unwrap();
+        let args = vec!["--cli-open=/tmp/repository".to_owned()];
+        assert!(forward(&socket, &args));
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(5)).unwrap(), args);
+        assert!(!has_recoverable_stale_socket(&socket));
         std::fs::remove_dir_all(directory).unwrap();
     }
 

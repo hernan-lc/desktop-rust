@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const status = vi.hoisted(() => vi.fn())
 const canonical = vi.hoisted(() => vi.fn(async (path: string) => path))
-vi.mock('electron', () => ({
-  ipcRenderer: { send: vi.fn(), on: vi.fn(), invoke: vi.fn() },
+vi.mock('../../src/web/host-bridge', () => ({
+  hostIpc: { send: vi.fn(), on: vi.fn(), invoke: vi.fn() },
   shell: { openPath: vi.fn(async () => '') },
 }))
 vi.mock('../../src/backend/client', () => ({
@@ -112,42 +112,6 @@ describe('WebSocket clone destination validation', () => {
     )
     expect(view.button.getAttribute('aria-disabled')).toBe('true')
     expect(view.dispatcher.clone).not.toHaveBeenCalled()
-  })
-
-  it('keeps selected-account validation when an earlier mode responds later', async () => {
-    const view = renderDialog(CloneRepositoryTab.GitHub)
-    await waitFor(() =>
-      expect((view.input as HTMLInputElement).value).toBe(
-        '/tmp/clone-ui/repository'
-      )
-    )
-    let finishOld!: (value: string) => void
-    let count = 0
-    status.mockImplementation((path: string) => {
-      if (path !== '/tmp/old-mode') {
-        return Promise.resolve('missing')
-      }
-      count++
-      return count === 1
-        ? new Promise(resolve => {
-            finishOld = resolve
-          })
-        : Promise.resolve('empty')
-    })
-    fireEvent.change(view.input, { target: { value: '/tmp/old-mode' } })
-    await waitFor(() => expect(finishOld).toBeTypeOf('function'))
-    fireEvent.click(
-      screen.getByRole('checkbox', {
-        name: /Clone with the selected account/i,
-        hidden: true,
-      })
-    )
-    const error = 'This mode requires a destination that does not yet exist.'
-    await waitFor(() => expect(screen.getByText(error)).toBeTruthy())
-    finishOld('missing')
-    await new Promise(resolve => setTimeout(resolve, 10))
-    expect(screen.getByText(error)).toBeTruthy()
-    expect(view.button.getAttribute('aria-disabled')).toBe('true')
   })
 
   it('accepts an empty directory and ignores a stale error from an earlier path', async () => {

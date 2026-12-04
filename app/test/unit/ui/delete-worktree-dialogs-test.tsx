@@ -7,10 +7,13 @@ import { Repository } from '../../../src/models/repository'
 import { IDeleteWorktreeOptions } from '../../../src/models/worktree'
 import { DeleteWorktreeDialog } from '../../../src/ui/worktrees/delete-worktree-dialog'
 import { DeleteWorktreeFailedDialog } from '../../../src/ui/worktrees/delete-worktree-failed-dialog'
-import { fireEvent, render, screen, waitFor } from '../../helpers/ui/vitest-render'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '../../helpers/ui/vitest-render'
 
-vi.mock('keytar', () => ({ default: {} }))
-vi.mock('fs-admin', () => ({}))
 vi.mock('react-confetti', () => ({ default: () => null }))
 vi.mock('@xterm/xterm', () => ({ Terminal: vi.fn() }))
 vi.mock('../../../src/lib/custom-integration', () => ({
@@ -54,11 +57,11 @@ function submit(view: ReturnType<typeof render>, label: string) {
 let restoreIpcSend = () => {}
 
 beforeAll(async () => {
-  const electron = await import('electron')
-  const previousSend = electron.ipcRenderer.send
-  electron.ipcRenderer.send = () => {}
+  const hostBridge = await import('../../../src/web/host-bridge')
+  const previousSend = hostBridge.hostIpc.send
+  hostBridge.hostIpc.send = () => {}
   restoreIpcSend = () => {
-    electron.ipcRenderer.send = previousSend
+    hostBridge.hostIpc.send = previousSend
   }
 })
 

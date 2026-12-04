@@ -1,5 +1,4 @@
-import { invokeContextualMenu } from '../ui/main-process-proxy'
-import { backend } from '../backend/client'
+import type { HostMenuItemOptions } from './host-types'
 import { showBrowserContextMenu } from '../ui/lib/browser-context-menu'
 
 export interface IMenuItem {
@@ -22,9 +21,8 @@ export interface IMenuItem {
    * The predefined behavior of the menu item.
    *
    * When specified the click property will be ignored.
-   * See https://electronjs.org/docs/api/menu-item#roles
    */
-  readonly role?: Electron.MenuItemConstructorOptions['role']
+  readonly role?: HostMenuItemOptions['role']
 
   /**
    * Submenu that will appear when hovering this menu item.
@@ -33,19 +31,11 @@ export interface IMenuItem {
 }
 
 /**
- * A menu item data structure that can be serialized and sent via IPC.
- */
-export interface ISerializableMenuItem extends IMenuItem {
-  readonly action: undefined
-}
-
-/**
- * Converts Electron accelerator modifiers to their platform specific
+ * Converts accelerator modifiers to their platform specific
  * name or symbol.
  *
  * Example: CommandOrControl becomes either '⌘' or 'Ctrl' depending on platform.
  *
- * See https://github.com/electron/electron/blob/fb74f55/docs/api/accelerator.md
  */
 export function getPlatformSpecificNameOrSymbolForModifier(
   modifier: string
@@ -81,13 +71,8 @@ export function getPlatformSpecificNameOrSymbolForModifier(
 }
 
 /** Show the given menu items in a contextual menu. */
-export async function showContextualMenu(
-  items: ReadonlyArray<IMenuItem>,
-  addSpellCheckMenu = false
-) {
-  const indices = typeof window !== 'undefined' && backend().transportKind !== 'none'
-    ? await showBrowserContextMenu(items)
-    : await invokeContextualMenu(serializeMenuItems(items), addSpellCheckMenu)
+export async function showContextualMenu(items: ReadonlyArray<IMenuItem>) {
+  const indices = await showBrowserContextMenu(items)
 
   if (indices !== null) {
     const menuItem = findSubmenuItem(items, indices)
@@ -96,20 +81,6 @@ export async function showContextualMenu(
       menuItem.action()
     }
   }
-}
-
-/**
- * Remove the menu items properties that can't be serializable in
- * order to pass them via IPC.
- */
-function serializeMenuItems(
-  items: ReadonlyArray<IMenuItem>
-): ReadonlyArray<ISerializableMenuItem> {
-  return items.map(item => ({
-    ...item,
-    action: undefined,
-    submenu: item.submenu ? serializeMenuItems(item.submenu) : undefined,
-  }))
 }
 
 /**

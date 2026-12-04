@@ -19,7 +19,7 @@ due to the credentials not being present there.
 ## Provide your own Client ID and Secret
 
 The OAuth client ID and Client Secret are bundled into the application with
-webpack. If you want to provide your own Client ID and Client Secret, set these
+Vite. If you want to provide your own Client ID and Client Secret, set these
 environment variables:
 
  - `DESKTOP_OAUTH_CLIENT_ID`
@@ -150,7 +150,7 @@ registration while older Desktop versions remain in use.
 `AccountsStore` is the credential authority in Desktop's single main renderer.
 It keeps the account list and delegates renewal, token resolution, rejected-token
 handling, and ordered secure-storage writes to `CredentialSessions`.
-Electron's single-instance lock prevents a second Desktop instance from owning
+The single-instance lock prevents a second Desktop instance from owning
 the same application profile. Main-process private image requests delegate token
 resolution to that renderer; Git subprocesses use the existing trampoline.
 

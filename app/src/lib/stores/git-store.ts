@@ -1,13 +1,9 @@
-import * as Path from 'path'
 import {
   getNonForkGitHubRepository,
   isRepositoryWithForkedGitHubRepository,
   Repository,
 } from '../../models/repository'
-import {
-  WorkingDirectoryFileChange,
-  AppFileStatusKind,
-} from '../../models/status'
+import { AppFileStatusKind } from '../../models/status'
 import {
   Branch,
   BranchType,
@@ -25,11 +21,7 @@ import {
 import { ComparisonMode } from '../app-state'
 
 import { IAppShell } from '../app-shell'
-import {
-  DiscardChangesError,
-  ErrorWithMetadata,
-  IErrorMetadata,
-} from '../error-with-metadata'
+import { ErrorWithMetadata, IErrorMetadata } from '../error-with-metadata'
 import {
   reset,
   GitResetMode,
@@ -45,17 +37,10 @@ import {
   getStatus,
   IStatusResult,
   getCommit,
-  IndexStatus,
-  getIndexChanges,
-  checkoutIndex,
-  discardChangesFromSelection,
   checkoutPaths,
-  resetPaths,
   revertCommit,
   unstageAllFiles,
   addRemote,
-  listSubmodules,
-  resetSubmodulePaths,
   parseTrailers,
   mergeTrailers,
   getTrailerSeparatorCharacters,
@@ -75,8 +60,8 @@ import {
   getRemoteHEAD,
   MergeOptions,
 } from '../git'
-import { GitError as DugiteError } from '../../lib/git'
-import { GitError } from 'dugite'
+import { GitError } from '../../lib/git'
+import { GitErrorKind } from '../git/error-kind'
 import { RetryAction, RetryActionType } from '../../models/retry-actions'
 import { UpstreamAlreadyExistsError } from './upstream-already-exists-error'
 import { forceUnwrap } from '../fatal-error'
@@ -94,13 +79,12 @@ import { IStashEntry, StashedChangesLoadStates } from '../../models/stash-entry'
 import { PullRequest } from '../../models/pull-request'
 import { IStatsStore } from '../stats'
 import { getTagsToPush, storeTagsToPush } from './helpers/tags-to-push-storage'
-import { DiffSelection, ITextDiff } from '../../models/diff'
 import { getDefaultBranch } from '../helpers/default-branch'
-import { rm, stat } from 'fs/promises'
 import { backend } from '../../backend/client'
 import { findForkedRemotesToPrune } from './helpers/find-forked-remotes-to-prune'
 import { findDefaultBranch } from '../find-default-branch'
 import {
+  type IRepositoryGitScope,
   withRepositoryGitOperation,
   withoutRepositoryGitAccess,
   getRepositoryGitErrorPropagation,
@@ -169,7 +153,7 @@ export class GitStore extends BaseStore {
 
   public constructor(
     repository: Repository,
-    private readonly shell: IAppShell,
+    _shell: IAppShell,
     private readonly statsStore: IStatsStore
   ) {
     super()
@@ -269,13 +253,26 @@ export class GitStore extends BaseStore {
   }
 
   /** Load a batch of commits from the repository, using a given commitish object as the starting point */
-  public async loadCommitBatch(commitish: string, skip: number) {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadCommitBatchReadCore(commitish, skip)
+  public async loadCommitBatch(
+    commitish: string,
+    skip: number,
+    scope?: IRepositoryGitScope
+  ) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadCommitBatchReadCore(commitish, skip, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async loadCommitBatchReadCore(commitish: string, skip: number) {
+  private async loadCommitBatchReadCore(
+    commitish: string,
+    skip: number,
+    scope?: IRepositoryGitScope
+  ) {
     if (this.requestsInFight.has(LoadingHistoryRequestKey)) {
       return null
     }
@@ -289,8 +286,18 @@ export class GitStore extends BaseStore {
 
     const commits = await (async () => {
       try {
-        return await this.performFailableOperation(() =>
-          getCommits(this.repository, commitish, CommitBatchSize, skip)
+        return await this.performFailableOperation(
+          s =>
+            getCommits(
+              this.repository,
+              commitish,
+              CommitBatchSize,
+              skip,
+              [],
+              s
+            ),
+          undefined,
+          scope
         )
       } finally {
         this.requestsInFight.delete(requestKey)
@@ -304,16 +311,23 @@ export class GitStore extends BaseStore {
     return commits.map(c => c.sha)
   }
 
-  public async refreshTags() {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.refreshTagsReadCore()
+  public async refreshTags(scope?: IRepositoryGitScope) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.refreshTagsReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async refreshTagsReadCore() {
+  private async refreshTagsReadCore(scope?: IRepositoryGitScope) {
     const previousTags = this._localTags
-    const newTags = await this.performFailableOperation(() =>
-      getAllTags(this.repository)
+    const newTags = await this.performFailableOperation(
+      s => getAllTags(this.repository, s),
+      undefined,
+      scope
     )
 
     if (newTags === undefined) {
@@ -454,20 +468,32 @@ export class GitStore extends BaseStore {
   }
 
   /** Load all the branches. */
-  public async loadBranches() {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadBranchesReadCore()
+  public async loadBranches(scope?: IRepositoryGitScope) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadBranchesReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async loadBranchesReadCore() {
+  private async loadBranchesReadCore(scope?: IRepositoryGitScope) {
     const [localAndRemoteBranches, recentBranchNames] = await Promise.all([
-      this.performFailableOperation(() => getBranches(this.repository)) || [],
-      this.performFailableOperation(() =>
-        // Chances are that the recent branches list will contain the default
-        // branch which we filter out in refreshRecentBranches. So grab one
-        // more than we need to account for that.
-        getRecentBranches(this.repository, RecentBranchesLimit + 1)
+      this.performFailableOperation(
+        s => getBranches(this.repository, s),
+        undefined,
+        scope
+      ) || [],
+      this.performFailableOperation(
+        s =>
+          // Chances are that the recent branches list will contain the default
+          // branch which we filter out in refreshRecentBranches. So grab one
+          // more than we need to account for that.
+          getRecentBranches(this.repository, RecentBranchesLimit + 1, s),
+        undefined,
+        scope
       ),
     ])
 
@@ -478,7 +504,7 @@ export class GitStore extends BaseStore {
     this._allBranches = this.mergeRemoteAndLocalBranches(localAndRemoteBranches)
 
     // refreshRecentBranches is dependent on having a default branch
-    await this.refreshDefaultBranch()
+    await this.refreshDefaultBranch(scope)
     this.refreshRecentBranches(recentBranchNames)
 
     await this.checkPullWithRebase()
@@ -545,17 +571,23 @@ export class GitStore extends BaseStore {
     }
   }
 
-  public async refreshDefaultBranch() {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.refreshDefaultBranchReadCore()
+  public async refreshDefaultBranch(scope?: IRepositoryGitScope) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.refreshDefaultBranchReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async refreshDefaultBranchReadCore() {
+  private async refreshDefaultBranchReadCore(scope?: IRepositoryGitScope) {
     this._defaultBranch = await findDefaultBranch(
       this.repository,
       this.allBranches,
-      this.defaultRemote?.name
+      this.defaultRemote?.name,
+      scope
     )
 
     // The upstream default branch is only relevant for forked GitHub repos when
@@ -570,7 +602,7 @@ export class GitStore extends BaseStore {
     }
 
     const upstreamDefaultBranch =
-      (await getRemoteHEAD(this.repository, UpstreamRemoteName)) ??
+      (await getRemoteHEAD(this.repository, UpstreamRemoteName, scope)) ??
       getDefaultBranch()
 
     this._upstreamDefaultBranch =
@@ -691,16 +723,23 @@ export class GitStore extends BaseStore {
    */
   public async loadLocalCommits(
     branch: Branch | null,
-    skip?: number
+    skip?: number,
+    scope?: IRepositoryGitScope
   ): Promise<string[] | null> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadLocalCommitsReadCore(branch, skip)
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadLocalCommitsReadCore(branch, skip, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async loadLocalCommitsReadCore(
     branch: Branch | null,
-    skip?: number
+    skip?: number,
+    scope?: IRepositoryGitScope
   ): Promise<string[] | null> {
     if (branch === null) {
       this._localCommitSHAs = []
@@ -710,15 +749,25 @@ export class GitStore extends BaseStore {
     let localCommits: ReadonlyArray<Commit> | undefined
     if (branch.upstream) {
       const range = revRange(branch.upstream, branch.name)
-      localCommits = await this.performFailableOperation(() =>
-        getCommits(this.repository, range, CommitBatchSize, skip)
+      localCommits = await this.performFailableOperation(
+        () =>
+          getCommits(this.repository, range, CommitBatchSize, skip, [], scope),
+        undefined,
+        scope
       )
     } else {
-      localCommits = await this.performFailableOperation(() =>
-        getCommits(this.repository, 'HEAD', CommitBatchSize, skip, [
-          '--not',
-          '--remotes',
-        ])
+      localCommits = await this.performFailableOperation(
+        () =>
+          getCommits(
+            this.repository,
+            'HEAD',
+            CommitBatchSize,
+            skip,
+            ['--not', '--remotes'],
+            scope
+          ),
+        undefined,
+        scope
       )
     }
 
@@ -785,7 +834,9 @@ export class GitStore extends BaseStore {
     }
 
     if (status.currentTip !== expectedOid) {
-      throw new Error('HEAD changed since the commit was selected; refresh before undoing it')
+      throw new Error(
+        'HEAD changed since the commit was selected; refresh before undoing it'
+      )
     }
 
     const paths = status.workingDirectory.files
@@ -817,15 +868,21 @@ export class GitStore extends BaseStore {
     // For an initial commit, just delete the reference but leave HEAD. This
     // will make the branch unborn again.
     const tip = this.tip
-    const expected = tip.kind === TipState.Valid
-      ? { head: commit.sha, branch: tip.branch.ref, undo: true }
-      : tip.kind === TipState.Detached
-      ? { head: commit.sha, branch: null, undo: true }
-      : undefined
+    const expected =
+      tip.kind === TipState.Valid
+        ? { head: commit.sha, branch: tip.branch.ref, undo: true }
+        : tip.kind === TipState.Detached
+          ? { head: commit.sha, branch: null, undo: true }
+          : undefined
     const success = await this.performFailableOperation(() =>
       commit.parentSHAs.length === 0
         ? this.undoFirstCommit(this.repository, commit.sha)
-        : reset(this.repository, GitResetMode.Mixed, commit.parentSHAs[0], expected)
+        : reset(
+            this.repository,
+            GitResetMode.Mixed,
+            commit.parentSHAs[0],
+            expected
+          )
     )
 
     if (success === undefined) {
@@ -1036,14 +1093,18 @@ export class GitStore extends BaseStore {
    *                        that are thrown.
    */
   public async performFailableOperation<T>(
-    fn: () => Promise<T>,
-    errorMetadata?: IErrorMetadata
+    fn: (scope: IRepositoryGitScope) => Promise<T>,
+    errorMetadata?: IErrorMetadata,
+    scope?: IRepositoryGitScope
   ): Promise<T | undefined> {
     try {
       const result = await withRepositoryGitOperation(
         this.repository.path,
         'mutation',
-        fn
+        fn,
+        false,
+        undefined,
+        scope
       )
       return result
     } catch (e) {
@@ -1052,7 +1113,7 @@ export class GitStore extends BaseStore {
         ...errorMetadata,
       })
 
-      if (getRepositoryGitErrorPropagation()) {
+      if (getRepositoryGitErrorPropagation(scope)) {
         throw e
       }
       this.emitError(e)
@@ -1160,7 +1221,8 @@ export class GitStore extends BaseStore {
     remotes: ReadonlyArray<IRemote>,
     backgroundTask: boolean,
     progressCallback?: (fetchProgress: IFetchProgress) => void,
-    recurseSubmodules = true
+    recurseSubmodules = true,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     if (!remotes.length) {
       return
@@ -1183,7 +1245,8 @@ export class GitStore extends BaseStore {
             })
           }
         },
-        recurseSubmodules
+        recurseSubmodules,
+        scope
       )
     }
   }
@@ -1202,7 +1265,8 @@ export class GitStore extends BaseStore {
     remote: IRemote,
     backgroundTask: boolean,
     progressCallback?: (fetchProgress: IFetchProgress) => void,
-    recurseSubmodules = true
+    recurseSubmodules = true,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     const repo = this.repository
     const retryAction: RetryAction = {
@@ -1216,11 +1280,13 @@ export class GitStore extends BaseStore {
           remote,
           progressCallback,
           backgroundTask,
-          recurseSubmodules
+          recurseSubmodules,
+          scope
         )
         return true
       },
-      { backgroundTask, retryAction }
+      { backgroundTask, retryAction },
+      scope
     )
 
     // If the pull failed we shouldn't try to update the remote HEAD
@@ -1232,7 +1298,7 @@ export class GitStore extends BaseStore {
       // Updating the local HEAD symref isn't critical so we don't want
       // to show an error message to the user and have them retry the
       // entire pull operation if it fails.
-      await updateRemoteHEAD(repo, remote, backgroundTask).catch(e =>
+      await updateRemoteHEAD(repo, remote, backgroundTask, scope).catch(e =>
         log.error('Failed updating remote HEAD', e)
       )
     }
@@ -1259,20 +1325,30 @@ export class GitStore extends BaseStore {
 
   public async loadStatus(options?: {
     readonly propagateErrors: boolean
+    readonly scope?: IRepositoryGitScope
   }): Promise<IStatusResult | null> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadStatusCore(options)
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadStatusCore(options),
+      false,
+      undefined,
+      options?.scope
     )
   }
 
   private async loadStatusCore(options?: {
     readonly propagateErrors: boolean
+    readonly scope?: IRepositoryGitScope
   }): Promise<IStatusResult | null> {
     const strict =
-      options?.propagateErrors === true || getRepositoryGitErrorPropagation()
+      options?.propagateErrors === true ||
+      getRepositoryGitErrorPropagation(options?.scope)
     const status = strict
-      ? await getStatus(this.repository, true, true)
-      : await this.performFailableOperation(() => getStatus(this.repository))
+      ? await getStatus(this.repository, true, true, false, options?.scope)
+      : await this.performFailableOperation(() =>
+          getStatus(this.repository, true, false, false, options?.scope)
+        )
 
     if (!status) {
       if (strict) {
@@ -1287,7 +1363,10 @@ export class GitStore extends BaseStore {
 
     if (currentBranch || currentTip) {
       if (currentTip && currentBranch) {
-        const branchTipCommit = await this.lookupCommit(currentTip)
+        const branchTipCommit = await this.lookupCommit(
+          currentTip,
+          options?.scope
+        )
 
         const branch = new Branch(
           currentBranch,
@@ -1317,14 +1396,19 @@ export class GitStore extends BaseStore {
    *
    * This will error if the commit ID cannot be resolved.
    */
-  private async lookupCommit(sha: string): Promise<Commit> {
+  private async lookupCommit(
+    sha: string,
+    scope?: IRepositoryGitScope
+  ): Promise<Commit> {
     const cachedCommit = this.commitLookup.get(sha)
     if (cachedCommit != null) {
       return Promise.resolve(cachedCommit)
     }
 
-    const foundCommit = await this.performFailableOperation(() =>
-      getCommit(this.repository, sha)
+    const foundCommit = await this.performFailableOperation(
+      () => getCommit(this.repository, sha, scope),
+      undefined,
+      scope
     )
 
     if (foundCommit != null) {
@@ -1338,15 +1422,22 @@ export class GitStore extends BaseStore {
   /**
    * Refreshes the list of GitHub Desktop created stash entries for the repository
    */
-  public async loadStashEntries(): Promise<void> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadStashEntriesReadCore()
+  public async loadStashEntries(scope?: IRepositoryGitScope): Promise<void> {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadStashEntriesReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async loadStashEntriesReadCore(): Promise<void> {
+  private async loadStashEntriesReadCore(
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const map = new Map<string, IStashEntry>()
-    const stash = await getStashes(this.repository)
+    const stash = await getStashes(this.repository, scope)
 
     for (const entry of stash.desktopEntries) {
       // we only want the first entry we find for each branch,
@@ -1438,14 +1529,21 @@ export class GitStore extends BaseStore {
     this.emitUpdate()
   }
 
-  public async loadRemotes(): Promise<void> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.loadRemotesReadCore()
+  public async loadRemotes(scope?: IRepositoryGitScope): Promise<void> {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.loadRemotesReadCore(scope),
+      false,
+      undefined,
+      scope
     )
   }
 
-  private async loadRemotesReadCore(): Promise<void> {
-    const remotes = await getRemotes(this.repository)
+  private async loadRemotesReadCore(
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
+    const remotes = await getRemotes(this.repository, scope)
     this._remotes = remotes
     this._defaultRemote = findDefaultRemote(remotes)
 
@@ -1525,8 +1623,8 @@ export class GitStore extends BaseStore {
         await addRemote(this.repository, UpstreamRemoteName, remoteUrl)
       } catch (e) {
         if (
-          e instanceof DugiteError &&
-          e.result.gitError === GitError.RemoteAlreadyExists
+          e instanceof GitError &&
+          e.result.gitError === GitErrorKind.RemoteAlreadyExists
         ) {
           // update upstream remote if it already exists
           await setRemoteURL(this.repository, UpstreamRemoteName, remoteUrl)
@@ -1630,40 +1728,25 @@ export class GitStore extends BaseStore {
   }
 
   /** Update the last fetched date. */
-  public async updateLastFetched() {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.updateLastFetchedReadCore()
+  public async updateLastFetched(scope?: IRepositoryGitScope) {
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.updateLastFetchedReadCore(),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async updateLastFetchedReadCore() {
-    if (typeof window !== 'undefined' && backend().transportKind !== 'none') {
-      try {
-        const result = await backend().repositoryLastFetch(this.repository.path)
-        if (result.kind === 'fetched') this._lastFetched = new Date(result.time)
-        else if (result.kind === 'unavailable') this._lastFetched = null
-      } catch { /* A failed read does not establish that FETCH_HEAD is absent. */ }
-      this.emitUpdate()
-      return this._lastFetched
-    }
-    const fetchHeadPath = Path.join(
-      this.repository.resolvedGitDir,
-      'FETCH_HEAD'
-    )
-
     try {
-      const fstat = await stat(fetchHeadPath)
-
-      // If the file's empty then it _probably_ means the fetch failed and we
-      // shouldn't update the last fetched date.
-      if (fstat.size > 0) {
-        this._lastFetched = fstat.mtime
-      }
+      const result = await backend().repositoryLastFetch(this.repository.path)
+      if (result.kind === 'fetched') this._lastFetched = new Date(result.time)
+      else if (result.kind === 'unavailable') this._lastFetched = null
     } catch {
-      // An error most likely means the repository's never been published.
-      this._lastFetched = null
+      /* A failed read does not establish that FETCH_HEAD is absent. */
     }
-
     this.emitUpdate()
     return this._lastFetched
   }
@@ -1686,22 +1769,27 @@ export class GitStore extends BaseStore {
 
     return this.performFailableOperation(
       () =>
-        merge(this.repository, branch.name, {
-          ...options,
-          onHookFailure:
-            onHookFailure === undefined
-              ? undefined
-              : (hookName, terminalOutput) =>
-                  onHookFailure(hookName, terminalOutput).then(result => {
-                    aborted = result === 'abort'
-                    return result
-                  }),
-        }, {
-          sourceRef: branch.ref,
-          sourceHead: branch.tip.sha,
-          currentRef: tip.branch.ref,
-          currentHead: tip.branch.tip.sha,
-        }).catch(e => (aborted ? MergeResult.Failed : Promise.reject(e))),
+        merge(
+          this.repository,
+          branch.name,
+          {
+            ...options,
+            onHookFailure:
+              onHookFailure === undefined
+                ? undefined
+                : (hookName, terminalOutput) =>
+                    onHookFailure(hookName, terminalOutput).then(result => {
+                      aborted = result === 'abort'
+                      return result
+                    }),
+          },
+          {
+            sourceRef: branch.ref,
+            sourceHead: branch.tip.sha,
+            currentRef: tip.branch.ref,
+            currentHead: tip.branch.tip.sha,
+          }
+        ).catch(e => (aborted ? MergeResult.Failed : Promise.reject(e))),
       {
         gitContext: {
           kind: 'merge',
@@ -1730,122 +1818,6 @@ export class GitStore extends BaseStore {
     return wasSuccessful
   }
 
-  public async discardChanges(
-    files: ReadonlyArray<WorkingDirectoryFileChange>,
-    moveToTrash: boolean = true,
-    askForConfirmationOnDiscardChangesPermanently: boolean = false
-  ): Promise<void> {
-    const pathsToCheckout = new Array<string>()
-    const pathsToReset = new Array<string>()
-
-    const submodules = await listSubmodules(this.repository)
-
-    for (const file of files) {
-      const foundSubmodule = submodules.some(s => s.path === file.path)
-
-      if (file.status.kind !== AppFileStatusKind.Deleted && !foundSubmodule) {
-        if (moveToTrash) {
-          try {
-            await this.shell.moveItemToTrash(
-              Path.resolve(this.repository.path, file.path)
-            )
-          } catch (e) {
-            if (askForConfirmationOnDiscardChangesPermanently) {
-              throw new DiscardChangesError(e, this.repository, files)
-            }
-
-            // The user has received the confirmation dialog in past and has
-            // chosen to always discard the changes permanently if trash failes.
-            // We need to remove the file manually.
-            if (file.status.kind === AppFileStatusKind.Untracked) {
-              await rm(Path.join(this.repository.path, file.path))
-            }
-          }
-        } else if (moveToTrash === false) {
-          // The user has received the confirmation dialog and has chosen to
-          // discard the changes permanently. We need to remove the file
-          // manually.
-          if (file.status.kind === AppFileStatusKind.Untracked) {
-            await rm(Path.join(this.repository.path, file.path))
-          }
-        }
-      }
-
-      if (
-        file.status.kind === AppFileStatusKind.Copied ||
-        file.status.kind === AppFileStatusKind.Renamed
-      ) {
-        // file.path is the "destination" or "new" file in a copy or rename.
-        // we've already deleted it so all we need to do is make sure the
-        // index forgets about it.
-        pathsToReset.push(file.path)
-
-        // checkout the old path too
-        pathsToCheckout.push(file.status.oldPath)
-        pathsToReset.push(file.status.oldPath)
-      } else {
-        pathsToCheckout.push(file.path)
-        pathsToReset.push(file.path)
-      }
-    }
-
-    // Check the index to see which files actually have changes there as compared to HEAD
-    const changedFilesInIndex = await getIndexChanges(this.repository)
-
-    // Only reset paths if they have changes in the index
-    const necessaryPathsToReset = pathsToReset.filter(x =>
-      changedFilesInIndex.has(x)
-    )
-
-    const submodulePaths = pathsToCheckout.filter(p =>
-      submodules.find(s => s.path === p)
-    )
-
-    // Don't attempt to checkout files that are submodules or don't exist in the index after our reset
-    const necessaryPathsToCheckout = pathsToCheckout.filter(
-      x =>
-        submodulePaths.indexOf(x) === -1 ||
-        changedFilesInIndex.get(x) !== IndexStatus.Added
-    )
-
-    // We're trying to not invoke git linearly with the number of files to discard
-    // so we're doing our discards in three conceptual steps.
-    //
-    // 1. Figure out what the index thinks has changed as compared to the previous
-    //    commit. For users who exclusive interact with Git using Desktop this will
-    //    almost always empty which, as it turns out, is great for us.
-    //
-    // 2. Figure out if any of the files that we've been asked to discard are changed
-    //    in the index and if so, reset them such that the index is set up just as
-    //    the previous commit for the paths we're discarding.
-    //
-    // 3. Checkout all the files that we've discarded that existed in the previous
-    //    commit from the index.
-    await this.performFailableOperation(async () => {
-      if (submodulePaths.length > 0) {
-        await resetSubmodulePaths(this.repository, submodulePaths)
-      }
-
-      await resetPaths(
-        this.repository,
-        GitResetMode.Mixed,
-        'HEAD',
-        necessaryPathsToReset
-      )
-      await checkoutIndex(this.repository, necessaryPathsToCheckout)
-    })
-  }
-
-  public async discardChangesFromSelection(
-    filePath: string,
-    diff: ITextDiff,
-    selection: DiffSelection
-  ) {
-    await this.performFailableOperation(() =>
-      discardChangesFromSelection(this.repository, filePath, diff, selection)
-    )
-  }
-
   /** Reverts the commit with the given SHA */
   public async revertCommit(
     repository: Repository,
@@ -1853,13 +1825,20 @@ export class GitStore extends BaseStore {
     progressCallback?: (fetchProgress: IRevertProgress) => void
   ): Promise<void> {
     const tip = this.tip
-    const expected = tip.kind === TipState.Valid
-      ? { head: tip.branch.tip.sha, branch: tip.branch.ref }
-      : tip.kind === TipState.Detached
-      ? { head: tip.currentSha, branch: null }
-      : undefined
+    const expected =
+      tip.kind === TipState.Valid
+        ? { head: tip.branch.tip.sha, branch: tip.branch.ref }
+        : tip.kind === TipState.Detached
+          ? { head: tip.currentSha, branch: null }
+          : undefined
     await this.performFailableOperation(() =>
-      revertCommit(repository, commit, this.currentRemote, progressCallback, expected)
+      revertCommit(
+        repository,
+        commit,
+        this.currentRemote,
+        progressCallback,
+        expected
+      )
     )
 
     this.emitUpdate()
@@ -1893,16 +1872,23 @@ export class GitStore extends BaseStore {
    */
   public async getCompareCommits(
     branch: Branch,
-    comparisonMode: ComparisonMode
+    comparisonMode: ComparisonMode,
+    scope?: IRepositoryGitScope
   ): Promise<ICompareResult | null> {
-    return withRepositoryGitOperation(this.repository.path, 'read', () =>
-      this.getCompareCommitsReadCore(branch, comparisonMode)
+    return withRepositoryGitOperation(
+      this.repository.path,
+      'read',
+      () => this.getCompareCommitsReadCore(branch, comparisonMode, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async getCompareCommitsReadCore(
     branch: Branch,
-    comparisonMode: ComparisonMode
+    comparisonMode: ComparisonMode,
+    scope?: IRepositoryGitScope
   ): Promise<ICompareResult | null> {
     if (this.tip.kind !== TipState.Valid) {
       return null
@@ -1911,7 +1897,8 @@ export class GitStore extends BaseStore {
     const base = this.tip.branch
     const aheadBehind = await getAheadBehind(
       this.repository,
-      revSymmetricDifference(base.name, branch.name)
+      revSymmetricDifference(base.name, branch.name),
+      scope
     )
 
     if (aheadBehind == null) {
@@ -1929,7 +1916,10 @@ export class GitStore extends BaseStore {
     const commits = await getCommits(
       this.repository,
       revisionRange,
-      commitsToLoad
+      commitsToLoad,
+      undefined,
+      undefined,
+      scope
     )
 
     if (commits.length > 0) {

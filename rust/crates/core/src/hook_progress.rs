@@ -17,6 +17,7 @@ pub enum CommitEvent {
     HookDecision {
         decision_id: String,
         output: String,
+        hook_name: Option<&'static str>,
     },
     Output {
         checkpoint_id: String,
@@ -27,6 +28,12 @@ pub enum CommitEvent {
     FetchOutput {
         stream: &'static str,
         data: String,
+    },
+    /// An interactive SSH askpass prompt owned by the receiving request.
+    /// Replies are single-use and never authorize anything by themselves.
+    AskpassPrompt {
+        prompt_id: String,
+        prompt: String,
     },
 }
 

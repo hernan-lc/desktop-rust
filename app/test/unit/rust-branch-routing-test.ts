@@ -48,7 +48,7 @@ describe('Rust branch enumeration', () => {
     await expect(getBranchesDifferingFromUpstream(repository)).rejects.toBe(
       failure
     )
-    expect(mocks.scope).not.toHaveBeenCalled()
+    expect(mocks.scope).toHaveBeenCalledTimes(2)
     expect(mocks.git).not.toHaveBeenCalled()
   })
 
@@ -76,7 +76,9 @@ describe('Rust branch enumeration', () => {
       '/repo-a',
       'read',
       expect.any(Function),
-      true
+      true,
+      undefined,
+      undefined
     )
     expect(mocks.git).not.toHaveBeenCalled()
     expect(branches).toMatchObject([
@@ -98,9 +100,9 @@ describe('Rust branch enumeration', () => {
   it('passes an explicit prefix and propagates Rust read errors', async () => {
     const failure = new Error('unavailable')
     mocks.branches.mockRejectedValue(failure)
-    await expect(getBranches(repository, 'refs/remotes/origin/')).rejects.toBe(
-      failure
-    )
+    await expect(
+      getBranches(repository, undefined, 'refs/remotes/origin/')
+    ).rejects.toBe(failure)
     expect(mocks.branches).toHaveBeenCalledWith('/repo-a', [
       'refs/remotes/origin/',
     ])
@@ -186,7 +188,9 @@ describe('Rust branch enumeration', () => {
       '/repo-a',
       'read',
       expect.any(Function),
-      true
+      true,
+      undefined,
+      undefined
     )
     expect(mocks.git).not.toHaveBeenCalled()
   })

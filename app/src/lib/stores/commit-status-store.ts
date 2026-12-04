@@ -1,5 +1,5 @@
-import pLimit from 'p-limit'
-import QuickLRU from 'quick-lru'
+import { limitConcurrency } from '../concurrency-limit'
+import { LruCache } from '../memoize'
 
 import { Disposable } from 'event-kit'
 import xor from 'lodash/xor'
@@ -21,6 +21,7 @@ import {
 } from '../ci-checks/ci-checks'
 import { offsetFromNow } from '../offset-from'
 import { AccountsStore } from './accounts-store'
+import { scheduleImmediate } from '../immediate'
 
 interface ICommitStatusCacheEntry {
   /**
@@ -145,7 +146,7 @@ export class CommitStatusStore {
    * the least recently used commit statuses to ensure the cache won't
    * grow unbounded
    */
-  private readonly cache = new QuickLRU<string, ICommitStatusCacheEntry>({
+  private readonly cache = new LruCache<string, ICommitStatusCacheEntry>({
     maxSize: 250,
   })
 
@@ -159,7 +160,7 @@ export class CommitStatusStore {
    * A concurrency limiter which ensures that we only run `MaxConcurrentFetches`
    * API requests simultaneously.
    */
-  private readonly limit = pLimit(MaxConcurrentFetches)
+  private readonly limit = limitConcurrency(MaxConcurrentFetches)
 
   public constructor(accountsStore: AccountsStore) {
     accountsStore.getAll().then(this.onAccountsUpdated)
@@ -222,7 +223,7 @@ export class CommitStatusStore {
   private queueRefresh() {
     if (!this.refreshQueued) {
       this.refreshQueued = true
-      setImmediate(() => {
+      scheduleImmediate(() => {
         this.refreshQueued = false
         this.refreshEligibleSubscriptions()
       })

@@ -1,0 +1,22 @@
+{
+  "transportChecks": 0,
+  "legacyGitCalls": 0,
+  "nodeTestFiles": 0,
+  "nodeCompatibleMockFiles": 0,
+  "imports.dugite": 0,
+  "imports.fs": 0,
+  "imports.child_process": 0,
+  "imports.os": 0,
+  "imports.crypto": 0,
+  "imports.keytar": 0,
+  "imports.async_hooks": 0,
+  "imports.net": 0,
+  "imports.stream": 0,
+  "imports.stream_promises": 0,
+  "imports.path": 0,
+  "imports.desktop_trampoline": 0,
+  "imports.registry_js": 0,
+  "imports.desktop_notifications": 0,
+  "imports.buffer": 0,
+  "imports.events": 0
+}

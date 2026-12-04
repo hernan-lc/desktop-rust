@@ -1,5 +1,4 @@
 //! Loopback HTTP/WebSocket transport for the browser and native shells.
-mod changelog;
 #[cfg(feature = "embedded-ui")]
 mod frontend;
 use axum::{
@@ -24,6 +23,7 @@ use std::{collections::VecDeque, future::Future, pin::Pin, sync::Arc, time::Dura
 use tokio::{
     net::TcpListener,
     sync::{Mutex, Semaphore, mpsc, watch},
+    task::JoinSet,
 };
 
 struct Bridge {
@@ -286,12 +286,19 @@ struct Auth {
 struct Rpc {
     id: u64,
     repository_id: Option<String>,
+    /// Resolves the repository for this request alone, without the selection.
+    #[serde(default)]
+    repository_path: Option<String>,
     #[serde(flatten)]
     operation: ApplicationOperation,
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
+// Repository requests are deserialized once per bridge call; boxing the large
+// Operation variant would add indirection at every match site for no hot-path
+// benefit.
+#[allow(clippy::large_enum_variant)]
 enum ApplicationOperation {
     Control(ControlOperation),
     Management(ManagementOperation),
@@ -309,6 +316,11 @@ enum ControlOperation {
         decision_id: String,
         ignore_failure: bool,
     },
+    AskpassReply {
+        request_id: u64,
+        prompt_id: String,
+        secret: Option<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -316,29 +328,73 @@ enum ControlOperation {
 enum ManagementOperation {
     AvailableEditors,
     AvailableTerminals,
+    ValidateCustomIntegration {
+        path: String,
+    },
+    ParseWindowsIntegrationArguments {
+        arguments: String,
+    },
+    ResolveMacosAppPath {
+        bundle_id: String,
+    },
+    GitForWindowsInstallPath,
+    WindowsCopilotInstallMetadata,
     ReleaseChangelog {
         #[serde(default)]
-        channel: Option<changelog::Channel>,
+        channel: Option<desktop_core::ReleaseNotesChannel>,
         #[serde(default)]
         limit: Option<u16>,
     },
-    RevealRepository {
-        repository_path: String,
-    },
+    RevealRepository,
     OpenTerminal {
-        repository_path: String,
         name: String,
+        directory: String,
+    },
+    OpenCustomTerminal {
+        terminal: desktop_core::DesktopCustomTerminal,
         directory: String,
     },
     OpenGlobalGitConfigEditor {
         editor_name: String,
     },
+    OpenCustomGlobalGitConfigEditor {
+        editor: desktop_core::DesktopCustomEditor,
+    },
     GitVersion,
     GitGlobalConfigPath,
+    ResolveExecutable {
+        command: String,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    OpenCopilotApp {
+        executable: String,
+        repository_path: String,
+    },
+    CopilotProbe {
+        #[serde(default)]
+        runtime_root: Option<String>,
+    },
+    CopilotListModels {
+        account: desktop_core::CopilotAccount,
+    },
+    CopilotQuotaSnapshots {
+        account: desktop_core::CopilotAccount,
+    },
+    RendererShellEnv {
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        shell_kind: Option<String>,
+    },
     OpenEditor {
         path: Option<desktop_core::GitPath>,
         #[serde(default)]
         editor_name: Option<String>,
+    },
+    OpenCustomEditor {
+        path: Option<desktop_core::GitPath>,
+        editor: desktop_core::DesktopCustomEditor,
     },
     GetPreferences,
     UpdatePreferences {
@@ -375,6 +431,8 @@ enum ManagementOperation {
     GitRepositoryEffectiveIdentity {
         path: desktop_core::GitPath,
         role: desktop_core::GitIdentityRole,
+        #[serde(default)]
+        environment: std::collections::BTreeMap<String, Option<String>>,
     },
     RepositorySafeFetchRemotes {
         path: desktop_core::GitPath,
@@ -473,6 +531,12 @@ enum ManagementOperation {
         #[serde(default)]
         report_retained_staging: bool,
         #[serde(default)]
+        proxy: Option<desktop_core::RendererProxy>,
+        #[serde(default)]
+        allow_protocol: Option<String>,
+        #[serde(default)]
+        config_parameters: Option<String>,
+        #[serde(default)]
         account: Option<desktop_core::CloneAccount>,
     },
 }
@@ -507,12 +571,159 @@ fn retained_staging_path_value(path: &std::path::Path) -> serde_json::Value {
     json!(value)
 }
 
+/// Run one repository operation against the repository at `path`, resolved for
+/// this request alone. The selection lock is held through the operation, as for
+/// selected repositories, so a concurrent selection cannot change between the
+/// resolution and the execution. `expected_repository`, when present, must match
+/// the resolved repository's id.
+async fn repository_at_path(
+    state: &Bridge,
+    path: String,
+    environment: Option<&std::collections::BTreeMap<String, Option<String>>>,
+) -> anyhow::Result<Repository> {
+    let requested = desktop_core::directory_path(desktop_core::GitPath::Text(path))?;
+    anyhow::ensure!(requested.is_absolute(), "repository path must be absolute");
+    let canonical = cancellation::blocking(move || Ok(requested.canonicalize()?)).await?;
+    let selected = {
+        let current = cancellation::wait(state.repo.lock()).await?;
+        current
+            .as_ref()
+            .filter(|repo| repo.path() == canonical)
+            .cloned()
+    };
+    match selected {
+        Some(repo) => Ok(repo),
+        None => {
+            let repo = match environment {
+                Some(environment) => {
+                    Repository::open_with_environment(&canonical, environment).await?
+                }
+                None => Repository::open(&canonical).await?,
+            };
+            anyhow::ensure!(
+                repo.path() == canonical,
+                "select a repository root, not a nested path"
+            );
+            Ok(repo)
+        }
+    }
+}
+
+async fn execute_repository_at_path(
+    state: &Bridge,
+    path: String,
+    operation: Operation,
+    expected_repository: Option<String>,
+) -> anyhow::Result<serde_json::Value> {
+    let discovery_environment = match &operation {
+        Operation::RendererUpdateRefTransaction { environment, .. }
+        | Operation::AssistedCommitHead { environment } => Some(environment),
+        _ => None,
+    };
+    let repo = repository_at_path(state, path, discovery_environment).await?;
+    if !matches!(operation, Operation::Snapshot)
+        && let Some(expected) = expected_repository
+    {
+        anyhow::ensure!(
+            repo.id() == expected,
+            "Repository selection changed; refresh before retrying"
+        );
+    }
+    repo.execute(operation).await
+}
+
 async fn execute(
     state: &Bridge,
     operation: ApplicationOperation,
     expected_repository: Option<String>,
+    repository_path: Option<String>,
 ) -> anyhow::Result<serde_json::Value> {
     use ManagementOperation::*;
+    if let Some(path) = repository_path {
+        match operation {
+            ApplicationOperation::Repository(operation) => {
+                return execute_repository_at_path(state, path, operation, expected_repository)
+                    .await;
+            }
+            ApplicationOperation::Management(RevealRepository) => {
+                anyhow::ensure!(
+                    expected_repository.is_none(),
+                    "explicit file manager requests cannot use a selected-repository binding"
+                );
+                return desktop_core::reveal_registered_repository(
+                    state.registry.clone(),
+                    path.into(),
+                )
+                .await;
+            }
+            ApplicationOperation::Management(OpenTerminal { name, directory }) => {
+                anyhow::ensure!(
+                    expected_repository.is_none(),
+                    "explicit terminal requests cannot use a selected-repository binding"
+                );
+                return desktop_core::open_registered_terminal(
+                    state.registry.clone(),
+                    path.into(),
+                    name,
+                    directory.into(),
+                )
+                .await;
+            }
+            ApplicationOperation::Management(OpenCustomTerminal {
+                terminal,
+                directory,
+            }) => {
+                anyhow::ensure!(
+                    expected_repository.is_none(),
+                    "explicit terminal requests cannot use a selected-repository binding"
+                );
+                return desktop_core::open_registered_custom_terminal(
+                    state.registry.clone(),
+                    path.into(),
+                    terminal,
+                    directory.into(),
+                )
+                .await;
+            }
+            ApplicationOperation::Management(OpenEditor {
+                path: target,
+                editor_name,
+            }) => {
+                let repository = repository_at_path(state, path, None).await?;
+                if let Some(expected) = expected_repository {
+                    anyhow::ensure!(
+                        repository.id() == expected,
+                        "Repository selection changed; refresh before opening an editor"
+                    );
+                }
+                let editor = if let Some(name) = editor_name {
+                    desktop_core::ExternalEditor::Named { name }
+                } else {
+                    cancellation::blocking({
+                        let registry = state.registry.clone();
+                        move || registry.preferences().read()
+                    })
+                    .await?
+                    .external_editor
+                };
+                return repository.open_editor(target, editor).await;
+            }
+            ApplicationOperation::Management(OpenCustomEditor {
+                path: target,
+                editor,
+            }) => {
+                let repository = repository_at_path(state, path, None).await?;
+                if let Some(expected) = expected_repository {
+                    anyhow::ensure!(
+                        repository.id() == expected,
+                        "Repository selection changed; refresh before opening an editor"
+                    );
+                }
+                return repository.open_desktop_custom_editor(target, editor).await;
+            }
+            _ => anyhow::bail!("A repository path can only accompany a repository operation"),
+        }
+    }
     let registry = state.registry.clone();
     match operation {
         ApplicationOperation::Control(_) => {
@@ -591,45 +802,83 @@ async fn execute(
         ApplicationOperation::Management(AvailableTerminals) => {
             desktop_core::available_terminals().await
         }
+        ApplicationOperation::Management(ValidateCustomIntegration { path }) => {
+            desktop_core::validate_custom_integration_path(path).await
+        }
+        ApplicationOperation::Management(ParseWindowsIntegrationArguments { arguments }) => Ok(
+            json!(desktop_core::parse_windows_integration_arguments(arguments).await?),
+        ),
+        ApplicationOperation::Management(ResolveMacosAppPath { bundle_id }) => Ok(json!(
+            desktop_core::resolve_macos_app_path(bundle_id).await?
+        )),
+        ApplicationOperation::Management(GitForWindowsInstallPath) => {
+            desktop_core::git_for_windows_install_path().await
+        }
+        ApplicationOperation::Management(WindowsCopilotInstallMetadata) => {
+            desktop_core::windows_copilot_install_metadata().await
+        }
         ApplicationOperation::Management(ReleaseChangelog { channel, limit }) => {
             anyhow::ensure!(
                 expected_repository.is_none(),
                 "release notes requests cannot use a selected-repository binding"
             );
-            changelog::fetch(channel, limit).await
+            desktop_core::release_changelog(channel, limit).await
         }
-        ApplicationOperation::Management(RevealRepository { repository_path }) => {
-            anyhow::ensure!(
-                expected_repository.is_none(),
-                "explicit file manager requests cannot use a selected-repository binding"
-            );
-            desktop_core::reveal_registered_repository(registry, repository_path.into()).await
+        ApplicationOperation::Management(RevealRepository) => {
+            anyhow::bail!("explicit file manager requests require a repository path")
         }
-        ApplicationOperation::Management(OpenTerminal {
-            repository_path,
-            name,
-            directory,
-        }) => {
-            anyhow::ensure!(
-                expected_repository.is_none(),
-                "explicit terminal requests cannot use a selected-repository binding"
-            );
-            desktop_core::open_registered_terminal(
-                registry,
-                repository_path.into(),
-                name,
-                directory.into(),
-            )
-            .await
+        ApplicationOperation::Management(OpenTerminal { .. }) => {
+            anyhow::bail!("explicit terminal requests require a repository path")
+        }
+        ApplicationOperation::Management(OpenCustomTerminal { .. }) => {
+            anyhow::bail!("explicit terminal requests require a repository path")
         }
         ApplicationOperation::Management(OpenGlobalGitConfigEditor { editor_name }) => {
             desktop_core::open_global_git_config_editor(editor_name).await
+        }
+        ApplicationOperation::Management(OpenCustomGlobalGitConfigEditor { editor }) => {
+            desktop_core::open_global_git_config_custom_editor(editor).await
         }
         ApplicationOperation::Management(GitVersion) => {
             Ok(json!(desktop_core::git_version().await?))
         }
         ApplicationOperation::Management(GitGlobalConfigPath) => {
             Ok(json!(desktop_core::git_global_config_path().await?))
+        }
+        ApplicationOperation::Management(ResolveExecutable { command, path }) => {
+            desktop_core::resolve_executable(command, path).await
+        }
+        ApplicationOperation::Management(OpenCopilotApp {
+            executable,
+            repository_path,
+        }) => desktop_core::open_copilot_app(executable, repository_path).await,
+        ApplicationOperation::Management(CopilotProbe { runtime_root }) => {
+            anyhow::ensure!(
+                expected_repository.is_none(),
+                "Copilot runtime probes cannot use a selected-repository binding"
+            );
+            desktop_core::copilot_runtime_probe(runtime_root.as_deref(), None).await
+        }
+        ApplicationOperation::Management(CopilotListModels { account }) => {
+            anyhow::ensure!(
+                expected_repository.is_none(),
+                "Copilot model requests cannot use a selected-repository binding"
+            );
+            desktop_core::copilot_list_models(account, None).await
+        }
+        ApplicationOperation::Management(CopilotQuotaSnapshots { account }) => {
+            anyhow::ensure!(
+                expected_repository.is_none(),
+                "Copilot quota requests cannot use a selected-repository binding"
+            );
+            desktop_core::copilot_quota_snapshots(account, None).await
+        }
+        ApplicationOperation::Management(RendererShellEnv { cwd, shell_kind }) => {
+            anyhow::ensure!(
+                expected_repository.is_none(),
+                "hooks shell environment requests cannot use a selected-repository binding"
+            );
+            desktop_core::renderer_shell_env(cwd, shell_kind).await
         }
         ApplicationOperation::Management(InitializeDesktopRepository {
             path,
@@ -645,13 +894,13 @@ async fn execute(
             Ok(serde_json::Value::Null)
         }
         ApplicationOperation::Management(RepositoryType { path }) => {
-            desktop_core::repository_type(&desktop_core::directory_path(path)?).await
+            desktop_core::repository_type(&desktop_core::user_host_path(path)?).await
         }
         ApplicationOperation::Management(DirectoryExists { path }) => Ok(serde_json::json!(
-            desktop_core::directory_exists(&desktop_core::directory_path(path)?).await?
+            desktop_core::directory_exists(&desktop_core::user_host_path(path)?).await?
         )),
         ApplicationOperation::Management(PathExists { path }) => Ok(serde_json::json!(
-            desktop_core::path_exists(&desktop_core::directory_path(path)?).await?
+            desktop_core::path_exists(&desktop_core::user_host_path(path)?).await?
         )),
         ApplicationOperation::Management(CloneDestinationStatus { path }) => Ok(serde_json::json!(
             desktop_core::clone_destination_status(&desktop_core::directory_path(path)?).await?
@@ -681,6 +930,20 @@ async fn execute(
                     .external_editor
             };
             repository.open_editor(path, editor).await
+        }
+        ApplicationOperation::Management(OpenCustomEditor { path, editor }) => {
+            let current = cancellation::wait(state.repo.lock()).await?;
+            let repository = current
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("open a repository before launching an editor"))?;
+            let expected = expected_repository.ok_or_else(|| {
+                anyhow::anyhow!("custom editor requests require a repository binding")
+            })?;
+            anyhow::ensure!(
+                repository.id() == expected,
+                "Repository selection changed; refresh before opening an editor"
+            );
+            repository.open_desktop_custom_editor(path, editor).await
         }
         ApplicationOperation::Management(GetPreferences) => {
             let store = registry.preferences();
@@ -861,9 +1124,11 @@ async fn execute(
                         canonical_bool,
                     },
                 ),
-                GitRepositoryEffectiveIdentity { path, role } => {
-                    (path, Operation::GitEffectiveIdentity { role })
-                }
+                GitRepositoryEffectiveIdentity {
+                    path,
+                    role,
+                    environment,
+                } => (path, Operation::GitEffectiveIdentity { role, environment }),
                 ManageRepositoryRemote { path, action } => {
                     (path, Operation::ManageRemote { action })
                 }
@@ -980,11 +1245,18 @@ async fn execute(
             recursive,
             report_progress,
             report_retained_staging,
+            proxy,
+            allow_protocol,
+            config_parameters: _,
             account: Some(account),
-        }) => {
+        }) if report_retained_staging => {
             anyhow::ensure!(
                 expected_repository.is_none(),
                 "Clone cannot use a selected-repository binding"
+            );
+            anyhow::ensure!(
+                proxy.is_none() && allow_protocol.is_none(),
+                "Selected-account clone inspects transport configuration itself"
             );
             let destination = desktop_core::directory_path(path)?;
             let assigned = desktop_core::AccountAssignment::Assigned {
@@ -1001,6 +1273,10 @@ async fn execute(
                     default_branch,
                     recursive,
                     report_progress,
+                    proxy: None,
+                    allow_protocol: None,
+                    config_parameters: None,
+                    account: None,
                 },
                 account,
             )
@@ -1047,6 +1323,9 @@ async fn execute(
                     recursive,
                     report_progress,
                     report_retained_staging,
+                    proxy,
+                    allow_protocol,
+                    config_parameters,
                     account,
                 } => {
                     anyhow::ensure!(
@@ -1059,13 +1338,12 @@ async fn execute(
                         default_branch,
                         recursive,
                         report_progress,
+                        proxy,
+                        allow_protocol,
+                        config_parameters,
+                        account,
                     };
-                    if account.is_some() {
-                        anyhow::bail!("Selected-account clone is not available yet")
-                    } else {
-                        desktop_core::clone_repository_with_options(&url, &destination, options)
-                            .await?
-                    }
+                    desktop_core::clone_repository_with_options(&url, &destination, options).await?
                 }
                 _ => unreachable!("handled above"),
             };
@@ -1145,6 +1423,7 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
     let comparison_owner = ComparisonSession(desktop_core::comparison_snapshots::Owner::new());
     let (hook_events, mut hook_events_rx) =
         mpsc::channel::<(u64, desktop_core::hook_progress::CommitEvent)>(64);
+    let mut verification_reads = JoinSet::<serde_json::Value>::new();
     let mut queue = VecDeque::<Rpc>::new();
     'session: loop {
         if active.is_none()
@@ -1175,6 +1454,11 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
             },
             Some((request_id, event)) = hook_events_rx.recv() => {
                 if !send(&mut socket, commit_event_value(request_id, event), &state).await { break; }
+                continue;
+            },
+            Some(result) = verification_reads.join_next(), if !verification_reads.is_empty() => {
+                let response = result.unwrap_or_else(|_| json!({"id":null,"error":"verification read task failed"}));
+                if !send(&mut socket, response, &state).await { break; }
                 continue;
             },
             message = socket.recv() => match message { Some(Ok(message)) => message, _ => break },
@@ -1213,7 +1497,15 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
             .await;
             break;
         }
-        let request = parsed.and_then(|value| serde_json::from_value::<Rpc>(value).ok());
+        // No typed operation accepts a top-level `program` field. Check it
+        // explicitly because internally tagged unit variants otherwise ignore
+        // unexpected keys while serde's untagged operation enum is matched.
+        let request = parsed.and_then(|value| {
+            if value.get("program").is_some() {
+                return None;
+            }
+            serde_json::from_value::<Rpc>(value).ok()
+        });
         let response = match request {
             Some(Rpc {
                 id,
@@ -1227,6 +1519,20 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
             }) => {
                 let accepted = active.as_ref().is_some_and(|job| job.id == request_id)
                     && desktop_core::hook_decision::resolve(&decision_id, ignore_failure);
+                json!({"id":id,"result":{"accepted":accepted}})
+            }
+            Some(Rpc {
+                id,
+                operation:
+                    ApplicationOperation::Control(ControlOperation::AskpassReply {
+                        request_id,
+                        prompt_id,
+                        secret,
+                    }),
+                ..
+            }) => {
+                let accepted = active.as_ref().is_some_and(|job| job.id == request_id)
+                    && desktop_core::askpass::resolve(&prompt_id, secret);
                 json!({"id":id,"result":{"accepted":accepted}})
             }
             Some(Rpc {
@@ -1249,6 +1555,51 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
                 json!({"id":id,"result":{"request_id":request_id,"status":status}})
             }
             Some(rpc) => {
+                let verification_read = active.as_ref().is_some_and(|job| job.verification_reads)
+                    && matches!(
+                        rpc.operation,
+                        ApplicationOperation::Repository(
+                            Operation::AssistedCommitHead { .. }
+                                | Operation::AssistedCommitIndexState { .. }
+                                | Operation::AssistedCommitRealpath { .. }
+                                | Operation::AssistedCommitStat { .. }
+                                | Operation::AssistedCommitReadFile { .. }
+                                | Operation::AssistedCommitReadLink { .. }
+                                | Operation::AssistedCommitVerifiedRead { .. }
+                                | Operation::AssistedCommitVerifiedReadMany { .. }
+                                | Operation::AssistedCommitSelectedFileState { .. }
+                                | Operation::AssistedCommitReadDir { .. }
+                                | Operation::AssistedCommitPushParentsVerify { .. }
+                                | Operation::AssistedCommitSelectedFilesVerify { .. }
+                                | Operation::AssistedCommitPushDirectoryScan { .. }
+                                | Operation::AssistedCommitFenceVerify { .. }
+                                | Operation::AssistedCommitFenceVerifyMany { .. }
+                        )
+                    );
+                if verification_read && verification_reads.len() < 8 {
+                    let state = state.clone();
+                    let cancellation = active.as_ref().map(|job| job.cancellation.clone());
+                    verification_reads.spawn(async move {
+                        let work = async move {
+                            match execute(
+                                &state,
+                                rpc.operation,
+                                rpc.repository_id,
+                                rpc.repository_path,
+                            )
+                            .await
+                            {
+                                Ok(result) => json!({"id":rpc.id,"result":result}),
+                                Err(error) => json!({"id":rpc.id,"error":error.to_string()}),
+                            }
+                        };
+                        match cancellation {
+                            Some(cancellation) => cancellation.scope(work).await,
+                            None => work.await,
+                        }
+                    });
+                    continue;
+                }
                 if queue.len() + usize::from(active.is_some()) < 32 {
                     queue.push_back(rpc);
                     continue;
@@ -1261,6 +1612,8 @@ async fn session(mut socket: WebSocket, state: Arc<Bridge>) {
             break;
         }
     }
+    verification_reads.abort_all();
+    while verification_reads.join_next().await.is_some() {}
     if let Some(mut job) = active.take() {
         job.cancellation.cancel();
         if job.clone_write {
@@ -1300,8 +1653,13 @@ fn commit_event_value(
         CommitEvent::HookDecision {
             decision_id,
             output,
+            hook_name,
         } => {
-            json!({"event":"hook_decision", "request_id":request_id, "decision_id":decision_id, "output":output})
+            let mut payload = json!({"event":"hook_decision", "request_id":request_id, "decision_id":decision_id, "output":output});
+            if let Some(hook_name) = hook_name {
+                payload["hook_name"] = json!(hook_name);
+            }
+            payload
         }
         CommitEvent::Output {
             checkpoint_id,
@@ -1313,12 +1671,16 @@ fn commit_event_value(
         CommitEvent::FetchOutput { stream, data } => {
             json!({"event":"fetch_output","request_id":request_id,"stream":stream,"data":data})
         }
+        CommitEvent::AskpassPrompt { prompt_id, prompt } => {
+            json!({"event":"askpass_prompt","request_id":request_id,"prompt_id":prompt_id,"prompt":prompt})
+        }
     }
 }
 
 struct Active {
     id: u64,
     clone_write: bool,
+    verification_reads: bool,
     cancellation: Cancellation,
     future: Pin<Box<dyn Future<Output = serde_json::Value> + Send>>,
 }
@@ -1336,6 +1698,12 @@ impl Active {
                     | ManagementOperation::RecoverClone { .. }
             )
         );
+        let verification_reads = matches!(
+            &rpc.operation,
+            ApplicationOperation::Repository(
+                Operation::RendererUpdateRefTransaction { .. } | Operation::RendererPush { .. }
+            )
+        );
         let cancellation = Cancellation::default();
         let request_cancellation = cancellation.clone();
         let request_id = rpc.id;
@@ -1348,7 +1716,15 @@ impl Active {
                     request_id,
                     async move {
                         let result = match request_cancellation.check() {
-                            Ok(()) => execute(&state, rpc.operation, rpc.repository_id).await,
+                            Ok(()) => {
+                                execute(
+                                    &state,
+                                    rpc.operation,
+                                    rpc.repository_id,
+                                    rpc.repository_path,
+                                )
+                                .await
+                            }
                             Err(error) => Err(error),
                         };
                         if request_cancellation.is_cancelled() {
@@ -1364,6 +1740,7 @@ impl Active {
         Self {
             id: rpc.id,
             clone_write,
+            verification_reads,
             cancellation,
             future,
         }
@@ -1387,6 +1764,27 @@ mod retained_staging_tests {
         );
     }
 
+    #[test]
+    fn hook_decision_event_preserves_optional_hook_identity() {
+        let decision_id = "decision".to_owned();
+        for hook_name in [None, Some("pre-push")] {
+            let event = commit_event_value(
+                42,
+                desktop_core::hook_progress::CommitEvent::HookDecision {
+                    decision_id: decision_id.clone(),
+                    output: String::new(),
+                    hook_name,
+                },
+            );
+            assert_eq!(event["request_id"], 42);
+            assert_eq!(
+                event.get("hook_name").and_then(serde_json::Value::as_str),
+                hook_name
+            );
+            assert_eq!(event.get("hook_name").is_some(), hook_name.is_some());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_utf8_path_round_trips_without_losing_bytes() {
@@ -1397,5 +1795,347 @@ mod retained_staging_tests {
         assert_eq!(value, json!({"bytes": bytes}));
         let decoded: desktop_core::GitPath = serde_json::from_value(value).unwrap();
         assert_eq!(desktop_core::directory_path(decoded).unwrap(), path);
+    }
+}
+
+#[cfg(test)]
+mod repository_open_audit_tests {
+    use super::*;
+    use std::{
+        collections::BTreeMap,
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+    use tokio::sync::watch;
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let directory = std::env::temp_dir().join(format!(
+                "desktop-repository-open-audit-{}",
+                uuid::Uuid::new_v4()
+            ));
+            let repository = directory.join("repository");
+            fs::create_dir_all(&repository).unwrap();
+            let fixture = Self(directory);
+            fixture.git(&["init", "-q", "-b", "main"]);
+            fixture.git(&["config", "user.name", "Test"]);
+            fixture.git(&["config", "user.email", "test@example.invalid"]);
+            fixture
+        }
+
+        fn repository(&self) -> PathBuf {
+            self.0.join("repository")
+        }
+
+        fn canonical_repository(&self) -> PathBuf {
+            self.repository().canonicalize().unwrap()
+        }
+
+        fn nested(&self) -> PathBuf {
+            let nested = self.repository().join("nested").join("deeper");
+            fs::create_dir_all(&nested).unwrap();
+            nested
+        }
+
+        fn registry_path(&self) -> PathBuf {
+            self.0.join("registry.json")
+        }
+
+        fn bridge(&self, selected: Option<Repository>) -> Bridge {
+            let (changes, _) = watch::channel(serde_json::Value::Null);
+            let (preferences, _) = watch::channel(desktop_core::Preferences::default());
+            let (_, shutdown) = watch::channel(false);
+            Bridge {
+                repo: Mutex::new(selected),
+                registry: Registry::new(self.registry_path()),
+                token: "repository-open-audit".into(),
+                authority: "127.0.0.1:0".into(),
+                changes,
+                preferences,
+                shutdown,
+                sessions: Arc::new(Semaphore::new(1)),
+            }
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(self.repository())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap().trim().into()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn path_text(path: &Path) -> String {
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn git_path(path: &Path) -> desktop_core::GitPath {
+        desktop_core::GitPath::Text(path_text(path))
+    }
+
+    #[tokio::test]
+    async fn core_open_discovers_the_canonical_root_from_root_or_nested_input() {
+        let fixture = Fixture::new();
+        let root = fixture.canonical_repository();
+        let nested = fixture.nested();
+
+        for input in [root.as_path(), nested.as_path()] {
+            let opened = Repository::open(input).await.unwrap();
+            assert_eq!(opened.path(), root.as_path());
+        }
+    }
+
+    #[tokio::test]
+    async fn linked_worktrees_are_independent_canonical_roots() {
+        let fixture = Fixture::new();
+        fs::write(fixture.repository().join("file"), "content\n").unwrap();
+        fixture.git(&["add", "file"]);
+        fixture.git(&["commit", "-qm", "initial"]);
+        let linked = fixture.0.join("linked-worktree");
+        fixture.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "linked",
+            linked.to_str().unwrap(),
+        ]);
+        let linked = linked.canonicalize().unwrap();
+        let nested = linked.join("nested");
+        fs::create_dir(&nested).unwrap();
+
+        let opened = Repository::open(&nested).await.unwrap();
+        assert_eq!(opened.path(), linked.as_path());
+
+        let state = fixture.bridge(None);
+        let opened = repository_at_path(&state, path_text(&linked), None)
+            .await
+            .unwrap();
+        assert_eq!(opened.path(), linked.as_path());
+        let main = repository_at_path(&state, path_text(&fixture.canonical_repository()), None)
+            .await
+            .unwrap();
+        assert_eq!(main.path(), fixture.canonical_repository().as_path());
+    }
+
+    #[tokio::test]
+    async fn repository_at_path_accepts_only_the_canonical_root() {
+        let fixture = Fixture::new();
+        let root = fixture.canonical_repository();
+        let state = fixture.bridge(None);
+
+        let opened = repository_at_path(&state, path_text(&root), None)
+            .await
+            .unwrap();
+        assert_eq!(opened.path(), root.as_path());
+
+        let error = repository_at_path(&state, path_text(&fixture.nested()), None)
+            .await
+            .err()
+            .expect("nested repository path unexpectedly succeeded");
+        assert_eq!(
+            error.to_string(),
+            "select a repository root, not a nested path"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repository_at_path_canonicalizes_symlink_aliases_before_the_root_check() {
+        use std::os::unix::fs::symlink;
+
+        let fixture = Fixture::new();
+        let root = fixture.canonical_repository();
+        let nested = fixture.nested();
+        let root_alias = fixture.0.join("root-alias");
+        let nested_alias = fixture.0.join("nested-alias");
+        symlink(&root, &root_alias).unwrap();
+        symlink(&nested, &nested_alias).unwrap();
+        let state = fixture.bridge(None);
+
+        let opened = repository_at_path(&state, path_text(&root_alias), None)
+            .await
+            .unwrap();
+        assert_eq!(opened.path(), root.as_path());
+
+        let error = repository_at_path(&state, path_text(&nested_alias), None)
+            .await
+            .err()
+            .expect("nested symlink alias unexpectedly succeeded");
+        assert_eq!(
+            error.to_string(),
+            "select a repository root, not a nested path"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_repository_operations_repeat_the_root_only_policy() {
+        let fixture = Fixture::new();
+        let root = fixture.canonical_repository();
+        let state = fixture.bridge(None);
+        let description = |path: &Path| {
+            ApplicationOperation::Management(ManagementOperation::SetRepositoryDescription {
+                path: git_path(path),
+                description: "repository open audit".into(),
+            })
+        };
+
+        execute(&state, description(&root), None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(fixture.repository().join(".git").join("description")).unwrap(),
+            "repository open audit"
+        );
+
+        let error = execute(&state, description(&fixture.nested()), None, None)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "select a repository root, not a nested path"
+        );
+    }
+
+    #[tokio::test]
+    async fn repository_at_path_reuses_the_exact_selected_root_without_rediscovery() {
+        let fixture = Fixture::new();
+        let root = fixture.canonical_repository();
+        let selected = Repository::open(&root).await.unwrap();
+        let state = fixture.bridge(Some(selected));
+        fs::rename(
+            fixture.repository().join(".git"),
+            fixture.repository().join(".git-retired"),
+        )
+        .unwrap();
+        let environment = BTreeMap::from([(
+            "GIT_DIR".to_string(),
+            Some(fixture.0.join("missing-git-dir").display().to_string()),
+        )]);
+
+        let reused = repository_at_path(&state, path_text(&root), Some(&environment))
+            .await
+            .unwrap();
+        assert_eq!(reused.path(), root.as_path());
+
+        let unselected = fixture.bridge(None);
+        let error = repository_at_path(&unselected, path_text(&root), None)
+            .await
+            .err()
+            .expect("unselected repository unexpectedly rediscovered");
+        assert!(
+            error.to_string().contains("not a working tree"),
+            "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn registry_bound_explicit_remote_mutations_read_the_registry_before_git() {
+        let fixture = Fixture::new();
+        let root = fixture.canonical_repository();
+        fixture.git(&["remote", "add", "origin", "https://example.invalid/one.git"]);
+        let registry = Registry::new(fixture.registry_path());
+        registry.add(root.clone(), false).unwrap();
+        let state = fixture.bridge(None);
+        let set_url = |url: &str| {
+            ApplicationOperation::Management(ManagementOperation::ManageRepositoryRemote {
+                path: git_path(&root),
+                action: desktop_core::ManagedRemoteAction::SetUrl {
+                    name: "origin".into(),
+                    url: url.into(),
+                },
+            })
+        };
+
+        execute(
+            &state,
+            set_url("https://example.invalid/two.git"),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            fixture.git(&["remote", "get-url", "origin"]),
+            "https://example.invalid/two.git"
+        );
+
+        fs::write(fixture.registry_path(), "not json").unwrap();
+        let error = execute(
+            &state,
+            set_url("https://example.invalid/three.git"),
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("read repository registry"),
+            "{error:#}"
+        );
+        assert_eq!(
+            fixture.git(&["remote", "get-url", "origin"]),
+            "https://example.invalid/two.git"
+        );
+
+        let unbound = Repository::open(&root).await.unwrap();
+        unbound
+            .execute(Operation::ManageRemote {
+                action: desktop_core::ManagedRemoteAction::SetUrl {
+                    name: "origin".into(),
+                    url: "https://example.invalid/three.git".into(),
+                },
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.git(&["remote", "get-url", "origin"]),
+            "https://example.invalid/three.git"
+        );
+    }
+
+    #[tokio::test]
+    async fn assisted_head_environment_is_applied_to_explicit_path_discovery() {
+        let fixture = Fixture::new();
+        let root = fixture.canonical_repository();
+        let state = fixture.bridge(None);
+        let baseline = repository_at_path(&state, path_text(&root), None)
+            .await
+            .unwrap();
+        assert_eq!(baseline.path(), root.as_path());
+        let environment = BTreeMap::from([(
+            "GIT_DIR".to_string(),
+            Some(fixture.0.join("missing-git-dir").display().to_string()),
+        )]);
+
+        let error = execute_repository_at_path(
+            &state,
+            path_text(&root),
+            Operation::AssistedCommitHead { environment },
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("not a working tree"),
+            "{error:#}"
+        );
     }
 }

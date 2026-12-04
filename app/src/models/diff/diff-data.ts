@@ -116,6 +116,12 @@ export interface ILargeTextDiff extends ITextDiffData {
 
 export interface IUnrenderableDiff {
   readonly kind: DiffType.Unrenderable
+
+  /** Why the diff cannot be rendered, when the cause is not its size. */
+  readonly reason?: 'load-failed'
+
+  /** The backend error detail when the diff failed to load. */
+  readonly message?: string
 }
 
 /** The union of diff types that can be rendered in Desktop */

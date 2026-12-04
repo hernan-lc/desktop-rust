@@ -8,7 +8,7 @@ import {
   createBranch,
   switchTo,
 } from '../helpers/repository-scaffolding'
-import { exec } from 'dugite'
+import { exec } from '../helpers/host-git-exec'
 import { IAheadBehind } from '../../src/models/branch'
 
 async function getSHA(repo: Repository): Promise<string> {

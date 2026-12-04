@@ -1,18 +1,12 @@
-import * as Path from 'path'
-
 import { Account } from '../../../models/account'
-import { mkdir, writeFile } from 'fs/promises'
 import { API } from '../../api'
 import { APIError } from '../../http'
-import {
-  executionOptionsWithProgress,
-  PushProgressParser,
-} from '../../progress'
-import { git } from '../../git'
 import { IRemote } from '../../../models/remote'
 import { getDefaultBranch } from '../../helpers/default-branch'
-import { envForRemoteOperation } from '../../git/environment'
 import { pathExists } from '../../path-exists'
+import { backend } from '../../../backend/client'
+import { push } from '../../git/push'
+import { Repository } from '../../../models/repository'
 
 const nl = __WIN32__ ? '\r\n' : '\n'
 const InitialReadmeContents =
@@ -68,23 +62,30 @@ async function pushRepo(
   const pushTitle = `Pushing repository to ${account.friendlyEndpoint}`
   progressCb(pushTitle, 0)
 
-  const pushOpts = await executionOptionsWithProgress(
+  // The tutorial repository isn't added to Desktop until after it's been
+  // pushed, so its account can't be resolved from its path yet. The explicit
+  // account identity is sent instead; the native credential broker opens the
+  // stored session without the token crossing the wire.
+  if (!Number.isSafeInteger(account.id) || account.id <= 0) {
+    throw new Error(
+      `The account ${account.login} on ${account.friendlyEndpoint} is missing its numeric identity; sign in again before creating a tutorial repository.`
+    )
+  }
+  await push(
+    new Repository(path, -1, null, false),
+    remote,
+    remoteBranchName,
+    null,
+    null,
     {
-      env: await envForRemoteOperation(remote.url),
-      // The tutorial repository isn't added to Desktop until after it's been
-      // pushed, so its account can't be resolved from its path yet.
-      fallbackAccount: { endpoint: account.endpoint, login: account.login },
+      account: {
+        endpoint: account.endpoint,
+        login: account.login,
+        id: account.id,
+      },
     },
-    new PushProgressParser(),
-    progress => {
-      if (progress.kind === 'progress') {
-        progressCb(pushTitle, progress.percent, progress.details.text)
-      }
-    }
+    progress => progressCb(pushTitle, progress.value, progress.description)
   )
-
-  const args = ['push', '-u', remote.name, remoteBranchName]
-  await git(args, path, 'tutorial:push', pushOpts)
 }
 
 /**
@@ -118,25 +119,20 @@ export async function createTutorialRepository(
   const branch = repo.default_branch ?? (await getDefaultBranch())
   progressCb('Initializing local repository', 0.2)
 
-  await mkdir(path, { recursive: true })
-
-  await git(
-    ['-c', `init.defaultBranch=${branch}`, 'init'],
+  await backend().initializeDesktopRepository(path, branch)
+  await backend().writeRepositoryCreationFile(
     path,
-    'tutorial:init'
+    'readme',
+    InitialReadmeContents
   )
-
-  await writeFile(Path.join(path, 'README.md'), InitialReadmeContents)
-
-  await git(['add', '--', 'README.md'], path, 'tutorial:add')
-  await git(['commit', '-m', 'Initial commit'], path, 'tutorial:commit')
+  await backend().createInitialCommit(path, ['README.md'])
 
   const remote: IRemote = { name: 'origin', url: repo.clone_url }
-  await git(
-    ['remote', 'add', remote.name, remote.url],
-    path,
-    'tutorial:add-remote'
-  )
+  await backend().manageRepositoryRemote(path, {
+    type: 'add',
+    name: remote.name,
+    url: remote.url,
+  })
 
   await pushRepo(path, account, remote, branch, (title, value, description) => {
     progressCb(title, 0.3 + value * 0.6, description)

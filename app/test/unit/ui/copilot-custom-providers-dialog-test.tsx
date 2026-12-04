@@ -5,7 +5,6 @@ import { fireEvent, render, screen } from '../../helpers/ui/vitest-render'
 import type { IBYOKProvider } from '../../../src/lib/copilot/byok'
 import { CopilotCustomProvidersDialog } from '../../../src/ui/preferences/copilot-custom-providers-dialog'
 
-vi.mock('keytar', () => ({ default: {} }))
 vi.mock('../../../src/lib/custom-integration', () => ({
   TargetPathArgument: '$PATH',
   isValidCustomIntegration: vi.fn(),
@@ -27,11 +26,11 @@ let restoreIpcSend: (() => void) | null = null
 
 describe('CopilotCustomProvidersDialog', () => {
   beforeEach(async () => {
-    const electron = await import('electron')
-    const previousSend = electron.ipcRenderer.send
-    electron.ipcRenderer.send = () => {}
+    const hostBridge = await import('../../../src/web/host-bridge')
+    const previousSend = hostBridge.hostIpc.send
+    hostBridge.hostIpc.send = () => {}
     restoreIpcSend = () => {
-      electron.ipcRenderer.send = previousSend
+      hostBridge.hostIpc.send = previousSend
     }
   })
 

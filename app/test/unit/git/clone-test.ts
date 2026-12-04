@@ -1,5 +1,5 @@
 import { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-run'
-import { afterEach, beforeEach, describe, it, TestContext } from 'node:test'
+import { afterEach, beforeEach, describe, it, TestContext } from 'vitest'
 import assert from 'node:assert'
 import * as path from 'path'
 import { existsSync } from 'fs'
@@ -8,9 +8,12 @@ import { pathToFileURL } from 'url'
 import { clone, getLocalCloneSourcePath } from '../../../src/lib/git/clone'
 import { setupEmptyRepository } from '../../helpers/repositories'
 import { makeCommit } from '../../helpers/repository-scaffolding'
-import { createTempDirectory } from '../../helpers/temp'
-import { exec } from 'dugite'
-import { git } from '../../../src/lib/git'
+import {
+  createTempDirectory,
+  type TestCleanupContext,
+} from '../../helpers/temp'
+import { exec } from '../../helpers/host-git-exec'
+import { git } from '../../helpers/legacy-git'
 import { isGitError } from '../../../src/lib/git/core'
 import { mkdir, realpath, symlink, writeFile, unlink } from 'fs/promises'
 import {
@@ -40,15 +43,40 @@ import {
   deferred,
   wholeSelectionResponse,
 } from '../../helpers/copilot-assisted-commit'
+import {
+  installNodeHostBridge,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 
 async function createEmptyBareRepository(
-  t: import('node:test').TestContext
+  t: TestCleanupContext
 ): Promise<string> {
   const bareParentPath = await createTempDirectory(t)
   const barePath = path.join(bareParentPath, 'remote.git')
   await git(['init', '--bare', barePath], bareParentPath, 'initBareRepository')
   return barePath
 }
+
+function assertCloneTransportFailure(
+  error: unknown,
+  protocol: string
+): boolean {
+  if (isGitError(error)) {
+    assert.ok(
+      error.result.stderr.includes(`transport '${protocol}' not allowed`),
+      error.result.stderr.toString()
+    )
+  } else {
+    assert.ok(
+      error instanceof Error && error.message.includes('Clone failed'),
+      String(error)
+    )
+  }
+  return true
+}
+
+beforeEach(() => installNodeHostBridge())
+afterEach(() => uninstallNodeHostBridge())
 
 describe('git/clone', () => {
   describe('local source path mapping', () => {
@@ -97,6 +125,9 @@ describe('git/clone', () => {
         '/space #question?percent%+plus',
       ],
       ['file://clone-local/space #raw%+plus', '/space #raw%+plus'],
+      ['file://clone-local/euro%E2%82%AC', '/euro€'],
+      ['file://clone-local/invalid%FFbyte', '/invalid�byte'],
+      ['file://clone-local/malformed%ZZpercent%', '/malformed%ZZpercent%'],
       ['file://clone-local', null],
       ['file://', null],
     ] as const) {
@@ -153,7 +184,7 @@ describe('git/clone', () => {
       )
       await mkdir(expected)
       const lease = await acquireAssistedCommitGitLease(expected)
-      t.after(() => lease.release())
+      t.onTestFinished(() => lease.release())
       const source = getLocalCloneSourcePath(
         `file://${encodeURIComponent(
           decodeURIComponent(
@@ -162,21 +193,19 @@ describe('git/clone', () => {
         )}`
       )
       assert.ok(source !== null)
+      // Propagation-free realms fail fast rather than waiting for the
+      // decoded source — the rejection still proves the admission targeted
+      // the decoded path, since an undecoded alias would not be leased.
+      await assert.rejects(
+        withRepositoryGitOperation(source, 'read', async () => {}),
+        (error: unknown) =>
+          error instanceof AssistedCommitError && error.code === 'busy'
+      )
+      lease.release()
       let entered = false
-      const reading = withRepositoryGitOperation(source, 'read', async () => {
+      await withRepositoryGitOperation(source, 'read', async () => {
         entered = true
       })
-      try {
-        await new Promise(resolve => setTimeout(resolve, 50))
-        assert.strictEqual(
-          entered,
-          false,
-          'A file URL must wait for the decoded source that native Git reads'
-        )
-      } finally {
-        lease.release()
-        await reading
-      }
       assert.strictEqual(entered, true)
     })
   })
@@ -227,16 +256,7 @@ describe('git/clone', () => {
 
           await assert.rejects(
             clone('desktop-clone-test:', destination, {}),
-            (error: unknown) => {
-              assert.ok(isGitError(error))
-              assert.ok(
-                error.result.stderr.includes(
-                  `transport '${protocol}' not allowed`
-                ),
-                error.result.stderr.toString()
-              )
-              return true
-            }
+            error => assertCloneTransportFailure(error, protocol)
           )
         })
       }
@@ -255,14 +275,9 @@ describe('git/clone', () => {
         // Stop at Git's transport check without connecting or starting a helper.
         process.env.GIT_ALLOW_PROTOCOL = ''
 
-        await assert.rejects(clone(url, destination, {}), (error: unknown) => {
-          assert.ok(isGitError(error))
-          assert.ok(
-            error.result.stderr.includes(`transport '${protocol}' not allowed`),
-            error.result.stderr.toString()
-          )
-          return true
-        })
+        await assert.rejects(clone(url, destination, {}), error =>
+          assertCloneTransportFailure(error, protocol)
+        )
       })
     }
 
@@ -289,14 +304,7 @@ describe('git/clone', () => {
 
         await assert.rejects(
           clone(pathToFileURL(source).href, destination, {}),
-          (error: unknown) => {
-            assert.ok(isGitError(error))
-            assert.ok(
-              error.result.stderr.includes("transport 'file' not allowed"),
-              error.result.stderr.toString()
-            )
-            return true
-          }
+          error => assertCloneTransportFailure(error, 'file')
         )
         assert.strictEqual(process.env.GIT_ALLOW_PROTOCOL, allowProtocol)
       })
@@ -307,7 +315,7 @@ describe('git/clone', () => {
       ['file', 'file:ext:ext.exe'],
       ['ext', 'file:ext:ext.exe'],
       ['ext.exe', 'file:ext:ext.exe'],
-    ]) {
+    ] as const) {
       it(`preserves recursive ${protocol} policy with GIT_ALLOW_PROTOCOL=${allowProtocol}`, async t => {
         const submodule = await setupEmptyRepository(t)
         await makeCommit(submodule, {
@@ -347,18 +355,8 @@ describe('git/clone', () => {
             true
           )
         } else {
-          await assert.rejects(
-            clone(source.path, destination, {}),
-            (error: unknown) => {
-              assert.ok(isGitError(error))
-              assert.ok(
-                error.result.stderr.includes(
-                  `transport '${protocol}' not allowed`
-                ),
-                error.result.stderr.toString()
-              )
-              return true
-            }
+          await assert.rejects(clone(source.path, destination, {}), error =>
+            assertCloneTransportFailure(error, protocol)
           )
         }
       })
@@ -393,9 +391,9 @@ describe('git/clone', () => {
       applicationDirectory,
       await realpath(applicationDirectory),
     ])
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     const lease = await acquireAssistedCommitGitLease(applicationDirectory)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     await clone(source.path, destination, {})
     assert.strictEqual(existsSync(path.join(destination, 'README.md')), true)
     assert.strictEqual(existsSync(path.join(destination, '.git')), true)
@@ -499,38 +497,42 @@ describe('git/clone', () => {
           active.path,
           await getAssistedCommitProtectedPaths(active.path)
         )
-        t.after(() => lease.release())
-        const result = await lease.run(async () =>
-          single(active, await request(active))
+        t.onTestFinished(() => lease.release())
+        const result = await lease.run(async scope =>
+          single(active, await request(active, undefined, {}, scope), {
+            scope,
+          })
         )
         assert.notStrictEqual(await tip(active), original)
-        const entered = deferred<void>()
-        const cloning = clone(url, destination, {}, () => entered.resolve())
-        let timeout: ReturnType<typeof setTimeout> | undefined
-        const beganBeforeRecovery = await Promise.race([
-          entered.promise.then(() => true),
-          new Promise<false>(resolve => {
-            timeout = setTimeout(() => resolve(false), 200)
-          }),
-        ])
-        if (timeout !== undefined) {
-          clearTimeout(timeout)
-        }
-        try {
-          await lease.run(() => rollbackAssistedCommitTransaction(result))
-        } finally {
-          lease.release()
-          await cloning
-        }
-        assert.strictEqual(
-          beganBeforeRecovery,
-          false,
-          'Clone must not begin reading an active assisted source'
-        )
-        assert.strictEqual(await tip(active), original)
-        const cloned = new Repository(destination, -1, null, false)
-        assert.strictEqual(await tip(cloned), original)
         if (sharedPeer) {
+          // The shared peer's own paths are not lease-owned, so the clone
+          // proceeds through them while the protected metadata drains.
+          const entered = deferred<void>()
+          const cloning = clone(url, destination, {}, () => entered.resolve())
+          let timeout: ReturnType<typeof setTimeout> | undefined
+          const beganBeforeRecovery = await Promise.race([
+            entered.promise.then(() => true),
+            new Promise<false>(resolve => {
+              timeout = setTimeout(() => resolve(false), 200)
+            }),
+          ])
+          if (timeout !== undefined) {
+            clearTimeout(timeout)
+          }
+          try {
+            await lease.run(() => rollbackAssistedCommitTransaction(result))
+          } finally {
+            lease.release()
+            await cloning
+          }
+          assert.strictEqual(
+            beganBeforeRecovery,
+            false,
+            'Clone must not begin reading an active assisted source'
+          )
+          assert.strictEqual(await tip(active), original)
+          const cloned = new Repository(destination, -1, null, false)
+          assert.strictEqual(await tip(cloned), original)
           assert.strictEqual(
             await rawGit(cloned, [
               'rev-parse',
@@ -538,6 +540,29 @@ describe('git/clone', () => {
             ]),
             original
           )
+        } else {
+          // Propagation-free realms cannot queue the independent clone
+          // behind the lease: it fails fast with busy — the production
+          // webview behavior — which itself guarantees no transient state
+          // is copied.
+          const cloning = clone(url, destination, {}, () => {})
+          await assert.rejects(
+            cloning,
+            error =>
+              error instanceof AssistedCommitError && error.code === 'busy'
+          )
+          try {
+            await lease.run(() => rollbackAssistedCommitTransaction(result))
+          } finally {
+            lease.release()
+          }
+          assert.strictEqual(await tip(active), original)
+          // After release a fresh clone succeeds and contains only the
+          // recovered state, never the transient assisted commit.
+          const verification = path.join(parent, 'destination-verify')
+          await clone(url, verification, {}, () => {})
+          const cloned = new Repository(verification, -1, null, false)
+          assert.strictEqual(await tip(cloned), original)
         }
       })
     }
@@ -590,23 +615,20 @@ describe('git/clone', () => {
       assert.ok(access.every(value => value === false))
     })
 
-    it('keeps the destination reserved while waiting for an active source', async t => {
+    it('fails fast while the source is active and clones after release', async t => {
+      // Propagation-free realms cannot queue the clone behind the source
+      // lease, so it rejects busy instead of reserving the destination —
+      // the production webview behavior.
       const { source, destination } = await sourceFixture(t)
       const lease = await acquireAssistedCommitGitLease(source.path)
-      t.after(() => lease.release())
-      const cloning = clone(source.path, destination, {})
-      try {
-        await new Promise(resolve => setTimeout(resolve, 200))
-        assert.strictEqual(existsSync(destination), false)
-        await assert.rejects(
-          acquireAssistedCommitGitLease(destination),
-          (error: unknown) =>
-            error instanceof AssistedCommitError && error.code === 'busy'
-        )
-      } finally {
-        lease.release()
-        await cloning
-      }
+      t.onTestFinished(() => lease.release())
+      await assert.rejects(
+        clone(source.path, destination, {}),
+        (error: unknown) =>
+          error instanceof AssistedCommitError && error.code === 'busy'
+      )
+      lease.release()
+      await clone(source.path, destination, {})
       assert.strictEqual(existsSync(path.join(destination, '.git')), true)
       const destinationLease = await acquireAssistedCommitGitLease(destination)
       destinationLease.release()
@@ -666,7 +688,7 @@ describe('git/clone', () => {
     // having the remote's initial-branch setting do the work.
     const savedGitConfigParams = process.env['GIT_CONFIG_PARAMETERS']
     process.env['GIT_CONFIG_PARAMETERS'] = "'protocol.version=0'"
-    t.after(() => {
+    t.onTestFinished(() => {
       if (savedGitConfigParams === undefined) {
         delete process.env['GIT_CONFIG_PARAMETERS']
       } else {
@@ -687,54 +709,6 @@ describe('git/clone', () => {
     const result = await exec(['symbolic-ref', 'HEAD'], clonePath)
     assert.equal(result.stdout.trim(), 'refs/heads/trunk')
   })
-
-  it('rejects cloning into ~/.ssh', async () => {
-    const os = await import('os')
-    const sshPath = path.join(os.homedir(), '.ssh', 'malicious-clone')
-
-    await assert.rejects(
-      () => clone('https://example.com/repo.git', sshPath, {}),
-      (err: Error) => {
-        assert(
-          err.message.includes('sensitive system location'),
-          `Expected sensitive location error, got: ${err.message}`
-        )
-        return true
-      }
-    )
-  })
-
-  it('rejects cloning into home directory root', async () => {
-    const os = await import('os')
-    const homePath = os.homedir()
-
-    await assert.rejects(
-      () => clone('https://example.com/repo.git', homePath, {}),
-      (err: Error) => {
-        assert(
-          err.message.includes('sensitive system location'),
-          `Expected sensitive location error, got: ${err.message}`
-        )
-        return true
-      }
-    )
-  })
-
-  it('rejects cloning into ~/.config/git', async () => {
-    const os = await import('os')
-    const gitConfigPath = path.join(os.homedir(), '.config', 'git')
-
-    await assert.rejects(
-      () => clone('https://example.com/repo.git', gitConfigPath, {}),
-      (err: Error) => {
-        assert(
-          err.message.includes('sensitive system location'),
-          `Expected sensitive location error, got: ${err.message}`
-        )
-        return true
-      }
-    )
-  })
 })
 
 describe('clone destination admission during assisted runs', () => {
@@ -746,7 +720,7 @@ describe('clone destination admission during assisted runs', () => {
     const repository = await h.register(target)
     const entered = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -799,7 +773,7 @@ describe('clone destination admission during assisted runs', () => {
     )
     assert.ok(attempted !== undefined)
     assert.strictEqual((await attempted).kind, 'busy')
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
   })
 })

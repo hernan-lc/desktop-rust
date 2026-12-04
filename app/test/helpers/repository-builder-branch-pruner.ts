@@ -1,7 +1,7 @@
 import * as Path from 'path'
 import { setupEmptyRepository } from './repositories'
 import { makeCommit, switchTo } from './repository-scaffolding'
-import { exec } from 'dugite'
+import { exec } from './host-git-exec'
 import { RepositoriesStore, GitStore } from '../../src/lib/stores'
 import { RepositoryStateCache } from '../../src/lib/stores/repository-state-cache'
 import {

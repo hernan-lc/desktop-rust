@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto'
+import { randomUUID } from '../../web/random-uuid'
 import {
   type AssistedCommitRunOutcome,
   isAssistedCommitRepositoryLocked,
@@ -16,7 +16,6 @@ import {
 import {
   isRepositoryAffectedByAssistedCommit,
   isRepositoryGitMutationInProgress,
-  requireRepositoryGitAsyncOwnership,
   withoutRepositoryGitAccess,
   withRepositoryGitErrorPropagation,
 } from '../git/repository-operation'
@@ -116,7 +115,6 @@ export class AssistedCommitCoordinator {
     repository: Repository,
     request: ICopilotAssistedCommitRequest
   ): Promise<ICopilotAssistedCommitRequest> {
-    requireRepositoryGitAsyncOwnership()
     repository = this.repository.getCurrent(repository)
     this.state.assertAvailable(repository)
     if (isRepositoryGitMutationInProgress(repository.path)) {
@@ -139,13 +137,14 @@ export class AssistedCommitCoordinator {
     const { versions, pushDestination } = await this.readers.read(
       repository,
       undefined,
-      async () => ({
+      async scope => ({
         pushDestination: initialState.changesState.pushAfterAssistedCommit
-          ? await this.push.readDestination(repository, initialState)
+          ? await this.push.readDestination(repository, initialState, scope)
           : undefined,
         versions: await this.selections.verifyRequested(
           repository,
-          frozen.files
+          frozen.files,
+          scope
         ),
       })
     )
@@ -267,14 +266,22 @@ export class AssistedCommitCoordinator {
         runId: run.id,
         cancelRequested: false,
       })
-      await run.lease.run(() => this.recovery.refresh(repository, true), true)
+      await run.lease.run(
+        scope => this.recovery.refresh(repository, true, scope),
+        true
+      )
       this.context.check(run)
       const deferredBeforeAcceptance = this.readers.takeRefresh(repository)
       if (deferredBeforeAcceptance !== undefined) {
         await run.lease.run(
-          () =>
-            withRepositoryGitErrorPropagation(() =>
-              this.repository.refreshAll(deferredBeforeAcceptance ?? repository)
+          scope =>
+            withRepositoryGitErrorPropagation(
+              strictScope =>
+                this.repository.refreshAll(
+                  deferredBeforeAcceptance ?? repository,
+                  strictScope
+                ),
+              scope
             ),
           true
         )

@@ -1,6 +1,7 @@
 import { Account } from '../../models/account'
 import { GitHubRepository } from '../../models/github-repository'
 import { API } from '../api'
+import { fetchHostUserByLogin } from '../host-api'
 import {
   GitHubUserDatabase,
   IMentionableUser,
@@ -51,20 +52,23 @@ export class GitHubUserStore extends BaseStore {
     account: Account,
     login: string
   ): Promise<IMentionableUser | null> {
-    const api = API.fromAccount(account)
-    const apiUser = await api.fetchUser(login).catch(e => null)
+    // Host-mediated: the bearer token never enters the renderer — the host
+    // resolves the account credential and performs the lookup itself.
+    const apiUser = await fetchHostUserByLogin(account, login).catch(() => null)
 
     if (!apiUser || apiUser.type !== 'User') {
       return null
     }
 
     const email =
-      apiUser.email !== null && apiUser.email.length > 0
+      apiUser.email != null && apiUser.email.length > 0
         ? apiUser.email
         : getStealthEmailForUser(apiUser.id, login, account.endpoint)
 
     return {
-      avatarURL: apiUser.avatar_url,
+      // GitHub always returns avatar_url on user objects; the host wire type
+      // marks it optional because the field is not part of the contract.
+      avatarURL: apiUser.avatar_url ?? '',
       email,
       name: apiUser.name || apiUser.login,
       login: apiUser.login,

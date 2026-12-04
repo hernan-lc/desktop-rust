@@ -1,6 +1,30 @@
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
-import { exec } from 'dugite'
+import { beforeAll as before, beforeEach, describe, it } from 'vitest'
+import { vi } from 'vitest'
+import { exec } from '../../helpers/host-git-exec'
+
+// Route the fault-injected fs/promises methods through spies: `t.mock.method`
+// cannot patch the ESM namespace under Vitest.
+const fsSpies = vi.hoisted(() => ({
+  mkdtemp: vi.fn(),
+  writeFile: vi.fn(),
+  rm: vi.fn(),
+}))
+let realFs: typeof import('fs/promises')
+vi.mock('fs/promises', async importOriginal => {
+  const actual = await importOriginal<typeof import('fs/promises')>()
+  fsSpies.mkdtemp.mockImplementation(actual.mkdtemp)
+  fsSpies.writeFile.mockImplementation(actual.writeFile)
+  fsSpies.rm.mockImplementation(actual.rm)
+  return {
+    ...actual,
+    mkdtemp: (...args: Parameters<typeof actual.mkdtemp>) =>
+      fsSpies.mkdtemp(...args),
+    writeFile: (...args: Parameters<typeof actual.writeFile>) =>
+      fsSpies.writeFile(...args),
+    rm: (...args: Parameters<typeof actual.rm>) => fsSpies.rm(...args),
+  }
+})
 import {
   readFile,
   writeFile,
@@ -33,17 +57,26 @@ import { DiffSelectionType } from '../../../src/models/diff'
 import { PopupType } from '../../../src/models/popup'
 import { assistedCommitErrorCauses } from '../../../src/lib/assisted-commit-run'
 import { Repository } from '../../../src/models/repository'
-import { getConfigValue } from '../../../src/lib/git/config'
 import { createTempDirectory } from '../../helpers/temp'
 import { AccountsStore } from '../../../src/lib/stores/accounts-store'
-import { promises as FileSystem } from 'fs'
 import { getAssistedCommitCleanupToken } from '../../../src/lib/assisted-commit-run'
+import { backend } from '../../../src/backend/client'
 import { AccountRequiresSignInError } from '../../../src/lib/credential-sessions'
 import { AsyncInMemoryStore, InMemoryStore } from '../../helpers/stores'
 import { PushProgressParser } from '../../../src/lib/progress'
 import { GitLFSProgressParser } from '../../../src/lib/progress/lfs'
 
 describe('AppStore assisted push with real local remotes', () => {
+  before(async () => {
+    realFs = await vi.importActual('fs/promises')
+  })
+
+  beforeEach(() => {
+    fsSpies.mkdtemp.mockReset().mockImplementation(realFs.mkdtemp)
+    fsSpies.writeFile.mockReset().mockImplementation(realFs.writeFile)
+    fsSpies.rm.mockReset().mockImplementation(realFs.rm)
+  })
+
   it('keeps weighted push progress finite, bounded and nondecreasing across native context and LFS events', async t => {
     const source = await seed(t, { file: 'before\n' })
     await addBareRemote(t, source)
@@ -55,16 +88,14 @@ describe('AppStore assisted push with real local remotes', () => {
     const parser = new PushProgressParser()
     const lfs = new GitLFSProgressParser()
     const host = h.assisted.push['repository']
-    t.mock.method(
-      host,
-      'push',
+    vi.spyOn(host, 'push').mockImplementation(
       async (
         ...args: Parameters<typeof host.push>
       ): ReturnType<typeof host.push> => {
         const [, , , options, observer] = args
         assert.ok(options?.assistedCommit && observer)
-        const enter = await options.assistedCommit.prepareForSpawn()
-        enter()
+        const prepared = await options.assistedCommit.prepareForSpawn()
+        await prepared.enter()
         for (const [progress, expected] of [
           [parser.parse('Compressing objects: 100% (10/10), done.'), 0.2],
           [parser.parse('Writing objects: 50% (5/10)'), 0.55],
@@ -136,45 +167,50 @@ describe('AppStore assisted push with real local remotes', () => {
       })
       const originalHead = await tip(source)
       const originalIndex = await optionalBytes(await indexPath(source))
-      const makeDirectory = FileSystem.mkdtemp
-      const remove = FileSystem.rm
-      const write = FileSystem.writeFile
+      const remove = realFs.rm
+      const client = backend()
+      const realCreate =
+        client.repositoryAssistedCommitWorkspaceCreate.bind(client)
+      const realInitialize =
+        client.repositoryAssistedCommitInitializePrivate.bind(client)
+      const realRemove =
+        client.repositoryAssistedCommitWorkspaceRemove.bind(client)
       let directory = ''
       let cleanupFails = true
       const captureError = new Error('Synthetic opted-in capture EIO')
       const cleanupError = new Error('Synthetic opted-in cleanup EIO')
-      t.mock.method(
-        FileSystem,
-        'mkdtemp',
-        async (...args: Parameters<typeof FileSystem.mkdtemp>) => {
-          const result = await makeDirectory(...args)
-          if (basename(result).startsWith('desktop-assisted-commit-')) {
-            directory = result
+      // Workspace materialization, private-repo initialization and removal
+      // all run in the Rust host now, so lifecycle faults are injected at the
+      // backend boundary instead of fs/promises spies.
+      const createSpy = vi
+        .spyOn(client, 'repositoryAssistedCommitWorkspaceCreate')
+        .mockImplementation(async repositoryPath => {
+          const workspace = await realCreate(repositoryPath)
+          if (basename(workspace.path).startsWith('desktop-assisted-commit-')) {
+            directory = workspace.path
           }
-          return result
-        }
-      )
-      t.mock.method(
-        FileSystem,
-        'writeFile',
-        async (...args: Parameters<typeof FileSystem.writeFile>) => {
-          if (directory !== '' && args[0] === join(directory, 'config')) {
+          return workspace
+        })
+      const initializeSpy = vi
+        .spyOn(client, 'repositoryAssistedCommitInitializePrivate')
+        .mockImplementation(async (repositoryPath, initialization) => {
+          if (directory !== '' && initialization.directory === directory) {
             throw captureError
           }
-          return write(...args)
-        }
-      )
-      t.mock.method(
-        FileSystem,
-        'rm',
-        async (...args: Parameters<typeof FileSystem.rm>) => {
-          if (args[0] === directory && cleanupFails) {
+          return realInitialize(repositoryPath, initialization)
+        })
+      const removeSpy = vi
+        .spyOn(client, 'repositoryAssistedCommitWorkspaceRemove')
+        .mockImplementation(async (repositoryPath, path, dev, ino) => {
+          if (path === directory && cleanupFails) {
             throw cleanupError
           }
-          return remove(...args)
-        }
-      )
-      t.after(async () => {
+          return realRemove(repositoryPath, path, dev, ino)
+        })
+      t.onTestFinished(async () => {
+        createSpy.mockRestore()
+        initializeSpy.mockRestore()
+        removeSpy.mockRestore()
         const run = h.assisted.state['runs'].get(repository.id)
         run?.lease?.release()
         run?.resourceProtection?.release()
@@ -217,8 +253,8 @@ describe('AppStore assisted push with real local remotes', () => {
       )
       assert.strictEqual(await count(source), 1)
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), 0)
-      assert.strictEqual(h.commits.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
+      assert.strictEqual(h.commits.mock.calls.length, 0)
       assert.strictEqual(
         h.state(repository).changesState.commitMessage.summary,
         'Preserved manual draft'
@@ -244,8 +280,8 @@ describe('AppStore assisted push with real local remotes', () => {
         () => now
       )
       const h = await createAssistedCommitRunHarness(t, accounts)
-      h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
-      h.appStore['updateCopilotQuotaSnapshotsForCurrentAccount'] = () => {}
+      h.appStore['copilotModelsProjection'].updateForCurrentAccount = () => {}
+      h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
       h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
       const original = h.appStore['accounts'][0]
       const account = await accounts.addAccount(original, {
@@ -260,7 +296,7 @@ describe('AppStore assisted push with real local remotes', () => {
       await writeFile(join(source.path, 'two'), 'TWO\n')
       const repository = await h.register(source)
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         splitResponse(analysis)
       )
       const progress = h.assisted.context['progress'].bind(h.assisted.context)
@@ -310,7 +346,7 @@ describe('AppStore assisted push with real local remotes', () => {
         )
       }
       assert.strictEqual(renewals, change === 'rotation' ? 1 : 0)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
       assert.strictEqual(
         await readFile(join(source.path, 'one'), 'utf8'),
         'ONE\n'
@@ -335,10 +371,10 @@ describe('AppStore assisted push with real local remotes', () => {
         route === 'native' || route === 'environment'
           ? `a missing ${route} graft parent`
           : route === 'shallow-parent'
-          ? 'a missing optional shallow parent'
-          : route === 'shallow-alias'
-          ? 'an existing symbolic shallow route'
-          : `an unsupported ${route} history namespace`
+            ? 'a missing optional shallow parent'
+            : route === 'shallow-alias'
+              ? 'an existing symbolic shallow route'
+              : `an unsupported ${route} history namespace`
       it(`keeps valid local commits with ${setup}, empty ${empty}`, async t => {
         const source = await seed(t, { file: 'before\n' })
         const remote = await addBareRemote(t, source)
@@ -346,10 +382,10 @@ describe('AppStore assisted push with real local remotes', () => {
           route === 'replace-base'
             ? 'GIT_REPLACE_REF_BASE'
             : route === 'namespace'
-            ? 'GIT_NAMESPACE'
-            : route === 'shallow-parent'
-            ? 'GIT_SHALLOW_FILE'
-            : 'GIT_GRAFT_FILE'
+              ? 'GIT_NAMESPACE'
+              : route === 'shallow-parent'
+                ? 'GIT_SHALLOW_FILE'
+                : 'GIT_GRAFT_FILE'
         const previous = process.env[environmentName]
         if (route === 'native') {
           const info = join(source.path, '.git', 'info')
@@ -404,7 +440,7 @@ describe('AppStore assisted push with real local remotes', () => {
           assert.strictEqual(outcome.attempted, false)
           assert.strictEqual(await count(source), 2)
           assert.strictEqual(await remote.tip(), remote.originalTip)
-          assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+          assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
           if (empty) {
             assert.strictEqual(
               await rawGit(source, ['show', '-s', '--format=%s', 'HEAD']),
@@ -479,7 +515,7 @@ describe('AppStore assisted push with real local remotes', () => {
           assert.strictEqual(outcome.attempted, false)
           assert.strictEqual(await count(repository), 2)
           assert.strictEqual(await remote.tip(), remote.originalTip)
-          assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+          assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
           if (empty) {
             assert.strictEqual(
               await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -555,7 +591,7 @@ describe('AppStore assisted push with real local remotes', () => {
         assert.strictEqual(outcome.attempted, false)
         assert.strictEqual(await count(repository), 2)
         assert.strictEqual(await remote.tip(), remote.originalTip)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         assert.match(
           assistedCommitErrorCauses(outcome.error)
             .map(error =>
@@ -614,7 +650,7 @@ describe('AppStore assisted push with real local remotes', () => {
       assert.strictEqual(outcome.attempted, false)
       assert.strictEqual(await count(repository), 2)
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+      assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
       if (empty) {
         assert.strictEqual(
           await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -662,7 +698,7 @@ describe('AppStore assisted push with real local remotes', () => {
       assert.match(outcome.error.message, /configuration|normal Push/)
       assert.strictEqual(await count(repository), 2)
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+      assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
       if (empty) {
         assert.strictEqual(
           await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -732,7 +768,7 @@ describe('AppStore assisted push with real local remotes', () => {
           assert.strictEqual(outcome.attempted, false)
           assert.match(outcome.error.message, /remote|normal Push/)
           assert.strictEqual(await count(repository), 2)
-          assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+          assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
           if (empty) {
             assert.strictEqual(
               await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -874,7 +910,7 @@ describe('AppStore assisted push with real local remotes', () => {
       assert.match(outcome.error.message, /invalid.*upstream|upstream.*invalid/)
       assert.strictEqual(await count(repository), 2)
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+      assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
       if (empty) {
         assert.strictEqual(
           await rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
@@ -919,7 +955,7 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.match(outcome.error.message, /prefix|included configuration/)
     assert.strictEqual(await count(repository), 2)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('defaults off, creates local commits, and does not enter a pre-push hook or update the remote', async t => {
@@ -954,7 +990,8 @@ describe('AppStore assisted push with real local remotes', () => {
     const repository = await h.register(source)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     h.dispatcher.setCommitMode(repository, 'manual')
-    const refresh = t.mock.method(h.appStore, '_refreshRepository')
+    const refresh = vi.spyOn(h.appStore, '_refreshRepository')
+    t.onTestFinished(() => refresh.mockRestore())
     assert.strictEqual(
       await h.dispatcher.commitIncludedChanges(repository, {
         summary: 'Manual commit',
@@ -962,10 +999,10 @@ describe('AppStore assisted push with real local remotes', () => {
       }),
       true
     )
-    await Promise.all(refresh.mock.calls.map(call => call.result))
+    await Promise.all(refresh.mock.results.map(result => result.value))
     assert.strictEqual(await count(repository), 2)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(
       h.state(repository).changesState.pushAfterAssistedCommit,
       true
@@ -990,7 +1027,7 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.strictEqual(outcome.kind, 'error')
     assert.strictEqual(await count(repository), 1)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
   })
 
   for (const phase of [
@@ -1008,7 +1045,7 @@ describe('AppStore assisted push with real local remotes', () => {
       const repository = await h.register(source)
       const originalIndex = await optionalBytes(await indexPath(repository))
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         splitResponse(analysis)
       )
       const subscription = h.appStore.onDidUpdate(() => {
@@ -1016,7 +1053,7 @@ describe('AppStore assisted push with real local remotes', () => {
           h.cancel(repository)
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const outcome = await h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -1039,7 +1076,7 @@ describe('AppStore assisted push with real local remotes', () => {
         originalIndex
       )
       assert.strictEqual(h.request(repository).files.length, 2)
-      assert.strictEqual(h.commits.mock.callCount(), 0)
+      assert.strictEqual(h.commits.mock.calls.length, 0)
       assert.strictEqual(h.state(repository).isPushPullFetchInProgress, false)
       assert.strictEqual(isRepositoryGitPaused(repository.path), false)
       assert.strictEqual(
@@ -1061,7 +1098,7 @@ describe('AppStore assisted push with real local remotes', () => {
     const repository = await h.register(source)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     const failure = new Error('Synthetic model failure')
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       throw failure
     })
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
@@ -1072,7 +1109,7 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.ok(assistedCommitErrorCauses(outcome.error).includes(failure))
     assert.strictEqual(await count(repository), 1)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('does not inherit mirror, forced wildcard refspecs, or annotated follow-tags configuration', async t => {
@@ -1207,7 +1244,7 @@ describe('AppStore assisted push with real local remotes', () => {
         explicit ? pushRemote.originalTip : accepted
       )
       assert.strictEqual(await count(repository), 2)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
     })
   }
 
@@ -1262,7 +1299,7 @@ describe('AppStore assisted push with real local remotes', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       await rawGit(repository, [
         'remote',
         'set-url',
@@ -1286,7 +1323,7 @@ describe('AppStore assisted push with real local remotes', () => {
       await replacement.read(['for-each-ref', '--format=%(refname)']),
       ''
     )
-    assert.strictEqual(h.commits.mock.callCount(), 2)
+    assert.strictEqual(h.commits.mock.calls.length, 2)
   })
 
   it('retains all local commits and refuses automatic push to multiple destinations', async t => {
@@ -1359,7 +1396,7 @@ describe('AppStore assisted push with real local remotes', () => {
     await h.dispatcher.changeFileIncluded(repository, other, false)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     h.dispatcher.updateCommitOptions(repository, { signOffCommits: true })
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
@@ -1378,8 +1415,8 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.strictEqual(await remote.tip(), await tip(repository))
     assert.strictEqual(await remote.count(), 3)
     assert.strictEqual(await count(repository), 3)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 2)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 2)
     assert.deepStrictEqual(
       (
         await remote.read([
@@ -1460,8 +1497,8 @@ describe('AppStore assisted push with real local remotes', () => {
       await remote.read(['show', '-s', '--format=%s', remote.remoteRef]),
       'Empty commit'
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
-    assert.strictEqual(h.planner.createClient.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
+    assert.strictEqual(h.planner.createClient.mock.calls.length, 0)
     assert.deepStrictEqual(
       h.state(repository).changesState.commitMessage,
       draft
@@ -1545,11 +1582,11 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.ok(outcome.refreshError)
     assert.strictEqual(await remote.tip(), await tip(repository))
     assert.strictEqual(
-      await getConfigValue(repository, 'branch.master.remote'),
+      await rawGit(repository, ['config', '--get', 'branch.master.remote']),
       'origin'
     )
     assert.strictEqual(
-      await getConfigValue(repository, 'branch.master.merge'),
+      await rawGit(repository, ['config', '--get', 'branch.master.merge']),
       remote.remoteRef
     )
     const state = h.state(repository).changesState.assistedCommit
@@ -1559,7 +1596,7 @@ describe('AppStore assisted push with real local remotes', () => {
       state.runId
     )
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('keeps all local commits after remote rejection and retry pushes the same SHAs with no new model or commits', async t => {
@@ -1575,7 +1612,7 @@ describe('AppStore assisted push with real local remotes', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
@@ -1584,7 +1621,7 @@ describe('AppStore assisted push with real local remotes', () => {
     )
     assert.ok(outcome.kind === 'push-error')
     assert.strictEqual(outcome.attempted, true)
-    assert.match(outcome.error.message, /fixture push rejected/)
+    assert.match(outcome.error.message, /Push failed or was rejected/)
     assert.strictEqual(await count(repository), 3)
     assert.strictEqual(await remote.tip(), remote.originalTip)
     assert.strictEqual(
@@ -1609,8 +1646,8 @@ describe('AppStore assisted push with real local remotes', () => {
     assert.strictEqual(await tip(repository), fullTip)
     assert.strictEqual(await remote.tip(), fullTip)
     assert.strictEqual(await count(repository), 3)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 2)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 2)
     assert.strictEqual(
       h.state(repository).changesState.assistedCommit.kind,
       'idle'
@@ -1652,17 +1689,16 @@ describe('AppStore assisted push with real local remotes', () => {
     const refresh = h.appStore._refreshRepository.bind(h.appStore)
     const failure = new Error('Synthetic refresh failed after remote success')
     let fail = true
-    t.mock.method(
-      h.appStore,
-      '_refreshRepository',
-      async (repo: Repository) => {
+    const refreshSpy = vi
+      .spyOn(h.appStore, '_refreshRepository')
+      .mockImplementation(async (repo: Repository) => {
         const state = h.state(repository).changesState.assistedCommit
         if (fail && state.kind === 'pushing' && state.phase === 'refresh') {
           throw failure
         }
         return refresh(repo)
-      }
-    )
+      })
+    t.onTestFinished(() => refreshSpy.mockRestore())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -1692,6 +1728,6 @@ describe('AppStore assisted push with real local remotes', () => {
       state.runId
     )
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 })

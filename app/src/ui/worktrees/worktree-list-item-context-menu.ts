@@ -1,4 +1,4 @@
-import * as Path from 'path'
+import { platformPathBasename } from '../../lib/path-basename'
 
 import type { IMenuItem } from '../../lib/menu-item'
 import { writeClipboardText } from '../main-process-proxy'
@@ -17,7 +17,7 @@ export function generateWorktreeContextMenuItems(
 ): ReadonlyArray<IMenuItem> {
   const { path, isMainWorktree, isLocked, onRenameWorktree, onRemoveWorktree } =
     config
-  const name = Path.basename(path)
+  const name = platformPathBasename(path)
   const canMutate =
     !isMainWorktree && !isLocked && !isRepositoryAffectedByAssistedCommit(path)
   const items: IMenuItem[] = []

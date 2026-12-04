@@ -1,5 +1,6 @@
-//! Discover fetch remotes without returning credential-bearing URLs.
-use crate::{Repository, args, process, validate_remote};
+//! Discover fetch remotes while preserving their configured URLs exactly.
+//! Transport operations separately review whether a URL is safe to contact.
+use crate::{Repository, args, process};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,13 +41,20 @@ pub enum ManagedRemoteAction {
     SetUrl { name: String, url: String },
 }
 
+/// Remote mutation commands pass the name after `--`, so valid Git names such
+/// as `--remote` do not need the stricter transport/refschema validation used
+/// by fetch and push.
+fn validate_managed_remote_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 4096 && !name.contains('\0')
+}
+
 impl ManagedRemoteAction {
     pub(crate) fn is_supported(&self) -> bool {
         let (name, url) = match self {
             Self::Add { name, url } | Self::SetUrl { name, url } => (name, Some(url)),
             Self::Remove { name } => (name, None),
         };
-        validate_remote(name).is_ok() && url.is_none_or(|value| safe_url(value))
+        validate_managed_remote_name(name) && url.is_none_or(|value| exact_remote_url(value))
     }
 }
 
@@ -119,7 +127,7 @@ pub async fn safe_fetch_remotes(path: &Path) -> Result<Value> {
         let Ok(url) = std::str::from_utf8(bytes) else {
             return Ok(Value::Null);
         };
-        if !safe_url(url) {
+        if !exact_remote_url(url) {
             return Ok(Value::Null);
         }
         remotes.push(json!({"name":name,"url":url}));
@@ -288,17 +296,31 @@ fn remote_names(data: &[u8]) -> Result<Option<RemoteNames>> {
     Ok(Some(RemoteNames { active, cleared }))
 }
 
-/// Preserve the exact URL for editable settings. Ambiguous URL forms stay on
-/// the old path rather than exposing a secret or silently changing the URL.
+/// Preserve the exact configured URL for editable settings and display. This
+/// representation check does not approve the URL for transport: control
+/// NUL is rejected because it cannot be represented in Git configuration,
+/// while credentials, queries, fragments, whitespace, local paths and
+/// SCP-style forms are kept byte-for-byte as the legacy renderer contract requires.
+pub(crate) fn exact_remote_url(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 16384 && !value.contains('\0')
+}
+
+/// Review whether a URL may be contacted by a typed transport operation.
+/// Ambiguous or credential-bearing forms remain unsupported there even though
+/// remote discovery preserves them exactly for display and editing.
 pub(crate) fn safe_url(value: &str) -> bool {
-    if value.is_empty() || value.len() > 16384 || value.chars().any(char::is_control) {
+    if value.is_empty() || value.len() > 16384 {
         return false;
     }
     // Without a colon Git interprets the value as a local filesystem path,
-    // including names containing @, ? or #. These are not URL userinfo,
-    // queries or fragments; retain them exactly as for ./ and absolute paths.
+    // including names containing @, ?, # or whitespace/control characters.
+    // These are not URL userinfo, queries or fragments; retain them exactly
+    // as for ./ and absolute paths.
     if !value.contains(':') {
         return true;
+    }
+    if value.chars().any(char::is_control) {
+        return false;
     }
     // Git accepts an IPv6 literal in brackets in SCP-style remote syntax.
     // Permit only the credential-free or conventional `git@` forms, and parse
@@ -368,7 +390,7 @@ pub(crate) fn safe_url(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ManagedRemoteAction, remote_names, safe_url};
+    use super::{ManagedRemoteAction, remote_names, safe_url, validate_managed_remote_name};
 
     #[test]
     fn debug_output_does_not_include_remote_credentials() {
@@ -381,8 +403,18 @@ mod tests {
         assert!(debug.contains("<redacted>"));
     }
 
+    #[test]
+    fn managed_remote_validation_preserves_dash_and_dot_names() {
+        for name in ["--remote", ".hidden", "origin", "remote with spaces"] {
+            assert!(validate_managed_remote_name(name));
+        }
+        for name in ["", &"x".repeat(4097)] {
+            assert!(!validate_managed_remote_name(name));
+        }
+    }
+
     #[tokio::test]
-    async fn unsupported_url_is_rejected_before_account_or_git_mutation() {
+    async fn credential_bearing_remote_url_is_preserved_exactly() {
         let root =
             std::env::temp_dir().join(format!("desktop-remote-preflight-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
@@ -394,12 +426,7 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        let registry = root.join("invalid-registry.json");
-        std::fs::write(&registry, "not valid json").unwrap();
-        let repository = crate::Repository::open(&root)
-            .await
-            .unwrap()
-            .with_registry(crate::Registry::new(registry));
+        let repository = crate::Repository::open(&root).await.unwrap();
         let value = repository
             .execute(crate::Operation::ManageRemote {
                 action: ManagedRemoteAction::Add {
@@ -409,14 +436,22 @@ mod tests {
             })
             .await
             .unwrap();
-        assert_eq!(value, serde_json::json!({"kind":"unsupported"}));
+        assert_eq!(value, serde_json::json!({"kind":"updated"}));
         let output = std::process::Command::new("git")
             .arg("-C")
             .arg(&root)
             .args(["config", "--local", "--get", "remote.origin.url"])
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), Some(1));
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim_end(),
+            "https://user:synthetic-secret@example.invalid/repo"
+        );
+        assert_eq!(
+            super::safe_remote_url(&root, "origin").await.unwrap(),
+            serde_json::json!({"kind":"unsupported"})
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -703,6 +738,30 @@ mod tests {
     }
 
     #[test]
+    fn exact_remote_representation_preserves_legacy_urls() {
+        for value in [
+            "https://user:secret@host/repo",
+            "https://host/repo?token=secret",
+            "https://host/repo#secret",
+            "ssh://token@host/repo",
+            "token@host:repo",
+            "token@[::1]:repo",
+            "ext::command",
+            "-host:repo",
+            "host:repo?token=secret",
+            "C:project",
+        ] {
+            assert!(super::exact_remote_url(value), "{value}");
+        }
+        for value in ["https://host/repo\nsecret", " \t/path/with spaces\t \r\n"] {
+            assert!(super::exact_remote_url(value), "{value}");
+        }
+        for value in ["", "https://host/repo\0secret", &"x".repeat(16385)] {
+            assert!(!super::exact_remote_url(value), "{value}");
+        }
+    }
+
+    #[test]
     fn rejects_ambiguous_and_credential_bearing_urls() {
         for value in [
             "https://github.com/owner/repo.git",
@@ -716,6 +775,8 @@ mod tests {
             "git@local-repo",
             "local?repo",
             "local#repo",
+            "local\tpath with spaces",
+            " /path/with spaces\t \r\n",
         ] {
             assert!(safe_url(value), "{value}");
         }

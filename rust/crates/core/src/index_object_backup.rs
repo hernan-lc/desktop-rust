@@ -392,12 +392,7 @@ mod tests {
             .join(&payload_oid);
         fs::create_dir_all(target.parent().unwrap()).unwrap();
         fs::write(&target, payload).unwrap();
-        let alias = format!(
-            "!f() {{ printf 'LocalMediaDir=%s\\nLfsStorageDir=%s\\n' '{}' '{}'; }}; f",
-            media.display(),
-            storage.display()
-        );
-        git(&["config", "alias.lfs", &alias]);
+        git(&["config", "lfs.storage", storage.to_str().unwrap()]);
         let pointer = format!(
             "version https://git-lfs.github.com/spec/v1\noid sha256:{payload_oid}\nsize {}\n",
             payload.len()

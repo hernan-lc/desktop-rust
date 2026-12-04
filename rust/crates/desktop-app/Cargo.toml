@@ -1,6 +1,6 @@
 [package]
 name = "desktop-app"
-description = "GitHub Desktop application shell built directly on tao + wry (no Tauri, no Electron)."
+description = "GitHub Desktop application shell built directly on tao + wry (no Tauri)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,10 +13,9 @@ path = "src/main.rs"
 
 [features]
 # Packaged binaries must never read assets from the build checkout.
-packaged-ui = ["desktop_core/packaged-ui", "desktop_backend/packaged-runtime"]
+packaged-ui = ["desktop_backend/packaged-runtime"]
 
 [dependencies]
-desktop_core.workspace = true
 desktop_backend = { package = "desktop-core", path = "../core" }
 tokio.workspace = true
 serde.workspace = true
@@ -31,10 +30,16 @@ muda.workspace = true
 rfd.workspace = true
 arboard.workspace = true
 include_dir = "0.7"
+reqwest.workspace = true
+sha1 = "0.10.7"
+sha2 = "0.10.9"
 uuid = { workspace = true, features = ["serde"] }
 url = "2"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[dev-dependencies]
+base64.workspace = true
+
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(not(any(target_os = "windows", target_os = "macos")))'.dependencies]

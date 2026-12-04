@@ -22,7 +22,6 @@ import {
   acquireAssistedCommitGitLease,
   getAssistedCommitProtectedPaths,
   protectAssistedCommitResources,
-  requireRepositoryGitAsyncOwnership,
   withoutRepositoryGitAccess,
 } from '../git/repository-operation'
 import { useRepoRulesLogic as repoRulesEnabled } from '../helpers/repo-rules'
@@ -56,7 +55,6 @@ export async function executeAssistedCommitRun(
   prepared: IAssistedCommitPreparedIntent | undefined,
   services: IAssistedCommitExecution
 ): Promise<IAssistedCommitResult> {
-  requireRepositoryGitAsyncOwnership()
   const { state, context, dialogs, readers, selections, push } = services
   const repository = run.repository
   state.runs.set(repository.id, run)
@@ -90,16 +88,22 @@ export async function executeAssistedCommitRun(
     state.intents.delete(request.intent)
   }
   context.assertInputs(run)
-  state.protect(run, await getAssistedCommitProtectedPaths(repository.path))
+  state.protect(
+    run,
+    await getAssistedCommitProtectedPaths(repository.path, {
+      tolerateObjectRoutingDiagnostics: true,
+    })
+  )
   run.originalResourceProtection = run.resourceProtection
-  const verifiedVersions = await readers.read(repository, run, async () => {
+  const verifiedVersions = await readers.read(repository, run, async scope => {
     if (run.pushAfterAssistedCommit && run.pushDestination === undefined) {
       run.pushDestination = await push.readDestination(
         repository,
-        run.initialState
+        run.initialState,
+        scope
       )
     }
-    return selections.verifyRequested(repository, run.request.files)
+    return selections.verifyRequested(repository, run.request.files, scope)
   })
   if (run.inputVersions === undefined) {
     run.inputVersions = verifiedVersions
@@ -140,7 +144,12 @@ export async function executeAssistedCommitRun(
     cancelRequested: false,
   })
   context.check(run)
-  state.protect(run, await getAssistedCommitProtectedPaths(repository.path))
+  state.protect(
+    run,
+    await getAssistedCommitProtectedPaths(repository.path, {
+      tolerateObjectRoutingDiagnostics: true,
+    })
+  )
   context.check(run)
   run.lease = await acquireAssistedCommitGitLease(
     repository.path,
@@ -149,14 +158,14 @@ export async function executeAssistedCommitRun(
   )
   await context.assertFreshInputs(run)
   await run.lease.run(
-    () => selections.verifyRequested(repository, run.request.files),
+    scope => selections.verifyRequested(repository, run.request.files, scope),
     true
   )
   await context.assertFreshInputs(run)
   const onProgress = (progress: AssistedCommitProgress) =>
     withoutRepositoryGitAccess(() => context.progress(run, progress))
   const options = { signal: run.controller.signal, onProgress }
-  const result = await run.lease.run(() =>
+  const result = await run.lease.run(scope =>
     withAssistedCommitSnapshot(
       repository,
       run.request,
@@ -164,7 +173,7 @@ export async function executeAssistedCommitRun(
         run.snapshot = snapshot
         context.check(run)
         selections.assertCapturedHead(run, snapshot.originalHead)
-        await selections.verifyRequested(repository, run.request.files)
+        await selections.verifyRequested(repository, run.request.files, scope)
         await context.assertFreshInputs(run)
         run.snapshotAuthorized = true
         selections.retire(repository, run.request.files)
@@ -290,7 +299,7 @@ export async function executeAssistedCommitRun(
         run.recoveryCapability = result
         return result
       },
-      options
+      { ...options, scope }
     )
   )
   return result

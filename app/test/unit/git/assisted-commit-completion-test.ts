@@ -1,6 +1,6 @@
 /* eslint-disable no-sync */
 import assert from 'node:assert'
-import { describe, it } from 'vitest'
+import { afterEach, beforeEach, describe, it } from 'vitest'
 import { existsSync } from 'fs'
 import { readFile, rename, stat, symlink, utimes, writeFile } from 'fs/promises'
 import { join } from 'path'
@@ -18,8 +18,15 @@ import {
   count,
 } from '../../helpers/assisted-commit'
 import { createTempDirectory } from '../../helpers/temp'
+import {
+  installNodeHostBridge,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 
 describe('assisted local completion fence', () => {
+  beforeEach(() => installNodeHostBridge())
+  afterEach(() => uninstallNodeHostBridge())
+
   it('restores the original index timestamp so native racy-stat entries cannot become falsely clean', async t => {
     const repository = await seed(t, { selected: 'before\n' })
     await writeFile(join(repository.path, 'selected'), 'AFTER!\n')
@@ -46,14 +53,18 @@ describe('assisted local completion fence', () => {
     const result = await single(repository, await request(repository))
     const enter = await prepareAssistedCommitTransactionForPush(
       result,
-      async () => () => {}
+      async () => ({
+        verify: async () => {},
+        fenceIds: [],
+        releaseFenceIds: [],
+      })
     )
     const saved = join(await createTempDirectory(t), 'saved')
     const parent = join(repository.path, 'directory')
     await rename(parent, saved)
     await symlink(saved, parent, __WIN32__ ? 'junction' : 'dir')
-    assert.throws(
-      enter,
+    await assert.rejects(
+      () => enter.verify(),
       error =>
         error instanceof AssistedCommitError &&
         error.code === 'unsafe-selection'
@@ -82,7 +93,7 @@ describe('assisted local completion fence', () => {
             join(repository.path, '.git', 'refs', 'heads', 'master.lock')
           )
         )
-        return () => {}
+        return { verify: async () => {}, fenceIds: [], releaseFenceIds: [] }
       },
       { signal: controller.signal }
     )
@@ -92,8 +103,8 @@ describe('assisted local completion fence', () => {
       false
     )
     controller.abort()
-    assert.throws(
-      enter,
+    await assert.rejects(
+      () => enter.verify(),
       error =>
         error instanceof AssistedCommitError && error.code === 'cancelled'
     )
@@ -111,11 +122,15 @@ describe('assisted local completion fence', () => {
     const result = await single(repository, await request(repository))
     const enter = await prepareAssistedCommitTransactionForPush(
       result,
-      async () => () => {}
+      async () => ({
+        verify: async () => {},
+        fenceIds: [],
+        releaseFenceIds: [],
+      })
     )
-    enter()
-    assert.throws(
-      enter,
+    await enter.verify()
+    await assert.rejects(
+      () => enter.verify(),
       error => error instanceof AssistedCommitError && error.code === 'disposed'
     )
     await assert.rejects(
@@ -131,11 +146,15 @@ describe('assisted local completion fence', () => {
     const result = await single(repository, await request(repository))
     const enter = await prepareAssistedCommitTransactionForPush(
       result,
-      async () => () => {}
+      async () => ({
+        verify: async () => {},
+        fenceIds: [],
+        releaseFenceIds: [],
+      })
     )
     await writeFile(join(repository.path, 'selected'), 'changed before spawn\n')
-    assert.throws(
-      enter,
+    await assert.rejects(
+      () => enter.verify(),
       error =>
         error instanceof AssistedCommitError &&
         error.code === 'selection-changed'

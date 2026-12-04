@@ -14,7 +14,7 @@ import {
 describe('IPC channel contract', () => {
   type AssertExactUnion<TExpected, TActual> = [
     Exclude<TExpected, TActual>,
-    Exclude<TActual, TExpected>
+    Exclude<TActual, TExpected>,
   ] extends [never, never]
     ? true
     : never
@@ -30,7 +30,6 @@ describe('IPC channel contract', () => {
     'update-preferred-app-menu-item-labels',
     'uncaught-exception',
     'send-error-report',
-    'unsafe-open-directory',
     'menu-event',
     'log',
     'will-quit',
@@ -77,13 +76,10 @@ describe('IPC channel contract', () => {
     'get-path',
     'get-app-architecture',
     'get-app-path',
-    'get-exec-path',
     'is-running-under-arm64-translation',
     'move-to-trash',
     'show-item-in-folder',
     'write-clipboard-text',
-    'confirm-reveal-directory',
-    'show-contextual-menu',
     'is-window-focused',
     'open-external',
     'desktop.io.open-path',

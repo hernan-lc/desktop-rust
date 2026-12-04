@@ -6,6 +6,98 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+fn quote_config_parameter(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn assisted_config_suffix(remote: &str, raw_url: &str, source: &str) -> String {
+    let property = if source == "push-url" {
+        "pushurl"
+    } else {
+        "url"
+    };
+    [
+        format!("remote.{remote}.{property}="),
+        format!("remote.{remote}.{property}={raw_url}"),
+        format!("remote.{remote}.mirror=false"),
+    ]
+    .iter()
+    .map(|value| quote_config_parameter(value))
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+fn validate_assisted(
+    assisted: &crate::protocol::RendererAssistedPush,
+    remote: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        matches!(assisted.expected_tip.len(), 40 | 64)
+            && assisted
+                .expected_tip
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+        "Invalid assisted push commit"
+    );
+    anyhow::ensure!(
+        assisted.remote_ref.starts_with("refs/heads/")
+            && assisted.remote_ref.len() <= 4096
+            && !assisted.remote_ref.contains('\0'),
+        "Invalid assisted push destination"
+    );
+    anyhow::ensure!(
+        matches!(assisted.push_url_source.as_str(), "push-url" | "fetch-url"),
+        "Invalid assisted push URL source"
+    );
+    anyhow::ensure!(
+        !assisted.raw_push_url.is_empty()
+            && assisted.raw_push_url.len() <= 16 * 1024
+            && !assisted.raw_push_url.contains('\0'),
+        "Invalid assisted push URL"
+    );
+    anyhow::ensure!(
+        !assisted.configured_url.is_empty()
+            && assisted.configured_url.len() <= 16 * 1024
+            && !assisted.configured_url.contains('\0'),
+        "Invalid assisted remote URL"
+    );
+    anyhow::ensure!(
+        assisted.config_parameters.len() <= 256 * 1024
+            && !assisted.config_parameters.contains('\0'),
+        "Invalid assisted push configuration"
+    );
+    let suffix = assisted_config_suffix(remote, &assisted.raw_push_url, &assisted.push_url_source);
+    anyhow::ensure!(
+        assisted.config_parameters == suffix
+            || assisted.config_parameters.ends_with(&format!(" {suffix}")),
+        "Assisted push configuration does not preserve the reviewed destination"
+    );
+    Ok(())
+}
+
+async fn approve_push_entry() -> anyhow::Result<()> {
+    let (sender, request_id) = crate::hook_progress::sender().ok_or_else(|| {
+        anyhow::anyhow!("Push entry verification requires an owning backend request")
+    })?;
+    let mut decision = crate::hook_decision::PendingDecision::new()?;
+    let sent = sender
+        .send((
+            request_id,
+            crate::hook_progress::CommitEvent::HookDecision {
+                decision_id: decision.id(),
+                output: String::new(),
+                hook_name: None,
+            },
+        ))
+        .await
+        .is_ok();
+    anyhow::ensure!(
+        sent && decision.wait().await,
+        "Push entry verification was rejected"
+    );
+    Ok(())
+}
+
 impl Repository {
     async fn pre_push_hook_path(&self) -> Result<std::path::PathBuf> {
         let path = self
@@ -53,12 +145,27 @@ impl Repository {
             }
             Err(_) => anyhow::bail!("Cannot review pre-push hook"),
         };
-        let file = std::fs::OpenOptions::new()
+        let file = match std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
             .open(&path)
-            .map_err(|_| anyhow::anyhow!("Cannot review pre-push hook"))?;
+        {
+            Ok(file) => file,
+            Err(error)
+                if link.file_type().is_symlink()
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+            {
+                return Ok(b"missing".to_vec());
+            }
+            Err(_) => anyhow::bail!("Cannot review pre-push hook"),
+        };
         let before = file.metadata()?;
+        if before.is_file() && before.mode() & 0o111 == 0 {
+            return Ok(b"missing".to_vec());
+        }
         ensure!(
             before.is_file() && before.len() <= 1024 * 1024,
             "Pre-push hook cannot be safely reviewed"
@@ -155,17 +262,34 @@ impl Repository {
         }
     }
 
-    async fn push_destinations(&self, remote: &str) -> Result<Vec<String>> {
-        let output = self
-            .run(&args(&[
-                "remote", "get-url", "--push", "--all", "--", remote,
-            ]))
-            .await?;
+    async fn push_destinations(
+        &self,
+        remote: &str,
+        config_parameters: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let command = args(&["remote", "get-url", "--push", "--all", "--", remote]);
+        let output = match config_parameters {
+            Some(parameters) => {
+                let environment = std::collections::BTreeMap::from([(
+                    "GIT_CONFIG_PARAMETERS".to_owned(),
+                    Some(parameters.to_owned()),
+                )]);
+                process::run_without_git_config_with_environment(&self.path, &command, &environment)
+                    .await?
+            }
+            None => self.run(&command).await?,
+        };
         ensure!(output.code == 0, "Cannot inspect push destinations");
         let urls = std::str::from_utf8(&output.stdout)?
             .strip_suffix('\n')
             .ok_or_else(|| anyhow::anyhow!("Invalid push destinations"))?;
-        let urls: Vec<String> = urls.split('\n').map(str::to_owned).collect();
+        let mut lines: Vec<&str> = urls.split('\n').collect();
+        if config_parameters.is_some()
+            && let Some(reset) = lines.iter().rposition(|line| line.is_empty())
+        {
+            lines.drain(..=reset);
+        }
+        let urls: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
         ensure!(
             !urls.is_empty()
                 && urls.len() <= 32
@@ -198,6 +322,33 @@ impl Repository {
         &self,
         request: &RendererPushRequest,
     ) -> Result<(String, Vec<String>)> {
+        if let Some(proxy) = &request.proxy {
+            proxy.validate()?;
+        }
+        if let Some(account) = &request.account {
+            crate::StoredAccount {
+                revision: 0,
+                assignment: crate::AccountAssignment::Assigned {
+                    host: account.host.clone(),
+                    login: account.login.clone(),
+                    id: account.id,
+                },
+                association: None,
+                source_remote: None,
+            }
+            .validate()?;
+            ensure!(
+                request.assisted.is_none(),
+                "Push account credentials cannot be combined with assisted publication"
+            );
+        }
+        if let Some(assisted) = &request.assisted {
+            validate_assisted(assisted, &request.remote)?;
+            ensure!(
+                request.tags.is_empty() && !request.force_with_lease && !request.no_verify,
+                "Assisted push cannot force, verify-skip, or publish tags"
+            );
+        }
         for variable in [
             "GIT_DIR",
             "GIT_WORK_TREE",
@@ -245,14 +396,53 @@ impl Repository {
                 &request.remote,
             ]))
             .await?;
+        let configured_url = request
+            .assisted
+            .as_ref()
+            .map(|assisted| assisted.configured_url.as_str())
+            .unwrap_or(request.expected_url.as_str());
         ensure!(
             fetch_url.code == 0
-                && fetch_url.stdout.strip_suffix(b"\n") == Some(request.expected_url.as_bytes()),
+                && fetch_url.stdout.strip_suffix(b"\n") == Some(configured_url.as_bytes()),
             "Remote changed; refresh before pushing"
         );
-        let destinations = self.push_destinations(&request.remote).await?;
+        let destinations = self
+            .push_destinations(
+                &request.remote,
+                request
+                    .assisted
+                    .as_ref()
+                    .map(|assisted| assisted.config_parameters.as_str()),
+            )
+            .await?;
+        if request.assisted.is_some() {
+            ensure!(
+                destinations
+                    .iter()
+                    .all(|destination| destination == &request.expected_url),
+                "Assisted push destination changed; refresh before pushing"
+            );
+        }
         self.push_reference("heads", &request.local_branch, true)
             .await?;
+        if let Some(assisted) = &request.assisted {
+            let checked = self
+                .run(&args(&["check-ref-format", &assisted.remote_ref]))
+                .await?;
+            ensure!(checked.code == 0, "Invalid assisted push destination");
+            let tip = self
+                .run(&args(&[
+                    "rev-parse",
+                    "--verify",
+                    &format!("{}^{{commit}}", assisted.expected_tip),
+                ]))
+                .await?;
+            ensure!(
+                tip.code == 0
+                    && tip.stdout.strip_suffix(b"\n") == Some(assisted.expected_tip.as_bytes()),
+                "Assisted push commit no longer exists"
+            );
+        }
         self.push_reference(
             "heads",
             request
@@ -341,25 +531,42 @@ impl Repository {
             )
             .await?;
         let mut command = args(&["push"]);
-        if request.remote_branch.is_none() {
-            command.push("--set-upstream".into());
-        } else if request.force_with_lease {
-            command.push("--force-with-lease".into());
-        }
-        if request.no_verify {
-            command.push("--no-verify".into());
-        }
-        if request.report_progress {
-            command.push("--progress".into());
-        }
-        command.extend(args(&[
-            "--",
-            &request.remote,
-            &format!("{source}:{destination}"),
-        ]));
-        for name in &request.tags {
-            let tag = self.push_reference("tags", name, true).await?;
-            command.push(format!("{tag}:{tag}").into());
+        if let Some(assisted) = &request.assisted {
+            command.extend(args(&[
+                "--no-force",
+                "--no-mirror",
+                "--no-follow-tags",
+                "--recurse-submodules=no",
+            ]));
+            if request.report_progress {
+                command.push("--progress".into());
+            }
+            command.extend(args(&[
+                "--",
+                &request.remote,
+                &format!("{}:{}", assisted.expected_tip, assisted.remote_ref),
+            ]));
+        } else {
+            if request.remote_branch.is_none() {
+                command.push("--set-upstream".into());
+            } else if request.force_with_lease {
+                command.push("--force-with-lease".into());
+            }
+            if request.no_verify {
+                command.push("--no-verify".into());
+            }
+            if request.report_progress {
+                command.push("--progress".into());
+            }
+            command.extend(args(&[
+                "--",
+                &request.remote,
+                &format!("{source}:{destination}"),
+            ]));
+            for name in &request.tags {
+                let tag = self.push_reference("tags", name, true).await?;
+                command.push(format!("{tag}:{tag}").into());
+            }
         }
         ensure!(
             !self.push_requires_legacy_hooks(request).await?,
@@ -401,12 +608,26 @@ impl Repository {
             );
             None
         };
+        if request.assisted.is_some() {
+            approve_push_entry().await?;
+        }
+        // All awaited review and entry-approval work is over. The command
+        // preparation below reaches spawn without yielding; certify here, not
+        // at request admission, where awaited hooks/review could hide drift.
+        self.verify_assisted_commit_fences(&request.fence_ids)?;
         let (output, hook_failed) = process::run_bound_remote_push(
             &self.path,
             &command,
-            request.report_progress,
-            trace_hooks,
-            proxy,
+            process::BoundRemotePushOptions {
+                report_progress: request.report_progress,
+                observe_hooks: trace_hooks,
+                hook_proxy: proxy,
+                proxy: request.proxy.as_ref(),
+                operation_config_parameters: request
+                    .assisted
+                    .as_ref()
+                    .map(|assisted| assisted.config_parameters.as_str()),
+            },
         )
         .await?;
         Ok(
@@ -456,6 +677,7 @@ mod tests {
             let url = root.join("remote.git").to_string_lossy().into_owned();
             git(&src, &["remote", "add", "origin", &url]);
             let request = RendererPushRequest {
+                fence_ids: vec![],
                 remote: "origin".into(),
                 expected_url: url,
                 local_branch: "main".into(),
@@ -466,6 +688,9 @@ mod tests {
                 report_progress: false,
                 require_hook_callbacks: false,
                 interactive_hook_decision: false,
+                proxy: None,
+                account: None,
+                assisted: None,
             };
             (Self(root), request)
         }
@@ -474,6 +699,83 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[tokio::test]
+    async fn host_fence_precondition_rejects_drift_before_push_mutation() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        let repo = Repository::open(&src).await.unwrap();
+        let captured = repo
+            .assisted_commit_fence_capture(
+                vec![src.join("file").to_str().unwrap().into()],
+                crate::protocol::AssistedCommitFenceMode::Versions,
+                4096,
+            )
+            .await
+            .unwrap();
+        let id = captured["fence_id"].as_str().unwrap().to_owned();
+        request.fence_ids = vec![id.clone()];
+        let preview = repo.renderer_push_preview(&request).await.unwrap();
+        let basis = preview["basis"].as_str().unwrap();
+        fs::write(src.join("file"), "changed after review").unwrap();
+        let error = repo.renderer_push(&request, basis).await.unwrap_err();
+        assert!(
+            error.is::<crate::file_version_fence::FenceMismatch>(),
+            "{error:#}"
+        );
+        let remote = std::process::Command::new("git")
+            .arg("-C")
+            .arg(fixture.0.join("remote.git"))
+            .args(["show-ref", "--verify", "refs/heads/main"])
+            .output()
+            .unwrap();
+        assert!(
+            !remote.status.success(),
+            "Push must not update the remote before fencing"
+        );
+        repo.assisted_commit_fence_release(&id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn dangling_pre_push_hook_is_absent_but_a_new_target_invalidates_review() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        let target = src.join(".git/hooks/target");
+        symlink(&target, src.join(".git/hooks/pre-push")).unwrap();
+        request.require_hook_callbacks = true;
+        let repo = Repository::open(&src).await.unwrap();
+        assert_eq!(repo.pre_push_hook_fingerprint().await.unwrap(), b"missing");
+        let (basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        fs::write(&target, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+        let (updated_basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        assert_ne!(basis, updated_basis);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn non_executable_pre_push_is_ignored_until_its_mode_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        let hook = src.join(".git/hooks/pre-push");
+        fs::File::create(&hook)
+            .unwrap()
+            .set_len(1024 * 1024 + 1)
+            .unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o644)).unwrap();
+        request.require_hook_callbacks = true;
+        let repo = Repository::open(&src).await.unwrap();
+        let (basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        let (inactive_basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        assert_eq!(basis, inactive_basis);
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        let (active_basis, _) = repo.renderer_push_review(&request).await.unwrap();
+        assert_ne!(basis, active_basis);
     }
 
     #[cfg(unix)]
@@ -522,9 +824,11 @@ mod tests {
                     crate::hook_progress::CommitEvent::HookDecision {
                         decision_id,
                         output,
+                        hook_name,
                     },
                 )) = receiver.recv().await
                 {
+                    assert_eq!(hook_name, Some("pre-push"));
                     use base64::Engine as _;
                     assert!(
                         String::from_utf8(
@@ -726,10 +1030,17 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn interactive_pre_push_drains_large_successful_hook_output() {
+    async fn interactive_pre_push_drains_large_output_in_a_busy_hooks_directory() {
         use std::os::unix::fs::PermissionsExt;
         let (fixture, mut request) = Fixture::new();
         let src = fixture.0.join("source");
+        for index in 0..4097 {
+            fs::write(
+                src.join(".git/hooks").join(format!("unrelated-{index}")),
+                b"",
+            )
+            .unwrap();
+        }
         let hook = src.join(".git/hooks/pre-push");
         fs::write(&hook, "#!/bin/sh\nhead -c 1572864 /dev/zero\n").unwrap();
         fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
@@ -835,6 +1146,97 @@ mod tests {
                 git(&src, &["rev-parse", "HEAD"])
             );
         }
+    }
+
+    fn explicit_account() -> crate::CloneAccount {
+        crate::CloneAccount {
+            host: "github.com".into(),
+            login: "alice".into(),
+            id: 42,
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_account_rejects_assisted_combination() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        request.account = Some(explicit_account());
+        let repo = Repository::open(&src).await.unwrap();
+        request.assisted = Some(crate::RendererAssistedPush {
+            expected_tip: "0".repeat(40),
+            remote_ref: "refs/heads/main".into(),
+            raw_push_url: "https://example.invalid/owner/repo".into(),
+            push_url_source: "push-url".into(),
+            configured_url: "https://example.invalid/owner/repo".into(),
+            config_parameters: "'remote.origin.pushurl=' 'remote.origin.pushurl=https://example.invalid/owner/repo' 'remote.origin.mirror=false'".into(),
+        });
+        assert_eq!(
+            repo.renderer_push_review(&request)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "Push account credentials cannot be combined with assisted publication"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_account_rejects_invalid_actor_ids() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        let repo = Repository::open(&src).await.unwrap();
+        for id in [0, 9_007_199_254_740_992] {
+            request.account = Some(crate::CloneAccount {
+                host: "github.com".into(),
+                login: "alice".into(),
+                id,
+            });
+            assert_eq!(
+                repo.renderer_push_review(&request)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+                "Invalid repository account actor ID"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_account_rejects_a_different_destination_host() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        request.account = Some(explicit_account());
+        // The review path would reject this URL against the configured remote;
+        // the credential scope must reject it against the chosen account first.
+        request.expected_url = "https://enterprise.example/owner/repo".into();
+        let repo = Repository::open(&src).await.unwrap();
+        let error = repo
+            .execute(crate::Operation::RendererPush {
+                request,
+                basis: "0".repeat(64),
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Push account belongs to a different host"
+        );
+    }
+
+    #[tokio::test]
+    async fn explicit_account_rejects_a_non_https_destination() {
+        let (fixture, mut request) = Fixture::new();
+        let src = fixture.0.join("source");
+        request.account = Some(explicit_account());
+        request.expected_url = "ssh://git@github.com/owner/repo".into();
+        let repo = Repository::open(&src).await.unwrap();
+        assert!(
+            repo.execute(crate::Operation::RendererPush {
+                request,
+                basis: "0".repeat(64),
+            })
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]

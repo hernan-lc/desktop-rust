@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AppStore } from '../../../src/lib/stores/app-store'
 
-vi.mock('keytar', () => ({ default: {} }))
 vi.mock('../../../src/lib/custom-integration', () => ({
   TargetPathArgument: '$PATH',
   isValidCustomIntegration: vi.fn(),
@@ -24,7 +23,9 @@ describe('remote branch deletion cleanup', () => {
       throw new Error('refresh failed')
     }
 
-    await expect(store._deleteReviewedRemoteBranch(repository, review)).rejects.toBe(failure)
+    await expect(
+      store._deleteReviewedRemoteBranch(repository, review)
+    ).rejects.toBe(failure)
     expect(events).toEqual(['delete', 'refresh'])
   })
 })

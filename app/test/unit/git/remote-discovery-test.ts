@@ -1,16 +1,32 @@
 import assert from 'node:assert'
+import { spawnSync } from 'node:child_process'
 import { beforeEach, describe, it } from 'vitest'
 import { writeFile } from 'node:fs/promises'
 import * as Path from 'node:path'
 
-import { git } from '../../../src/lib/git/core'
-import { getRemotes, getRemoteURL } from '../../../src/lib/git/remote'
-import { getConfigValue, setConfigValue } from '../../../src/lib/git/config'
+import { git } from '../../helpers/legacy-git'
+import { getRemotes } from '../../../src/lib/git/remote'
 import { isolateGitConfig } from '../../helpers/git-config'
 import {
   setupEmptyDirectory,
   setupEmptyRepository,
 } from '../../helpers/repositories'
+
+const setConfigValue = async (
+  repository: Awaited<ReturnType<typeof setupEmptyRepository>>,
+  name: string,
+  value: string
+) => {
+  const result = await git(
+    ['config', name, value],
+    repository.path,
+    'test config'
+  )
+  assert.strictEqual(result.exitCode, 0, result.stderr)
+}
+
+// The Rust backend runs the system Git, not dugite's.
+const rustBackend = process.env.DESKTOP_TEST_RUST_BACKEND === '1'
 
 describe('git/remote discovery', () => {
   beforeEach(isolateGitConfig)
@@ -42,7 +58,6 @@ describe('git/remote discovery', () => {
     assert.deepStrictEqual(await getRemotes(repository), [
       { name: 'origin', url },
     ])
-    assert.strictEqual(await getRemoteURL(repository, 'origin'), url)
   })
 
   it('returns each configured remote once in alphabetical order', async t => {
@@ -118,7 +133,7 @@ describe('git/remote discovery', () => {
   })
 
   for (const rewritten of [false, true]) {
-    it(`lists unused remotes without changing credential policy (rewritten=${rewritten})`, async t => {
+    it(`preserves credential-bearing remotes without changing transfer policy (rewritten=${rewritten})`, async t => {
       const repository = await setupEmptyRepository(t)
       const originURL = 'https://example.invalid/healthy.git'
       const unusedURL =
@@ -145,7 +160,13 @@ describe('git/remote discovery', () => {
         { name: 'unused', url: unusedURL },
       ])
       assert.strictEqual(
-        await getConfigValue(repository, 'transfer.credentialsInUrl'),
+        (
+          await git(
+            ['config', '--get', 'transfer.credentialsInUrl'],
+            repository.path,
+            'read test config'
+          )
+        ).stdout.trim(),
         'die'
       )
 
@@ -238,11 +259,24 @@ describe('git/remote discovery', () => {
       'resolve the configured remote URL'
     )
     assert.ok(resolved.stdout.endsWith('\n'))
-    const resolvedUrl = resolved.stdout.slice(0, -1)
-    const version = await git(['--version'], repository.path, 'inspect Git version')
+    const resolvedUrl = rustBackend
+      ? spawnSync('git', ['ls-remote', '--get-url', '--', 'replaced'], {
+          cwd: repository.path,
+          encoding: 'utf8',
+        }).stdout.trimEnd()
+      : resolved.stdout.slice(0, -1)
+    const version = await git(
+      ['--version'],
+      repository.path,
+      'inspect Git version'
+    )
     const parsed = /^git version (\d+)\.(\d+)/.exec(version.stdout)
     assert.ok(parsed, `Could not parse Git version: ${version.stdout}`)
-    if (Number(parsed[1]) > 2 || (Number(parsed[1]) === 2 && Number(parsed[2]) >= 56)) {
+    if (
+      !rustBackend &&
+      (Number(parsed[1]) > 2 ||
+        (Number(parsed[1]) === 2 && Number(parsed[2]) >= 56))
+    ) {
       assert.strictEqual(resolvedUrl, '/replacement')
     }
     assert.deepStrictEqual(await getRemotes(repository), [
@@ -264,8 +298,8 @@ describe('git/remote discovery', () => {
     const repository = await setupEmptyRepository(t)
     await writeFile(Path.join(repository.path, '.git', 'config'), '[invalid')
 
-    await assert.rejects(getRemotes(repository), /bad config/)
-    await assert.rejects(getRemoteURL(repository, 'origin'), /bad config/)
+    const rejection = /bad config|Unable to inspect Git repository/
+    await assert.rejects(getRemotes(repository), rejection)
   })
 
   it('reports a remote URL without a configured value', async t => {

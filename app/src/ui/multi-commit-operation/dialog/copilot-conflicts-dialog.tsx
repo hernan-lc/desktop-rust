@@ -1,5 +1,4 @@
 import * as React from 'react'
-import { join } from 'path'
 import { Dialog, DialogContent, DialogError, DialogFooter } from '../../dialog'
 import { DialogHeader } from '../../dialog/header'
 import { Dispatcher } from '../../dispatcher'
@@ -41,6 +40,7 @@ import { PreferencesTab } from '../../../models/preferences'
 import { MultiCommitOperationKind } from '../../../models/multi-commit-operation'
 import { TabBar, TabBarType } from '../../tab-bar'
 import { CopilotConflictsChanges } from './copilot-conflicts-changes'
+import { joinRepositoryFilePath } from '../../../lib/path-basename'
 
 import {
   CopilotFileResolutionChoice,
@@ -219,14 +219,14 @@ export class CopilotConflictsDialog extends React.Component<
 
   private onOverflowMenuClick = (path: string) => {
     const { repository, dispatcher, resolvedExternalEditor } = this.props
-    const absolutePath = join(repository.path, path)
+    const absolutePath = joinRepositoryFilePath(repository.path, path)
 
     const items: IMenuItem[] = []
 
     if (resolvedExternalEditor !== null) {
       items.push({
         label: `Open in ${resolvedExternalEditor}`,
-        action: () => this.props.openFileInExternalEditor(absolutePath),
+        action: () => this.props.openFileInExternalEditor(path),
       })
     }
 
@@ -563,8 +563,8 @@ export class CopilotConflictsDialog extends React.Component<
       choice === 'ours'
         ? oursLabel
         : choice === 'theirs'
-        ? theirsLabel
-        : 'Choose a resolution'
+          ? theirsLabel
+          : 'Choose a resolution'
 
     const onDropdownClick = this.getSkippedDropdownClickHandler(skipped.path)
     const onOverflowClick = this.getOverflowMenuClickHandler(skipped.path)
@@ -746,8 +746,8 @@ export class CopilotConflictsDialog extends React.Component<
                 resolutionError !== null || resolutionUnavailable
                   ? 'Refresh the repository and generate suggestions again.'
                   : hasUnresolvedSkippedFiles
-                  ? 'Some files were skipped by Copilot. Those need to be resolved manually.'
-                  : undefined
+                    ? 'Some files were skipped by Copilot. Those need to be resolved manually.'
+                    : undefined
               }
               cancelButtonText={`Abort ${operation}`}
               onCancelButtonClick={this.onAbort}

@@ -29,6 +29,7 @@ import type {
 import type {
   IAssistedCommitGitLease,
   IRepositoryGitResourceProtection,
+  IRepositoryGitScope,
 } from '../git/repository-operation'
 import type {
   CopilotModelRequest,
@@ -49,10 +50,17 @@ export interface IAssistedCommitRepository {
   readonly recordPush: (repository: Repository) => void
   readonly refresh: (
     repository: Repository,
-    clearPartialState: boolean
+    clearPartialState: boolean,
+    scope?: IRepositoryGitScope
   ) => Promise<void>
-  readonly refreshAll: (repository: Repository) => Promise<void>
-  readonly loadHistory: (repository: Repository) => Promise<void>
+  readonly refreshAll: (
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ) => Promise<void>
+  readonly loadHistory: (
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ) => Promise<void>
   readonly recordCommit: (
     repository: Repository,
     initialState: IRepositoryState,
@@ -162,8 +170,8 @@ export type AssistedCommitPushOutcome =
 export interface IAssistedCommitPushObserver {
   readonly onProgress: (progress: IPushProgress) => void
   readonly onPushed: () => void
-  readonly completePublication?: () => Promise<void>
-  readonly verifyFollowUpOwner?: () => void
+  readonly completePublication?: (scope?: IRepositoryGitScope) => Promise<void>
+  readonly verifyFollowUpOwner?: () => void | Promise<void>
 }
 
 /** Completion of one exact run or manual-consumption owner. */

@@ -1,10 +1,7 @@
-import { realpath } from 'fs/promises'
-import { basename, dirname, isAbsolute, resolve, sep } from 'path'
-import { git } from './core'
-import { isErrnoException } from '../errno-exception'
 import { AssistedCommitError } from './assisted-commit/error'
 import { createRepositoryOperationContext } from './repository-operation-context'
 import { backend } from '../../backend/client'
+import { isHostPathAbsolute, resolveHostPath } from '../path-basename'
 
 interface IRepositoryOperation {
   readonly kind: 'read' | 'mutation'
@@ -32,14 +29,17 @@ interface IRepositoryOperationContext {
   readonly readOnly?: boolean
   readonly parent?: IRepositoryOperationContext
   readonly propagateErrors?: boolean
-  readonly beforeSpawn?: () => void
+  readonly beforeSpawn?: () => void | Promise<void>
 }
+
+/** Explicit ownership passed through asynchronous repository work. */
+export type IRepositoryGitScope = IRepositoryOperationContext
 
 /** Exclusive Desktop Git ownership, retained until completion or verified recovery. */
 export interface IAssistedCommitGitLease {
   /** Run transaction work without granting its observers Git ownership. */
   readonly run: <T>(
-    operation: () => Promise<T>,
+    operation: (scope: IRepositoryGitScope) => Promise<T>,
     readOnly?: boolean
   ) => Promise<T>
   /** Resume deferred readers. Only call after all owned Git work has settled. */
@@ -52,6 +52,7 @@ export interface IRepositoryGitResourceProtection {
   readonly release: () => void
 }
 
+const hostSeparator = __WIN32__ ? String.fromCharCode(92) : '/'
 const contexts = createRepositoryOperationContext<IRepositoryOperationContext>()
 const repositories = new Map<string, IRepositoryOperations>()
 const destructiveOperations = new Map<string, object>()
@@ -69,21 +70,6 @@ const protectionIdentities = new WeakMap<
 >()
 const mutationReservations = new Set<ReadonlySet<string>>()
 
-/** The legacy assisted transaction requires ownership to survive awaits. */
-export function requireRepositoryGitAsyncOwnership(): void {
-  if (!contexts.supportsAsyncPropagation) {
-    throw new AssistedCommitError(
-      'unsupported-runtime',
-      'Assisted commit transactions are unavailable in this runtime because repository ownership cannot be maintained across asynchronous operations.'
-    )
-  }
-}
-
-/** The legacy assisted transaction cannot run when async ownership is absent. */
-export function supportsRepositoryGitAsyncOwnership(): boolean {
-  return contexts.supportsAsyncPropagation
-}
-
 function pendingOperation(
   kind: 'read' | 'mutation' = 'read'
 ): IRepositoryOperation {
@@ -95,7 +81,7 @@ function pendingOperation(
 }
 
 function pathKey(path: string): string {
-  const absolute = resolve(path)
+  const absolute = resolveHostPath(process.cwd(), path)
   return __WIN32__ ? absolute.toLowerCase() : absolute
 }
 
@@ -116,14 +102,7 @@ async function repositoryOperations(
   if (existing !== undefined) {
     return existing
   }
-  const canonical = typeof window !== 'undefined' && backend().transportKind !== 'none'
-    ? await canonicalMutationPath(path)
-    : await realpath(path).catch(error => {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-          return resolve(path)
-        }
-        throw error
-      })
+  const canonical = await canonicalMutationPath(path)
   const key = pathKey(canonical)
   const repository = repositories.get(key) ?? {
     path: canonical,
@@ -154,8 +133,11 @@ function forget(repository: IRepositoryOperations): void {
   }
 }
 
-function hasAccess(repository: IRepositoryOperations): boolean {
-  let context = contexts.getStore()
+function hasAccess(
+  repository: IRepositoryOperations,
+  scope?: IRepositoryGitScope
+): boolean {
+  let context = scope ?? contexts.getStore()
   while (context !== undefined) {
     if (
       context.repository === repository &&
@@ -170,15 +152,21 @@ function hasAccess(repository: IRepositoryOperations): boolean {
 }
 
 /** Whether readers should coalesce and UI mutations should be disabled. */
-export function isRepositoryGitPaused(path: string): boolean {
+export function isRepositoryGitPaused(
+  path: string,
+  scope?: IRepositoryGitScope
+): boolean {
   const repository = lookup(path)
-  return repository?.lease !== undefined && !hasAccess(repository)
+  return repository?.lease !== undefined && !hasAccess(repository, scope)
 }
 
 /** Internal callers already admitted before the lease must be allowed to finish draining. */
-export function hasRepositoryGitOperationAccess(path: string): boolean {
+export function hasRepositoryGitOperationAccess(
+  path: string,
+  scope?: IRepositoryGitScope
+): boolean {
   const repository = lookup(path)
-  return repository !== undefined && hasAccess(repository)
+  return repository !== undefined && hasAccess(repository, scope)
 }
 
 /** Reject competing Desktop mutations, including non-Git work preceding a command. */
@@ -194,7 +182,9 @@ export function assertRepositoryGitAvailable(path: string): void {
 function containsPath(parent: string, child: string): boolean {
   return (
     child === parent ||
-    child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`)
+    child.startsWith(
+      parent.endsWith(hostSeparator) ? parent : `${parent}${hostSeparator}`
+    )
   )
 }
 
@@ -366,71 +356,28 @@ export async function withRepositoryGitDestruction<T>(
 
 /** A not-yet-existing checkout target still belongs to its canonical existing parent. */
 export async function canonicalMutationPath(path: string): Promise<string> {
-  if (typeof window !== 'undefined' && backend().transportKind !== 'none') {
-    return backend().canonicalMutationPath(
-      isAbsolute(path) ? path : resolve(path)
-    )
-  }
-  try {
-    return await realpath(path)
-  } catch (error) {
-    const parent = dirname(resolve(path))
-    if (
-      isErrnoException(error) &&
-      error.code === 'ENOENT' &&
-      parent !== resolve(path)
-    ) {
-      return resolve(await canonicalMutationPath(parent), basename(path))
-    }
-    throw error
-  }
+  const absolute = isHostPathAbsolute(path)
+    ? path
+    : resolveHostPath(process.cwd(), path)
+  return backend().canonicalMutationPath(absolute)
 }
-
-function parseAlternateObjectDirectory(value: string): string {
-  if (!value.startsWith('"')) {
-    return value
-  }
-  if (!value.endsWith('"')) {
-    throw new Error('Git returned an unterminated alternate object directory')
-  }
-  const escapes: Readonly<Record<string, number>> = {
-    a: 7,
-    b: 8,
-    f: 12,
-    n: 10,
-    r: 13,
-    t: 9,
-    v: 11,
-    '"': 34,
-    '\\': 92,
-  }
-  const parts = value.slice(1, -1).split(/(\\(?:[0-7]{3}|[abfnrtv"\\]))/)
-  return Buffer.concat(
-    parts.map(part => {
-      if (!part.startsWith('\\')) {
-        if (part.includes('\\')) {
-          throw new Error('Git returned unsupported alternate path quoting')
-        }
-        return Buffer.from(part)
-      }
-      const escape = part.slice(1)
-      const byte = /^[0-7]{3}$/.test(escape)
-        ? parseInt(escape, 8)
-        : escapes[escape]
-      if (byte === undefined || byte > 255) {
-        throw new Error('Git returned unsupported alternate path quoting')
-      }
-      return Buffer.from([byte])
-    })
-  ).toString('utf8')
-}
-
 /** Resolve working directory and both linked/common Git metadata without reading selected content. */
 export async function getAssistedCommitProtectedPaths(
-  path: string
+  path: string,
+  options?: {
+    /**
+     * Do not fail when an alternate object directory cannot be resolved.
+     * Reading status and committing locally never use the alternate; the push
+     * stage re-reads the resources strictly and reports it there.
+     */
+    readonly tolerateObjectRoutingDiagnostics?: boolean
+  }
 ): Promise<ReadonlyArray<string>> {
   const resources = await getAssistedCommitProtectedResources(path)
-  if (resources.objectRoutingDiagnostics.length > 0) {
+  if (
+    resources.objectRoutingDiagnostics.length > 0 &&
+    options?.tolerateObjectRoutingDiagnostics !== true
+  ) {
     throw new Error(
       `Cannot verify all Git object stores: ${resources.objectRoutingDiagnostics}`
     )
@@ -446,74 +393,23 @@ export async function getAssistedCommitProtectedResources(
   readonly objectDirectories: ReadonlyArray<string>
   readonly objectRoutingDiagnostics: string
 }> {
-  if (typeof window !== 'undefined' && backend().transportKind !== 'none') {
-    const resources = await backend().repositoryProtectedResources(path)
-    const canonicalIndex = resources.paths.length / 2
-    if (
-      !Number.isInteger(canonicalIndex) ||
-      resources.paths.some(value => !isAbsolute(value)) ||
-      resources.objectDirectories.some(value => !isAbsolute(value))
-    ) {
-      throw new Error('Invalid repository resource paths')
-    }
-    if (resources.objectRoutingDiagnostics.length === 0) {
-      repositoryResourcePaths.set(pathKey(path), resources.paths)
-      repositoryResourcePaths.set(pathKey(resources.paths[canonicalIndex]), resources.paths)
-    }
-    return resources
+  const resources = await backend().repositoryProtectedResources(path)
+  const canonicalIndex = resources.paths.length / 2
+  if (
+    !Number.isInteger(canonicalIndex) ||
+    resources.paths.some(value => !isHostPathAbsolute(value)) ||
+    resources.objectDirectories.some(value => !isHostPathAbsolute(value))
+  ) {
+    throw new Error('Invalid repository resource paths')
   }
-  const directory = await git(
-    ['rev-parse', '--absolute-git-dir'],
-    path,
-    'assistedCommitMetadataDirectory'
-  )
-  const common = await git(
-    ['rev-parse', '--path-format=absolute', '--git-common-dir'],
-    path,
-    'assistedCommitCommonDirectory'
-  )
-  const objects = await git(
-    ['rev-parse', '--path-format=absolute', '--git-path', 'objects'],
-    path,
-    'assistedCommitObjectDirectory'
-  )
-  // Git expands recursive alternates and its environment syntax. Do not try
-  // to reconstruct this dependency graph from just objects/info/alternates.
-  const alternates = await git(
-    ['-c', 'core.quotePath=false', 'count-objects', '-v'],
-    path,
-    'assistedCommitAlternateObjectDirectories'
-  )
-  const objectDirectories = [
-    objects.stdout.replace(/\r?\n$/, ''),
-    ...alternates.stdout
-      .split(/\r?\n/)
-      .filter(line => line.startsWith('alternate: '))
-      .map(line => parseAlternateObjectDirectory(line.slice(11))),
-  ]
-  const original = [
-    path,
-    directory.stdout.replace(/\r?\n$/, ''),
-    common.stdout.replace(/\r?\n$/, ''),
-    ...objectDirectories,
-  ]
-  const paths = [
-    ...original,
-    ...(await Promise.all(original.map(value => realpath(value)))),
-  ]
-  repositoryResourcePaths.set(pathKey(path), paths)
-  repositoryResourcePaths.set(pathKey(paths[original.length]), paths)
-  return {
-    paths,
-    objectDirectories,
-    // Garbage warnings describe non-object entries, not omitted routing edges.
-    objectRoutingDiagnostics: alternates.stderr
-      .split(/\r?\n/)
-      .filter(
-        line => line.length > 0 && !line.startsWith('warning: garbage found: ')
-      )
-      .join('\n'),
+  if (resources.objectRoutingDiagnostics.length === 0) {
+    repositoryResourcePaths.set(pathKey(path), resources.paths)
+    repositoryResourcePaths.set(
+      pathKey(resources.paths[canonicalIndex]),
+      resources.paths
+    )
   }
+  return resources
 }
 
 /** Observers and UI callbacks must never inherit transaction or draining-operation access. */
@@ -522,57 +418,65 @@ export function withoutRepositoryGitAccess<T>(operation: () => T): T {
 }
 
 /** Command-local read-only refresh; never changes process.env or Git configuration. */
-export function getRepositoryGitReadEnvironment():
-  | { readonly GIT_OPTIONAL_LOCKS: string }
-  | undefined {
-  return contexts.getStore()?.readOnly === true
+export function getRepositoryGitReadEnvironment(
+  scope?: IRepositoryGitScope
+): { readonly GIT_OPTIONAL_LOCKS: string } | undefined {
+  return (scope ?? contexts.getStore())?.readOnly === true
     ? { GIT_OPTIONAL_LOCKS: '0' }
     : undefined
 }
 
 /** Additional certification never grants access beyond the current admitted operation. */
 export function withRepositoryGitSpawnFence<T>(
-  beforeSpawn: () => void,
-  operation: () => T
+  beforeSpawn: () => void | Promise<void>,
+  operation: (scope: IRepositoryGitScope) => T,
+  scope?: IRepositoryGitScope
 ): T {
-  const current = contexts.getStore()
+  const current = scope ?? contexts.getStore()
   if (current === undefined) {
     throw new Error('Git spawn certification requires an owned operation scope')
   }
-  return contexts.run(
-    {
-      ...current,
-      beforeSpawn: () => {
-        current.beforeSpawn?.()
-        beforeSpawn()
-      },
+  const child: IRepositoryGitScope = {
+    ...current,
+    beforeSpawn: async () => {
+      await current.beforeSpawn?.()
+      await beforeSpawn()
     },
-    operation
-  )
+  }
+  return contexts.run(child, () => operation(child))
 }
 
 /** Check scoped ownership immediately before native execution. */
-export function verifyRepositoryGitSpawnFence(): void {
-  contexts.getStore()?.beforeSpawn?.()
+export async function verifyRepositoryGitSpawnFence(
+  scope?: IRepositoryGitScope
+): Promise<void> {
+  await (scope ?? contexts.getStore())?.beforeSpawn?.()
 }
 
 /** Required assisted reconciliation must never turn Git failures into undefined. */
-export function getRepositoryGitErrorPropagation(): boolean {
-  return contexts.getStore()?.propagateErrors === true
+export function getRepositoryGitErrorPropagation(
+  scope?: IRepositoryGitScope
+): boolean {
+  return (scope ?? contexts.getStore())?.propagateErrors === true
 }
 
 /** Scope strict error reporting and optional-lock-free reconciliation to an owned read. */
-export function withRepositoryGitErrorPropagation<T>(operation: () => T): T {
-  const current = contexts.getStore()
+export function withRepositoryGitErrorPropagation<T>(
+  operation: (scope: IRepositoryGitScope) => T,
+  scope?: IRepositoryGitScope
+): T {
+  const current = scope ?? contexts.getStore()
   if (current === undefined) {
     throw new Error(
       'Strict Git reconciliation requires an owned operation scope'
     )
   }
-  return contexts.run(
-    { ...current, readOnly: true, propagateErrors: true },
-    operation
-  )
+  const child: IRepositoryGitScope = {
+    ...current,
+    readOnly: true,
+    propagateErrors: true,
+  }
+  return contexts.run(child, () => operation(child))
 }
 
 /**
@@ -585,16 +489,18 @@ export function withRepositoryGitErrorPropagation<T>(operation: () => T): T {
 export async function withRepositoryGitOperation<T>(
   path: string,
   kind: 'read' | 'mutation',
-  operation: () => Promise<T>,
+  operation: (scope: IRepositoryGitScope) => Promise<T>,
   trackNested: boolean = false,
-  beforeAdmission?: () => void
+  beforeAdmission?: () => void | Promise<void>,
+  scope?: IRepositoryGitScope
 ): Promise<T> {
-  verifyRepositoryGitSpawnFence()
-  beforeAdmission?.()
+  const current = scope ?? contexts.getStore()
+  await verifyRepositoryGitSpawnFence(current)
+  await beforeAdmission?.()
   const repository = await repositoryOperations(path)
-  verifyRepositoryGitSpawnFence()
-  beforeAdmission?.()
-  const admitted = hasAccess(repository)
+  await verifyRepositoryGitSpawnFence(current)
+  await beforeAdmission?.()
+  const admitted = hasAccess(repository, current)
   if (
     !admitted &&
     kind === 'mutation' &&
@@ -607,10 +513,13 @@ export async function withRepositoryGitOperation<T>(
     )
   }
   if (admitted && !trackNested) {
-    return operation()
+    return operation(current as IRepositoryGitScope)
   }
   while (!admitted && repository.lease !== undefined) {
-    if (kind === 'mutation') {
+    if (
+      kind === 'mutation' ||
+      (!contexts.supportsAsyncPropagation && current === undefined)
+    ) {
       throw new AssistedCommitError(
         'busy',
         'An assisted commit run owns this repository'
@@ -619,8 +528,8 @@ export async function withRepositoryGitOperation<T>(
     repository.waiters++
     try {
       await repository.lease.released
-      verifyRepositoryGitSpawnFence()
-      beforeAdmission?.()
+      await verifyRepositoryGitSpawnFence(current)
+      await beforeAdmission?.()
     } finally {
       repository.waiters--
     }
@@ -628,17 +537,15 @@ export async function withRepositoryGitOperation<T>(
   const pending = pendingOperation(kind)
   repository.operations.add(pending)
   try {
-    return await contexts.run(
-      {
-        repository,
-        owner: pending,
-        readOnly: contexts.getStore()?.readOnly,
-        parent: contexts.getStore(),
-        propagateErrors: contexts.getStore()?.propagateErrors,
-        beforeSpawn: contexts.getStore()?.beforeSpawn,
-      },
-      operation
-    )
+    const child: IRepositoryGitScope = {
+      repository,
+      owner: pending,
+      readOnly: current?.readOnly,
+      parent: current,
+      propagateErrors: current?.propagateErrors,
+      beforeSpawn: current?.beforeSpawn,
+    }
+    return await contexts.run(child, () => operation(child))
   } finally {
     repository.operations.delete(pending)
     pending.complete()
@@ -699,9 +606,8 @@ export function assertAssistedCommitGitResourceAdmission(
 export async function acquireAssistedCommitGitLease(
   path: string,
   protectedPaths: ReadonlyArray<string> = [path],
-  beforeSpawn?: () => void
+  beforeSpawn?: () => void | Promise<void>
 ): Promise<IAssistedCommitGitLease> {
-  requireRepositoryGitAsyncOwnership()
   const repository = await repositoryOperations(path)
   if (repository.lease !== undefined) {
     throw new AssistedCommitError(
@@ -737,10 +643,13 @@ export async function acquireAssistedCommitGitLease(
           'Assisted commit Git ownership was released'
         )
       }
-      return contexts.run(
-        { repository, owner: lease, readOnly, beforeSpawn },
-        operation
-      )
+      const scope: IRepositoryGitScope = {
+        repository,
+        owner: lease,
+        readOnly,
+        beforeSpawn,
+      }
+      return contexts.run(scope, () => operation(scope))
     },
     release: () => {
       if (repository.lease === lease) {
@@ -838,7 +747,7 @@ export function getRepositoryGitOperationPath(
   }
   const boundary = args.length - 3
   return args[index] === 'clone' && boundary > index && args[boundary] === '--'
-    ? resolve(path, args[boundary + 2])
+    ? resolveHostPath(path, args[boundary + 2])
     : path
 }
 

@@ -6,6 +6,7 @@ import { ICopilotAssistedCommitRequest } from '../../../models/copilot-assisted-
 import { Repository } from '../../../models/repository'
 import { WorkingDirectoryFileChange } from '../../../models/status'
 import { AssistedCommitError, IAssistedCommitCleanupToken } from './error'
+import type { IRepositoryGitScope } from '../repository-operation'
 
 export interface ITreeEntry {
   readonly path: string
@@ -66,6 +67,8 @@ export interface IAssistedCommitData {
   readonly baseTree: string
   readonly zeroId: string
   readonly files: ReadonlyArray<IFrozenFile>
+  /** Explicit repository Git ownership for runtimes without async context. */
+  readonly scope?: IRepositoryGitScope
   phase: 'captured' | 'validating' | 'executing' | 'disposing'
 }
 

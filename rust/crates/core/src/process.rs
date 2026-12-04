@@ -54,12 +54,34 @@ pub(crate) async fn run_resolution_blob(path: &Path, args: &[OsString]) -> Resul
 
 /// Apply Desktop's clone transport policy after URL rewrites, including when
 /// an inherited allowlist would otherwise override Git's protocol settings.
+#[cfg(any(test, not(any(target_os = "linux", target_os = "android"))))]
 pub(crate) async fn run_clone(
     path: &Path,
     args: &[OsString],
     report_progress: bool,
 ) -> Result<RawOutput> {
-    run_clone_inner(path, args, report_progress, &[]).await
+    run_clone_inner(path, args, report_progress, &[], None, None, None).await
+}
+
+/// Run clone with explicitly reviewed proxy and protocol environment values.
+pub(crate) async fn run_clone_with_transport(
+    path: &Path,
+    args: &[OsString],
+    report_progress: bool,
+    proxy: Option<&crate::RendererProxy>,
+    allow_protocol: Option<&str>,
+    config_parameters: Option<&str>,
+) -> Result<RawOutput> {
+    run_clone_inner(
+        path,
+        args,
+        report_progress,
+        &[],
+        proxy,
+        allow_protocol,
+        config_parameters,
+    )
+    .await
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -79,7 +101,7 @@ pub(crate) async fn run_clone_with_inherited_fd(
         descriptors.iter().all(|fd| *fd >= 3),
         "Clone directory descriptor overlaps a standard stream"
     );
-    run_clone_inner(path, args, report_progress, &descriptors).await
+    run_clone_inner(path, args, report_progress, &descriptors, None, None, None).await
 }
 
 async fn run_clone_inner(
@@ -87,8 +109,19 @@ async fn run_clone_inner(
     args: &[OsString],
     report_progress: bool,
     inherited_fds: &[i32],
+    proxy: Option<&crate::RendererProxy>,
+    allow_protocol: Option<&str>,
+    config_parameters: Option<&str>,
 ) -> Result<RawOutput> {
     let mut command = git_native_paths(None);
+    if let Some(proxy) = proxy {
+        if let Some(value) = &proxy.http {
+            command.env("http_proxy", value);
+        }
+        if let Some(value) = &proxy.https {
+            command.env("https_proxy", value);
+        }
+    }
     #[cfg(unix)]
     if !inherited_fds.is_empty() {
         #[cfg(test)]
@@ -136,13 +169,56 @@ async fn run_clone_inner(
     let _ = inherited_fds;
     // Fixed diagnostics allow safe classification without forwarding Git's
     // potentially credential-bearing error output to the caller.
-    command.env("LC_ALL", "C");
+    command
+        .env("LC_ALL", "C")
+        .env("TERM", "dumb")
+        .env("GIT_CLONE_PROTECTION_ACTIVE", "false");
     if crate::git_credentials::clone::active() {
         command.env("GIT_ALLOW_PROTOCOL", "https");
-    } else if let Some(value) = std::env::var_os("GIT_ALLOW_PROTOCOL") {
-        let value = value
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("Invalid Git protocol allowlist"))?;
+    } else {
+        for variable in [
+            "DESKTOP_PORT",
+            "DESKTOP_TRAMPOLINE_TOKEN",
+            "GIT_ASKPASS",
+            "GIT_USER_AGENT",
+            "SSH_ASKPASS",
+            "SSH_ASKPASS_REQUIRE",
+            "DISPLAY",
+            "GIT_SSH_COMMAND",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG",
+            crate::askpass::BROKER_ENV,
+            crate::askpass::CAPABILITY_ENV,
+        ] {
+            command.env_remove(variable);
+        }
+        command.env("GIT_CONFIG_COUNT", "0");
+    }
+    // SSH askpass plumbing: passphrase and host-key prompts are answered
+    // interactively through the owning renderer request. When no renderer
+    // channel exists (non-interactive contexts) no plumbing is installed and
+    // ssh authentication fails exactly as before.
+    let askpass = crate::askpass::Askpass::start().await.ok().flatten();
+    if let Some(askpass) = &askpass {
+        for (key, value) in askpass.env() {
+            command.env(key, value);
+        }
+    }
+    // Renderer-supplied configuration applies after the scrub so it survives
+    // in every credential arrangement. The renderer is input-validated and
+    // the values merge additively with any broker configuration.
+    {
+        if let Some(parameters) = config_parameters {
+            if parameters.is_empty() {
+                command.env_remove("GIT_CONFIG_PARAMETERS");
+            } else {
+                command.env("GIT_CONFIG_PARAMETERS", parameters);
+            }
+        }
+    }
+    if crate::git_credentials::clone::active() {
+        command.env("GIT_ALLOW_PROTOCOL", "https");
+    } else if let Some(value) = allow_protocol {
         let filtered = value
             .split(':')
             .filter(|protocol| {
@@ -151,6 +227,8 @@ async fn run_clone_inner(
             .collect::<Vec<_>>()
             .join(":");
         command.env("GIT_ALLOW_PROTOCOL", filtered);
+    } else {
+        command.env_remove("GIT_ALLOW_PROTOCOL");
     }
     let sender = report_progress.then(crate::hook_progress::sender).flatten();
     let emit_clone_progress = sender.is_some();
@@ -165,6 +243,7 @@ async fn run_clone_inner(
         checkpoint: None,
         clone_progress: true,
         emit_clone_progress,
+        extra_redactions: Vec::new(),
     });
     run_command_inner(
         path,
@@ -198,6 +277,91 @@ pub async fn run_git(
 ) -> Result<RawOutput> {
     let command = git_command(index);
     run_command(path, command, args, input, 2 * 1024 * 1024, None).await
+}
+
+/// Run Git with an explicit typed environment overlay. `None` values remove
+/// inherited variables; this is required by private assisted-commit probes.
+pub(crate) async fn run_git_with_environment(
+    path: &Path,
+    args: &[OsString],
+    input: Option<Vec<u8>>,
+    index: Option<&Path>,
+    environment: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<RawOutput> {
+    run_git_with_environment_limit(path, args, input, index, environment, 2 * 1024 * 1024).await
+}
+
+/// Run Git with a typed environment and an operation-specific output bound.
+pub(crate) async fn run_git_with_environment_limit(
+    path: &Path,
+    args: &[OsString],
+    input: Option<Vec<u8>>,
+    index: Option<&Path>,
+    environment: &std::collections::BTreeMap<String, Option<String>>,
+    output_limit: u64,
+) -> Result<RawOutput> {
+    let mut command = git_command(index);
+    apply_environment(&mut command, environment)?;
+    run_command(path, command, args, input, output_limit, None).await
+}
+
+pub(crate) fn apply_environment(
+    command: &mut Command,
+    environment: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<()> {
+    anyhow::ensure!(environment.len() <= 256, "Git environment is too large");
+    let mut size = 0usize;
+    for (key, value) in environment {
+        anyhow::ensure!(
+            !key.is_empty() && !key.contains(['=', '\0']) && key.len() <= 1024,
+            "invalid Git environment key"
+        );
+        size = size.saturating_add(key.len());
+        match value {
+            Some(value) => {
+                anyhow::ensure!(!value.contains('\0'), "Git environment contains NUL");
+                size = size.saturating_add(value.len());
+                anyhow::ensure!(size <= 256 * 1024, "Git environment is too large");
+                command.env(key, value);
+            }
+            None => {
+                command.env_remove(key);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn run_without_git_config_with_environment_input(
+    path: &Path,
+    args: &[OsString],
+    input: Option<Vec<u8>>,
+    environment: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<RawOutput> {
+    let mut command = git_base_without_color(None);
+    apply_environment(&mut command, environment)?;
+    command.env_remove("GIT_CONFIG");
+    crate::git_credentials::native_configuration(run_command(
+        path,
+        command,
+        args,
+        input,
+        16 * 1024 * 1024,
+        None,
+    ))
+    .await
+}
+
+pub(crate) async fn run_without_git_config_with_environment(
+    path: &Path,
+    args: &[OsString],
+    environment: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<RawOutput> {
+    run_without_git_config_with_environment_input(path, args, None, environment).await
+}
+
+pub(crate) async fn run_without_git_config(path: &Path, args: &[OsString]) -> Result<RawOutput> {
+    run_without_git_config_with_environment(path, args, &Default::default()).await
 }
 
 /// Status lists can be much larger than ordinary command responses. Keep a
@@ -349,6 +513,114 @@ pub async fn run_commit(path: &Path, args: &[OsString]) -> Result<RawOutput> {
     .await
 }
 
+/// Run an assisted commit inside its private object view, streaming bounded
+/// terminal output and native hook progress to the owning request.
+pub(crate) async fn run_assisted_private_commit(
+    path: &Path,
+    args: &[OsString],
+    input: Vec<u8>,
+    environment: &std::collections::BTreeMap<String, Option<String>>,
+    checkpoint: &str,
+    #[cfg(unix)] mut proxy: Option<crate::hook_proxy::HookProxy>,
+) -> Result<RawOutput> {
+    let mut command = git_native_paths(None);
+    apply_environment(&mut command, environment)?;
+    command.env_remove("PROCESS_PROXY_PORT");
+    command.env_remove("PROCESS_PROXY_TOKEN");
+    #[cfg(unix)]
+    let trace = if std::env::var_os("GIT_TRACE2_EVENT").is_none() {
+        if let Some((sender, request_id)) = crate::hook_progress::sender() {
+            let mut probe = git_native_paths(None);
+            apply_environment(&mut probe, environment)?;
+            let configured = run_command(
+                path,
+                probe,
+                &crate::args(&["config", "--get", "trace2.eventTarget"]),
+                None,
+                65536,
+                None,
+            )
+            .await;
+            if configured.is_ok_and(|output| output.code == 1) {
+                crate::hook_trace::Trace::start_temporary(checkpoint, sender, request_id).ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    if let Some(trace) = &trace {
+        command.env("GIT_TRACE2_EVENT", trace.path());
+    }
+    #[cfg(unix)]
+    let proxy_args = if let Some(proxy) = &proxy {
+        match environment.get("GIT_CONFIG_PARAMETERS") {
+            Some(Some(parameters)) => {
+                command
+                    .env("DESKTOP_RS_GIT_BASE_PARAMETERS_PRESENT", "1")
+                    .env("DESKTOP_RS_GIT_BASE_PARAMETERS", parameters);
+            }
+            Some(None) => {
+                command
+                    .env("DESKTOP_RS_GIT_BASE_PARAMETERS_PRESENT", "0")
+                    .env_remove("DESKTOP_RS_GIT_BASE_PARAMETERS");
+            }
+            None => {}
+        };
+        let mut proxied = proxy.configuration();
+        proxied.extend_from_slice(args);
+        Some(proxied)
+    } else {
+        None
+    };
+    #[cfg(unix)]
+    let args = proxy_args.as_deref().unwrap_or(args);
+    let live = crate::hook_progress::sender().map(|(sender, request_id)| LiveOutput {
+        sender,
+        request_id,
+        checkpoint: Some(checkpoint.to_owned()),
+        clone_progress: false,
+        emit_clone_progress: false,
+        extra_redactions: Vec::new(),
+    });
+    let work = Box::pin(run_command_inner(
+        path,
+        command,
+        args,
+        Some(input),
+        2 * 1024 * 1024,
+        None,
+        None,
+        None,
+        live,
+    ));
+    #[cfg(unix)]
+    let result = if let Some(proxy) = proxy.as_mut() {
+        let decisions = async {
+            loop {
+                proxy.decide().await?;
+            }
+        };
+        tokio::select! {
+            result = work => result,
+            error = decisions => error,
+        }
+    } else {
+        work.await
+    };
+    #[cfg(not(unix))]
+    let result = work.await;
+    #[cfg(unix)]
+    if let Some(trace) = trace {
+        trace.finish().await;
+    }
+    result
+}
+
 /// Run a commit against a private index while preserving Git's normal hook
 /// pathspec environment. The caller owns index/ref reconciliation and must
 /// not treat a successful process exit as proof that publication is durable.
@@ -395,6 +667,7 @@ pub(crate) async fn run_commit_with_index(
                 checkpoint: Some(checkpoint.to_owned()),
                 clone_progress: false,
                 emit_clone_progress: false,
+                extra_redactions: Vec::new(),
             });
     let result = Box::pin(run_command_inner(
         path,
@@ -499,17 +772,94 @@ pub(crate) async fn run_bound_checkout(path: &Path, args: &[OsString]) -> Result
     run_command(path, bound_git_command(), args, None, 2 * 1024 * 1024, None).await
 }
 
+/// Values whose appearance in live or final diagnostics would expose proxy credentials.
+fn proxy_redactions(proxy: Option<&crate::RendererProxy>) -> Vec<Vec<u8>> {
+    let mut secrets = Vec::new();
+    for value in proxy
+        .into_iter()
+        .flat_map(|proxy| [&proxy.http, &proxy.https])
+        .flatten()
+    {
+        secrets.push(value.as_bytes().to_vec());
+        // cURL accepts credentials in the proxy authority. Redact both the exact
+        // userinfo and password forms because connection failures often quote only
+        // one of them rather than the complete proxy URL.
+        let without_scheme = value
+            .split_once("://")
+            .map_or(value.as_str(), |(_, rest)| rest);
+        let authority = without_scheme
+            .split(['/', '?', '#'])
+            .next()
+            .unwrap_or_default();
+        if let Some((userinfo, _)) = authority.rsplit_once('@') {
+            secrets.push(userinfo.as_bytes().to_vec());
+            if let Some((_, password)) = userinfo.split_once(':') {
+                secrets.push(password.as_bytes().to_vec());
+            }
+        }
+    }
+    secrets.retain(|secret| !secret.is_empty());
+    secrets.sort();
+    secrets.dedup();
+    secrets
+}
+
+fn secrets_with_proxy(
+    secrets: Option<Vec<Vec<u8>>>,
+    extra_redactions: &[Vec<u8>],
+) -> Option<Vec<Vec<u8>>> {
+    secrets.map(|mut secrets| {
+        secrets.extend(extra_redactions.iter().cloned());
+        secrets
+    })
+}
+
+fn live_extra_redactions(live: Option<&LiveOutput>) -> &[Vec<u8>] {
+    live.map_or(&[], |live| live.extra_redactions.as_slice())
+}
+
 /// Keep credential-manager prompts suppressed for background fetches while
 /// allowing the normal interactive flow for user-initiated operations.
-pub(crate) async fn run_bound_remote_fetch(
+/// Run a remote fetch with proxy settings explicitly resolved by the host.
+pub(crate) async fn run_bound_remote_fetch_with_proxy(
     path: &Path,
     args: &[OsString],
     is_background_task: bool,
     report_progress: bool,
+    proxy: Option<&crate::RendererProxy>,
 ) -> Result<RawOutput> {
-    run_bound_remote_operation(path, args, is_background_task, report_progress, false, None)
+    run_bound_remote_operation(
+        path,
+        args,
+        is_background_task,
+        report_progress,
+        false,
+        None,
+        proxy,
+        None,
+    )
+    .await
+    .map(|(output, _)| output)
+}
+
+/// Run a remote pull with Desktop's credential routing and host-resolved proxy.
+pub(crate) async fn run_bound_remote_pull(
+    path: &Path,
+    args: &[OsString],
+    report_progress: bool,
+    proxy: Option<&crate::RendererProxy>,
+) -> Result<RawOutput> {
+    run_bound_remote_operation(path, args, false, report_progress, false, None, proxy, None)
         .await
         .map(|(output, _)| output)
+}
+
+pub(crate) struct BoundRemotePushOptions<'a> {
+    pub(crate) report_progress: bool,
+    pub(crate) observe_hooks: bool,
+    pub(crate) hook_proxy: Option<crate::hook_proxy::HookProxy>,
+    pub(crate) proxy: Option<&'a crate::RendererProxy>,
+    pub(crate) operation_config_parameters: Option<&'a str>,
 }
 
 /// Push uses the same bounded output and credential policy as fetch, but may
@@ -517,10 +867,15 @@ pub(crate) async fn run_bound_remote_fetch(
 pub(crate) async fn run_bound_remote_push(
     path: &Path,
     args: &[OsString],
-    report_progress: bool,
-    observe_hooks: bool,
-    hook_proxy: Option<crate::hook_proxy::HookProxy>,
+    options: BoundRemotePushOptions<'_>,
 ) -> Result<(RawOutput, bool)> {
+    let BoundRemotePushOptions {
+        report_progress,
+        observe_hooks,
+        hook_proxy,
+        proxy,
+        operation_config_parameters,
+    } = options;
     run_bound_remote_operation(
         path,
         args,
@@ -528,10 +883,13 @@ pub(crate) async fn run_bound_remote_push(
         report_progress,
         observe_hooks,
         hook_proxy,
+        proxy,
+        operation_config_parameters,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_bound_remote_operation(
     path: &Path,
     args: &[OsString],
@@ -539,8 +897,58 @@ async fn run_bound_remote_operation(
     report_progress: bool,
     observe_hooks: bool,
     mut hook_proxy: Option<crate::hook_proxy::HookProxy>,
+    proxy: Option<&crate::RendererProxy>,
+    operation_config_parameters: Option<&str>,
 ) -> Result<(RawOutput, bool)> {
+    let proxy_redactions = proxy_redactions(proxy);
     let mut command = bound_git_command();
+    if let Some(proxy) = proxy {
+        if let Some(value) = &proxy.http {
+            command.env("http_proxy", value);
+        }
+        if let Some(value) = &proxy.https {
+            command.env("https_proxy", value);
+        }
+    }
+    // A renderer process-proxy token must never be inherited across requests.
+    command.env_remove("PROCESS_PROXY_PORT");
+    command.env_remove("PROCESS_PROXY_TOKEN");
+    {
+        for variable in [
+            "DESKTOP_PORT",
+            "DESKTOP_TRAMPOLINE_TOKEN",
+            "GIT_ASKPASS",
+            "GIT_USER_AGENT",
+            "SSH_ASKPASS",
+            "SSH_ASKPASS_REQUIRE",
+            "DISPLAY",
+            "GIT_SSH_COMMAND",
+            crate::askpass::BROKER_ENV,
+            crate::askpass::CAPABILITY_ENV,
+        ] {
+            command.env_remove(variable);
+        }
+    }
+    // SSH askpass plumbing: passphrase and host-key prompts are answered
+    // interactively through the owning renderer request. When no renderer
+    // channel exists (non-interactive contexts) no plumbing is installed and
+    // ssh authentication fails exactly as before.
+    let askpass = crate::askpass::Askpass::start().await.ok().flatten();
+    if let Some(askpass) = &askpass {
+        for (key, value) in askpass.env() {
+            command.env(key, value);
+        }
+    }
+    if let Some(parameters) = operation_config_parameters {
+        anyhow::ensure!(
+            parameters.len() <= 256 * 1024 && !parameters.contains('\0'),
+            "Invalid operation Git configuration"
+        );
+        let parameters = crate::git_credentials::parameters_with_operation_configuration(
+            std::ffi::OsString::from(parameters),
+        );
+        command.env("GIT_CONFIG_PARAMETERS", parameters);
+    }
     #[cfg(unix)]
     let trace = if observe_hooks {
         let (sender, request_id) = crate::hook_progress::sender()
@@ -569,6 +977,7 @@ async fn run_bound_remote_operation(
             checkpoint: None,
             clone_progress: false,
             emit_clone_progress: false,
+            extra_redactions: proxy_redactions.clone(),
         })
     } else {
         None
@@ -624,7 +1033,11 @@ async fn run_bound_remote_operation(
             _ = tick.tick(), if lfs.is_some() => {
                 if let Some(file) = &mut lfs {
                     let bytes = file.read_new().unwrap_or_default();
-                    emit(redactor.push(&bytes, crate::git_credentials::live_output_secrets(false).await));
+                    let secrets = secrets_with_proxy(
+                        crate::git_credentials::live_output_secrets(false).await,
+                        live_extra_redactions(live.as_ref()),
+                    );
+                    emit(redactor.push(&bytes, secrets));
                 }
             }
         }
@@ -635,18 +1048,17 @@ async fn run_bound_remote_operation(
             if bytes.is_empty() {
                 break;
             }
-            emit(redactor.push(
-                &bytes,
+            let secrets = secrets_with_proxy(
                 crate::git_credentials::live_output_secrets(false).await,
-            ));
+                live_extra_redactions(live.as_ref()),
+            );
+            emit(redactor.push(&bytes, secrets));
         }
-        emit(
-            redactor.finish(
-                crate::git_credentials::live_output_secrets(true)
-                    .await
-                    .unwrap_or_default(),
-            ),
-        );
+        let mut secrets = crate::git_credentials::live_output_secrets(true)
+            .await
+            .unwrap_or_default();
+        secrets.extend(live_extra_redactions(live.as_ref()).iter().cloned());
+        emit(redactor.finish(secrets));
     }
     #[cfg(unix)]
     let hook_failed = if let Some(trace) = trace {
@@ -656,7 +1068,13 @@ async fn run_bound_remote_operation(
     };
     #[cfg(not(unix))]
     let hook_failed = false;
-    result.map(|output| (output, hook_failed))
+    result.map(|mut output| {
+        for secret in &proxy_redactions {
+            output.stdout = crate::git_credentials::redact_literal(output.stdout, secret);
+            output.stderr = crate::git_credentials::redact_literal(output.stderr, secret);
+        }
+        (output, hook_failed)
+    })
 }
 
 /// Run a local tracking-branch fetch with bounded output and explicit stdin.
@@ -670,6 +1088,17 @@ pub(crate) async fn run_bound_local_fetch(
     run_command(path, command, args, Some(input), 2 * 1024 * 1024, None).await
 }
 
+fn local_operation_live_output() -> Option<LiveOutput> {
+    crate::hook_progress::sender().map(|(sender, request_id)| LiveOutput {
+        sender,
+        request_id,
+        checkpoint: None,
+        clone_progress: false,
+        emit_clone_progress: false,
+        extra_redactions: Vec::new(),
+    })
+}
+
 /// Continue a Git operation without invoking an inherited interactive editor.
 pub(crate) async fn run_bound_noninteractive(path: &Path, args: &[OsString]) -> Result<RawOutput> {
     let mut command = bound_git_command();
@@ -677,9 +1106,67 @@ pub(crate) async fn run_bound_noninteractive(path: &Path, args: &[OsString]) -> 
     run_command(path, command, args, None, 2 * 1024 * 1024, None).await
 }
 
+/// Continue a Git operation while streaming its redacted output to the request owner.
+pub(crate) async fn run_bound_noninteractive_with_progress(
+    path: &Path,
+    args: &[OsString],
+) -> Result<RawOutput> {
+    let mut command = bound_git_command();
+    command.env("GIT_EDITOR", ":");
+    run_command_inner(
+        path,
+        command,
+        args,
+        None,
+        2 * 1024 * 1024,
+        None,
+        None,
+        None,
+        local_operation_live_output(),
+    )
+    .await
+}
+
+/// Run a host-edited operation while streaming its redacted output to the request owner.
+pub(crate) async fn run_bound_editor(
+    path: &Path,
+    args: &[OsString],
+    editor: &str,
+) -> Result<RawOutput> {
+    let mut command = bound_git_command();
+    command
+        .env("GIT_EDITOR", editor)
+        .env_remove("GIT_SEQUENCE_EDITOR")
+        .env("TERM", "dumb");
+    run_command_inner(
+        path,
+        command,
+        args,
+        None,
+        2 * 1024 * 1024,
+        None,
+        None,
+        None,
+        local_operation_live_output(),
+    )
+    .await
+}
+
 /// Discover a repository without inherited command-scoped Git configuration.
 pub(crate) async fn run_bound_discovery(path: &Path, args: &[OsString]) -> Result<RawOutput> {
+    run_bound_discovery_with_environment(path, args, &Default::default()).await
+}
+
+pub(crate) async fn run_bound_discovery_with_environment(
+    path: &Path,
+    args: &[OsString],
+    environment: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<RawOutput> {
     let mut command = bound_git_command();
+    apply_environment(&mut command, environment)?;
+    // Repository discovery must not become a hook or URL-rewrite execution
+    // channel. Routing variables such as object directories still apply, but
+    // renderer-owned configuration fragments do not alter discovery itself.
     command
         .env("GIT_CONFIG_COUNT", "0")
         .env_remove("GIT_CONFIG_PARAMETERS")
@@ -756,16 +1243,27 @@ fn git_native_paths(index: Option<&Path>) -> Command {
     command
 }
 
-fn git_command(index: Option<&Path>) -> Command {
+pub(crate) fn git_command(index: Option<&Path>) -> Command {
     let mut command = git_base(index);
     command.arg("--literal-pathspecs");
     command
 }
 
 fn git_base(index: Option<&Path>) -> Command {
+    git_base_with_color(index, true)
+}
+
+fn git_base_without_color(index: Option<&Path>) -> Command {
+    git_base_with_color(index, false)
+}
+
+fn git_base_with_color(index: Option<&Path>, color: bool) -> Command {
     let mut command = Command::new("git");
+    command.arg("--no-pager");
+    if color {
+        command.args(["-c", "color.ui=false"]);
+    }
     command
-        .args(["--no-pager", "-c", "color.ui=false"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_EDITOR", "true")
         .env("GIT_SEQUENCE_EDITOR", "true")
@@ -956,6 +1454,7 @@ struct LiveOutput {
     checkpoint: Option<String>,
     clone_progress: bool,
     emit_clone_progress: bool,
+    extra_redactions: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1171,7 +1670,7 @@ impl ProcessGroup {
             self.pid = None;
         }
     }
-    fn interrupt(&self) {
+    pub(crate) fn interrupt(&self) {
         #[cfg(unix)]
         if let Some(pid) = self.pid {
             // SAFETY: this process group was created specifically for the command.
@@ -1180,7 +1679,7 @@ impl ProcessGroup {
             }
         }
     }
-    fn terminate(&mut self) {
+    pub(crate) fn terminate(&mut self) {
         #[cfg(unix)]
         if let Some(pid) = self.pid.take() {
             // SAFETY: spawn used process_group(0); only this child's group is targeted.
@@ -1242,14 +1741,25 @@ async fn read_output(
                     return Err(std::io::Error::other(format!("command output exceeds {limit} bytes; inspect state using the CLI")));
                 }
                 raw.extend_from_slice(&buffer[..count]);
-                emit(redactor.push(&buffer[..count], crate::git_credentials::live_output_secrets(false).await), &mut sent);
+                let secrets = secrets_with_proxy(
+                    crate::git_credentials::live_output_secrets(false).await,
+                    &live.extra_redactions,
+                );
+                emit(redactor.push(&buffer[..count], secrets), &mut sent);
             }
-            _ = tick.tick() => emit(redactor.push(&[], crate::git_credentials::live_output_secrets(false).await), &mut sent),
+            _ = tick.tick() => {
+                let secrets = secrets_with_proxy(
+                    crate::git_credentials::live_output_secrets(false).await,
+                    &live.extra_redactions,
+                );
+                emit(redactor.push(&[], secrets), &mut sent)
+            },
         }
     }
-    let secrets = crate::git_credentials::live_output_secrets(true)
+    let mut secrets = crate::git_credentials::live_output_secrets(true)
         .await
         .unwrap_or_default();
+    secrets.extend(live.extra_redactions.iter().cloned());
     emit(redactor.finish(secrets), &mut sent);
     Ok(raw)
 }
@@ -1389,558 +1899,4 @@ async fn read_bounded(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[tokio::test]
-    async fn clone_inherits_child_local_directory_fd_without_persisting_it() {
-        use std::os::fd::AsRawFd;
-        let root = std::env::temp_dir().join(format!("desktop-child-fd-{}", uuid::Uuid::new_v4()));
-        let source = root.join("source.git");
-        let destination = root.join("destination");
-        std::fs::create_dir_all(&destination).unwrap();
-        let init = std::process::Command::new("git")
-            .args(["init", "--bare", "--quiet"])
-            .arg(&source)
-            .status()
-            .unwrap();
-        assert!(init.success());
-        let handle = std::fs::File::open(&destination).unwrap();
-        let fd = handle.as_raw_fd();
-        assert_ne!(
-            unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
-            0
-        );
-        let args = vec![
-            "clone".into(),
-            "--no-checkout".into(),
-            "--".into(),
-            source.as_os_str().to_owned(),
-            format!("/proc/self/fd/{fd}").into(),
-        ];
-        let result = run_clone_with_inherited_fd(&root, &args, false, &handle, None)
-            .await
-            .unwrap();
-        assert_eq!(
-            result.code,
-            0,
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(destination.join(".git").is_dir());
-        assert!(
-            !std::fs::read_to_string(destination.join(".git/config"))
-                .unwrap()
-                .contains("/proc/self/fd")
-        );
-        assert_ne!(
-            unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC,
-            0
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[tokio::test]
-    async fn clone_rejects_directory_fd_overlapping_standard_stream() {
-        use std::os::fd::{AsRawFd, FromRawFd};
-        const CHILD: &str = "DESKTOP_TEST_CLONE_CLOSED_STDIN";
-        if std::env::var_os(CHILD).is_none() {
-            let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "process::tests::clone_rejects_directory_fd_overlapping_standard_stream",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .status()
-                .unwrap();
-            assert!(status.success());
-            return;
-        }
-        let directory = std::fs::File::open(std::env::temp_dir()).unwrap();
-        assert_eq!(unsafe { libc::dup2(directory.as_raw_fd(), 0) }, 0);
-        let handle = unsafe { std::fs::File::from_raw_fd(0) };
-        let error = run_clone_with_inherited_fd(Path::new("/"), &[], false, &handle, None)
-            .await
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("standard stream"));
-    }
-
-    #[tokio::test]
-    async fn clone_progress_never_forwards_split_proxy_credentials() {
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
-        let live = LiveOutput {
-            sender,
-            request_id: 72,
-            checkpoint: None,
-            clone_progress: true,
-            emit_clone_progress: true,
-        };
-        let (mut writer, reader) = tokio::io::duplex(8);
-        let producer = tokio::spawn(async move {
-            use tokio::io::AsyncWriteExt;
-            for piece in [
-                "Receiving objects: 25% https://user:pa",
-                "ss%40word@proxy.invalid\r",
-                "remote: Counting objects: 100% Basic dXNlcjpwYXNz\n",
-            ] {
-                writer.write_all(piece.as_bytes()).await.unwrap();
-                tokio::task::yield_now().await;
-            }
-        });
-        let raw = read_clone_output(reader, 1024, &live, "stderr")
-            .await
-            .unwrap();
-        producer.await.unwrap();
-        assert!(String::from_utf8(raw).unwrap().contains("pass%40word"));
-        let mut progress = Vec::new();
-        while let Ok((_, event)) = receiver.try_recv() {
-            if let crate::hook_progress::CommitEvent::FetchOutput { data, .. } = event {
-                progress.push(String::from_utf8(STANDARD.decode(data).unwrap()).unwrap());
-            }
-        }
-        assert_eq!(
-            progress,
-            [
-                "Receiving objects: 25% (25/100)\r",
-                "Counting objects: 100% (100/100)\r"
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn clone_progress_filters_secrets_and_duplicate_bursts() {
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
-        let live = LiveOutput {
-            sender,
-            request_id: 71,
-            checkpoint: None,
-            clone_progress: true,
-            emit_clone_progress: true,
-        };
-        let mut raw =
-            b"fatal: https://user:SECRET@example.invalid/\nremote: Receiving objects: 25% SECRET\r"
-                .to_vec();
-        for _ in 0..500 {
-            raw.extend_from_slice(b"Receiving objects: 25% token=SECRET\r");
-        }
-        for percent in 0..100 {
-            raw.extend_from_slice(format!("Receiving objects: {percent}% SECRET\r").as_bytes());
-        }
-        raw.extend_from_slice(b"Receiving objects: 100% SECRET\rResolving deltas: 100% SECRET\rCounting objects: 101%\r");
-        raw.extend_from_slice(&vec![b'x'; 2048]);
-        raw.extend_from_slice(b"Receiving objects: 90% secret\r");
-        let captured = read_clone_output(raw.as_slice(), 2 * 1024 * 1024, &live, "stderr")
-            .await
-            .unwrap();
-        assert_eq!(captured, raw);
-        let mut progress = Vec::new();
-        while let Ok((id, event)) = receiver.try_recv() {
-            assert_eq!(id, 71);
-            if let crate::hook_progress::CommitEvent::FetchOutput { stream, data } = event {
-                assert_eq!(stream, "stderr");
-                progress.push(String::from_utf8(STANDARD.decode(data).unwrap()).unwrap());
-            }
-        }
-        assert_eq!(
-            progress,
-            [
-                "Receiving objects: 25% (25/100)\r",
-                "Receiving objects: 0% (0/100)\r",
-                "Receiving objects: 40% (40/100)\r",
-                "Receiving objects: 60% (60/100)\r",
-                "Receiving objects: 80% (80/100)\r",
-                "Receiving objects: 100% (100/100)\r",
-                "Resolving deltas: 100% (100/100)\r"
-            ]
-        );
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn clone_progress_drains_excess_output_and_keeps_failure_tail() {
-        for (code, report_progress) in [(0, true), (9, true), (0, false), (9, false)] {
-            let suffix = if code == 0 {
-                "completed"
-            } else {
-                "fatal: Authentication failed for 'https://user:SECRET@example.invalid/repo'"
-            };
-            let shell = format!(
-                "alias.probe=!printf 'Receiving objects: 25%% (1/4)\\r' >&2; head -c 2200000 /dev/zero | tr '\\000' x; head -c 2200000 /dev/zero | tr '\\000' y >&2; printf '\\n%s\\n' \"{suffix}\" >&2; exit {code}"
-            );
-            let command = crate::args(&["-c", &shell, "probe"]);
-            let (sender, mut receiver) = tokio::sync::mpsc::channel(64);
-            let result = crate::hook_progress::scope(
-                sender,
-                73,
-                run_clone(&std::env::temp_dir(), &command, report_progress),
-            )
-            .await
-            .unwrap();
-            assert_eq!(result.code, code);
-            assert!(result.stdout.len() <= 2 * 1024 * 1024);
-            assert!(result.stderr.len() <= 2 * 1024 * 1024);
-            assert!(result.stderr.ends_with(format!("{suffix}\n").as_bytes()));
-            if code != 0 {
-                assert_eq!(
-                    crate::fetch_error::classify(&result.stderr, &result.stdout, None),
-                    Some("https_authentication_failed")
-                );
-            }
-            while let Ok((_, event)) = receiver.try_recv() {
-                if let crate::hook_progress::CommitEvent::FetchOutput { data, .. } = event {
-                    assert!(
-                        !STANDARD
-                            .decode(data)
-                            .unwrap()
-                            .windows(6)
-                            .any(|w| w == b"SECRET")
-                    );
-                }
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn clone_runner_cancellation_stops_the_child_process_group() {
-        let root =
-            std::env::temp_dir().join(format!("desktop-clone-cancel-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).unwrap();
-        let started = root.join("started");
-        let after = root.join("after");
-        let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
-        let command = crate::args(&[
-            "-c",
-            &format!(
-                "alias.probe=!printf x > {}; sleep 3; printf x > {}",
-                quote(&started),
-                quote(&after)
-            ),
-            "probe",
-        ]);
-        let cancellation = crate::cancellation::Cancellation::default();
-        let task = tokio::spawn(
-            cancellation
-                .clone()
-                .scope(async move { run_clone(&root, &command, true).await }),
-        );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !started.exists() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        cancellation.cancel();
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), task)
-                .await
-                .unwrap()
-                .unwrap()
-                .is_err()
-        );
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        assert!(!after.exists());
-        std::fs::remove_dir_all(started.parent().unwrap()).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn remote_fetch_sets_credential_manager_interactivity_for_descendants() {
-        let command = crate::args(&["-c", "alias.probe=!printf %s \"$GCM_INTERACTIVE\"", "probe"]);
-        for (background, expected) in [(true, &b"0"[..]), (false, &b"1"[..])] {
-            let result = run_bound_remote_fetch(&std::env::temp_dir(), &command, background, false)
-                .await
-                .unwrap();
-            assert_eq!(result.code, 0);
-            assert_eq!(result.stdout, expected);
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn remote_fetch_ignores_inherited_lfs_progress_path() {
-        const PROBE: &str = "DESKTOP_TEST_LFS_PROGRESS_INHERITANCE_CHILD";
-        if std::env::var_os(PROBE).is_none() {
-            // A separate test process avoids modifying the environment of
-            // concurrently running tests.
-            let child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "process::tests::remote_fetch_ignores_inherited_lfs_progress_path",
-                ])
-                .env(PROBE, "1")
-                .env("GIT_LFS_PROGRESS", "/untrusted/progress")
-                .output()
-                .unwrap();
-            assert!(
-                child.status.success(),
-                "{}",
-                String::from_utf8_lossy(&child.stderr)
-            );
-            return;
-        }
-        let command = crate::args(&[
-            "-c",
-            "alias.probe=!printf %s \"${GIT_LFS_PROGRESS-unset}\"",
-            "probe",
-        ]);
-        let result = run_bound_remote_fetch(&std::env::temp_dir(), &command, false, false)
-            .await
-            .unwrap();
-        assert_eq!(result.code, 0);
-        assert_eq!(result.stdout, b"unset");
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn remote_fetch_streams_request_owned_git_and_lfs_output() {
-        let (sender, mut receiver) = tokio::sync::mpsc::channel(32);
-        let command = crate::args(&[
-            "-c",
-            "alias.probe=!printf 'Receiving objects: 50%% (1/2)\\r' >&2; printf 'download 1/2 4/8 example\\n' >> \"$GIT_LFS_PROGRESS\"",
-            "probe",
-        ]);
-        let output = crate::hook_progress::scope(
-            sender,
-            42,
-            run_bound_remote_fetch(&std::env::temp_dir(), &command, false, true),
-        )
-        .await
-        .unwrap();
-        assert_eq!(output.code, 0);
-        let mut git = Vec::new();
-        let mut lfs = Vec::new();
-        while let Ok((request, event)) = receiver.try_recv() {
-            assert_eq!(request, 42);
-            if let crate::hook_progress::CommitEvent::FetchOutput { stream, data } = event {
-                let bytes = STANDARD.decode(data).unwrap();
-                match stream {
-                    "stderr" => git.extend(bytes),
-                    "lfs" => lfs.extend(bytes),
-                    _ => {}
-                }
-            }
-        }
-        assert!(String::from_utf8_lossy(&git).contains("Receiving objects"));
-        assert!(String::from_utf8_lossy(&lfs).contains("download 1/2"));
-    }
-
-    #[test]
-    fn bad_revision_classification_does_not_hide_other_git_failures() {
-        let output = |code, stderr: &[u8]| RawOutput {
-            code,
-            stdout: Vec::new(),
-            stderr: stderr.to_vec(),
-        };
-        assert!(output(128, b"fatal: bad revision 'missing..HEAD'\n").bad_revision());
-        assert!(!output(0, b"fatal: bad revision 'missing'\n").bad_revision());
-        assert!(!output(128, b"fatal: not a git repository\n").bad_revision());
-        assert!(!output(128, b"fatal: bad revision 'unterminated\n").bad_revision());
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    #[ignore = "streams 70 MB from a Git alias"]
-    async fn oversized_comparison_capture_preserves_git_failure() {
-        let command = crate::args(&[
-            "-c",
-            "alias.probe=!head -c 70000002 /dev/zero; echo failed >&2; exit 9",
-            "probe",
-        ]);
-        let output = run_comparison_snapshot(&std::env::temp_dir(), &command)
-            .await
-            .unwrap();
-        assert_eq!(
-            output.stdout.len(),
-            crate::comparison_snapshots::MAX_BYTES + 1
-        );
-        assert_eq!(output.code, 9);
-        assert!(String::from_utf8_lossy(&output.stderr).contains("failed"));
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn small_comparison_capture_does_not_reserve_the_full_limit() {
-        let command = crate::args(&["-c", "alias.probe=!printf small", "probe"]);
-        let output = run_comparison_snapshot(&std::env::temp_dir(), &command)
-            .await
-            .unwrap();
-        assert_eq!(output.stdout, b"small");
-        assert!(output.stdout.capacity() <= 64 * 1024);
-    }
-    #[test]
-    fn private_api_commands_pin_credentials_without_logging_or_repository_defaults() {
-        let command = private_gh_command(Some("synthetic-session-token"));
-        let environment: std::collections::BTreeMap<_, _> = command.as_std().get_envs().collect();
-        for variable in ["GH_DEBUG", "DEBUG", "GH_REPO", "GH_HOST"] {
-            assert_eq!(environment.get(std::ffi::OsStr::new(variable)), Some(&None));
-        }
-        for variable in [
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GH_ENTERPRISE_TOKEN",
-            "GITHUB_ENTERPRISE_TOKEN",
-        ] {
-            assert_eq!(
-                environment.get(std::ffi::OsStr::new(variable)),
-                Some(&Some(std::ffi::OsStr::new("synthetic-session-token")))
-            );
-        }
-        assert_eq!(command.as_std().get_args().count(), 0);
-        let acquisition = private_gh_command(None);
-        let environment: std::collections::BTreeMap<_, _> =
-            acquisition.as_std().get_envs().collect();
-        assert_eq!(
-            environment.get(std::ffi::OsStr::new("GH_DEBUG")),
-            Some(&None)
-        );
-        assert_eq!(environment.get(std::ffi::OsStr::new("DEBUG")), Some(&None));
-        assert!(!environment.contains_key(std::ffi::OsStr::new("GH_TOKEN")));
-    }
-
-    #[test]
-    fn stored_account_commands_ignore_every_environment_token() {
-        let command = stored_gh_command();
-        let environment: std::collections::BTreeMap<_, _> = command.as_std().get_envs().collect();
-        for variable in [
-            "GH_TOKEN",
-            "GITHUB_TOKEN",
-            "GH_ENTERPRISE_TOKEN",
-            "GITHUB_ENTERPRISE_TOKEN",
-            "GH_DEBUG",
-            "DEBUG",
-            "GH_REPO",
-            "GH_HOST",
-        ] {
-            assert_eq!(environment.get(std::ffi::OsStr::new(variable)), Some(&None));
-        }
-        assert_eq!(command.as_std().get_args().count(), 0);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn installed_gh_named_user_never_falls_back_to_conflicting_environment_tokens() {
-        use std::{
-            io::Write,
-            os::unix::fs::{OpenOptionsExt, PermissionsExt},
-        };
-        struct Cleanup(std::path::PathBuf);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let directory =
-            std::env::temp_dir().join(format!("desktop-gh-named-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&directory).unwrap();
-        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let _cleanup = Cleanup(directory.clone());
-        let mut probe = stored_gh_command();
-        probe.arg("--version").env("GH_CONFIG_DIR", &directory);
-        match probe.output().await {
-            Ok(output) if output.status.success() => {}
-            _ => {
-                eprintln!("SKIP: installed gh named-user contract requires gh on PATH");
-                return;
-            }
-        }
-        // Unique user names ensure this fixture can never select an existing
-        // real keychain entry, even on a developer's logged-in machine.
-        let nonce = uuid::Uuid::new_v4().simple().to_string();
-        let active = format!("ActiveFixture-{nonce}");
-        let chosen = format!("ChosenFixture-{nonce}");
-        let missing = format!("MissingFixture-{nonce}");
-        let mut configuration = String::new();
-        for host in ["github.com", "account-fixture.invalid"] {
-            configuration.push_str(&format!("{host}:\n    user: {active}\n    oauth_token: synthetic-active\n    git_protocol: https\n    users:\n        {active}:\n            oauth_token: synthetic-active\n        {chosen}:\n            oauth_token: synthetic-named\n"));
-        }
-        let path = directory.join("hosts.yml");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .unwrap();
-        file.write_all(configuration.as_bytes()).unwrap();
-        drop(file);
-        for host in ["github.com", "account-fixture.invalid"] {
-            for (user, available) in [
-                (chosen.clone(), true),
-                (chosen.to_ascii_lowercase(), false),
-                (missing.clone(), false),
-            ] {
-                let mut command = stored_gh_command();
-                command.env("GH_CONFIG_DIR", &directory);
-                for variable in [
-                    "GH_TOKEN",
-                    "GITHUB_TOKEN",
-                    "GH_ENTERPRISE_TOKEN",
-                    "GITHUB_ENTERPRISE_TOKEN",
-                ] {
-                    command.env(variable, "synthetic-conflicting-environment");
-                }
-                let output = run_command(
-                    &directory,
-                    command,
-                    &crate::args(&[
-                        "auth",
-                        "token",
-                        "--hostname",
-                        host,
-                        "--user",
-                        &user,
-                        "--no-refresh",
-                    ]),
-                    None,
-                    64 * 1024,
-                    None,
-                )
-                .await
-                .unwrap();
-                if available {
-                    assert_eq!(output.code, 0, "named stored-account lookup failed");
-                    assert!(
-                        output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout)
-                            == b"synthetic-named",
-                        "gh did not select the explicitly named synthetic account"
-                    );
-                } else {
-                    assert_eq!(
-                        output.code, 1,
-                        "missing named-account lookup unexpectedly succeeded"
-                    );
-                    assert!(
-                        output.stdout.is_empty(),
-                        "missing named-account lookup emitted a credential"
-                    );
-                }
-            }
-        }
-        assert!(
-            std::fs::read(&path).unwrap() == configuration.as_bytes(),
-            "read-only token lookup rewrote the isolated gh configuration"
-        );
-    }
-
-    #[tokio::test]
-    async fn output_limit_boundary() {
-        let bytes = vec![b'x'; 2 * 1024 * 1024 + 1];
-        assert!(
-            read_bounded(bytes.as_slice(), 2 * 1024 * 1024)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            read_bounded(&bytes[..bytes.len() - 1], 2 * 1024 * 1024)
-                .await
-                .unwrap()
-                .len(),
-            bytes.len() - 1
-        );
-    }
-}
+mod tests;

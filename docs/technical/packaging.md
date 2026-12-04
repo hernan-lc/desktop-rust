@@ -1,47 +1,28 @@
 # Building and Packaging Desktop
 
-This document outlines how Desktop is currently packaged for all platforms -
-there are some parts in common but then each platform has it's own quirks.
+This document outlines how Desktop is built and packaged.
 
-## `webpack`
+## Vite
 
-GitHub Desktop use webpack to transpile and bundle its application resources.
-The configuration files that webpack uses are found under `app/`:
+GitHub Desktop uses Vite to transpile and bundle its application resources.
+The configuration files are found at the repository root:
 
- - `app/webpack.common.ts` - base config and settings
- - `app/webpack.development.ts` - additional changes to base config for building
-    and running Desktop in development mode
- - `app/webpack.production.ts` - additional changes to base config for building
-    and running the app in production mode
+ - `vite.config.ts` - the Rust-hosted renderer
+ - `vite.highlighter.config.ts` - `highlighter.js`, the syntax-highlighting
+   worker
 
-The webpack configuration files organize the source files into these targets:
+Vite also handles these steps:
 
- - `main.js` - logic in the main process in Electron
- - `renderer.js` - logic in the renderer process in Electron
- - `crash.js` - specialised UI for displaying an error that crashed the app
- - `highlighter.js` - logic for syntax highlighting, which runs in a web worker
- - `cli.js` - logic for the `github` command line interface
-
-Webpack also handles these steps:
-
- - placeholders in source for platform-specific values are now replaced, using
+ - placeholders in source for platform-specific values are replaced, using
    `app/app-info.ts` and the values of the platform the build is being performed
    on
  - SCSS stylesheets under `app/styles/` are transpiled to CSS and emitted
  - source maps are generated to help with correlating runtime errors to the
    corresponding TypeScript source
 
-The output from webpack is stored in the `out` directory, and this folder is
-ignored in version control.
+Vite does not type-check; run `pnpm check:types` separately.
 
-The renderer includes the Copilot SDK's native Koffi dependency. Only the
-`@koromix/koffi-<platform>-<architecture>` package matching the build target is
-bundled, even if cross-compilation setup installed optional packages for other
-platforms. The architecture comes from `getDistArchitecture()` (including its
-`npm_config_arch` override), not necessarily the build machine's architecture.
-The target package must be installed; a missing package fails the build.
-`npm run test:script` verifies that multiple installed Koffi packages produce only
-the target's `koffi.node`, without filename collisions.
+The output is stored in `out/`, which is ignored in version control.
 
 ## `app/package.json`
 
@@ -54,72 +35,11 @@ This file is used to track user-facing changes associated with each Desktop
 release. This can include new features, bug fixes, improvements or even removed
 features.
 
-## `script/build.ts`
+## Rust packaging
 
-After webpack the next component in the pipeline is  `script/build.ts` which
-handles moving app resources into place and launching `electron-packager`, which
-merges the application resources and Electron runtime for the current
-platform into an executable program.
-
-This script is responsible for:
-
- - merging additional static resources into the output directory
- - generating a license bundle from the projects that Desktop uses, which are
-   accessible from the **About GitHub Desktop** dialog
- - generating license metadata from the `choosealicense.com` source repository,
-   so the user can add a suitable license to their new repository when creating
-   a repository in Desktop
-
-`electron-packager` is also responsible for code-signing on macOS at this stage,
-and if you do not have this configured you will likely see an error like this:
-
-```
-Packaging app for platform darwin x64 using electron v2.0.9
-WARNING: Code sign failed; please retry manually. Error: No identity found for signing.
-```
-
-This is fine for development purposes, but code-signing is highly recommended
-when distributing Desktop to end users.
-
-## `script/package.ts`
-
-After the build is the final step is to package the application for distribution
-to end users, and this is where much of the platform-specific variations occur.
-
-### macOS
-
-macOS does not need any additional work, as the previous step generated an
-application bundle and performed the required code-signing.
-
-The generated app is compressed into a `.zip` archive, reducing the download
-size by ~60%.
-
-### Windows
-
-Desktop uses `electron-winstaller` to generate two installers:
-
- - a [Squirrel](https://github.com/Squirrel/Squirrel.Windows)-based `.exe` that
-   does not require elevated permissions to install
- - an installer based on [Windows Installer](https://docs.microsoft.com/en-us/windows/desktop/msi/windows-installer-portal)
-   that supports being installed by administrators. Please note that this is a
-   partial solution and this still leverages `%LOCALAPPDATA%` when each users
-   runs the app for the first time. See [#1086](https://github.com/desktop/desktop/issues/1086)
-   for an ongoing discussion about alternatives.
-
-Other things to note about the Windows packaging process:
-
- - `electron-winstaller` is responsible for signing these installers
- - Squirrel supports generating delta packages (representing the difference
-   between this version and the previous version) to avoid downloading bytes
-   that haven't changed. This has been enabled for Desktop, and requires
-   downloading the previous version from Central to generate the delta package.
-
-### Linux
-
-Refer to the [`shiftkey/desktop`](https://github.com/shiftkey/desktop) fork
-for packaging details about Linux.
-
-## `script/publish.ts`
-
-This script uploads the packaging artifacts to our S3 bucket, which is then
-verified before the build is made available to users.
+`pnpm package` (`script/package-rust.ts`) is the only packaging path. It builds
+the Vite renderer, the browser-enabled CLI with the embedded renderer and the
+Wry desktop shell, then stages them with the Copilot runtime, license inventory
+(`meta/rust-dependencies.json`) and bundled resources into a package under
+`dist/`. This is a development package, not a signed installer; see
+`rust/MIGRATION.md` for what packaging does and does not yet cover.

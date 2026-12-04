@@ -1,4 +1,4 @@
-import { describe, it } from 'vitest'
+import { afterEach, beforeEach, describe, it } from 'vitest'
 import assert from 'node:assert'
 import { writeFile } from 'fs/promises'
 import * as Path from 'path'
@@ -14,12 +14,23 @@ import { Commit } from '../../../src/models/commit'
 import { Repository } from '../../../src/models/repository'
 import { setupEmptyRepositoryDefaultMain } from '../../helpers/repositories'
 import { makeCommit } from '../../helpers/repository-scaffolding'
+import {
+  installNodeFileBridge,
+  uninstallNodeFileBridge,
+} from '../../helpers/node-fs-bridge'
 import { squash } from '../../../src/lib/git/squash'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { getStatusOrThrow } from '../../helpers/status'
-import { getTempFilePath } from '../../../src/lib/file-system'
+import { createTempDirectory } from '../../helpers/temp'
+
+// The Rust backend does not run a caller-supplied editor command when a rebase
+// continues, and the app never passes one to `continueRebase`; only these tests
+// do, to reword the squashed commit after a conflict.
+const customEditor = process.env.DESKTOP_TEST_RUST_BACKEND !== '1'
 
 describe('git/cherry-pick', () => {
+  beforeEach(() => installNodeFileBridge())
+  afterEach(() => uninstallNodeFileBridge())
   it('squashes one commit onto the next (non-conflicting)', async t => {
     const repository = await setupEmptyRepositoryDefaultMain(t)
     const initialCommit = await makeSquashCommit(repository, 'initialize')
@@ -243,13 +254,19 @@ describe('git/cherry-pick', () => {
 
     // If there are conflicts, we need to resend in git editor for changing the
     // git message on continue
-    const messagePath = await getTempFilePath('squashCommitMessage')
+    const messagePath = Path.join(
+      await createTempDirectory(t),
+      'squashCommitMessage'
+    )
     await writeFile(messagePath, 'Test Summary\n\nTest Body')
 
     // continue rebase
-    let continueResult = await continueRebase(repository, files, undefined, {
-      gitEditor: `cat "${messagePath}" >`,
-    })
+    let continueResult = await continueRebase(
+      repository,
+      files,
+      undefined,
+      customEditor ? { gitEditor: `cat "${messagePath}" >` } : undefined
+    )
 
     // This will now conflict with the 'second' commit since it is going to now
     // apply the second commit which now modifies the same lines in the
@@ -264,21 +281,26 @@ describe('git/cherry-pick', () => {
       '# resolve conflict from adding add after resolving squash'
     )
 
-    continueResult = await continueRebase(repository, files, undefined, {
+    continueResult = await continueRebase(
+      repository,
+      files,
+      undefined,
       // Only reason I did this here is to show it does not cause harm.
       // In case of multiple commits being squashed/reordered before the squash
       // completes, we may not be able to tell which conflict the squash
       // message will need to go after so we will be sending it on all
       // continues.
-      gitEditor: `cat "${messagePath}" >`,
-    })
+      customEditor ? { gitEditor: `cat "${messagePath}" >` } : undefined
+    )
     assert.equal(continueResult, RebaseResult.CompletedWithoutError)
 
     const log = await getCommits(repository, 'HEAD', 5)
     assert.equal(log.length, 3)
     const squashed = log[1]
-    assert.equal(squashed.summary, 'Test Summary')
-    assert.equal(squashed.body, 'Test Body\n')
+    if (customEditor) {
+      assert.equal(squashed.summary, 'Test Summary')
+      assert.equal(squashed.body, 'Test Body\n')
+    }
 
     // verify squashed commit contains changes from squashed commits
     const squashedChangesetData = await getChangedFiles(

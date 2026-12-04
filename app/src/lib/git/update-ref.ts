@@ -1,10 +1,9 @@
-import { git } from './core'
 import { Repository } from '../../models/repository'
-import { ChildProcess } from 'child_process'
-import { mkdir } from 'fs/promises'
-import { dirname } from 'path'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  type IRepositoryGitScope,
+  withRepositoryGitOperation,
+} from './repository-operation'
 import {
   acquireOwnedFileLock,
   IOwnedFileLease,
@@ -17,31 +16,6 @@ export interface IRefLock {
   readonly signal: AbortSignal
   /** Throw before a mutation if the prepared ref guard is no longer alive. */
   readonly assertHeld: () => void
-}
-
-/**
- * Update the ref to a new value.
- *
- * @param repository - The repository in which the ref exists.
- * @param ref        - The ref to update. Must be fully qualified
- *                     (e.g., `refs/heads/NAME`).
- * @param oldValue   - The value we expect the ref to have currently. If it
- *                     doesn't match, the update will be aborted.
- * @param newValue   - The new value for the ref.
- * @param reason     - The reflog entry.
- */
-export async function updateRef(
-  repository: Repository,
-  ref: string,
-  oldValue: string,
-  newValue: string,
-  reason: string
-): Promise<void> {
-  await git(
-    ['update-ref', ref, newValue, oldValue, '-m', reason],
-    repository.path,
-    'updateRef'
-  )
 }
 
 /**
@@ -59,13 +33,20 @@ export async function updateRefWithVerification(
   oldValue: string,
   newValue: string | null,
   reason: string,
-  verify: () => Promise<void>
+  verify: () => Promise<void>,
+  environment?: Record<string, string | undefined>,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
-  const command =
-    newValue === null
-      ? `delete ${ref}\0${oldValue}\0`
-      : `update ${ref}\0${newValue}\0${oldValue}\0`
-  return preparedRefTransaction(repository, command, verify, 'commit', reason)
+  return preparedRefTransaction(
+    repository,
+    ref,
+    oldValue,
+    newValue,
+    verify,
+    reason,
+    environment,
+    scope
+  )
 }
 
 /**
@@ -84,20 +65,17 @@ export async function withRefLock(
   action: (lock: IRefLock) => Promise<void>,
   onLockAcquired?: (lease: IOwnedFileLease) => void
 ): Promise<void> {
-  const format = await git(
-    ['rev-parse', '--show-ref-format'],
-    repository.path,
-    'withRefLock'
-  )
-  if (format.stdout.replace(/\r?\n$/, '') !== 'files') {
-    throw new Error('Parent-owned ref locks require file-backed Git refs')
-  }
   if (ref !== 'HEAD' && !ref.startsWith('refs/heads/')) {
     throw new Error(
       'Parent-owned ref locks require HEAD or a fully qualified branch'
     )
   }
-  const paths = ref === 'HEAD' ? ['HEAD'] : ['HEAD', ref]
+  const context = await backend().repositoryRefLockContext(
+    repository.path,
+    ref,
+    value
+  )
+  const paths = context.paths
   const locks = []
   let active = true
   const controller = new AbortController()
@@ -115,33 +93,22 @@ export async function withRefLock(
   let failed = false
   try {
     for (const name of paths) {
-      const result = await git(
-        ['rev-parse', '--path-format=absolute', '--git-path', name],
+      const path = `${name}.lock`
+      const owned = await acquireOwnedFileLock(
+        path,
         repository.path,
-        'withRefLockPath'
+        undefined,
+        onLockAcquired,
+        true
       )
-      const path = `${result.stdout.replace(/\r?\n$/, '')}.lock`
-      await mkdir(dirname(path), { recursive: true })
-      const owned = await acquireOwnedFileLock(path, undefined, onLockAcquired)
       locks.push(owned)
     }
-    const current = await git(
-      [
-        'rev-parse',
-        '--verify',
-        '--quiet',
-        '--end-of-options',
-        `${ref}^{commit}`,
-      ],
+    const lockedContext = await backend().repositoryRefLockContext(
       repository.path,
-      'withRefLockValue',
-      { successExitCodes: new Set([0, 1]) }
+      ref,
+      value
     )
-    const actual =
-      current.exitCode === 0
-        ? current.stdout.replace(/\r?\n$/, '')
-        : '0'.repeat(value.length)
-    if (actual !== value) {
+    if (!lockedContext.matches) {
       throw new Error(`Ref changed before guarded index work: ${ref}`)
     }
     await action(guard)
@@ -173,111 +140,56 @@ export async function withRefLock(
 
 async function preparedRefTransaction(
   repository: Repository,
-  command: string,
+  ref: string,
+  oldValue: string,
+  newValue: string | null,
   action: (lock: IRefLock) => Promise<void>,
-  completion: 'commit' | 'abort',
-  reason?: string
+  reason?: string,
+  environment?: Record<string, string | undefined>,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
-  let verification: Promise<void> | undefined
-  let verificationError: unknown
-  let verificationFailed = false
-  let prepared = false
-  let protocol = ''
-  let child: ChildProcess | undefined
-  let completionRequested = false
+  let active = true
   const controller = new AbortController()
   const lock: IRefLock = {
     signal: controller.signal,
     assertHeld: () => {
-      if (
-        controller.signal.aborted ||
-        !prepared ||
-        child === undefined ||
-        child.exitCode !== null ||
-        child.signalCode !== null
-      ) {
+      if (!active || controller.signal.aborted) {
         throw new Error('Git ref guard was lost during guarded work', {
           cause: controller.signal.reason,
         })
       }
     },
   }
-  let gitError: unknown
-  let gitFailed = false
 
-  // -z avoids quoting or interpreting ref names. Options apply to the next
-  // ref command only. no-deref protects against a concurrent symbolic alias.
   try {
-    await git(
-      [
-        'update-ref',
-        ...(reason === undefined ? [] : ['-m', reason]),
-        '--stdin',
-        '-z',
-      ],
+    await withRepositoryGitOperation(
       repository.path,
-      'updateRefWithVerification',
-      {
-        processCallback: process => {
-          child = process
-          process.once('exit', () => {
-            if (!completionRequested) {
-              controller.abort(
-                new Error('Git exited before guarded work settled')
-              )
-            }
-          })
-          const input = process.stdin
-          if (input === null) {
-            verificationError = new Error('Git ref transaction has no stdin')
-            verificationFailed = true
-            return
+      'mutation',
+      () =>
+        backend().repositoryUpdateRefWithVerification(
+          repository.path,
+          {
+            reference: ref,
+            old_value: oldValue,
+            new_value: newValue,
+            ...(reason === undefined ? {} : { reason }),
+            ...(environment === undefined ? {} : { environment }),
+          },
+          async () => {
+            lock.assertHeld()
+            await action(lock)
+            lock.assertHeld()
           }
-
-          process.stdout?.on('data', (chunk: Buffer) => {
-            protocol += chunk.toString('utf8')
-            if (!prepared && /(?:^|\n)prepare: ok\r?\n/.test(protocol)) {
-              prepared = true
-              verification = (async () => {
-                try {
-                  lock.assertHeld()
-                  await action(lock)
-                  lock.assertHeld()
-                } catch (error) {
-                  verificationError = error
-                  verificationFailed = true
-                }
-                completionRequested = true
-                if (process.exitCode === null && process.signalCode === null) {
-                  input.end(`${verificationFailed ? 'abort' : completion}\0`)
-                }
-              })()
-            }
-          })
-          input.write(`start\0option no-deref\0${command}prepare\0`)
-        },
-      }
+        ),
+      true,
+      undefined,
+      scope
     )
   } catch (error) {
-    gitError = error
-    gitFailed = true
     controller.abort(error)
-  }
-
-  await verification
-  if (gitFailed) {
-    throw verificationFailed
-      ? new AggregateError(
-          [gitError, verificationError],
-          'Git ref guard and guarded work failed'
-        )
-      : gitError
-  }
-  if (verificationFailed) {
-    throw verificationError
-  }
-  if (!prepared) {
-    throw new Error('Git ref transaction did not prepare')
+    throw error
+  } finally {
+    active = false
   }
 }
 
@@ -296,15 +208,18 @@ export async function deleteRef(
   reason?: string,
   expectedOid?: string
 ) {
-  if (ref === 'HEAD' && expectedOid !== undefined && reason === 'Reverting first commit' && typeof window !== 'undefined' && backend().transportKind !== 'none') {
-    await withRepositoryGitOperation(repository.path, 'mutation', () => backend().repositoryDeleteInitialHead(repository.path, expectedOid), true)
+  if (
+    ref === 'HEAD' &&
+    expectedOid !== undefined &&
+    reason === 'Reverting first commit'
+  ) {
+    await withRepositoryGitOperation(
+      repository.path,
+      'mutation',
+      () => backend().repositoryDeleteInitialHead(repository.path, expectedOid),
+      true
+    )
     return
   }
-  const args = ['update-ref', '-d', ref, ...(expectedOid === undefined ? [] : [expectedOid])]
-
-  if (reason !== undefined) {
-    args.push('-m', reason)
-  }
-
-  await git(args, repository.path, 'deleteRef')
+  throw new Error('Only reviewed initial HEAD deletion is supported')
 }

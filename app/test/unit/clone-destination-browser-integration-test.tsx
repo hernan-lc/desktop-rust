@@ -21,9 +21,9 @@ vi.mock('../../src/backend/client', async importOriginal => ({
     return route.client
   },
 }))
-vi.mock('electron', () => ({
-  ipcRenderer: { send: vi.fn(), on: vi.fn(), invoke: vi.fn() },
-  shell: { openPath: vi.fn(async () => '') },
+vi.mock('../../src/web/host-bridge', () => ({
+  hostIpc: { send: vi.fn(), on: vi.fn(), invoke: vi.fn() },
+  hostShell: { readShortcutLink: vi.fn(() => ({})) },
 }))
 
 import { BackendClient } from '../../src/backend/client'

@@ -1,5 +1,5 @@
 import * as React from 'react'
-import classnames from 'classnames'
+import { classNames as classnames } from '../../lib/classnames'
 
 import { SectionList, ClickSource } from '../lib/list/section-list'
 import {
@@ -203,7 +203,7 @@ interface IFilterListState<T extends IFilterListItem, GroupIdentifier> {
 /** A List which includes the ability to filter based on its contents. */
 export class SectionFilterList<
   T extends IFilterListItem,
-  GroupIdentifier = string
+  GroupIdentifier = string,
 > extends React.Component<
   ISectionFilterListProps<T, GroupIdentifier>,
   IFilterListState<T, GroupIdentifier>

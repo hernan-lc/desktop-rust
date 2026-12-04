@@ -5,12 +5,12 @@ import { cp, mkdir, realpath, symlink } from 'fs/promises'
 
 import { Repository } from '../../../src/models/repository'
 import { getRepositoryType } from '../../../src/lib/git/rev-parse'
-import { git } from '../../../src/lib/git/core'
+import { git } from '../../helpers/legacy-git'
 import {
   setupFixtureRepository,
   setupEmptyRepository,
 } from '../../helpers/repositories'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { createTempDirectory } from '../../helpers/temp'
 import { setupOwnershipCheck } from '../../helpers/ownership-check'
 import { addSafeDirectory } from '../../../src/lib/git/config'

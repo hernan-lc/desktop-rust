@@ -3,14 +3,53 @@ import assert from 'node:assert'
 import { readFile, writeFile } from 'fs/promises'
 import * as Path from 'path'
 
-import { git, GitError } from '../../../src/lib/git/core'
+import { GitError } from '../../../src/lib/git/core'
+import { git } from '../../helpers/legacy-git'
 import { fetch, fetchRefspec } from '../../../src/lib/git/fetch'
 import { pull } from '../../../src/lib/git/pull'
 import { push } from '../../../src/lib/git/push'
-import { getMergeBase, merge, MergeResult } from '../../../src/lib/git/merge'
-import { createBranch, deleteRemoteBranch } from '../../../src/lib/git/branch'
+import {
+  getMergeBase,
+  merge as mergeInRepository,
+  MergeResult,
+} from '../../../src/lib/git/merge'
+import { createBranch } from '../../../src/lib/git/branch'
 import { getBranches } from '../../../src/lib/git/for-each-ref'
-import { rebase, RebaseResult } from '../../../src/lib/git/rebase'
+import {
+  rebase as rebaseInRepository,
+  RebaseResult,
+} from '../../../src/lib/git/rebase'
+import { currentBasis, mergeBasis } from '../../helpers/rust-backend'
+
+/** Merge the way the app does, from the branch tips as they are. */
+const merge: typeof mergeInRepository = async (
+  repository,
+  branch,
+  options,
+  expected
+) =>
+  mergeInRepository(
+    repository,
+    branch,
+    options,
+    expected ?? (await mergeBasis(repository, branch))
+  )
+
+/** Start a rebase the way the app does, from the repository's current basis. */
+const rebase: typeof rebaseInRepository = async (
+  repository,
+  baseBranch,
+  targetBranch,
+  progress,
+  expected
+) =>
+  rebaseInRepository(
+    repository,
+    baseBranch,
+    targetBranch,
+    progress,
+    expected ?? (await currentBasis(repository))
+  )
 import { checkoutBranch } from '../../../src/lib/git/checkout'
 import { addWorktree } from '../../../src/lib/git/worktree'
 import { IRemote } from '../../../src/models/remote'
@@ -187,6 +226,7 @@ describe('git/remote operations', () => {
         await fetch(repository, remote)
         const [branch] = await getBranches(
           repository,
+          undefined,
           `refs/remotes/${remoteName}/topic`
         )
         assert(branch !== undefined)
@@ -220,6 +260,7 @@ describe('git/remote operations', () => {
           await fetch(repository, remote)
           const [base] = await getBranches(
             repository,
+            undefined,
             `refs/remotes/${remoteName}/master`
           )
           assert(base !== undefined)
@@ -300,33 +341,6 @@ describe('git/remote operations', () => {
         })
       }
 
-      it('deletes a remote branch and its tracking ref', async t => {
-        const { repository, upstream, remote } = await setupRemote(
-          t,
-          remoteName
-        )
-        await git(['branch', 'topic'], upstream.path, 'create remote branch')
-        await fetch(repository, remote)
-        assert(
-          await getRefOrError(repository, `refs/remotes/${remoteName}/topic`)
-        )
-
-        await deleteRemoteBranch(repository, remote, 'topic')
-
-        for (const [path, ref] of [
-          [upstream.path, 'refs/heads/topic'],
-          [repository.path, `refs/remotes/${remoteName}/topic`],
-        ]) {
-          const result = await git(
-            ['show-ref', '--verify', '--quiet', ref],
-            path,
-            'verify deleted branch',
-            { successExitCodes: new Set([0, 1]) }
-          )
-          assert.strictEqual(result.exitCode, 1)
-        }
-      })
-
       for (const withProgress of [false, true]) {
         it(`fetches updates with progress ${withProgress}`, async t => {
           const { repository, upstream, remote } = await setupRemote(
@@ -367,7 +381,7 @@ describe('git/remote operations', () => {
             remote,
             'master',
             'published',
-            ['refs/tags/v1.0'],
+            ['v1.0'],
             { noVerify: true },
             withProgress ? progress : undefined
           )
@@ -421,8 +435,12 @@ describe('git/remote operations', () => {
       await assert.rejects(
         result,
         (error: unknown) =>
-          error instanceof GitError &&
-          error.result.stderr.includes("'--dry-run'")
+          (error instanceof GitError &&
+            error.result.stderr.includes("'--dry-run'")) ||
+          // The Rust backend refuses a remote that is not configured before
+          // it runs Git at all.
+          (error instanceof Error &&
+            error.message === 'Configured remote no longer exists')
       )
 
       const after = await getRefOrError(
@@ -437,11 +455,22 @@ describe('git/remote operations', () => {
     const { repository, upstream } = await setupRemote(t, 'origin')
     const before = await getRefOrError(repository, 'refs/remotes/origin/master')
 
+    // Git tolerates the unknown remote; the Rust backend refuses it up front.
+    // Either way the existing remote-tracking refs must stay as they are.
     await fetchRefspec(
       repository,
       { name: '--multiple', url: upstream.path },
       'origin'
-    )
+    ).catch(error => {
+      if (
+        !(
+          error instanceof Error &&
+          error.message === 'Configured remote no longer exists'
+        )
+      ) {
+        throw error
+      }
+    })
 
     const after = await getRefOrError(repository, 'refs/remotes/origin/master')
     assert.strictEqual(after.sha, before.sha)

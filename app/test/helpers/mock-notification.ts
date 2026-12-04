@@ -1,4 +1,4 @@
-import { TestContext } from 'node:test'
+import type { TestContext } from 'vitest'
 
 /** Replaces the HTML5 notification API and restores it after the test. */
 export function mockNotification(t: TestContext, value: unknown) {
@@ -7,7 +7,7 @@ export function mockNotification(t: TestContext, value: unknown) {
     configurable: true,
     value,
   })
-  t.after(() => {
+  t.onTestFinished(() => {
     if (descriptor === undefined) {
       Reflect.deleteProperty(globalThis, 'Notification')
     } else {

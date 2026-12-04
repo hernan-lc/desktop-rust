@@ -1,4 +1,3 @@
-import * as Path from 'path'
 import * as React from 'react'
 
 import { DiffSelectionType } from '../../models/diff'
@@ -20,13 +19,15 @@ import {
   IAutocompletionProvider,
 } from '../autocompletion'
 import { ClickSource } from '../lib/list'
-import { AppFileStatusKind, WorkingDirectoryFileChange } from '../../models/status'
+import {
+  AppFileStatusKind,
+  WorkingDirectoryFileChange,
+} from '../../models/status'
 import { TransitionGroup, CSSTransition } from 'react-transition-group'
 import { openFile } from '../lib/open-file'
+import { joinRepositoryFilePath } from '../../lib/path-basename'
 import { Account } from '../../models/account'
 import { PopupType } from '../../models/popup'
-import { filesNotTrackedByLFS } from '../../lib/git/lfs'
-import { getLargeFilePaths } from '../../lib/large-files'
 import { isConflictedFile, hasUnresolvedConflicts } from '../../lib/status'
 import { getAccountForRepository } from '../../lib/get-account-for-repository'
 import { IAheadBehind } from '../../models/branch'
@@ -36,7 +37,6 @@ import { HookProgress } from '../../lib/git'
 import { ICopilotAssistedCommitRequest } from '../../models/copilot-assisted-commit'
 import { isAssistedCommitRunBusy } from '../../models/assisted-commit-run'
 import { isRepositoryAffectedByAssistedCommit } from '../../lib/git/repository-operation'
-import { backend } from '../../backend/client'
 import { DiscardRecovery } from './discard-recovery'
 
 /**
@@ -166,35 +166,6 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
   ): Promise<boolean> => {
     const { workingDirectory } = this.props.changes
 
-    // Rust reviews the selected blobs and asks for consent against that exact
-    // review. The legacy worktree-size check is retained for Electron.
-    if (typeof window === 'undefined' || backend().transportKind === 'none') {
-      let filesIgnoredByLFS: ReadonlyArray<string>
-      try {
-        const overSizedFiles = await getLargeFilePaths(
-          this.props.repository,
-          workingDirectory
-        )
-        filesIgnoredByLFS = await filesNotTrackedByLFS(
-          this.props.repository,
-          overSizedFiles
-        )
-      } catch (error) {
-        await this.props.dispatcher.postError(error)
-        return false
-      }
-
-      if (filesIgnoredByLFS.length !== 0) {
-        this.props.dispatcher.showPopup({
-          type: PopupType.OversizedFiles,
-          oversizedFiles: filesIgnoredByLFS,
-          context: context,
-          repository: this.props.repository,
-        })
-        return false
-      }
-    }
-
     // are any conflicted files left?
     const conflictedFilesLeft = workingDirectory.files.filter(
       f =>
@@ -271,7 +242,10 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
   }
 
   private onDiscardChanges = (file: WorkingDirectoryFileChange) => {
-    if (!this.props.askForConfirmationOnDiscardChanges && !(typeof window !== 'undefined' && backend().transportKind !== 'none' && file.status.kind === AppFileStatusKind.Renamed)) {
+    if (
+      !this.props.askForConfirmationOnDiscardChanges &&
+      file.status.kind !== AppFileStatusKind.Renamed
+    ) {
       this.props.dispatcher.discardChanges(this.props.repository, [file])
     } else {
       this.props.dispatcher.showPopup({
@@ -322,7 +296,7 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
    * @param path The path of the file relative to the root of the repository
    */
   private onOpenItem = (path: string) => {
-    const fullPath = Path.join(this.props.repository.path, path)
+    const fullPath = joinRepositoryFilePath(this.props.repository.path, path)
     openFile(fullPath, this.props.dispatcher)
   }
   /**
@@ -548,9 +522,12 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
           onUpdateCommitOptions={this.props.onUpdateCommitOptions}
         />
         {this.renderUndoCommit(rebaseConflictState)}
-        {typeof window !== 'undefined' && backend().transportKind !== 'none' && (
-          <DiscardRecovery key={this.props.repository.path} repository={this.props.repository} dispatcher={this.props.dispatcher} disabled={this.props.isShowingModal || this.props.isCommitting} />
-        )}
+        <DiscardRecovery
+          key={this.props.repository.path}
+          repository={this.props.repository}
+          dispatcher={this.props.dispatcher}
+          disabled={this.props.isShowingModal || this.props.isCommitting}
+        />
       </div>
     )
   }

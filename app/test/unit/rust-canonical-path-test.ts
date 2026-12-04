@@ -22,7 +22,6 @@ import {
   canonicalMutationPath,
   hasRepositoryGitOperationAccess,
   withRepositoryGitOperation,
-  requireRepositoryGitAsyncOwnership,
   getAssistedCommitProtectedResources,
   getAssistedCommitProtectedPaths,
   protectAssistedCommitResources,
@@ -30,9 +29,6 @@ import {
 } from '../../src/lib/git/repository-operation'
 
 describe('canonical mutation destinations', () => {
-  it('retains assisted ownership support when native async hooks are available', () => {
-    expect(() => requireRepositoryGitAsyncOwnership()).not.toThrow()
-  })
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.transport = 'ws'
@@ -55,14 +51,7 @@ describe('canonical mutation destinations', () => {
     await expect(canonicalMutationPath('/repo/new')).rejects.toBe(error)
     expect(mocks.realpath).not.toHaveBeenCalled()
   })
-  it('retains the existing native filesystem fallback', async () => {
-    mocks.transport = 'none'
-    mocks.realpath.mockResolvedValue('/physical/repo')
-    await expect(canonicalMutationPath('/alias/repo')).resolves.toBe(
-      '/physical/repo'
-    )
-    expect(mocks.canonical).not.toHaveBeenCalled()
-  })
+
   it.each(['ws', 'wry'])(
     'admits repository operations using %s canonicalization',
     async transport => {

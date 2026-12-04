@@ -1,7 +1,7 @@
 //! # github-desktop-rs
 //!
 //! The application shell. Built directly on `tao` (event loop, window, native
-//! menu) and `wry` (WebView2 / WKWebView / WebKitGTK). No Tauri, no Electron,
+//! menu) and `wry` (WebView2 / WKWebView / WebKitGTK). No Tauri,
 //! no Node runtime, and no TypeScript in the backend: everything below the web
 //! layer lives in the GUI-free `desktop-core` crate.
 //!
@@ -18,16 +18,27 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod api;
+mod app;
 mod backend;
 mod bridge;
+mod error;
+mod git;
 mod host;
 mod instance;
+mod io;
+mod ipc;
 mod menu;
+mod menu_model;
+mod models;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod native_file_drop;
 mod navigation;
+mod platform;
 mod protocol;
 mod shutdown;
+mod state;
+mod storage;
 
 use std::sync::{Arc, Mutex};
 
@@ -39,8 +50,8 @@ use tao::{
 };
 use wry::WebViewBuilder;
 
-use desktop_core::app::DesktopApp;
-use desktop_core::ipc::channels::event;
+use crate::app::DesktopApp;
+use crate::ipc::channels::event;
 
 use crate::actions::ActionEffect;
 use crate::bridge::{Bridge, INIT_SCRIPT, js_literal};
@@ -92,6 +103,13 @@ fn main() {
                     .map_err(std::io::Error::other)
             });
         if let Err(error) = result {
+            eprintln!("github-desktop-rs: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("__printenvz")) {
+        if let Err(error) = desktop_backend::printenvz::print_environment() {
             eprintln!("github-desktop-rs: {error}");
             std::process::exit(1);
         }
@@ -255,7 +273,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     // A launch that only carries a URL or CLI action belongs to the window
     // that is already open: hand it over and exit.
-    let instance_socket = desktop_core::AppPaths::detect()?
+    let instance_socket = crate::storage::AppPaths::detect()?
         .user_data
         .join("instance.sock");
     if args.iter().any(|arg| instance::is_forwardable(arg)) {
@@ -266,6 +284,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         // and a new window cannot complete another window's pending sign-in.
         #[cfg(target_os = "linux")]
         if !matches!(std::fs::symlink_metadata(&instance_socket), Err(ref error) if error.kind() == std::io::ErrorKind::NotFound)
+            && !instance::has_recoverable_stale_socket(&instance_socket)
         {
             let message = format!(
                 "GitHub Desktop could not safely send this link to the open window. Close all GitHub Desktop windows, restart the application, and try the action again.\n\nIf the problem persists, check this socket after closing every window. Remove it only if it is a leftover from GitHub Desktop:\n{}",
@@ -286,7 +305,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
     let event_loop = EventLoopBuilder::<AppEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let info = Arc::new(Mutex::new(WindowInfo {
-        dark: desktop_core::platform::should_use_dark_colors(),
+        dark: crate::platform::should_use_dark_colors(),
         ..WindowInfo::default()
     }));
     let host = TaoHost::new(proxy.clone(), info.clone());
@@ -306,9 +325,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
         move |args| {
             app.handle_launch_args(&args);
             // Bring the window forward: the user is coming back from a browser.
-            let _ = desktop_core::Host::window(
+            let _ = crate::ipc::protocol::Host::window(
                 &*host,
-                desktop_core::ipc::protocol::WindowAction::Focus,
+                crate::ipc::protocol::WindowAction::Focus,
             );
         }
     }) {
@@ -317,8 +336,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
     // -- native menu --------------------------------------------------------
     let menu_model = app.snapshot()?.get("appMenu").cloned().unwrap_or_default();
-    let menu_model: desktop_core::models::AppMenu =
-        serde_json::from_value(menu_model).unwrap_or_default();
+    let menu_model: crate::models::AppMenu = serde_json::from_value(menu_model).unwrap_or_default();
     let mut native_menu = menu::install(proxy.clone(), &menu_model.items);
     if let Some(menu) = &native_menu {
         menu.attach(&window);
@@ -349,20 +367,20 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 bridge.handle_ipc(request.body());
             }
         })
-        .with_initialization_script(host_env_script())
+        .with_initialization_script(host_env_script(app.paths.copilot_dir.as_deref()))
         .with_initialization_script(INIT_SCRIPT)
         .with_navigation_handler(|url| {
             if navigation::internal(&url) {
                 return true;
             }
             if navigation::external(&url) {
-                desktop_core::platform::open_external(&url);
+                crate::platform::open_external(&url);
             }
             false
         })
         .with_new_window_req_handler(|url, _| {
             if navigation::external(&url) {
-                desktop_core::platform::open_external(&url);
+                crate::platform::open_external(&url);
             }
             wry::NewWindowResponse::Deny
         })
@@ -481,7 +499,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             .spawn(move || {
                 loop {
                     nudge.wait(THEME_POLL_INTERVAL);
-                    let dark = desktop_core::platform::should_use_dark_colors();
+                    let dark = crate::platform::should_use_dark_colors();
                     let changed = {
                         let mut guard = info.lock().unwrap_or_else(|e| e.into_inner());
                         let changed = guard.dark != dark;
@@ -489,10 +507,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                         changed
                     };
                     if changed {
-                        app.emit(
-                            desktop_core::ipc::channels::event::NATIVE_THEME_UPDATED,
-                            vec![],
-                        );
+                        app.emit(crate::ipc::channels::event::NATIVE_THEME_UPDATED, vec![]);
                     }
                 }
             })
@@ -554,6 +569,10 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 }
                 AppEvent::ShutdownComplete { drained } => {
                     if !shutting_down { return; }
+                    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+                    if let Some(menu) = native_menu.take() {
+                        std::mem::forget(menu);
+                    }
                     #[cfg(feature = "packaged-ui")]
                     if let Some(path) = &package_control {
                         let status = if drained { "drained" } else { "timed-out" };
@@ -654,17 +673,15 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     if let Some(reply) = reply {
                         let _ = reply.send(Ok(value));
                     }
-                    if matches!(effect, ActionEffect::Exit) {
-                        if !shutting_down {
-                            shutting_down = true;
-                            begin_shutdown(app_loop.clone(), host_loop.clone(), bridge_loop.clone(), proxy_loop.clone());
-                        }
+                    if matches!(effect, ActionEffect::Exit) && !shutting_down {
+                        shutting_down = true;
+                        begin_shutdown(app_loop.clone(), host_loop.clone(), bridge_loop.clone(), proxy_loop.clone());
                     }
                 }
                 AppEvent::NativeMenu(id) => {
                     if shutting_down { return; }
-                    use desktop_core::ipc::protocol::WindowAction;
-                    use desktop_core::menu::MenuAction;
+                    use crate::ipc::protocol::WindowAction;
+                    use crate::menu_model::MenuAction;
 
                     let run =
                         |action| actions::apply(action, &window, &webview, &info_loop, &app_loop);
@@ -685,7 +702,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .zoom_factor;
-                            let next = desktop_core::menu::next_zoom(current, direction);
+                            let next = crate::menu_model::next_zoom(current, direction);
                             run(WindowAction::SetZoomFactor(next));
                             app_loop.emit(event::ZOOM_FACTOR_CHANGED, vec![json!(next)]);
                         }
@@ -725,7 +742,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                 ..
             } => match window_event {
                 WindowEvent::CloseRequested => {
-                    // Electron's AppWindow emitted `will-quit` first. Keep that
+                    // The legacy shell's AppWindow emitted `will-quit` first. Keep that
                     // contract so a renderer can veto / persist on shutdown.
                     if !shutting_down {
                         app_loop.emit("will-quit", vec![]);
@@ -748,9 +765,9 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
                     if guard.maximized != maximized {
                         guard.maximized = maximized;
                         guard.window_state = if maximized {
-                            desktop_core::models::WindowState::Maximized
+                            crate::models::WindowState::Maximized
                         } else {
-                            desktop_core::models::WindowState::Normal
+                            crate::models::WindowState::Normal
                         };
                         drop(guard);
                         app_loop.emit(
@@ -774,7 +791,29 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
 
 /// Host facts the renderer used to read from Node's `os` and `process`.
 /// Injected before any page script so the `os` shim answers synchronously.
-fn host_env_script() -> String {
+#[cfg(unix)]
+fn os_release() -> String {
+    let mut utsname = std::mem::MaybeUninit::<libc::utsname>::zeroed();
+    // SAFETY: `uname` writes into valid exclusive storage for `utsname` and
+    // stores no pointers into it after returning successfully.
+    if unsafe { libc::uname(utsname.as_mut_ptr()) } != 0 {
+        return String::new();
+    }
+    // SAFETY: successful `uname` initialization makes all fixed-size C strings
+    // in the struct valid to inspect.
+    let utsname = unsafe { utsname.assume_init() };
+    // SAFETY: `release` is a NUL-terminated field in the initialized utsname.
+    unsafe { std::ffi::CStr::from_ptr(utsname.release.as_ptr()) }
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[cfg(not(unix))]
+fn os_release() -> String {
+    String::new()
+}
+
+fn host_env_script(copilot_runtime_root: Option<&std::path::Path>) -> String {
     let platform = match std::env::consts::OS {
         "windows" => "win32",
         "macos" => "darwin",
@@ -794,13 +833,16 @@ fn host_env_script() -> String {
         "arch": arch,
         "homedir": home,
         "tmpdir": std::env::temp_dir().to_string_lossy(),
+        "release": os_release(),
+        // Where the host found the Copilot runtime; absent when it has none.
+        "copilotRuntimeRoot": copilot_runtime_root.map(|root| root.to_string_lossy().into_owned()),
     });
     format!("window.__desktopEnv = Object.freeze({});", js_literal(&env))
 }
 
 fn print_help() {
     println!(
-        "github-desktop-rs {} — GitHub Desktop on tao + wry (no Tauri, no Electron)\n\n\
+        "github-desktop-rs {} — GitHub Desktop on tao + wry (no Tauri)\n\n\
          Options:\n  \
          --version            print the version\n  \
          --help               print this help\n  \
@@ -816,7 +858,7 @@ fn print_help() {
 /// Headless smoke test used by CI and by `--self-test`. Exercises the full
 /// invoke path with a `NullHost`, so no window or webview is required.
 fn self_test() -> std::result::Result<(), Box<dyn std::error::Error>> {
-    use desktop_core::ipc::protocol::NullHost;
+    use crate::ipc::protocol::NullHost;
 
     let app = DesktopApp::new(Arc::new(NullHost))?;
     let cases: &[(&str, Vec<Value>)] = &[
@@ -874,5 +916,31 @@ mod packaged_shutdown_tests {
         assert!(super::write_package_shutdown_result(&directory.join("quit"), "drained").is_err());
         assert_eq!(std::fs::read_to_string(&result).unwrap(), "keep");
         std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod host_env_tests {
+    use super::host_env_script;
+    use std::path::Path;
+
+    #[test]
+    fn the_page_learns_the_copilot_runtime_root_the_host_selected() {
+        let script = host_env_script(Some(Path::new("/opt/desktop/copilot-sdk")));
+        assert!(script.contains("\"copilotRuntimeRoot\":\"/opt/desktop/copilot-sdk\""));
+        assert!(script.starts_with("window.__desktopEnv = Object.freeze("));
+    }
+
+    #[test]
+    fn the_runtime_root_is_null_when_the_host_has_none() {
+        assert!(host_env_script(None).contains("\"copilotRuntimeRoot\":null"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_hosts_publish_the_kernel_release() {
+        let script = host_env_script(None);
+        assert!(script.contains("\"release\":\""));
+        assert!(!script.contains("\"release\":\"\""));
     }
 }

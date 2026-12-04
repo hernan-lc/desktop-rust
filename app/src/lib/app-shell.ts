@@ -1,14 +1,12 @@
-import * as Path from 'path'
-
 import { Repository } from '../models/repository'
 import {
   showItemInFolder,
-  showFolderContents,
   openExternal,
   moveItemToTrash,
 } from '../ui/main-process-proxy'
 import { openPath } from './open-path'
 import { backend } from '../backend/client'
+import { joinRepositoryFilePath } from './path-basename'
 
 export interface IAppShell {
   readonly moveItemToTrash: (path: string) => Promise<void>
@@ -37,17 +35,14 @@ export interface IAppShell {
    *
    * @param path - The path of the folder to open
    */
-  readonly showFolderContents: (path: string) => void
 }
 
 export const shell: IAppShell = {
-  // Since Electron 13, shell.trashItem doesn't work from the renderer process
+  // shell.trashItem doesn't work from the renderer process
   // on Windows. Therefore, we must invoke it from the main process. See
-  // https://github.com/electron/electron/issues/29598
   moveItemToTrash,
   openExternal,
   showItemInFolder,
-  showFolderContents,
   openPath,
 }
 
@@ -57,18 +52,16 @@ export async function showRepositoryInFileManager(
   onError: (error: Error) => void | Promise<void>
 ): Promise<void> {
   try {
-    if (typeof window !== 'undefined' && backend().transportKind === 'ws') {
-      await backend().revealRegisteredRepository(path)
-      return
-    }
-    await showFolderContents(path)
+    await backend().revealRegisteredRepository(path)
   } catch (error) {
     try {
       await onError(error instanceof Error ? error : new Error(String(error)))
     } catch (reportingError) {
       log.error(
         'Failed to report the file manager error',
-        reportingError instanceof Error ? reportingError : new Error(String(reportingError))
+        reportingError instanceof Error
+          ? reportingError
+          : new Error(String(reportingError))
       )
     }
   }
@@ -81,6 +74,6 @@ export async function showRepositoryInFileManager(
  * @param path The path of the file relative to the root of the repository
  */
 export function revealInFileManager(repository: Repository, path: string) {
-  const fullyQualifiedFilePath = Path.join(repository.path, path)
+  const fullyQualifiedFilePath = joinRepositoryFilePath(repository.path, path)
   return shell.showItemInFolder(fullyQualifiedFilePath)
 }

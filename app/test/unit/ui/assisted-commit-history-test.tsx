@@ -1,13 +1,24 @@
 import assert from 'node:assert'
-import { describe, it, TestContext } from 'node:test'
+import { describe, it, TestContext } from 'vitest'
+import { vi } from 'vitest'
 import * as React from 'react'
-import { act } from 'react-dom/test-utils'
-import { ipcRenderer } from 'electron'
+
+// Capture the browser context menu used by the native renderer.
+const menuState = vi.hoisted(() => ({
+  menus: [] as ReadonlyArray<IMenuItem>[],
+}))
+vi.mock('../../../src/ui/lib/browser-context-menu', () => ({
+  showBrowserContextMenu: async (items: ReadonlyArray<IMenuItem>) => {
+    menuState.menus.push(items)
+    return null
+  },
+}))
+import { act } from '@testing-library/react'
 import { join } from 'path'
 import { RepositorySectionTab } from '../../../src/lib/app-state'
 import { ErrorWithMetadata } from '../../../src/lib/error-with-metadata'
 import { acquireAssistedCommitGitLease } from '../../../src/lib/git/repository-operation'
-import { ISerializableMenuItem } from '../../../src/lib/menu-item'
+import { IMenuItem } from '../../../src/lib/menu-item'
 import { AheadBehindStore } from '../../../src/lib/stores/ahead-behind-store'
 import { AssistedCommitRunState } from '../../../src/models/assisted-commit-run'
 import { Commit } from '../../../src/models/commit'
@@ -36,19 +47,22 @@ const commits = ['newer', 'older'].map(
 async function renderHistory(t: TestContext) {
   const repository = await setupEmptyRepository(t)
   const h = await createAssistedCommitRunHarness(t)
-  t.mock.method(h.dispatcher, 'initializeCompare', async () => {})
-  t.mock.method(h.dispatcher, 'loadNextCommitBatch', async () => {})
-  t.mock.method(h.dispatcher, 'updateCompareForm', () => {})
-  const menus = new Array<ReadonlyArray<ISerializableMenuItem>>()
-  t.mock.method(
-    ipcRenderer,
-    'invoke',
-    async (channel: string, items: ReadonlyArray<ISerializableMenuItem>) => {
-      assert.strictEqual(channel, 'show-contextual-menu')
-      menus.push(items)
-      return null
-    }
-  )
+  const initializeCompare = vi
+    .spyOn(h.dispatcher, 'initializeCompare')
+    .mockImplementation(async () => {})
+  const loadNextCommitBatch = vi
+    .spyOn(h.dispatcher, 'loadNextCommitBatch')
+    .mockImplementation(async () => {})
+  const updateCompareForm = vi
+    .spyOn(h.dispatcher, 'updateCompareForm')
+    .mockImplementation(() => {})
+  t.onTestFinished(() => {
+    initializeCompare.mockRestore()
+    loadNextCommitBatch.mockRestore()
+    updateCompareForm.mockRestore()
+  })
+  menuState.menus.length = 0
+  const menus = menuState.menus
   h.stores.repositoryStateCache.update(repository, state => ({
     selectedSection: RepositorySectionTab.History,
     compareState: {
@@ -124,7 +138,7 @@ async function renderHistory(t: TestContext) {
   const list = commitList()['listRef'].current
   assert.ok(list)
   act(() => list.setState({ width: 400, height: 300 }))
-  t.after(() => {
+  t.onTestFinished(() => {
     fireEvent.mouseUp(document)
     view.unmount()
   })
@@ -153,7 +167,7 @@ async function renderHistory(t: TestContext) {
     const menu = menus.at(-1)
     assert.ok(menu)
     for (const action of ['Cherry-pick', 'Squash', 'Reorder']) {
-      const item: ISerializableMenuItem | undefined = menu.find(candidate =>
+      const item: IMenuItem | undefined = menu.find(candidate =>
         candidate.label?.startsWith(action)
       )
       assert.ok(item, action)
@@ -318,7 +332,7 @@ describe('assisted history action locks', () => {
       source.path,
       join(history.repository.path, '.git'),
     ])
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     history.rerender()
     history.assertActionsLocked(true)
     assert.strictEqual(

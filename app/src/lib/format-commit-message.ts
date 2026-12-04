@@ -2,6 +2,7 @@ import { mergeTrailers } from './git/interpret-trailers'
 import { Repository } from '../models/repository'
 import { ICommitContext } from '../models/commit'
 import { IGitExecutionOptions } from './git/core'
+import type { IRepositoryGitScope } from './git/repository-operation'
 
 /**
  * Formats a summary and a description into a git-friendly
@@ -19,7 +20,8 @@ import { IGitExecutionOptions } from './git/core'
 export async function formatCommitMessage(
   repository: Repository,
   context: ICommitContext,
-  options?: Pick<IGitExecutionOptions, 'env'>
+  options?: Pick<IGitExecutionOptions, 'env'>,
+  scope?: IRepositoryGitScope
 ) {
   const { summary, description, trailers } = context
 
@@ -33,6 +35,6 @@ export async function formatCommitMessage(
   const message = `${summary}\n\n${description || ''}\n`.replace(/\s+$/, '\n')
 
   return trailers !== undefined && trailers.length > 0
-    ? mergeTrailers(repository, message, trailers, false, options)
+    ? mergeTrailers(repository, message, trailers, false, options, scope)
     : message
 }

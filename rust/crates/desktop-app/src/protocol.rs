@@ -1,5 +1,5 @@
 //! Registers this binary as the OS handler for the OAuth callback scheme,
-//! the equivalent of Electron's `app.setAsDefaultProtocolClient`.
+//! the equivalent of the legacy shell's `app.setAsDefaultProtocolClient`.
 //!
 //! GitHub redirects a finished sign-in to the callback URL registered for the
 //! OAuth app, so the scheme is not ours to choose: the development client id
@@ -117,7 +117,7 @@ fn register_scheme(scheme: &str) {
         tracing::warn!("cannot register a non-UTF-8 executable path");
         return;
     };
-    let Ok(data) = desktop_core::AppPaths::detect()
+    let Ok(data) = crate::storage::AppPaths::detect()
         .and_then(|paths| paths.user_data.canonicalize().map_err(Into::into))
     else {
         tracing::warn!("cannot resolve the data directory for sign-in callbacks");

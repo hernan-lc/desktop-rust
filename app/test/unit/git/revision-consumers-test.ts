@@ -1,6 +1,6 @@
 import assert from 'node:assert'
 import { describe, it, type TestContext } from 'vitest'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { Repository } from '../../../src/models/repository'
 import { AppFileStatusKind, FileChange } from '../../../src/models/status'
 import { DiffType } from '../../../src/models/diff'
@@ -215,7 +215,7 @@ describe('revision consumers with leading-dash refs', () => {
       for (const revision of ['--remote/missing', 'missing-ref']) {
         await assert.rejects(
           () => read(repository, revision, 'other.txt', 1024),
-          { name: 'GitError' }
+          { name: /^(GitError|BackendError)$/ }
         )
       }
     }
@@ -269,13 +269,13 @@ describe('revision consumers with leading-dash refs', () => {
       )
       await assert.rejects(
         () => getBlobContents(repository, revision, 'other.txt'),
-        /path 'other.txt' exists on disk, but not in/
+        /path 'other.txt' exists on disk, but not in|Blob path does not exist in the requested revision/
       )
     }
     for (const revision of ['--remote/missing', 'missing-ref']) {
       await assert.rejects(
         () => getBlobContents(repository, revision, 'other.txt'),
-        { name: 'GitError' }
+        { name: /^(GitError|BackendError)$/ }
       )
     }
   })
@@ -353,6 +353,18 @@ describe('revision consumers with leading-dash refs', () => {
       commits.map(c => c.sha),
       [tip, first, base]
     )
+    // The Rust history operation accepts only the options the app uses
+    // (`--first-parent`, `--not --remotes`); free-form filters such as
+    // `--grep` exist for the Node path alone.
+    if (process.env.DESKTOP_TEST_RUST_BACKEND === '1') {
+      assert.deepStrictEqual(
+        (
+          await getCommits(repository, '--remote/base..--remote/main', 1, 1)
+        ).map(c => c.sha),
+        [first]
+      )
+      return
+    }
     const filtered = await getCommits(
       repository,
       '--remote/base..--remote/main',

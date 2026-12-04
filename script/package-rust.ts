@@ -1,3 +1,4 @@
+import { directoryOf, isMainModule } from './esm-utils'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
@@ -18,6 +19,9 @@ import * as path from 'node:path'
 import { collectRustLicenseInventory } from './rust-license-inventory'
 import { createIsolatedViteOutput } from './vite-output'
 import { acquireRustPackageLock } from './rust-package-lock'
+
+/** Load the Vite configs with Vite's module runner, which understands the TypeScript config graph. */
+const LOADER = ['--configLoader', 'runner'] as const
 
 type Platform = 'linux' | 'macos' | 'windows'
 type Architecture = 'x64' | 'arm64'
@@ -351,9 +355,9 @@ function packageRustWithOutput(
   const vite = path.join(repo, 'node_modules/vite/bin/vite.js')
   requiredFile(vite)
   for (const args of [
-    ['build'],
-    ['build', '-c', 'vite.highlighter.config.ts'],
-    ['build', '-c', 'vite.ipc-shim.config.ts'],
+    ['build', ...LOADER],
+    ['build', ...LOADER, '-c', 'vite.highlighter.config.ts'],
+    ['build', ...LOADER, '-c', 'vite.ipc-shim.config.ts'],
   ]) {
     const result = spawnSync(process.execPath, [vite, ...args], {
       cwd: repo,
@@ -597,11 +601,11 @@ function packageRustWithOutput(
   return output
 }
 
-if (require.main === module) {
+if (isMainModule(import.meta.url)) {
   const args = process.argv.slice(2)
   if (args.includes('--help')) {
     console.log(
-      'Usage: node --import tsx script/package-rust.ts [auto|linux|macos|windows]'
+      'Usage: node --import @oxc-node/core/register script/package-rust.ts [auto|linux|macos|windows]'
     )
     console.log(
       'Builds and stages the Rust desktop and embedded browser UI for this host.'
@@ -615,7 +619,10 @@ if (require.main === module) {
     process.exitCode = 1
   } else {
     try {
-      const output = packageRust(path.resolve(__dirname, '..'), args[0])
+      const output = packageRust(
+        path.resolve(directoryOf(import.meta.url), '..'),
+        args[0]
+      )
       console.log(`Package ready: ${output}`)
     } catch (error) {
       console.error(

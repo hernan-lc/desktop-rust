@@ -1,8 +1,24 @@
-import { git } from './core'
 import { Repository } from '../../models/repository'
 import { CommitIdentity } from '../../models/commit-identity'
 import { IGitExecutionOptions } from './core'
 import { backend } from '../../backend/client'
+
+const gitIdentityEnvironmentNames = [
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_AUTHOR_DATE',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
+  'GIT_COMMITTER_DATE',
+  'EMAIL',
+] as const
+
+/** Capture the renderer-visible identity environment for typed host execution. */
+function currentGitIdentityEnvironment(): Record<string, string | undefined> {
+  return Object.fromEntries(
+    gitIdentityEnvironmentNames.map(name => [name, process.env[name]])
+  )
+}
 
 /**
  * Gets the author identity, ie the name and email which would
@@ -23,12 +39,7 @@ export async function getAuthorIdentity(
   repository: Repository,
   options?: Pick<IGitExecutionOptions, 'env'>
 ): Promise<CommitIdentity | null> {
-  return getIdentity(
-    repository,
-    'GIT_AUTHOR_IDENT',
-    'getAuthorIdentity',
-    options
-  )
+  return getIdentity(repository, 'GIT_AUTHOR_IDENT', options)
 }
 
 /** Get the identity Git uses for Signed-off-by trailers and the committer. */
@@ -36,44 +47,23 @@ export async function getCommitterIdentity(
   repository: Repository,
   options?: Pick<IGitExecutionOptions, 'env'>
 ): Promise<CommitIdentity | null> {
-  return getIdentity(
-    repository,
-    'GIT_COMMITTER_IDENT',
-    'getCommitterIdentity',
-    options
-  )
+  return getIdentity(repository, 'GIT_COMMITTER_IDENT', options)
 }
 
 async function getIdentity(
   repository: Repository,
   variable: 'GIT_AUTHOR_IDENT' | 'GIT_COMMITTER_IDENT',
-  name: string,
   options?: Pick<IGitExecutionOptions, 'env'>
 ): Promise<CommitIdentity | null> {
-  if (typeof window !== 'undefined' && backend().transportKind !== 'none' && options?.env === undefined) {
-    const value = await backend().repositoryEffectiveGitIdentity(
-      repository.path,
-      variable === 'GIT_AUTHOR_IDENT' ? 'author' : 'committer'
-    )
-    if (value === null) return null
-    try {
-      return CommitIdentity.parseIdentity(value)
-    } catch {
-      return null
-    }
-  }
-  const result = await git(['var', variable], repository.path, name, {
-    successExitCodes: new Set([0, 128]),
-    ...options,
-  })
-
-  // If user.user.useconfigonly is set and no user.name or user.email
-  if (result.exitCode === 128) {
-    return null
-  }
-
+  const role = variable === 'GIT_AUTHOR_IDENT' ? 'author' : 'committer'
+  const value = await backend().repositoryEffectiveGitIdentity(
+    repository.path,
+    role,
+    { ...currentGitIdentityEnvironment(), ...options?.env }
+  )
+  if (value === null) return null
   try {
-    return CommitIdentity.parseIdentity(result.stdout)
+    return CommitIdentity.parseIdentity(value)
   } catch {
     return null
   }

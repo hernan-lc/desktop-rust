@@ -1,6 +1,7 @@
+import type { IRepositoryGitScope } from '../../src/lib/git/repository-operation'
 import assert from 'node:assert'
 import type { TestCleanupContext } from './temp'
-import { exec, IGitExecutionOptions } from 'dugite'
+import { exec, IGitExecutionOptions } from './host-git-exec'
 import { chmod, mkdir, readFile, realpath, writeFile } from 'fs/promises'
 import { basename, dirname, join, resolve } from 'path'
 import { fileURLToPath } from 'url'
@@ -49,10 +50,10 @@ export async function createPathMatcher(
       typeof candidate === 'string'
         ? candidate
         : Buffer.isBuffer(candidate)
-        ? candidate.toString()
-        : candidate instanceof URL
-        ? fileURLToPath(candidate)
-        : undefined
+          ? candidate.toString()
+          : candidate instanceof URL
+            ? fileURLToPath(candidate)
+            : undefined
     return path !== undefined && (await physicalPath(path)) === expected
   }
 }
@@ -121,7 +122,7 @@ export async function commitBytes(
     encoding: 'buffer',
   })
   assert.strictEqual(result.exitCode, 0, result.stderr.toString())
-  return result.stdout
+  return result.stdout as unknown as Buffer
 }
 
 export async function seed(
@@ -141,9 +142,10 @@ export async function seed(
 export async function request(
   repository: Repository,
   selected?: ReadonlyArray<string>,
-  overrides: Partial<ICopilotAssistedCommitRequest> = {}
+  overrides: Partial<ICopilotAssistedCommitRequest> = {},
+  scope?: IRepositoryGitScope
 ): Promise<ICopilotAssistedCommitRequest> {
-  const status = await getStatusOrThrow(repository)
+  const status = await getStatusOrThrow(repository, scope)
   return {
     files: status.workingDirectory.files
       .filter(f => selected === undefined || selected.includes(f.path))

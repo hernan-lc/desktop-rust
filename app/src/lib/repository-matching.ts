@@ -1,6 +1,3 @@
-import * as URL from 'url'
-import * as Path from 'path'
-
 import { Account, isSameAccount } from '../models/account'
 import { IRemote } from '../models/remote'
 import { API, getAPIEndpoint, getHTMLURL, IAPIFullRepository } from './api'
@@ -17,6 +14,7 @@ import {
   assertIsRepositoryWithGitHubRepository,
 } from '../models/repository'
 import { Owner } from '../models/owner'
+import { normalizePosixPath } from './path-basename'
 
 /** An account whose access to a remote has been verified by the API. */
 export interface IAccessibleRepository extends IMatchedGitHubRepository {
@@ -171,7 +169,7 @@ function getRemoteWebHost(remote: IGitRemoteURL): string | null {
       ? remote.hostname
       : remote.hostname.replace(/:\d+$/, '')
   try {
-    return new URL.URL(`https://${hostname}`).host.toLowerCase()
+    return new URL(`https://${hostname}`).host.toLowerCase()
   } catch {
     return null
   }
@@ -192,7 +190,7 @@ export function remoteMatchesEndpoint(
     return false
   }
 
-  const html = new URL.URL(getHTMLURL(endpoint))
+  const html = new URL(getHTMLURL(endpoint))
   return remote.protocol === 'https'
     ? remoteHost === html.host.toLowerCase()
     : remoteHost === html.hostname.toLowerCase()
@@ -262,8 +260,8 @@ export function matchExistingRepository<T extends { readonly path: string }>(
 ): T | undefined {
   // Windows is guaranteed to be case-insensitive so we can be a bit less strict
   const normalize = __WIN32__
-    ? (p: string) => Path.normalize(p).toLowerCase()
-    : (p: string) => Path.normalize(p)
+    ? (p: string) => p.replaceAll('/', String.fromCharCode(92)).toLowerCase()
+    : (p: string) => normalizePosixPath(p)
 
   const needle = normalize(path)
   return repos.find(r => normalize(r.path) === needle)

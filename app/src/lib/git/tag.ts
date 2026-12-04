@@ -1,7 +1,9 @@
-import { git } from './core'
 import type { Repository } from '../../models/repository'
 import { backend } from '../../backend/client'
-import { withRepositoryGitOperation } from './repository-operation'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /**
  * Create a new tag on the given target commit.
@@ -15,22 +17,17 @@ export async function createTag(
   name: string,
   targetCommitSha: string
 ): Promise<void> {
-  if (typeof window !== 'undefined' && backend().transportKind !== 'none') {
-    return withRepositoryGitOperation(
-      repository.path,
-      'mutation',
-      () =>
-        backend().mutateRepositoryTag(repository.path, {
-          method: 'tag_create_annotated',
-          name,
-          target: targetCommitSha,
-        }),
-      true
-    )
-  }
-  const args = ['tag', '-a', '-m', '', name, targetCommitSha]
-
-  await git(args, repository.path, 'createTag')
+  return withRepositoryGitOperation(
+    repository.path,
+    'mutation',
+    () =>
+      backend().mutateRepositoryTag(repository.path, {
+        method: 'tag_create_annotated',
+        name,
+        target: targetCommitSha,
+      }),
+    true
+  )
 }
 
 /**
@@ -43,21 +40,16 @@ export async function deleteTag(
   repository: Repository,
   name: string
 ): Promise<void> {
-  if (typeof window !== 'undefined' && backend().transportKind !== 'none') {
-    return withRepositoryGitOperation(
-      repository.path,
-      'mutation',
-      () =>
-        backend().mutateRepositoryTag(repository.path, {
-          method: 'tag_delete',
-          name,
-        }),
-      true
-    )
-  }
-  const args = ['tag', '-d', name]
-
-  await git(args, repository.path, 'deleteTag')
+  return withRepositoryGitOperation(
+    repository.path,
+    'mutation',
+    () =>
+      backend().mutateRepositoryTag(repository.path, {
+        method: 'tag_delete',
+        name,
+      }),
+    true
+  )
 }
 
 /**
@@ -66,26 +58,18 @@ export async function deleteTag(
  * @param repository    The repository in which to get all the tags from.
  */
 export async function getAllTags(
-  repository: Repository
+  repository: Repository,
+  scope?: IRepositoryGitScope
 ): Promise<Map<string, string>> {
-  let stdout: string
-  if (typeof window !== 'undefined' && backend().transportKind !== 'none') {
-    const read = () => backend().repositoryRendererTagRefs(repository.path)
-    stdout =
-      backend().transportKind === 'wry'
-        ? await withRepositoryGitOperation(repository.path, 'read', read, true)
-        : await read()
-  } else {
-    const tags = await git(
-      ['show-ref', '--tags', '-d'],
-      repository.path,
-      'getAllTags',
-      {
-        successExitCodes: new Set([0, 1]),
-      }
-    )
-    stdout = tags.stdout
-  }
+  const read = () => backend().repositoryRendererTagRefs(repository.path)
+  const stdout: string = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    read,
+    true,
+    undefined,
+    scope
+  )
 
   const tagsArray: Array<[string, string]> = stdout
     .split('\n')

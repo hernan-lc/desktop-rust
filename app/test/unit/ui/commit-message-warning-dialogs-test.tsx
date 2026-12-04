@@ -13,7 +13,12 @@ import {
 import { CopilotDisclaimer } from '../../../src/ui/copilot/copilot-disclaimer'
 import { GenerateCommitMessageOverrideWarning } from '../../../src/ui/generate-commit-message/generate-commit-message-override-warning'
 import type { Dispatcher } from '../../../src/ui/dispatcher'
-import { fireEvent, render, screen, waitFor } from '../../helpers/ui/vitest-render'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '../../helpers/ui/vitest-render'
 
 const originalEvent = globalThis.Event
 let restoreIpcSend: (() => void) | null = null
@@ -69,11 +74,11 @@ function toDispatcher(dispatcher: TestDispatcher): Dispatcher {
 }
 
 async function stubIpcSend() {
-  const electron = await import('electron')
-  const previousSend = electron.ipcRenderer.send
-  electron.ipcRenderer.send = () => {}
+  const hostBridge = await import('../../../src/web/host-bridge')
+  const previousSend = hostBridge.hostIpc.send
+  hostBridge.hostIpc.send = () => {}
   restoreIpcSend = () => {
-    electron.ipcRenderer.send = previousSend
+    hostBridge.hostIpc.send = previousSend
     restoreIpcSend = null
   }
 }

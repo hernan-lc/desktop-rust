@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Repository } from '../../src/models/repository'
+import type { TerminalOutput } from '../../src/lib/git/core'
 
 const mocks = vi.hoisted(() => ({
   transport: 'ws',
-  hooksEnabled: false,
   detached: false,
   pull: vi.fn(),
   git: vi.fn(),
@@ -46,15 +46,13 @@ vi.mock('../../src/lib/git/core', () => ({
   getDescriptionForError: () => 'conflicts',
   GitError: mocks.GitError,
 }))
-vi.mock('../../src/lib/git/environment', () => ({
+vi.mock('../../src/lib/git/environment', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../src/lib/git/environment')>()),
   envForRemoteOperation: mocks.environment,
   envForProxy: mocks.proxy,
 }))
 vi.mock('../../src/lib/git/config', () => ({
   getConfigValue: async () => null,
-}))
-vi.mock('../../src/lib/hooks/config', () => ({
-  getHooksEnvEnabled: () => mocks.hooksEnabled,
 }))
 vi.mock('../../src/lib/git/repository-operation', () => ({
   withRepositoryGitOperation: mocks.scope,
@@ -82,7 +80,6 @@ describe('Rust pull routing', () => {
       vi.stubEnv(key, undefined)
     }
     mocks.transport = 'ws'
-    mocks.hooksEnabled = false
     mocks.detached = false
     mocks.pull.mockReset().mockResolvedValue(undefined)
     mocks.git.mockReset().mockResolvedValue(undefined)
@@ -94,7 +91,7 @@ describe('Rust pull routing', () => {
   })
 
   it.each(['ws', 'wry'])(
-    'runs one reviewed pull through %s when hook environment is disabled',
+    'runs one reviewed pull through %s without requesting interactive hooks',
     async transport => {
       mocks.transport = transport
       Object.defineProperty(window, '__desktop', {
@@ -117,7 +114,8 @@ describe('Rust pull routing', () => {
           report_progress: true,
           require_hook_callbacks: false,
         },
-        expect.any(Function)
+        expect.any(Function),
+        undefined
       )
       expect(mocks.git).not.toHaveBeenCalled()
       expect(hookFailure).not.toHaveBeenCalled()
@@ -127,30 +125,19 @@ describe('Rust pull routing', () => {
     }
   )
 
-  it('uses the prior Wry route before mutation when the hook environment is enabled', async () => {
-    mocks.transport = 'wry'
-    mocks.hooksEnabled = true
-    await pull(repository, remote, { onHookFailure: vi.fn() })
-    expect(mocks.pull).not.toHaveBeenCalled()
-    expect(mocks.git).toHaveBeenCalledTimes(1)
-    expect(mocks.git.mock.calls[0][0]).toEqual([
-      '-c',
-      'rebase.backend=merge',
-      'pull',
-      '--ff',
-      '--recurse-submodules',
-      '--',
-      'origin',
-    ])
-  })
-
-  it('reports the unsupported hook environment on WebSocket before mutation', async () => {
-    mocks.hooksEnabled = true
-    await expect(pull(repository, remote)).rejects.toBeInstanceOf(
-      mocks.PreviewUnsupported
-    )
-    expect(mocks.pull).not.toHaveBeenCalled()
+  it('forwards an explicitly resolved proxy through the native pull contract', async () => {
+    mocks.proxy.mockResolvedValue({ https_proxy: 'http://proxy.invalid' })
+    await pull(repository, remote)
     expect(mocks.git).not.toHaveBeenCalled()
+    expect(mocks.proxy).toHaveBeenCalledWith(remote.url)
+    expect(mocks.pull).toHaveBeenCalledWith(
+      '/repo',
+      expect.objectContaining({
+        proxy: { https: 'http://proxy.invalid' },
+      }),
+      undefined,
+      undefined
+    )
   })
 
   it('recognizes the enabled default in development and beta builds', async () => {
@@ -194,14 +181,72 @@ describe('Rust pull routing', () => {
     }
   })
 
-  it('falls back only for a preflight refusal, never after an uncertain result', async () => {
+  it('streams terminal output through the native pull after review', async () => {
+    let subscribe:
+      | ((listener: (chunk: TerminalOutput) => void) => {
+          unsubscribe: () => void
+        })
+      | undefined
+    const terminalObserver = vi.fn(
+      (
+        callback: (listener: (chunk: TerminalOutput) => void) => {
+          unsubscribe: () => void
+        }
+      ) => {
+        subscribe = callback
+      }
+    )
+    const terminal = vi.fn()
+    mocks.pull.mockImplementationOnce(
+      async (_path, _request, onProgress, onReviewed) => {
+        expect(onProgress).toEqual(expect.any(Function))
+        expect(onReviewed).toEqual(expect.any(Function))
+        onReviewed()
+        subscribe?.(terminal)
+        onProgress({
+          stream: 'stderr',
+          data: btoa('From /source\r'),
+        })
+      }
+    )
+    await pull(repository, remote, {
+      onTerminalOutputAvailable: terminalObserver,
+    })
+    expect(mocks.pull).toHaveBeenCalledWith(
+      '/repo',
+      expect.objectContaining({ report_progress: true }),
+      expect.any(Function),
+      expect.any(Function)
+    )
+    expect(terminalObserver).toHaveBeenCalledTimes(1)
+    expect(terminal).toHaveBeenCalledWith('From /source\r')
+    expect(mocks.git).not.toHaveBeenCalled()
+  })
+
+  it('does not register terminal observers before a refused native review', async () => {
     mocks.transport = 'wry'
     mocks.pull.mockRejectedValueOnce(
       new mocks.PreviewUnsupported('unsupported')
     )
-    await pull(repository, remote)
-    expect(mocks.git).toHaveBeenCalledTimes(1)
-    mocks.git.mockClear()
+    const terminalObserver = vi.fn()
+    await expect(
+      pull(repository, remote, {
+        onTerminalOutputAvailable: terminalObserver,
+      })
+    ).rejects.toBeInstanceOf(mocks.PreviewUnsupported)
+    expect(terminalObserver).not.toHaveBeenCalled()
+    expect(mocks.git).not.toHaveBeenCalled()
+  })
+
+  it('never falls back after a preflight refusal or an uncertain result', async () => {
+    mocks.transport = 'wry'
+    mocks.pull.mockRejectedValueOnce(
+      new mocks.PreviewUnsupported('unsupported')
+    )
+    await expect(pull(repository, remote)).rejects.toBeInstanceOf(
+      mocks.PreviewUnsupported
+    )
+    expect(mocks.git).not.toHaveBeenCalled()
     mocks.pull.mockRejectedValueOnce(new Error('pull outcome uncertain'))
     await expect(pull(repository, remote)).rejects.toThrow(
       'pull outcome uncertain'

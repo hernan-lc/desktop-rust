@@ -5,15 +5,20 @@ import { InvalidatedToken } from '../../../src/ui/invalidated-token/invalidated-
 import { Accounts } from '../../../src/ui/preferences/accounts'
 import { Account } from '../../../src/models/account'
 import { DialogStackContext } from '../../../src/ui/dialog/dialog'
-import { render, screen, fireEvent, waitFor } from '../../helpers/ui/vitest-render'
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from '../../helpers/ui/vitest-render'
 
 describe('Session recovery dialog', () => {
   let view: ReturnType<typeof render> | undefined
   let restoreIpc: (() => void) | undefined
   beforeEach(async () => {
-    const electron = await import('electron')
-    const previousSend = electron.ipcRenderer.send
-    electron.ipcRenderer.send = () => {}
+    const hostBridge = await import('../../../src/web/host-bridge')
+    const previousSend = hostBridge.hostIpc.send
+    hostBridge.hostIpc.send = () => {}
     const showModal = Object.getOwnPropertyDescriptor(
       HTMLDialogElement.prototype,
       'showModal'
@@ -29,7 +34,7 @@ describe('Session recovery dialog', () => {
       this.open = false
     }
     restoreIpc = () => {
-      electron.ipcRenderer.send = previousSend
+      hostBridge.hostIpc.send = previousSend
       for (const [key, descriptor] of [
         ['showModal', showModal],
         ['close', close],

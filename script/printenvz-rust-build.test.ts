@@ -17,6 +17,8 @@ import path from 'node:path'
 import { afterEach, describe, it } from 'vitest'
 import { resolveRustTarget } from './printenvz'
 
+const tsRegister = path.resolve('node_modules/@oxc-node/core/register.mjs')
+
 const directories: string[] = []
 afterEach(() => {
   for (const directory of directories.splice(0)) {
@@ -28,7 +30,12 @@ function fixture() {
   const root = mkdtempSync(path.join(tmpdir(), 'printenvz build '))
   directories.push(root)
   const driver = path.join(root, 'build.ts')
-  writeFileSync(driver, `import { buildPrintenvz } from ${JSON.stringify(path.resolve('script/printenvz.ts'))}\nbuildPrintenvz(${JSON.stringify(root)})\n`)
+  writeFileSync(
+    driver,
+    `import { buildPrintenvz } from ${JSON.stringify(
+      path.resolve('script/printenvz.ts')
+    )}\nbuildPrintenvz(${JSON.stringify(root)})\n`
+  )
   const rustc = path.join(root, 'fake rustc')
   const cargo = path.join(root, 'fake cargo')
   const capture = path.join(root, 'cargo-args')
@@ -52,7 +59,7 @@ function fixture() {
   mkdirSync(path.dirname(targetBinary), { recursive: true })
   writeFileSync(targetBinary, 'arm64 binary')
   const invoke = (extra: NodeJS.ProcessEnv = {}) =>
-    spawnSync(process.execPath, ['--import', require.resolve('tsx'), driver], {
+    spawnSync(process.execPath, ['--import', tsRegister, driver], {
       cwd: root,
       env: {
         ...process.env,
@@ -103,13 +110,21 @@ describe.skipIf(process.platform !== 'linux')(
     })
 
     describe.skipIf(process.platform !== 'linux')('Copied Rust helper', () => {
-      it('builds the copied source explicitly and loads it through getShellEnv', async () => {
+      it('builds the copied source explicitly and emits the framed environment', () => {
         const root = mkdtempSync(path.join(tmpdir(), "printenvz installed ' "))
         directories.push(root)
         const source = path.resolve('vendor/printenvz')
-        copyFileSync(path.join(source, 'Cargo.toml'), path.join(root, 'Cargo.toml'))
-        copyFileSync(path.join(source, 'Cargo.lock'), path.join(root, 'Cargo.lock'))
-        cpSync(path.join(source, 'src'), path.join(root, 'src'), { recursive: true })
+        copyFileSync(
+          path.join(source, 'Cargo.toml'),
+          path.join(root, 'Cargo.toml')
+        )
+        copyFileSync(
+          path.join(source, 'Cargo.lock'),
+          path.join(root, 'Cargo.lock')
+        )
+        cpSync(path.join(source, 'src'), path.join(root, 'src'), {
+          recursive: true,
+        })
         const env = { ...process.env }
         delete env.TARGET_ARCH
         for (const key of Object.keys(env)) {
@@ -120,10 +135,15 @@ describe.skipIf(process.platform !== 'linux')(
         const binary = path.join(root, 'build/Release/printenvz')
         assert.equal(existsSync(binary), false)
         const driver = path.join(root, 'build.ts')
-        writeFileSync(driver, `import { buildPrintenvz } from ${JSON.stringify(path.resolve('script/printenvz.ts'))}\nbuildPrintenvz(${JSON.stringify(root)})\n`)
+        writeFileSync(
+          driver,
+          `import { buildPrintenvz } from ${JSON.stringify(
+            path.resolve('script/printenvz.ts')
+          )}\nbuildPrintenvz(${JSON.stringify(root)})\n`
+        )
         const build = spawnSync(
           process.execPath,
-          ['--import', require.resolve('tsx'), driver],
+          ['--import', tsRegister, driver],
           {
             cwd: root,
             env,
@@ -136,35 +156,12 @@ describe.skipIf(process.platform !== 'linux')(
           env: { EMPTY: '', TEXT: 'hello ☃' },
         })
         assert.equal(output.status, 0)
+        const begin = Buffer.from('--printenvz--begin\n')
+        const end = Buffer.from('\n--printenvz--end\n')
+        assert.deepEqual(output.stdout.subarray(0, begin.length), begin)
+        assert.deepEqual(output.stdout.subarray(-end.length), end)
         assert.ok(output.stdout.includes(Buffer.from('EMPTY=\0')))
         assert.ok(output.stdout.includes(Buffer.from('TEXT=hello ☃\0')))
-
-        // Exercise the actual loader and shell command quoting without sourcing
-        // the user's login files. The fixture shell exports one known value.
-        const shell = path.join(root, "shell with ' spaces")
-        writeFileSync(
-          shell,
-          '#!/bin/sh\n[ "$1" = "-ilc" ] || exit 2\nexport PRINTENVZ_FIXTURE=loaded\nexec /bin/sh -c "$2"\n'
-        )
-        chmodSync(shell, 0o755)
-        const previous = process.env.SHELL
-        try {
-          process.env.SHELL = shell
-          const { getShellEnv } = await import(
-            '../app/src/lib/hooks/get-shell-env'
-          )
-          const result = await getShellEnv(root, undefined, binary)
-          assert.equal(result.kind, 'success')
-          if (result.kind === 'success') {
-            assert.equal(result.env.PRINTENVZ_FIXTURE, 'loaded')
-          }
-        } finally {
-          if (previous === undefined) {
-            delete process.env.SHELL
-          } else {
-            process.env.SHELL = previous
-          }
-        }
       }, 90_000)
     })
 

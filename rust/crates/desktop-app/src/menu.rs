@@ -1,5 +1,5 @@
 //! The native application menu, built with `muda` from the menu model in
-//! `desktop_core::menu`.
+//! `crate::menu_model`.
 //!
 //! Item ids are the model's ids. A click is posted to the event loop, which
 //! asks the core what that item does. Whenever the core pushes a new
@@ -13,7 +13,7 @@ use tao::event_loop::EventLoopProxy;
 use muda::accelerator::Accelerator;
 use muda::{IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
 
-use desktop_core::ipc::protocol::SerializableMenuItem;
+use crate::ipc::protocol::SerializableMenuItem;
 
 use crate::host::AppEvent;
 

@@ -9,9 +9,7 @@ import { createTempDirectory, type TestCleanupContext } from './temp'
  * rewrites. Tests may override these variables; teardown restores their original
  * values. Since the environment is process-wide, these tests must run serially.
  */
-export async function isolateGitConfig(
-  t: TestCleanupContext
-): Promise<void> {
+export async function isolateGitConfig(t: TestCleanupContext): Promise<void> {
   const config = join(await createTempDirectory(t), 'empty-config')
   await writeFile(config, '')
 
@@ -34,11 +32,7 @@ export async function isolateGitConfig(
       }
     }
   }
-  if ('after' in t) {
-    t.after(restore)
-  } else {
-    t.onTestFinished(restore)
-  }
+  t.onTestFinished(restore)
 
   for (const [name, value] of Object.entries(environment)) {
     process.env[name] = value

@@ -72,6 +72,52 @@ pub(crate) fn checked_path(path: GitPath) -> Result<OsString> {
     Ok(path)
 }
 
+#[cfg(unix)]
+fn metadata_version_string(metadata: &cap_std::fs::Metadata) -> String {
+    use cap_std::fs::MetadataExt;
+    let nanoseconds =
+        |seconds: i64, nanos: i64| i128::from(seconds) * 1_000_000_000 + i128::from(nanos);
+    format!(
+        "{}:{}:{}:{}:{}:{}",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.mode(),
+        metadata.size(),
+        nanoseconds(metadata.mtime(), metadata.mtime_nsec()),
+        nanoseconds(metadata.ctime(), metadata.ctime_nsec())
+    )
+}
+
+#[cfg(windows)]
+fn metadata_version_string(metadata: &cap_std::fs::Metadata) -> String {
+    use cap_std::fs::MetadataExt;
+    format!(
+        "0:{}:{}:{}:{}:{}",
+        metadata.creation_time(),
+        metadata.file_attributes(),
+        metadata.file_size(),
+        metadata.last_write_time(),
+        metadata.creation_time()
+    )
+}
+
+#[cfg(not(any(unix, windows)))]
+fn metadata_version_string(metadata: &cap_std::fs::Metadata) -> String {
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "0:{}:{}:{}:{}:0",
+        metadata.is_file() as u32,
+        metadata.permissions().readonly() as u32,
+        metadata.len(),
+        modified
+    )
+}
+
 pub(crate) struct WorkingFile {
     parent: Dir,
     name: OsString,
@@ -104,6 +150,15 @@ impl WorkingFile {
             };
         }
         bail!("working file needs a filename")
+    }
+
+    pub fn metadata_version(&self) -> Result<Option<String>> {
+        let metadata = match self.parent.symlink_metadata(&self.name) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Some(metadata_version_string(&metadata)))
     }
 
     pub fn capture(&self, backup: Option<&Path>) -> Result<FileState> {
@@ -224,6 +279,41 @@ impl WorkingFile {
         Ok(bytes)
     }
 
+    pub fn write_regular(&self, bytes: &[u8]) -> Result<()> {
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .truncate(true)
+            .create(true)
+            .follow(FollowSymlinks::No);
+        let mut file = self.parent.open_with(&self.name, &options)?.into_std();
+        let metadata = file.metadata()?;
+        anyhow::ensure!(
+            metadata.is_file(),
+            "Working file is not a supported regular file"
+        );
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        let current = self.parent.symlink_metadata(&self.name)?;
+        anyhow::ensure!(current.is_file(), "Working file changed while writing");
+        #[cfg(unix)]
+        {
+            use cap_std::fs::MetadataExt as CapMetadataExt;
+            use std::os::unix::fs::MetadataExt as StdMetadataExt;
+            let after = file.metadata()?;
+            anyhow::ensure!(
+                CapMetadataExt::dev(&current) == StdMetadataExt::dev(&metadata)
+                    && CapMetadataExt::ino(&current) == StdMetadataExt::ino(&metadata),
+                "Working file changed while writing"
+            );
+            anyhow::ensure!(
+                after.len() == bytes.len() as u64,
+                "Working file changed while writing"
+            );
+        }
+        Ok(())
+    }
+
     pub fn stage(&self, source: &Path, expected: &FileState) -> Result<StagedFile> {
         if expected.kind == Kind::Absent {
             return Ok(StagedFile {
@@ -335,85 +425,6 @@ pub(crate) fn copy_state(file: fs::File, backup: Option<&Path>) -> Result<FileSt
     copy_state_with_limit(file, backup, None)
 }
 
-#[cfg(test)]
-mod bounded_capture_tests {
-    use super::*;
-    use cap_std::ambient_authority;
-
-    #[test]
-    fn rejects_oversized_regular_files_before_reading() {
-        let directory =
-            std::env::temp_dir().join(format!("desktop-bounded-capture-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&directory).unwrap();
-        let path = directory.join("conflict");
-        fs::write(&path, b"12345678").unwrap();
-        let root = Dir::open_ambient_dir(&directory, ambient_authority()).unwrap();
-        assert_eq!(
-            capture_bounded(&root, Path::new("conflict"), 8)
-                .unwrap()
-                .size,
-            8
-        );
-        assert!(
-            capture_bounded(&root, Path::new("conflict"), 7)
-                .unwrap_err()
-                .is::<WorkingFileTooLarge>()
-        );
-        assert_eq!(
-            capture_bounded(&root, Path::new("missing"), 0)
-                .unwrap()
-                .kind,
-            Kind::Absent
-        );
-        drop(root);
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[tokio::test]
-    async fn cancellation_stops_hashing_after_the_current_chunk() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-        let directory =
-            std::env::temp_dir().join(format!("desktop-cancel-capture-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&directory).unwrap();
-        let file = fs::File::create(directory.join("conflict")).unwrap();
-        file.set_len(10_485_761).unwrap();
-        drop(file);
-        let root = Dir::open_ambient_dir(&directory, ambient_authority()).unwrap();
-        let token = Cancellation::default();
-        let chunks = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&chunks);
-        let result = token
-            .scope(async move {
-                crate::cancellation::blocking(move || {
-                    CAPTURE_TEST_AFTER_READ.with(|hook| {
-                        *hook.borrow_mut() = Some(Box::new(move || {
-                            observed.fetch_add(1, Ordering::SeqCst);
-                            Cancellation::current().cancel();
-                        }));
-                    });
-                    let result = capture(&root, Path::new("conflict"), None);
-                    CAPTURE_TEST_AFTER_READ.with(|hook| {
-                        hook.borrow_mut().take();
-                    });
-                    result
-                })
-                .await
-            })
-            .await;
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("Operation cancelled")
-        );
-        assert_eq!(chunks.load(Ordering::SeqCst), 1);
-        fs::remove_dir_all(directory).unwrap();
-    }
-}
-
 fn copy_state_with_limit(
     mut file: fs::File,
     backup: Option<&Path>,
@@ -509,4 +520,83 @@ pub(crate) fn set_permissions(file: &fs::File, mode: u32) -> Result<()> {
         file.set_permissions(permissions)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod bounded_capture_tests {
+    use super::*;
+    use cap_std::ambient_authority;
+
+    #[test]
+    fn rejects_oversized_regular_files_before_reading() {
+        let directory =
+            std::env::temp_dir().join(format!("desktop-bounded-capture-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("conflict");
+        fs::write(&path, b"12345678").unwrap();
+        let root = Dir::open_ambient_dir(&directory, ambient_authority()).unwrap();
+        assert_eq!(
+            capture_bounded(&root, Path::new("conflict"), 8)
+                .unwrap()
+                .size,
+            8
+        );
+        assert!(
+            capture_bounded(&root, Path::new("conflict"), 7)
+                .unwrap_err()
+                .is::<WorkingFileTooLarge>()
+        );
+        assert_eq!(
+            capture_bounded(&root, Path::new("missing"), 0)
+                .unwrap()
+                .kind,
+            Kind::Absent
+        );
+        drop(root);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_hashing_after_the_current_chunk() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let directory =
+            std::env::temp_dir().join(format!("desktop-cancel-capture-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&directory).unwrap();
+        let file = fs::File::create(directory.join("conflict")).unwrap();
+        file.set_len(10_485_761).unwrap();
+        drop(file);
+        let root = Dir::open_ambient_dir(&directory, ambient_authority()).unwrap();
+        let token = Cancellation::default();
+        let chunks = Arc::new(AtomicUsize::new(0));
+        let observed = Arc::clone(&chunks);
+        let result = token
+            .scope(async move {
+                crate::cancellation::blocking(move || {
+                    CAPTURE_TEST_AFTER_READ.with(|hook| {
+                        *hook.borrow_mut() = Some(Box::new(move || {
+                            observed.fetch_add(1, Ordering::SeqCst);
+                            Cancellation::current().cancel();
+                        }));
+                    });
+                    let result = capture(&root, Path::new("conflict"), None);
+                    CAPTURE_TEST_AFTER_READ.with(|hook| {
+                        hook.borrow_mut().take();
+                    });
+                    result
+                })
+                .await
+            })
+            .await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Operation cancelled")
+        );
+        assert_eq!(chunks.load(Ordering::SeqCst), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

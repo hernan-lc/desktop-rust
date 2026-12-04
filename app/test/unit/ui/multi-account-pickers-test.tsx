@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { describe, it, TestContext } from 'node:test'
+import { describe, it, TestContext, vi } from 'vitest'
 import * as React from 'react'
 
 import { API } from '../../../src/lib/api'
@@ -54,19 +54,20 @@ class SizedResizeObserver implements ResizeObserver {
 async function setup(t: TestContext) {
   const originalResizeObserver = window.ResizeObserver
   Object.assign(window, { ResizeObserver: SizedResizeObserver })
-  t.after(() => {
+  t.onTestFinished(() => {
     Object.assign(window, { ResizeObserver: originalResizeObserver })
   })
 
-  const electron = await import('electron')
-  const originalSend = electron.ipcRenderer.send
-  electron.ipcRenderer.send = () => {}
-  t.after(() => {
-    electron.ipcRenderer.send = originalSend
+  const hostBridge = await import('../../../src/web/host-bridge')
+  const originalSend = hostBridge.hostIpc.send
+  hostBridge.hostIpc.send = () => {}
+  t.onTestFinished(() => {
+    hostBridge.hostIpc.send = originalSend
   })
-  t.mock.method(API, 'fromAccount', () =>
-    createMockAPI({ fetchOrgs: async () => [] })
-  )
+  const fromAccount = vi
+    .spyOn(API, 'fromAccount')
+    .mockImplementation(() => createMockAPI({ fetchOrgs: async () => [] }))
+  t.onTestFinished(() => fromAccount.mockRestore())
 }
 
 function selectedLogin(container: HTMLElement) {
@@ -91,7 +92,7 @@ async function selectAccount(container: HTMLElement, account: Account) {
 describe('account pickers with multiple accounts on one endpoint', () => {
   it('publishes with the selected account', async t => {
     await setup(t)
-    const publishRepository = t.mock.fn<Dispatcher['publishRepository']>(
+    const publishRepository = vi.fn<Dispatcher['publishRepository']>(
       async repository => repository
     )
     const dispatcher: Pick<Dispatcher, 'publishRepository'> = {
@@ -102,7 +103,7 @@ describe('account pickers with multiple accounts on one endpoint', () => {
         dispatcher={dispatcher as Dispatcher}
         repository={new Repository('/does-not-exist', 1, null, false)}
         accounts={[alice, bob]}
-        onDismissed={t.mock.fn()}
+        onDismissed={vi.fn()}
       />
     )
 
@@ -112,9 +113,9 @@ describe('account pickers with multiple accounts on one endpoint', () => {
     fireEvent.submit(form)
 
     await waitFor(() =>
-      assert.strictEqual(publishRepository.mock.callCount(), 1)
+      assert.strictEqual(publishRepository.mock.calls.length, 1)
     )
-    assert.strictEqual(publishRepository.mock.calls[0].arguments[4], bob)
+    assert.strictEqual(publishRepository.mock.calls[0][4], bob)
   })
 
   it("selects the repository's assigned account when publishing", async t => {
@@ -161,7 +162,7 @@ describe('account pickers with multiple accounts on one endpoint', () => {
           )
         }
         accounts={[alice, bob, enterpriseAlice, enterpriseBob]}
-        onDismissed={t.mock.fn()}
+        onDismissed={vi.fn()}
       />
     )
 
@@ -241,15 +242,15 @@ async function renderClone(
 ) {
   await setup(t)
   setDefaultDir(await createTempDirectory(t))
-  const clone = t.mock.fn<Dispatcher['clone']>()
+  const clone = vi.fn<Dispatcher['clone']>()
   const changeCloneRepositoriesAccount =
-    t.mock.fn<Dispatcher['changeCloneRepositoriesAccount']>()
+    vi.fn<Dispatcher['changeCloneRepositoriesAccount']>()
   const dispatcher: Pick<
     Dispatcher,
     'clone' | 'closeFoldout' | 'changeCloneRepositoriesAccount'
   > = {
     clone,
-    closeFoldout: t.mock.fn<Dispatcher['closeFoldout']>(),
+    closeFoldout: vi.fn<Dispatcher['closeFoldout']>(),
     changeCloneRepositoriesAccount,
   }
   const view = render(
@@ -356,7 +357,7 @@ describe('Clone Repository across accounts', () => {
     )
     await selectAccount(view.container, enterpriseCarol)
     assert.deepStrictEqual(
-      changeCloneRepositoriesAccount.mock.calls.map(c => c.arguments[0]),
+      changeCloneRepositoriesAccount.mock.calls.map(c => c[0]),
       [enterpriseCarol]
     )
     const item = await waitFor(() =>
@@ -378,8 +379,8 @@ describe('Clone Repository across accounts', () => {
     assert.ok(form)
     fireEvent.submit(form)
 
-    await waitFor(() => assert.strictEqual(clone.mock.callCount(), 1))
-    const [url, , options] = clone.mock.calls[0].arguments
+    await waitFor(() => assert.strictEqual(clone.mock.calls.length, 1))
+    const [url, , options] = clone.mock.calls[0]
     assert.strictEqual(url, 'https://ghe.example.com/carol/repo.git')
     assert.deepStrictEqual(options, {
       defaultBranch: undefined,

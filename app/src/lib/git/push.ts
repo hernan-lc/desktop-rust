@@ -1,31 +1,27 @@
-import {
-  git,
-  GitError,
-  HookCallbackOptions,
-  IGitStringExecutionOptions,
-  TerminalOutput,
-} from './core'
+import { GitError, HookCallbackOptions, TerminalOutput } from './core'
 import { Repository } from '../../models/repository'
 import { IPushProgress } from '../../models/progress'
-import { PushProgressParser, executionOptionsWithProgress } from '../progress'
+import { PushProgressParser } from '../progress'
 import { IRemote } from '../../models/remote'
-import { envForProxy, envForRemoteOperation } from './environment'
+import { backendRemoteProxy, envForProxy } from './environment'
 import { Branch } from '../../models/branch'
 import {
   backend,
   BackendError,
   FetchErrorKind,
-  FetchPreviewUnsupported,
   PushErrorKind,
 } from '../../backend/client'
 import {
+  type IRepositoryGitScope,
   withRepositoryGitOperation,
   withoutRepositoryGitAccess,
 } from './repository-operation'
 import { FetchStreamProgressParser } from '../progress/fetch-stream'
 import { fetchFailureToGitError } from './fetch-error'
 import { pushTerminalChunk } from './push-terminal-chunk'
-import { GitError as DugiteError } from 'dugite'
+import { releaseAssistedCommitEntryFences } from './file-version-fence'
+import { GitErrorKind } from './error-kind'
+import { getHTMLURL } from '../api'
 
 const uncertainPushes = new WeakSet<Error>()
 
@@ -51,15 +47,15 @@ export function suppressUnsafePushRetry(
 
 const pushErrors: Record<
   Exclude<PushErrorKind, 'push_protection'>,
-  DugiteError
+  GitErrorKind
 > = {
-  push_non_fast_forward: DugiteError.PushNotFastForward,
-  push_file_too_large: DugiteError.PushWithFileSizeExceedingLimit,
-  push_private_email: DugiteError.PushWithPrivateEmail,
-  push_review_required: DugiteError.ProtectedBranchRequiresReview,
-  push_protected_force: DugiteError.ProtectedBranchForcePush,
-  push_required_status: DugiteError.ProtectedBranchRequiredStatus,
-  push_force_rejected: DugiteError.ForcePushRejected,
+  push_non_fast_forward: GitErrorKind.PushNotFastForward,
+  push_file_too_large: GitErrorKind.PushWithFileSizeExceedingLimit,
+  push_private_email: GitErrorKind.PushWithPrivateEmail,
+  push_review_required: GitErrorKind.ProtectedBranchRequiresReview,
+  push_protected_force: GitErrorKind.ProtectedBranchForcePush,
+  push_required_status: GitErrorKind.ProtectedBranchRequiredStatus,
+  push_force_rejected: GitErrorKind.ForcePushRejected,
 }
 
 /** Preserve native pushInsteadOf behavior when push falls back to the fetch URL. */
@@ -79,6 +75,18 @@ export type PushOptions = {
 
   readonly noVerify?: boolean
 
+  /**
+   * An explicitly chosen stored GitHub account for a repository that cannot
+   * yet resolve its saved assignment, such as a not-yet-registered tutorial
+   * repository. The native credential broker opens the stored session; the
+   * account token never crosses this boundary.
+   */
+  readonly account?: {
+    readonly endpoint: string
+    readonly login: string
+    readonly id: number
+  }
+
   /** Desktop-owned assisted entry; never enables force, tag, or submodule pushes. */
   readonly assistedCommit?: {
     readonly expectedTip: string
@@ -86,8 +94,14 @@ export type PushOptions = {
     readonly pushURL: string
     readonly rawPushURL: string
     readonly pushURLSource: AssistedCommitPushURLSource
-    readonly prepareForSpawn: () => Promise<() => void>
+    readonly prepareForSpawn: () => Promise<{
+      readonly enter: () => Promise<void>
+      readonly fenceIds: ReadonlyArray<string>
+      readonly releaseFenceIds: ReadonlyArray<string>
+    }>
   }
+  /** Explicit repository Git ownership for runtimes without async context. */
+  readonly scope?: IRepositoryGitScope
 } & HookCallbackOptions
 
 /** Pin the original native URL collection without logging URL credentials. */
@@ -152,78 +166,84 @@ export async function push(
       'Assisted push requires a full commit ID and a normal branch push'
     )
   }
+  const assistedConfigParameters =
+    assisted === undefined
+      ? undefined
+      : getAssistedCommitPushConfigParameters(
+          remote.name,
+          assisted.rawPushURL,
+          assisted.pushURLSource
+        )
 
-  if (
-    assisted === undefined &&
-    typeof window !== 'undefined' &&
-    backend().transportKind !== 'none'
-  ) {
-    const wry = backend().transportKind === 'wry'
-    const hasProgress =
-      typeof (window as any).__desktop?.invokeWithProgress === 'function'
-    const needsStreaming =
-      progressCallback !== undefined ||
-      options?.onTerminalOutputAvailable !== undefined
-    const inheritedProxy = [
-      'http_proxy',
-      'https_proxy',
-      'HTTPS_PROXY',
-      'all_proxy',
-      'ALL_PROXY',
-    ].some(key => key in process.env)
-    if (!wry || ((!needsStreaming || hasProgress) && !inheritedProxy)) {
-      const controller = new AbortController()
-      let failedHook = false
-      const listeners = new Set<(chunk: TerminalOutput) => void>()
-      const terminalChunks: string[] = []
-      const notifyTerminal = (text: string) => {
-        if (!text) return
-        pushTerminalChunk(terminalChunks, 256 * 1024, text)
-        for (const listener of listeners) {
-          try {
-            withoutRepositoryGitAccess(() => listener(text))
-          } catch {
-            /* Observers cannot terminate a push. */
-          }
+  if (typeof window === 'undefined') {
+    throw new Error('Push requires the Rust backend')
+  }
+  const needsStreaming =
+    progressCallback !== undefined ||
+    options?.onTerminalOutputAvailable !== undefined
+  {
+    const controller = new AbortController()
+    let failedHook = false
+    const listeners = new Set<(chunk: TerminalOutput) => void>()
+    const terminalChunks: string[] = []
+    const notifyTerminal = (text: string) => {
+      if (!text) return
+      pushTerminalChunk(terminalChunks, 256 * 1024, text)
+      for (const listener of listeners) {
+        try {
+          withoutRepositoryGitAccess(() => listener(text))
+        } catch {
+          /* Observers cannot terminate a push. */
         }
       }
-      const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() }
-      const parser =
-        progressCallback === undefined
-          ? undefined
-          : new FetchStreamProgressParser(progress => {
-              const description =
-                progress.kind === 'progress'
-                  ? progress.details.text
-                  : progress.text
-              withoutRepositoryGitAccess(() =>
-                progressCallback({
-                  kind: 'push',
-                  title: `Pushing to ${remote.name}`,
-                  description,
-                  value: progress.percent,
-                  remote: remote.name,
-                  branch: localBranch,
-                })
-              )
-            }, new PushProgressParser())
-      progressCallback?.({
-        kind: 'push',
-        title: `Pushing to ${remote.name}`,
-        value: 0,
-        remote: remote.name,
-        branch: localBranch,
-      })
-      try {
-        const failure = await withRepositoryGitOperation(
-          repository.path,
-          'mutation',
-          () =>
-            backend().pushRepositoryRemote(
+    }
+    const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() }
+    const parser =
+      progressCallback === undefined
+        ? undefined
+        : new FetchStreamProgressParser(progress => {
+            const description =
+              progress.kind === 'progress'
+                ? progress.details.text
+                : progress.text
+            withoutRepositoryGitAccess(() =>
+              progressCallback({
+                kind: 'push',
+                title: `Pushing to ${remote.name}`,
+                description,
+                value: progress.percent,
+                remote: remote.name,
+                branch: localBranch,
+              })
+            )
+          }, new PushProgressParser())
+    progressCallback?.({
+      kind: 'push',
+      title: `Pushing to ${remote.name}`,
+      value: 0,
+      remote: remote.name,
+      branch: localBranch,
+    })
+    const proxy = backendRemoteProxy(await envForProxy(remote.url))
+    try {
+      const failure = await withRepositoryGitOperation(
+        repository.path,
+        'mutation',
+        async () => {
+          const prepared =
+            assisted === undefined
+              ? undefined
+              : await assisted.prepareForSpawn()
+          const verifyAssistedSpawn = prepared?.enter
+          try {
+            return await backend().pushRepositoryRemote(
               repository.path,
               {
+                ...(prepared === undefined || prepared.fenceIds.length === 0
+                  ? {}
+                  : { fence_ids: prepared.fenceIds }),
                 remote: remote.name,
-                expected_url: remote.url,
+                expected_url: assisted?.pushURL ?? remote.url,
                 local_branch: localBranch,
                 remote_branch: remoteBranch,
                 tags: tagsToPush ?? [],
@@ -235,6 +255,30 @@ export async function push(
                   options?.onHookFailure !== undefined ||
                   options?.onTerminalOutputAvailable !== undefined,
                 interactive_hook_decision: options?.onHookFailure !== undefined,
+                ...(proxy === undefined ? {} : { proxy }),
+                ...(options?.account === undefined
+                  ? {}
+                  : {
+                      account: {
+                        host: new URL(getHTMLURL(options.account.endpoint))
+                          .host,
+                        login: options.account.login,
+                        id: options.account.id,
+                      },
+                    }),
+                ...(assisted === undefined ||
+                assistedConfigParameters === undefined
+                  ? {}
+                  : {
+                      assisted: {
+                        expected_tip: assisted.expectedTip,
+                        remote_ref: assisted.remoteRef,
+                        raw_push_url: assisted.rawPushURL,
+                        push_url_source: assisted.pushURLSource,
+                        configured_url: remote.url,
+                        config_parameters: assistedConfigParameters,
+                      },
+                    }),
               },
               !needsStreaming
                 ? undefined
@@ -253,16 +297,8 @@ export async function push(
                     })
                     notifyTerminal(text)
                   },
-              wry || options?.onTerminalOutputAvailable !== undefined
-                ? async destinations => {
-                    if (wry) {
-                      for (const destination of destinations) {
-                        if ((await envForProxy(destination)) !== undefined)
-                          throw new FetchPreviewUnsupported(
-                            'Push destination requires a proxy'
-                          )
-                      }
-                    }
+              options?.onTerminalOutputAvailable !== undefined
+                ? async () => {
                     try {
                       withoutRepositoryGitAccess(() =>
                         options?.onTerminalOutputAvailable?.(listener => {
@@ -280,7 +316,7 @@ export async function push(
                         })
                       )
                     } catch {
-                      /* Observer setup must not trigger fallback or terminate a push. */
+                      /* Observer setup must not terminate a push. */
                     }
                   }
                 : undefined,
@@ -310,161 +346,79 @@ export async function push(
                 : output =>
                     withoutRepositoryGitAccess(() =>
                       options.onHookFailure!('pre-push', Buffer.from(output))
-                    )
-            ),
-          true
-        )
-        if (failure !== undefined) {
-          const notice =
-            'Push failed or was rejected. Some destinations or tags may have been updated; inspect the remote before retrying.'
-          let error: GitError
-          if (isPushErrorKind(failure.errorKind)) {
-            const kind = failure.errorKind
-            const gitError =
-              kind === 'push_protection' ? null : pushErrors[kind]
-            const description =
-              kind === 'push_protection'
-                ? ' Push protection rejected the update; inspect the remote for details.'
-                : ''
-            error = new GitError(
-              {
-                exitCode: failure.exitCode,
-                stdout: '',
-                stderr: '',
-                path: repository.path,
-                gitError,
-                gitErrorDescription: `${notice}${description}`,
-              },
-              ['push', '--', remote.name],
-              ''
+                    ),
+              assisted === undefined
+                ? undefined
+                : async () => verifyAssistedSpawn?.()
             )
-          } else {
-            error = fetchFailureToGitError(
-              { exitCode: failure.exitCode, errorKind: failure.errorKind },
+          } finally {
+            await releaseAssistedCommitEntryFences(
               repository.path,
-              remote.name
+              prepared?.releaseFenceIds
             )
-            error.message = `${notice} ${error.message}`
           }
-          if (failedHook || failure.hookFailed) {
-            error.message +=
-              ' The pre-push hook failed. Ignoring an individual failed hook is not supported by the native backend.'
-          }
-          uncertainPushes.add(error)
-          throw error
+        },
+        true,
+        undefined,
+        options?.scope
+      )
+      if (failure !== undefined) {
+        const notice =
+          'Push failed or was rejected. Some destinations or tags may have been updated; inspect the remote before retrying.'
+        let error: GitError
+        if (isPushErrorKind(failure.errorKind)) {
+          const kind = failure.errorKind
+          const gitError = kind === 'push_protection' ? null : pushErrors[kind]
+          const description =
+            kind === 'push_protection'
+              ? ' Push protection rejected the update; inspect the remote for details.'
+              : ''
+          error = new GitError(
+            {
+              exitCode: failure.exitCode,
+              stdout: '',
+              stderr: '',
+              path: repository.path,
+              gitError,
+              gitErrorDescription: `${notice}${description}`,
+            },
+            ['push', '--', remote.name],
+            ''
+          )
+        } else {
+          error = fetchFailureToGitError(
+            { exitCode: failure.exitCode, errorKind: failure.errorKind },
+            repository.path,
+            remote.name
+          )
+          error.message = `${notice} ${error.message}`
         }
-        return
-      } catch (error) {
-        if (
-          error instanceof BackendError &&
-          error.code === 'push_outcome_uncertain'
-        )
-          uncertainPushes.add(error)
-        if (!wry || !(error instanceof FetchPreviewUnsupported)) throw error
-      } finally {
-        try {
-          parser?.finish()
-        } catch {
-          /* Progress observers cannot invalidate a completed push. */
+        if (failedHook || failure.hookFailed) {
+          error.message +=
+            ' The pre-push hook failed. Ignoring an individual failed hook is not supported by the native backend.'
         }
-        for (const decoder of Object.values(decoders)) {
-          const text = decoder.decode()
-          notifyTerminal(text)
-        }
-        listeners.clear()
+        uncertainPushes.add(error)
+        throw error
       }
+      return
+    } catch (error) {
+      if (
+        error instanceof BackendError &&
+        error.code === 'push_outcome_uncertain'
+      )
+        uncertainPushes.add(error)
+      throw error
+    } finally {
+      try {
+        parser?.finish()
+      } catch {
+        /* Progress observers cannot invalidate a completed push. */
+      }
+      for (const decoder of Object.values(decoders)) {
+        const text = decoder.decode()
+        notifyTerminal(text)
+      }
+      listeners.clear()
     }
   }
-
-  const args = ['push']
-
-  if (assisted !== undefined) {
-    args.push(
-      '--no-force',
-      '--no-mirror',
-      '--no-follow-tags',
-      '--recurse-submodules=no'
-    )
-  } else if (!remoteBranch) {
-    args.push('--set-upstream')
-  } else if (options?.forceWithLease) {
-    args.push('--force-with-lease')
-  }
-
-  if (options?.noVerify) {
-    args.push('--no-verify')
-  }
-
-  const remoteEnv = await envForRemoteOperation(assisted?.pushURL ?? remote.url)
-  const pushParameters =
-    assisted === undefined
-      ? undefined
-      : getAssistedCommitPushConfigParameters(
-          remote.name,
-          assisted.rawPushURL,
-          assisted.pushURLSource
-        )
-  let opts: IGitStringExecutionOptions = {
-    env: {
-      ...remoteEnv,
-      ...(pushParameters === undefined
-        ? {}
-        : { GIT_CONFIG_PARAMETERS: pushParameters }),
-    },
-    interceptHooks: ['pre-push'],
-    onHookProgress: options?.onHookProgress,
-    onHookFailure: options?.onHookFailure,
-    onTerminalOutputAvailable: options?.onTerminalOutputAvailable,
-    prepareForSpawn: assisted?.prepareForSpawn,
-  }
-
-  if (progressCallback) {
-    args.push('--progress')
-    const title = `Pushing to ${remote.name}`
-    const kind = 'push'
-
-    opts = await executionOptionsWithProgress(
-      { ...opts, trackLFSProgress: true },
-      new PushProgressParser(),
-      progress => {
-        const description =
-          progress.kind === 'progress' ? progress.details.text : progress.text
-        const value = progress.percent
-
-        progressCallback({
-          kind,
-          title,
-          description,
-          value,
-          remote: remote.name,
-          branch: localBranch,
-        })
-      }
-    )
-
-    // Initial progress
-    progressCallback({
-      kind: 'push',
-      title,
-      value: 0,
-      remote: remote.name,
-      branch: localBranch,
-    })
-  }
-
-  args.push(
-    '--',
-    remote.name,
-    assisted !== undefined
-      ? `${assisted.expectedTip}:${assisted.remoteRef}`
-      : remoteBranch
-      ? `${localBranch}:${remoteBranch}`
-      : localBranch
-  )
-
-  if (assisted === undefined && tagsToPush !== null) {
-    args.push(...tagsToPush)
-  }
-
-  await git(args, repository.path, 'push', opts)
 }

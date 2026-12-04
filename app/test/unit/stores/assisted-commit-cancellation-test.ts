@@ -1,4 +1,4 @@
-import { it, describe } from 'node:test'
+import { it, describe } from 'vitest'
 import { seed, count } from '../../helpers/assisted-commit'
 import { writeFile, chmod } from 'fs/promises'
 import { join } from 'path'
@@ -18,35 +18,33 @@ import { writeFileSync } from 'fs'
 import { getWorkingDirectoryDiff } from '../../../src/lib/git/diff'
 
 describe('AppStore assisted commit cancellation', () => {
-  it(
-    'requires reselection after a newly introduced executable mode change during cancellation',
-    { skip: __WIN32__ },
-    async t => {
-      const source = await seed(t, { file: 'before\n' })
-      await writeFile(join(source.path, 'file'), 'selected\n')
-      const h = await createAssistedCommitRunHarness(t)
-      const repository = await h.register(source)
-      h.propose.mock.mockImplementation(async (_account, analysis) => {
-        await chmod(join(repository.path, 'file'), 0o755)
-        h.cancel(repository)
-        return wholeSelectionResponse(analysis)
-      })
-      await h.dispatcher.createCopilotAssistedCommits(
-        repository,
-        h.request(repository)
+  it('requires reselection after a newly introduced executable mode change during cancellation', {
+    skip: __WIN32__,
+  }, async t => {
+    const source = await seed(t, { file: 'before\n' })
+    await writeFile(join(source.path, 'file'), 'selected\n')
+    const h = await createAssistedCommitRunHarness(t)
+    const repository = await h.register(source)
+    h.propose.mockImplementation(async (_account, analysis) => {
+      await chmod(join(repository.path, 'file'), 0o755)
+      h.cancel(repository)
+      return wholeSelectionResponse(analysis)
+    })
+    await h.dispatcher.createCopilotAssistedCommits(
+      repository,
+      h.request(repository)
+    )
+    const state = h.state(repository)
+    assert.ok(
+      state.changesState.workingDirectory.files.every(
+        file => file.selection.getSelectionType() === DiffSelectionType.None
       )
-      const state = h.state(repository)
-      assert.ok(
-        state.changesState.workingDirectory.files.every(
-          file => file.selection.getSelectionType() === DiffSelectionType.None
-        )
-      )
-      assert.ok(
-        state.changesState.assistedCommit.kind === 'error' &&
-          state.changesState.assistedCommit.selectionNeedsReview
-      )
-    }
-  )
+    )
+    assert.ok(
+      state.changesState.assistedCommit.kind === 'error' &&
+        state.changesState.assistedCommit.selectionNeedsReview
+    )
+  })
 
   it('registers consent cancellation before publishing awaiting-consent to reentrant observers', async t => {
     const source = await seed(t, { file: 'before\n' })
@@ -67,7 +65,7 @@ describe('AppStore assisted commit cancellation', () => {
         cancellationObserved.resolve()
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const operation = h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -92,7 +90,7 @@ describe('AppStore assisted commit cancellation', () => {
           shown.resolve()
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const operation = h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -110,7 +108,7 @@ describe('AppStore assisted commit cancellation', () => {
       assert.strictEqual(outcome.kind, 'error')
       const state = h.state(repository).changesState.assistedCommit
       assert.ok(state.kind === 'error' && state.retry === 'refresh')
-      assert.strictEqual(h.propose.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
     })
   }
 
@@ -146,7 +144,7 @@ describe('AppStore assisted commit cancellation', () => {
     ])
     assert.strictEqual(outcome, 'cancelled')
     assert.strictEqual(h.state(repository).isCommitting, false)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
   })
 
   it('fences uncaptured cancellation after awaited HEAD verification, not only before it', async t => {
@@ -174,7 +172,7 @@ describe('AppStore assisted commit cancellation', () => {
         h.cancel(repository)
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -182,7 +180,7 @@ describe('AppStore assisted commit cancellation', () => {
     assert.strictEqual(outcome.kind, 'error')
     const state = h.state(repository).changesState.assistedCommit
     assert.ok(state.kind === 'error' && state.selectionNeedsReview)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
     assert.strictEqual(await count(repository), 1)
   })
 
@@ -193,7 +191,7 @@ describe('AppStore assisted commit cancellation', () => {
     const repository = await h.register(source)
     const entered = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -213,7 +211,7 @@ describe('AppStore assisted commit cancellation', () => {
         throw new Error('Synthetic Cancel observer failure')
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     assert.throws(() => h.cancel(repository), /Cancel observer failure/)
     const aborted = owned.controller.signal.aborted
     finish.resolve()
@@ -276,7 +274,7 @@ describe('AppStore assisted commit cancellation', () => {
           shown.resolve()
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const operation = h.dispatcher.createCopilotAssistedCommits(
         repository,
         selected
@@ -303,7 +301,7 @@ describe('AppStore assisted commit cancellation', () => {
             ?.selection.equals(file.selection)
         )
       }
-      assert.strictEqual(h.propose.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
       assert.strictEqual(await count(repository), 1)
     })
   }
@@ -317,7 +315,7 @@ describe('AppStore assisted commit cancellation', () => {
       if (exit === 'decline') {
         h.assisted.dialogs['lastConsent'] = null
       }
-      h.propose.mock.mockImplementation(async (_account, analysis) => {
+      h.propose.mockImplementation(async (_account, analysis) => {
         h.cancel(repository)
         return wholeSelectionResponse(analysis)
       })
@@ -331,7 +329,7 @@ describe('AppStore assisted commit cancellation', () => {
           throw new Error('Synthetic first idle notification failure')
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const shown = deferred<void>()
       const popupSubscription = h.appStore.onDidUpdate(() => {
         if (
@@ -341,7 +339,7 @@ describe('AppStore assisted commit cancellation', () => {
           shown.resolve()
         }
       })
-      t.after(() => popupSubscription.dispose())
+      t.onTestFinished(() => popupSubscription.dispose())
       const operation = h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -361,7 +359,7 @@ describe('AppStore assisted commit cancellation', () => {
       assert.strictEqual(h.state(repository).isCommitting, false)
       assert.strictEqual(h.assisted.state['runs'].has(repository.id), false)
       assert.strictEqual(await count(repository), 1)
-      assert.strictEqual(h.commits.mock.callCount(), 0)
+      assert.strictEqual(h.commits.mock.calls.length, 0)
     })
   }
 })

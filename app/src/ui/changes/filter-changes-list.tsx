@@ -1,5 +1,4 @@
 import * as React from 'react'
-import * as Path from 'path'
 
 import { Dispatcher } from '../dispatcher'
 import { IMenuItem } from '../../lib/menu-item'
@@ -40,7 +39,12 @@ import { IAutocompletionProvider } from '../autocompletion'
 import { showContextualMenu } from '../../lib/menu-item'
 import { arrayEquals } from '../../lib/equality'
 import { writeClipboardText } from '../main-process-proxy'
-import { basename } from 'path'
+import {
+  gitPathBasename,
+  gitPathExtension,
+  gitPathToHostPath,
+  joinRepositoryFilePath,
+} from '../../lib/path-basename'
 import { Commit, ICommitContext } from '../../models/commit'
 import {
   RebaseConflictState,
@@ -51,19 +55,18 @@ import { ContinueRebase } from './continue-rebase'
 import { Octicon, OcticonSymbolVariant } from '../octicons'
 import * as octicons from '../octicons/octicons.generated'
 import { IStashEntry } from '../../models/stash-entry'
-import classNames from 'classnames'
+import { classNames } from '../../lib/classnames'
 import { hasWritePermission } from '../../models/github-repository'
 import { hasConflictedFiles } from '../../lib/status'
 import { createObservableRef } from '../lib/observable-ref'
 import { Popup, PopupType } from '../../models/popup'
-import { EOL } from 'os'
 import { RepoRulesInfo } from '../../models/repo-rules'
 import { IAheadBehind } from '../../models/branch'
 import { StashDiffViewerId } from '../stashing'
 import { AugmentedSectionFilterList } from '../lib/augmented-filter-list'
 import { IFilterListGroup, IFilterListItem } from '../lib/filter-list'
 import { ClickSource } from '../lib/list'
-import memoizeOne from 'memoize-one'
+import { memoizeOne } from '../../lib/memoize-one'
 import { IMatches } from '../../lib/fuzzy-find'
 import { TextBox } from '../lib/text-box'
 import { Button } from '../lib/button'
@@ -460,14 +463,14 @@ export class FilterChangesList extends React.Component<
       selection === DiffSelectionType.All
         ? true
         : selection === DiffSelectionType.None
-        ? false
-        : null
+          ? false
+          : null
 
     const include = isUncommittableSubmodule
       ? false
       : rebaseConflictState !== null
-      ? file.status.kind !== AppFileStatusKind.Untracked
-      : includeAll
+        ? file.status.kind !== AppFileStatusKind.Untracked
+        : includeAll
 
     const disableSelection =
       isCommitting || rebaseConflictState !== null || isUncommittableSubmodule
@@ -475,8 +478,8 @@ export class FilterChangesList extends React.Component<
     const checkboxTooltip = isUncommittableSubmodule
       ? 'This submodule change cannot be added to a commit in this repository because it contains changes that have not been committed.'
       : isPartiallyCommittableSubmodule
-      ? 'Only changes that have been committed within the submodule will be added to this repository. You need to commit any other modified or untracked changes in the submodule before including them in this repository.'
-      : undefined
+        ? 'Only changes that have been committed within the submodule will be added to this repository. You need to commit any other modified or untracked changes in the submodule before including them in this repository.'
+        : undefined
 
     return (
       <ChangedFile
@@ -545,8 +548,8 @@ export class FilterChangesList extends React.Component<
           ? `Discard Changes`
           : `Discard changes`
         : __DARWIN__
-        ? `Discard ${files.length} Selected Changes`
-        : `Discard ${files.length} selected changes`
+          ? `Discard ${files.length} Selected Changes`
+          : `Discard ${files.length} selected changes`
 
     return this.props.askForConfirmationOnDiscardChanges ? `${label}…` : label
   }
@@ -603,7 +606,10 @@ export class FilterChangesList extends React.Component<
     return {
       label: CopyFilePathLabel,
       action: () => {
-        const fullPath = Path.join(this.props.repository.path, file.path)
+        const fullPath = joinRepositoryFilePath(
+          this.props.repository.path,
+          file.path
+        )
         writeClipboardText(fullPath)
       },
     }
@@ -614,7 +620,7 @@ export class FilterChangesList extends React.Component<
   ): IMenuItem => {
     return {
       label: CopyRelativeFilePathLabel,
-      action: () => writeClipboardText(Path.normalize(file.path)),
+      action: () => writeClipboardText(gitPathToHostPath(file.path)),
     }
   }
 
@@ -625,9 +631,9 @@ export class FilterChangesList extends React.Component<
       label: CopySelectedPathsLabel,
       action: () => {
         const fullPaths = files.map(file =>
-          Path.join(this.props.repository.path, file.path)
+          joinRepositoryFilePath(this.props.repository.path, file.path)
         )
-        writeClipboardText(fullPaths.join(EOL))
+        writeClipboardText(fullPaths.join(__WIN32__ ? '\r\n' : '\n'))
       },
     }
   }
@@ -638,8 +644,8 @@ export class FilterChangesList extends React.Component<
     return {
       label: CopySelectedRelativePathsLabel,
       action: () => {
-        const paths = files.map(file => Path.normalize(file.path))
-        writeClipboardText(paths.join(EOL))
+        const paths = files.map(file => gitPathToHostPath(file.path))
+        writeClipboardText(paths.join(__WIN32__ ? '\r\n' : '\n'))
       },
     }
   }
@@ -678,7 +684,7 @@ export class FilterChangesList extends React.Component<
   ): ReadonlyArray<IMenuItem> {
     const { id, path, status } = file
 
-    const extension = Path.extname(path)
+    const extension = gitPathExtension(path)
     const isSafeExtension = isSafeFileExtension(extension)
 
     const { workingDirectory, selectedFileIDs } = this.props
@@ -693,7 +699,7 @@ export class FilterChangesList extends React.Component<
         selectedFiles.push(newFile)
         paths.push(newFile.path)
 
-        const extension = Path.extname(newFile.path)
+        const extension = gitPathExtension(newFile.path)
         if (extension.length) {
           extensions.add(extension)
         }
@@ -715,7 +721,7 @@ export class FilterChangesList extends React.Component<
       { type: 'separator' },
     ]
     if (paths.length === 1) {
-      const enabled = Path.basename(path) !== GitIgnoreFileName
+      const enabled = gitPathBasename(path) !== GitIgnoreFileName
       items.push({
         label: __DARWIN__
           ? 'Ignore File (Add to .gitignore)'
@@ -755,12 +761,14 @@ export class FilterChangesList extends React.Component<
           // Filter out any .gitignores that happens to be selected, ignoring
           // those doesn't make sense.
           this.props.onIgnoreFile(
-            paths.filter(path => Path.basename(path) !== GitIgnoreFileName)
+            paths.filter(path => gitPathBasename(path) !== GitIgnoreFileName)
           )
         },
         // Enable this action as long as there's something selected which isn't
         // a .gitignore file.
-        enabled: paths.some(path => Path.basename(path) !== GitIgnoreFileName),
+        enabled: paths.some(
+          path => gitPathBasename(path) !== GitIgnoreFileName
+        ),
       })
     }
     // Five menu items should be enough for everyone
@@ -826,7 +834,7 @@ export class FilterChangesList extends React.Component<
   ): ReadonlyArray<IMenuItem> {
     const { path, status } = file
 
-    const extension = Path.extname(path)
+    const extension = gitPathExtension(path)
     const isSafeExtension = isSafeFileExtension(extension)
 
     const items = new Array<IMenuItem>()
@@ -884,7 +892,7 @@ export class FilterChangesList extends React.Component<
     }
 
     const firstFile = files[0]
-    const fileName = basename(firstFile.path)
+    const fileName = gitPathBasename(firstFile.path)
 
     switch (firstFile.status.kind) {
       case AppFileStatusKind.New:

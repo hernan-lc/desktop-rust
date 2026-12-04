@@ -27,6 +27,7 @@ import {
   WorkingDirectoryFileChange,
 } from '../../../models/status'
 import { DiffSelection, DiffSelectionType } from '../../../models/diff'
+import { scheduleImmediate } from '../../../lib/immediate'
 
 export function showTestUI(
   name: TestMenuEvent,
@@ -87,10 +88,6 @@ export function showTestUI(
       return showTestNoExternalEditor()
     case 'test-notification':
       return testShowNotification()
-    case 'test-os-version-no-longer-supported':
-      return dispatcher.setBanner({
-        type: BannerType.OSVersionNoLongerSupported,
-      })
     case 'test-prune-branches':
       return testPruneBranches()
     case 'test-push-rejected':
@@ -178,7 +175,7 @@ export function showTestUI(
   }
 
   function boomtown() {
-    setImmediate(() => {
+    scheduleImmediate(() => {
       throw new Error('Boomtown!')
     })
   }
@@ -399,7 +396,9 @@ export function showTestUI(
     const newReleases = await generateDevReleaseSummary().catch(() => null)
     if (newReleases === null || newReleases.length === 0) {
       return dispatcher.postError(
-        new Error('Release notes are unavailable. Check your connection and try again.')
+        new Error(
+          'Release notes are unavailable. Check your connection and try again.'
+        )
       )
     }
     dispatcher.showPopup({

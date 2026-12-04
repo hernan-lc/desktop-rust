@@ -498,7 +498,13 @@ mod trailer_tests {
         .await
         .unwrap();
         let actual = repo
-            .interpret_trailers(message.into(), false, true, vec![trailer()])
+            .interpret_trailers(
+                message.into(),
+                false,
+                true,
+                vec![trailer()],
+                &Default::default(),
+            )
             .await
             .unwrap();
         assert_eq!(actual.as_str().unwrap().as_bytes(), expected.stdout);
@@ -511,19 +517,31 @@ mod trailer_tests {
         .await
         .unwrap();
         let actual = repo
-            .interpret_trailers(message.into(), true, false, vec![])
+            .interpret_trailers(message.into(), true, false, vec![], &Default::default())
             .await
             .unwrap();
         assert_eq!(actual.as_str().unwrap().as_bytes(), expected.stdout);
         assert!(
-            repo.interpret_trailers(message.into(), true, false, vec![trailer()])
-                .await
-                .is_err()
+            repo.interpret_trailers(
+                message.into(),
+                true,
+                false,
+                vec![trailer()],
+                &Default::default()
+            )
+            .await
+            .is_err()
         );
         assert!(
-            repo.interpret_trailers("bad\0message".into(), false, false, vec![])
-                .await
-                .is_err()
+            repo.interpret_trailers(
+                "bad\0message".into(),
+                false,
+                false,
+                vec![],
+                &Default::default()
+            )
+            .await
+            .is_err()
         );
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -707,6 +725,7 @@ impl Repository {
         parse: bool,
         unfold: bool,
         trailers: Vec<crate::CommitTrailer>,
+        environment: &std::collections::BTreeMap<String, Option<String>>,
     ) -> Result<Value> {
         anyhow::ensure!(
             !message.contains('\0') && message.len() <= 1024 * 1024,
@@ -741,44 +760,16 @@ impl Repository {
             }
         }
         let output = checked(
-            process::run_git(&self.path, &command, Some(message.into_bytes()), None).await?,
+            process::run_git_with_environment(
+                &self.path,
+                &command,
+                Some(message.into_bytes()),
+                None,
+                environment,
+            )
+            .await?,
         )?;
         Ok(json!(String::from_utf8_lossy(&output.stdout)))
-    }
-    /// Inspect selected worktree entries without following a file symlink out
-    /// of the repository. Git stores the link itself, not its target.
-    pub(crate) async fn renderer_large_files(&self, paths: Vec<GitPath>) -> Result<Value> {
-        anyhow::ensure!(paths.len() <= 1000, "too many paths for file-size review");
-        let paths = paths
-            .into_iter()
-            .map(validate_path)
-            .collect::<Result<Vec<_>>>()?;
-        anyhow::ensure!(
-            paths
-                .iter()
-                .map(|path| path.as_encoded_bytes().len())
-                .sum::<usize>()
-                <= 60_000,
-            "file-size review paths exceed the request limit"
-        );
-        let root = self.path.clone();
-        let large = cancellation::blocking(move || {
-            let directory = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
-            let mut large = Vec::with_capacity(paths.len());
-            for path in paths {
-                cancellation::Cancellation::current().check()?;
-                match directory.symlink_metadata(path) {
-                    Ok(metadata) => {
-                        large.push(metadata.is_file() && metadata.len() > LARGE_BLOB_LIMIT)
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => large.push(false),
-                    Err(error) => return Err(error.into()),
-                }
-            }
-            Ok(large)
-        })
-        .await?;
-        Ok(json!(large))
     }
 }
 #[derive(Serialize)]

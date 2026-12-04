@@ -33,7 +33,6 @@ export type MenuEvent =
   | 'show-about'
   | 'go-to-commit-message'
   | 'open-pull-request'
-  | 'install-darwin-cli'
   | 'install-windows-cli'
   | 'uninstall-windows-cli'
   | 'open-external-editor'
@@ -73,7 +72,6 @@ const TestMenuEvents = [
   'test-newer-commits-on-remote',
   'test-no-external-editor',
   'test-notification',
-  'test-os-version-no-longer-supported',
   'test-prune-branches',
   'test-push-rejected',
   'test-re-authorization-required',
@@ -96,7 +94,7 @@ const TestMenuEvents = [
   'test-cli-action',
 ] as const
 
-export type TestMenuEvent = typeof TestMenuEvents[number]
+export type TestMenuEvent = (typeof TestMenuEvents)[number]
 
 export function isTestMenuEvent(value: unknown): value is TestMenuEvent {
   return TestMenuEvents.some(event => event === value)

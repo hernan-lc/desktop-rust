@@ -15,7 +15,6 @@ import {
 import { Repository } from '../../../src/models/repository'
 import {
   checkoutBranch,
-  checkoutConflictedFile,
   checkoutPaths,
   getBranches,
   createBranch,
@@ -24,11 +23,10 @@ import { TipState, IValidBranch } from '../../../src/models/tip'
 import { GitStore } from '../../../src/lib/stores'
 import { Branch, BranchType } from '../../../src/models/branch'
 import { getStatusOrThrow } from '../../helpers/status'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { TestStatsStore } from '../../helpers/test-stats-store'
 import { pathExists } from '../../../src/lib/path-exists'
-import { removeConflictedFile } from '../../../src/lib/git/rm'
-import { ManualConflictResolution } from '../../../src/models/manual-conflict-resolution'
+import { rawGit } from '../../helpers/assisted-commit'
 
 describe('git/checkout', () => {
   it.skipIf(process.platform === 'win32')(
@@ -62,11 +60,13 @@ describe('git/checkout', () => {
         throw new Error('Expected the pathspec-magic file to be conflicted')
       }
 
-      await checkoutConflictedFile(
-        repository,
-        file,
-        ManualConflictResolution.ours
-      )
+      await rawGit(repository, [
+        '--literal-pathspecs',
+        'checkout',
+        '--ours',
+        '--',
+        file.path,
+      ])
 
       assert.equal(
         await readFile(
@@ -91,7 +91,7 @@ describe('git/checkout', () => {
       ).workingDirectory.files.find(file => file.path === PathspecMagicFileName)
       assert.ok(file, 'Expected the pathspec-magic file to be conflicted')
 
-      await removeConflictedFile(repository, file)
+      await rawGit(repository, ['--literal-pathspecs', 'rm', '--', file.path])
 
       assert.equal(
         await pathExists(Path.join(repository.path, PathspecMagicFileName)),
@@ -122,7 +122,7 @@ describe('git/checkout', () => {
 
     await assert.rejects(
       checkoutBranch(repository, branch, null),
-      /fatal: invalid reference: ..\n/
+      /fatal: invalid reference: ..\n|Invalid branch checkout target/
     )
   })
 
@@ -132,6 +132,7 @@ describe('git/checkout', () => {
 
     const branches = await getBranches(
       repository,
+      undefined,
       'refs/heads/commit-with-long-description'
     )
 
@@ -207,7 +208,7 @@ describe('git/checkout', () => {
 
     await assert.rejects(
       checkoutBranch(repository, remoteBranch, null),
-      /A branch with that name already exists./
+      /A branch with that name already exists|A local branch already exists for this remote name/
     )
   })
 

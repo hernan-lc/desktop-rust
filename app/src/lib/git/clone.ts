@@ -1,12 +1,13 @@
-import { git, IGitStringExecutionOptions } from './core'
 import { ICloneProgress } from '../../models/progress'
 import { CloneOptions } from '../../models/clone-options'
-import { CloneProgressParser, executionOptionsWithProgress } from '../progress'
+import { CloneProgressParser } from '../progress'
+import type { IGitOutput, IGitProgress } from '../progress/git'
+import { FetchStreamProgressParser } from '../progress/fetch-stream'
+import { backend } from '../../backend/client'
 import { getDefaultBranch } from '../helpers/default-branch'
-import { envForRemoteOperation } from './environment'
-import { homedir } from 'os'
-import * as Path from 'path'
-import { unescape as decodeFilePath } from 'querystring'
+import { getHTMLURL } from '../api'
+import { backendRemoteProxy, envForProxy } from './environment'
+import { normalizePosixPath } from '../path-basename'
 import { Repository } from '../../models/repository'
 import { getRepositoryType } from './rev-parse'
 import { listWorktrees } from './worktree'
@@ -20,23 +21,148 @@ import {
 
 const unsupportedCloneProtocols: ReadonlyArray<string> = ['ext', 'ext.exe']
 
+const hexadecimalByte = /^[0-9a-fA-F]{2}$/
+
+/**
+ * Decode percent-encoded file URL input using Git's forgiving semantics.
+ * Valid percent-encoded bytes are UTF-8 decoded; malformed percent sequences
+ * and plus signs remain literal.
+ */
+function decodeFilePath(value: string): string {
+  const decoder = new TextDecoder()
+  const bytes: number[] = []
+  let output = ''
+
+  const flushBytes = () => {
+    if (bytes.length !== 0) {
+      output += decoder.decode(new Uint8Array(bytes))
+      bytes.length = 0
+    }
+  }
+
+  for (let index = 0; index < value.length; index++) {
+    const encoded = value.slice(index + 1, index + 3)
+    if (value[index] === '%' && hexadecimalByte.test(encoded)) {
+      bytes.push(parseInt(encoded, 16))
+      index += 2
+      continue
+    }
+
+    flushBytes()
+    output += value[index]
+  }
+
+  flushBytes()
+  return output
+}
+
+const windowsSeparator = String.fromCharCode(92)
+
+function isWindowsSeparator(character: string | undefined): boolean {
+  return character === '/' || character === windowsSeparator
+}
+
+function win32Root(
+  path: string
+): { readonly root: string; readonly rest: string } | null {
+  if (/^[a-zA-Z]:/.test(path) && isWindowsSeparator(path[2])) {
+    return {
+      root: `${path.slice(0, 2)}${windowsSeparator}`,
+      rest: path.slice(3),
+    }
+  }
+  if (!isWindowsSeparator(path[0]) || !isWindowsSeparator(path[1])) {
+    return null
+  }
+  let index = 2
+  while (index < path.length && isWindowsSeparator(path[index])) index++
+  const serverStart = index
+  while (index < path.length && !isWindowsSeparator(path[index])) index++
+  const server = path.slice(serverStart, index)
+  while (index < path.length && isWindowsSeparator(path[index])) index++
+  const shareStart = index
+  while (index < path.length && !isWindowsSeparator(path[index])) index++
+  const share = path.slice(shareStart, index)
+  if (server.length === 0 || share.length === 0) {
+    return null
+  }
+  return {
+    root: `${windowsSeparator}${windowsSeparator}${server}${windowsSeparator}${share}${windowsSeparator}`,
+    rest: path.slice(index + (index < path.length ? 1 : 0)),
+  }
+}
+
+function normalizeResolvedWin32Path(path: string): string {
+  const parsed = win32Root(path)
+  if (parsed === null) {
+    return path
+  }
+  const parts: string[] = []
+  for (const part of parsed.rest.split(/[\\/]/)) {
+    if (part.length === 0 || part === '.') {
+      continue
+    }
+    if (part === '..') {
+      parts.pop()
+    } else {
+      parts.push(part)
+    }
+  }
+  return `${parsed.root}${parts.join(windowsSeparator)}`
+}
+
+function resolveWin32ClonePath(cwd: string, path: string): string {
+  if (/^[a-zA-Z]:/.test(path) && isWindowsSeparator(path[2])) {
+    return normalizeResolvedWin32Path(path)
+  }
+  if (win32Root(path) !== null) {
+    return normalizeResolvedWin32Path(path)
+  }
+  if (/^[a-zA-Z]:/.test(path)) {
+    const drive = path.slice(0, 2)
+    const remainder = path.slice(2)
+    const combined =
+      cwd.slice(0, 2).toLowerCase() === drive.toLowerCase()
+        ? `${cwd}${windowsSeparator}${remainder}`
+        : `${drive}${windowsSeparator}${remainder}`
+    return normalizeResolvedWin32Path(combined)
+  }
+  if (isWindowsSeparator(path[0])) {
+    const cwdRoot =
+      win32Root(cwd)?.root ?? `${cwd.slice(0, 2)}${windowsSeparator}`
+    return normalizeResolvedWin32Path(
+      `${cwdRoot}${path.replace(/^[\\/]+/, '')}`
+    )
+  }
+  return normalizeResolvedWin32Path(`${cwd}${windowsSeparator}${path}`)
+}
+
+function resolvePosixClonePath(cwd: string, path: string): string {
+  return normalizePosixPath(path.startsWith('/') ? path : `${cwd}/${path}`)
+}
+
+function resolveCloneHostPath(cwd: string, path: string): string {
+  return __WIN32__
+    ? resolveWin32ClonePath(cwd, path)
+    : resolvePosixClonePath(cwd, path)
+}
+
 /** Resolve the filesystem source read by Git's local and file transports. */
 export function getLocalCloneSourcePath(
   url: string,
   platform: 'posix' | 'win32' = __WIN32__ ? 'win32' : 'posix',
   cwd: string = __dirname
 ): string | null {
-  const paths = platform === 'win32' ? Path.win32 : Path.posix
   if (url.startsWith('file://')) {
     // Git decodes before parsing; unlike a browser URL, #, ? and + stay in the path.
     const source = decodeFilePath(url.slice('file://'.length))
     if (platform === 'win32') {
       if (/^[a-z]:/i.test(source)) {
-        return paths.resolve(cwd, source)
+        return resolveWin32ClonePath(cwd, source)
       }
       if (!source.startsWith('/') && /[\\/]/.test(source)) {
         // Git for Windows retains authorities (including localhost) as UNC servers.
-        return paths.resolve(cwd, `//${source}`)
+        return resolveWin32ClonePath(cwd, `//${source}`)
       }
     }
     const start = source.indexOf('/')
@@ -45,10 +171,12 @@ export function getLocalCloneSourcePath(
     }
     // POSIX Git ignores authorities; a Windows /C:/ root denotes the local drive.
     const path = source.slice(start)
-    return paths.resolve(
-      cwd,
-      platform === 'win32' && /^\/[a-z]:/i.test(path) ? path.slice(1) : path
-    )
+    return platform === 'win32'
+      ? resolveWin32ClonePath(
+          cwd,
+          /^\/[a-z]:/i.test(path) ? path.slice(1) : path
+        )
+      : resolvePosixClonePath(cwd, path)
   }
   const colon = url.indexOf(':')
   const slash = url.indexOf('/')
@@ -59,7 +187,9 @@ export function getLocalCloneSourcePath(
   ) {
     return null
   }
-  return paths.resolve(cwd, url)
+  return platform === 'win32'
+    ? resolveWin32ClonePath(cwd, url)
+    : resolvePosixClonePath(cwd, url)
 }
 
 async function withLocalCloneSourceRead(
@@ -99,45 +229,6 @@ async function withLocalCloneSourceRead(
 }
 
 /**
- * Check whether a resolved clone path targets a sensitive location that
- * should never be used as a clone destination. This is a backstop against
- * path traversal attacks where a crafted URL tricks the UI into deriving
- * a clone path outside the intended base directory.
- */
-function isClonePathSensitive(unresolvedClonePath: string): boolean {
-  const clonePath = Path.resolve(unresolvedClonePath).toLowerCase()
-  const home = Path.resolve(homedir()).toLowerCase()
-
-  if (clonePath === home) {
-    return true
-  }
-
-  const sensitiveLocations = [
-    Path.join(home, '.ssh'),
-    Path.join(home, '.gnupg'),
-    Path.join(home, '.config'),
-    Path.join(home, '.config', 'git'),
-    Path.join(home, '.gitconfig'),
-  ]
-
-  if (__WIN32__) {
-    const appData = process.env.APPDATA
-    if (appData) {
-      sensitiveLocations.push(appData.toLowerCase())
-      sensitiveLocations.push(Path.join(appData, 'gnupg').toLowerCase())
-    }
-  }
-
-  for (const sensitive of sensitiveLocations) {
-    if (clonePath === sensitive || clonePath.startsWith(sensitive + Path.sep)) {
-      return true
-    }
-  }
-
-  return false
-}
-
-/**
  * Clones a repository from a given url into to the specified path.
  *
  * @param url     - The remote repository URL to clone from
@@ -171,14 +262,7 @@ export async function clone(
     )
   }
 
-  if (isClonePathSensitive(path)) {
-    throw new Error(
-      `The clone destination "${path}" targets a sensitive system location. ` +
-        'Cloning into this directory is not allowed.'
-    )
-  }
-
-  const operationPath = Path.resolve(__dirname, path)
+  const operationPath = resolveCloneHostPath(__dirname, path)
   return withRepositoryGitResourceMutation([operationPath], async () => {
     const destination = await canonicalMutationPath(operationPath)
     return withRepositoryGitResourceMutation([destination], () => {
@@ -197,65 +281,72 @@ async function cloneCore(
   options: CloneOptions,
   progressCallback?: (progress: ICloneProgress) => void
 ): Promise<void> {
-  const env = {
-    ...(await envForRemoteOperation(url)),
-    GIT_CLONE_PROTECTION_ACTIVE: 'false',
-    // Git's environment allowlist takes precedence over protocol configuration.
-    GIT_ALLOW_PROTOCOL: process.env.GIT_ALLOW_PROTOCOL?.split(':')
-      .filter(protocol => !unsupportedCloneProtocols.includes(protocol))
-      .join(':'),
-  }
-
   const defaultBranch = options.defaultBranch ?? (await getDefaultBranch())
-
-  const args = [
-    '-c',
-    `init.defaultBranch=${defaultBranch}`,
-    // Apply the same policy after Git expands configured URL rewrites.
-    ...unsupportedCloneProtocols.flatMap(protocol => [
-      '-c',
-      `protocol.${protocol}.allow=never`,
-    ]),
-    'clone',
-    '--recursive',
-  ]
-
-  let opts: IGitStringExecutionOptions = {
-    env,
-    fallbackAccount: options.fallbackAccount,
+  const title = `Cloning into ${path}`
+  const kind = 'clone'
+  const emit = (progress: IGitProgress | IGitOutput) => {
+    const description =
+      progress.kind === 'progress' ? progress.details.text : progress.text
+    withoutRepositoryGitAccess(() =>
+      progressCallback?.({ kind, title, description, value: progress.percent })
+    )
   }
 
-  if (progressCallback) {
-    args.push('--progress')
-
-    const title = `Cloning into ${path}`
-    const kind = 'clone'
-
-    opts = await executionOptionsWithProgress(
-      { ...opts, trackLFSProgress: true },
-      new CloneProgressParser(),
-      progress => {
-        const description =
-          progress.kind === 'progress' ? progress.details.text : progress.text
-        const value = progress.percent
-
-        withoutRepositoryGitAccess(() =>
-          progressCallback({ kind, title, description, value })
-        )
+  const parser =
+    progressCallback === undefined
+      ? undefined
+      : new FetchStreamProgressParser(emit, new CloneProgressParser())
+  withoutRepositoryGitAccess(() =>
+    progressCallback?.({ kind, title, value: 0 })
+  )
+  const proxy = backendRemoteProxy(await envForProxy(url))
+  // A verified account scopes host-native HTTPS credentials to the clone URL.
+  // The host only accepts account credentials for HTTPS endpoints, so SSH,
+  // file, and plain HTTP transports use the host's native credential path.
+  const account =
+    options.account !== undefined && url.startsWith('https://')
+      ? {
+          host: new URL(getHTMLURL(options.account.endpoint)).host,
+          login: options.account.login,
+          id: options.account.id,
+        }
+      : undefined
+  try {
+    await backend().cloneRepository(
+      {
+        url,
+        path,
+        default_branch: defaultBranch,
+        ...(options.branch === undefined ? {} : { branch: options.branch }),
+        ...(proxy === undefined ? {} : { proxy }),
+        ...(process.env.GIT_ALLOW_PROTOCOL === undefined
+          ? {}
+          : { allow_protocol: process.env.GIT_ALLOW_PROTOCOL }),
+        ...(process.env.GIT_CONFIG_PARAMETERS === undefined
+          ? {}
+          : { config_parameters: process.env.GIT_CONFIG_PARAMETERS }),
+        ...(account === undefined ? {} : { account }),
+      },
+      {
+        deadlineMs: 3_600_000,
+        ...(progressCallback === undefined
+          ? {}
+          : {
+              onProgress: chunk => {
+                try {
+                  parser?.push(chunk)
+                } catch {
+                  // Progress observers cannot terminate a clone.
+                }
+              },
+            }),
       }
     )
-
-    // Initial progress
-    withoutRepositoryGitAccess(() =>
-      progressCallback({ kind, title, value: 0 })
-    )
+  } finally {
+    try {
+      parser?.finish()
+    } catch {
+      // Progress observers cannot invalidate a completed clone.
+    }
   }
-
-  if (options.branch) {
-    args.push('-b', options.branch)
-  }
-
-  args.push('--', url, path)
-
-  await git(args, __dirname, 'clone', opts)
 }

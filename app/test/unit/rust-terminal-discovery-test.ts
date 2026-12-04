@@ -16,6 +16,7 @@ import {
   getAvailableShells,
 } from '../../src/lib/shells/shared'
 import { Shell } from '../../src/lib/shells/linux'
+import { Shell as DarwinShell } from '../../src/lib/shells/darwin'
 
 describe('Rust terminal discovery', () => {
   beforeEach(() => mocks.terminals.mockReset())
@@ -39,5 +40,33 @@ describe('Rust terminal discovery', () => {
     await expect(findShellOrDefault(Shell.Gnome)).rejects.toThrow(
       'No supported terminal is available'
     )
+  })
+
+  it('uses host-discovered terminals and bundle identifiers on macOS', async () => {
+    vi.stubGlobal('__LINUX__', false)
+    vi.stubGlobal('__DARWIN__', true)
+    try {
+      mocks.terminals.mockResolvedValue([
+        {
+          name: DarwinShell.iTerm2,
+          path: '/Applications/iTerm.app/Contents/MacOS/iTerm2',
+          bundleID: 'com.googlecode.iterm2',
+        },
+      ])
+      await expect(getAvailableShells()).resolves.toEqual([
+        {
+          shell: DarwinShell.iTerm2,
+          path: '/Applications/iTerm.app/Contents/MacOS/iTerm2',
+          bundleID: 'com.googlecode.iterm2',
+        },
+      ])
+      await expect(findShellOrDefault(DarwinShell.iTerm2)).resolves.toEqual({
+        shell: DarwinShell.iTerm2,
+        path: '/Applications/iTerm.app/Contents/MacOS/iTerm2',
+        bundleID: 'com.googlecode.iterm2',
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

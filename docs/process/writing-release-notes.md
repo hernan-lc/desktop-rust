@@ -1,6 +1,6 @@
 # Writing Release Notes
 
-Here's some basic guidelines for how we write our release notes and what we include in them. `npm run draft-release` is a great starting point, but not a final version.
+Here's some basic guidelines for how we write our release notes and what we include in them. `pnpm draft-release` is a great starting point, but not a final version.
 
 ## Anatomy of a Release Note 👩🏼‍⚕️
 
@@ -22,7 +22,7 @@ These mostly apply to writing the release note description itself.
 
 ### User Facing
 
-We don't include release notes that don't impact the user's experience using Desktop. For example, we wouldn't include a release note about fixing our Appveyor CI config or upgrading Electron.
+We don't include release notes that don't impact the user's experience using Desktop. For example, we wouldn't include a release note about fixing our CI config.
 
 #### Exceptions for Security Vulnerability Fixes
 

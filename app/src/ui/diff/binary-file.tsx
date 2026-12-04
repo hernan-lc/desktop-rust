@@ -1,9 +1,9 @@
 import * as React from 'react'
-import * as Path from 'path'
 
 import { Repository } from '../../models/repository'
 
 import { LinkButton } from '../lib/link-button'
+import { joinRepositoryFilePath } from '../../lib/path-basename'
 
 interface IBinaryFileProps {
   readonly repository: Repository
@@ -18,7 +18,10 @@ interface IBinaryFileProps {
 /** represents the default view for a file that we cannot render a diff for */
 export class BinaryFile extends React.Component<IBinaryFileProps, {}> {
   private open = () => {
-    const fullPath = Path.join(this.props.repository.path, this.props.path)
+    const fullPath = joinRepositoryFilePath(
+      this.props.repository.path,
+      this.props.path
+    )
     this.props.onOpenBinaryFile(fullPath)
   }
 

@@ -1,4 +1,3 @@
-import * as Path from 'path'
 import * as React from 'react'
 import { Dispatcher } from '../dispatcher'
 import { getDefaultDir, setDefaultDir } from '../lib/default-dir'
@@ -30,21 +29,18 @@ import { merge } from '../../lib/merge'
 import { ClickSource } from '../lib/list'
 import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
 import { showOpenDialog, showSaveDialog } from '../main-process-proxy'
-import { readdir } from 'fs/promises'
 import { isTopMostDialog } from '../dialog/is-top-most'
-import memoizeOne from 'memoize-one'
+import { memoizeOne } from '../../lib/memoize-one'
+import {
+  hostPathParentDirectory,
+  joinUserHostPath,
+  platformPathBasename,
+} from '../../lib/path-basename'
 import { groupAccountsByHost } from '../../lib/group-accounts-by-host'
 import { SignInResult } from '../../lib/stores/sign-in-store'
 import { LinkButton } from '../lib/link-button'
 import { Row } from '../lib/row'
 import { backend } from '../../backend/client'
-import {
-  listNativeCloneRecoveries,
-  nativeClone,
-  nativeCloneAccountHost,
-  recoverNativeClone,
-  type INativeCloneRecovery,
-} from './native-clone'
 import {
   canonicalMutationPath,
   isRepositoryAffectedByAssistedCommit,
@@ -98,11 +94,6 @@ interface ICloneRepositoryProps {
 }
 
 interface ICloneRepositoryState {
-  readonly nativeSelectedClone: boolean
-  readonly nativeOperation: boolean
-  readonly nativeProgress: string | null
-  readonly nativeMessage: string | null
-  readonly nativeRecoveries: ReadonlyArray<INativeCloneRecovery>
   /** A copy of the path state field which is set when the component initializes.
    *
    *  This value, as opposed to the path state variable, doesn't change for the
@@ -235,11 +226,6 @@ export class CloneRepository extends React.Component<
     }
 
     this.state = {
-      nativeSelectedClone: false,
-      nativeOperation: false,
-      nativeProgress: null,
-      nativeMessage: null,
-      nativeRecoveries: [],
       initialPath: defaultDirectory,
       loading: false,
       gitHubTabState: {
@@ -286,9 +272,6 @@ export class CloneRepository extends React.Component<
 
   public componentDidMount() {
     this.mounted = true
-    if (backend().transportKind !== 'none') {
-      void this.refreshNativeRecoveries()
-    }
     const initialURL = this.props.initialURL
     if (initialURL) {
       this.updateUrl(initialURL)
@@ -325,7 +308,6 @@ export class CloneRepository extends React.Component<
         onDismissed={this.props.onDismissed}
         loading={this.state.loading}
         disabled={this.state.loading}
-        dismissDisabled={this.state.nativeOperation}
       >
         <TabBar
           onTabClicked={this.onTabClicked}
@@ -336,49 +318,6 @@ export class CloneRepository extends React.Component<
         </TabBar>
 
         {error ? <DialogError>{error.message}</DialogError> : null}
-
-        {backend().transportKind !== 'none' &&
-        this.props.selectedTab === CloneRepositoryTab.GitHub ? (
-          <label>
-            <input
-              type="checkbox"
-              checked={this.state.nativeSelectedClone}
-              onChange={this.onNativeModeChanged}
-              disabled={this.state.loading}
-            />
-            Clone with the selected account (HTTPS only, without submodules;
-            requires the same account in GitHub CLI)
-          </label>
-        ) : null}
-        {this.state.nativeProgress !== null ? (
-          <p role="status">{this.state.nativeProgress}</p>
-        ) : null}
-        {this.state.nativeMessage !== null ? (
-          <p role="status">{this.state.nativeMessage}</p>
-        ) : null}
-        {backend().transportKind !== 'none' &&
-        this.state.nativeRecoveries.length > 0 ? (
-          <div>
-            <p>Interrupted clones</p>
-            {this.state.nativeRecoveries.map(recovery => (
-              <div key={recovery.id}>
-                <span>{recovery.destination}</span>{' '}
-                {recovery.recoverable ? (
-                  <button
-                    type="button"
-                    disabled={this.state.loading}
-                    data-recovery-id={recovery.id}
-                    onClick={this.onRecoverNativeClone}
-                  >
-                    Recover
-                  </button>
-                ) : (
-                  <span>Inspect manually</span>
-                )}
-              </div>
-            ))}
-          </div>
-        ) : null}
 
         <div role="tabpanel" aria-labelledby={this.getSelectedTabId()}>
           {this.renderActiveTab()}
@@ -443,72 +382,6 @@ export class CloneRepository extends React.Component<
 
   private onTabClicked = (tab: CloneRepositoryTab) => {
     this.props.onTabSelected(tab)
-  }
-
-  private onNativeModeChanged = (event: React.FormEvent<HTMLInputElement>) => {
-    this.setState({ nativeSelectedClone: event.currentTarget.checked }, this.validatePath)
-  }
-
-  private refreshNativeRecoveries = async () => {
-    try {
-      const nativeRecoveries = await listNativeCloneRecoveries()
-      if (this.mounted) {
-        this.setState({ nativeRecoveries })
-      }
-    } catch {
-      if (this.mounted) {
-        this.setState({
-          nativeMessage:
-            'Unable to read clone recovery history. Inspect the destination before retrying.',
-        })
-      }
-    }
-  }
-
-  private onRecoverNativeClone = (
-    event: React.MouseEvent<HTMLButtonElement>
-  ) => {
-    const id = event.currentTarget.dataset.recoveryId
-    if (id !== undefined) {
-      void this.recoverNativeClone(id)
-    }
-  }
-
-  private recoverNativeClone = async (id: string) => {
-    const recovery = this.state.nativeRecoveries.find(item => item.id === id)
-    if (
-      recovery === undefined ||
-      !recovery.recoverable ||
-      recovery.mutationPath === null ||
-      recovery.stagePath === null
-    ) {
-      return
-    }
-    this.setState({ loading: true, nativeMessage: null, nativeOperation: true })
-    try {
-      const result = await recoverNativeClone(
-        id,
-        recovery.mutationPath,
-        recovery.stagePath
-      )
-      if (this.mounted) {
-        this.setState({
-          nativeMessage: `Recovered ${result.path}. Add it as an existing repository to open it. Private staging retained at ${result.staging}.`,
-          loading: false,
-          nativeOperation: false,
-        })
-      }
-    } catch (error) {
-      if (this.mounted) {
-        this.setState({ loading: false, nativeOperation: false })
-        this.setSelectedTabState({
-          error: new Error(
-            `${error.message} Inspect the destination before retrying.`
-          ),
-        })
-      }
-    }
-    await this.refreshNativeRecoveries()
   }
 
   private onPathChanged = (path: string) => {
@@ -749,7 +622,6 @@ export class CloneRepository extends React.Component<
     const tabState = this.getSelectedTabState()
     const { path, url, error } = tabState
     const { initialPath } = this.state
-    const nativeSelectedClone = this.state.nativeSelectedClone
     const isDefaultPath = initialPath === path
     const isURLNotEntered = url === ''
 
@@ -763,7 +635,11 @@ export class CloneRepository extends React.Component<
       // We only care about the result if the path hasn't
       // changed since we went async
       const newTabState = this.getSelectedTabState()
-      if (generation === this.pathValidationGeneration && this.props.selectedTab === tab && newTabState.path === path && this.state.nativeSelectedClone === nativeSelectedClone) {
+      if (
+        generation === this.pathValidationGeneration &&
+        this.props.selectedTab === tab &&
+        newTabState.path === path
+      ) {
         this.setSelectedTabState({ error: pathValidation, path })
       }
     }
@@ -794,7 +670,7 @@ export class CloneRepository extends React.Component<
     const safeName = lastParsedIdentifier
       ? sanitizeCloneName(lastParsedIdentifier.name)
       : null
-    const directory = safeName ? Path.join(path, safeName) : path
+    const directory = safeName ? joinUserHostPath(path, safeName) : path
 
     this.setSelectedTabState(
       { path: directory, error: null },
@@ -842,12 +718,12 @@ export class CloneRepository extends React.Component<
     const dirPath = tabState.path
     if (lastParsedIdentifier) {
       if (safeName) {
-        newPath = Path.join(Path.dirname(dirPath), safeName)
+        newPath = joinUserHostPath(hostPathParentDirectory(dirPath), safeName)
       } else {
-        newPath = Path.dirname(dirPath)
+        newPath = hostPathParentDirectory(dirPath)
       }
     } else if (safeName) {
-      newPath = Path.join(dirPath, safeName)
+      newPath = joinUserHostPath(dirPath, safeName)
     } else {
       newPath = dirPath
     }
@@ -863,12 +739,7 @@ export class CloneRepository extends React.Component<
   }
 
   /** Validate the destination before cloning can create files in it. */
-  private async validateClonePath(
-    path: string | null,
-    requireAbsent = backend().transportKind !== 'none' &&
-      this.props.selectedTab === CloneRepositoryTab.GitHub &&
-      this.state.nativeSelectedClone
-  ): Promise<null | Error> {
+  private async validateClonePath(path: string | null): Promise<null | Error> {
     if (path === null) {
       return new Error(
         'Unable to read path on disk. Please check the path and try again.'
@@ -877,7 +748,7 @@ export class CloneRepository extends React.Component<
 
     if (
       __DARWIN__ &&
-      Path.basename(Path.resolve(path)).toLowerCase().endsWith('.app')
+      platformPathBasename(path).toLowerCase().endsWith('.app')
     ) {
       return new Error(
         'The local path cannot end in .app on macOS. Choose a different folder name to avoid creating an application bundle.'
@@ -887,18 +758,14 @@ export class CloneRepository extends React.Component<
     try {
       const generation = this.pathValidationGeneration
       const tab = this.props.selectedTab
-      const nativeSelectedClone = this.state.nativeSelectedClone
-      if (backend().transportKind === 'ws') {
+      {
         // This is a UI hint only; Git still checks the destination when it
         // starts, as files or links can change after this request completes.
-        const status = await backend().cloneDestinationStatus(Path.resolve(path))
+        const status = await backend().cloneDestinationStatus(path)
         if (status === 'dangling_symlink') {
           return new Error(
             'A broken symbolic link already exists at this path. Choose a different folder.'
           )
-        }
-        if (requireAbsent && status !== 'missing' && status !== 'unreadable') {
-          return new Error('This mode requires a destination that does not yet exist.')
         }
         if (status === 'not_directory') {
           return new Error(
@@ -917,7 +784,11 @@ export class CloneRepository extends React.Component<
         }
       }
       const canonical = await canonicalMutationPath(path)
-      if (generation === this.pathValidationGeneration && this.props.selectedTab === tab && this.state.nativeSelectedClone === nativeSelectedClone && this.getSelectedTabState().path === path) {
+      if (
+        generation === this.pathValidationGeneration &&
+        this.props.selectedTab === tab &&
+        this.getSelectedTabState().path === path
+      ) {
         this.validatedClonePath = { path, canonical }
       }
       if (isRepositoryAffectedByAssistedCommit(canonical)) {
@@ -925,25 +796,7 @@ export class CloneRepository extends React.Component<
           'Finish or cancel the assisted commit run before cloning into this directory.'
         )
       }
-      if (requireAbsent && backend().transportKind !== 'ws') {
-        // This is only an early UI check. The native clone operation itself
-        // validates and reserves the destination before contacting a remote.
-        return await backend().pathExists(Path.resolve(path))
-          ? new Error('This mode requires a destination that does not yet exist.')
-          : null
-      }
-      if (backend().transportKind === 'ws') {
-        return null
-      }
-      const directoryFiles = await readdir(path)
-
-      if (directoryFiles.length === 0) {
-        return null
-      } else {
-        return new Error(
-          'This folder contains files. Git can only clone to empty folders.'
-        )
-      }
+      return null
     } catch (error) {
       if (error.code === 'ENOTDIR') {
         // path refers to a file or other file system entry
@@ -1013,21 +866,19 @@ export class CloneRepository extends React.Component<
     // with another account.
     const request = this.getCloneRequest()
     const { path } = request
-    const nativeOperation = backend().transportKind !== 'none' &&
-      request.tab === CloneRepositoryTab.GitHub && this.state.nativeSelectedClone
-    this.setState({ loading: true, nativeOperation })
+    this.setState({ loading: true })
 
     if (path == null) {
       const error = new Error(`Directory could not be created at this path.`)
-      this.setState({ loading: false, nativeOperation: false })
+      this.setState({ loading: false })
       this.setSelectedTabState({ error })
       return
     }
 
-    const pathError = await this.validateClonePath(path, nativeOperation)
+    const pathError = await this.validateClonePath(path)
     if (!this.mounted) return
     if (pathError !== null) {
-      this.setState({ loading: false, nativeOperation: false })
+      this.setState({ loading: false })
       this.setSelectedTabState({ error: pathError })
       return
     }
@@ -1038,61 +889,18 @@ export class CloneRepository extends React.Component<
       const error = new Error(
         `We couldn't find that repository. Check that you are logged in, the network is accessible, and the URL or repository alias are spelled correctly.`
       )
-      this.setState({ loading: false, nativeOperation: false })
+      this.setState({ loading: false })
       this.setSelectedTabState({ error })
       return
     }
 
     const { url, defaultBranch } = cloneInfo
 
-    const currentPathError = await this.validateClonePath(path, nativeOperation)
+    const currentPathError = await this.validateClonePath(path)
     if (!this.mounted) return
     if (currentPathError !== null) {
-      this.setState({ loading: false, nativeOperation: false })
+      this.setState({ loading: false })
       this.setSelectedTabState({ error: currentPathError })
-      return
-    }
-    if (nativeOperation) {
-      const account = request.account
-      if (account === null) {
-        this.setState({ loading: false, nativeOperation: false })
-        this.setSelectedTabState({
-          error: new Error('Choose an account to clone.'),
-        })
-        return
-      }
-      try {
-        const host = nativeCloneAccountHost(account.endpoint)
-        const result = await nativeClone(
-          url.trim(),
-          path,
-          { host, login: account.login, id: account.id },
-          defaultBranch,
-          nativeProgress => {
-            if (this.mounted) {
-              this.setState({ nativeProgress })
-            }
-          }
-        )
-        if (this.mounted) {
-          this.setState({
-            loading: false,
-            nativeOperation: false,
-            nativeProgress: null,
-            nativeMessage: `Cloned ${result.path}. Add it as an existing repository to open it. Private staging retained at ${result.staging}.`,
-          })
-        }
-      } catch (error) {
-        if (this.mounted) {
-          this.setState({ loading: false, nativeProgress: null, nativeOperation: false })
-          this.setSelectedTabState({
-            error: new Error(
-              `${error.message} Inspect the destination before retrying.`
-            ),
-          })
-        }
-      }
-      await this.refreshNativeRecoveries()
       return
     }
     this.props.dispatcher.closeFoldout(FoldoutType.Repository)
@@ -1138,7 +946,7 @@ export class CloneRepository extends React.Component<
     )
     this.props.onDismissed()
 
-    setDefaultDir(Path.resolve(path, '..'))
+    setDefaultDir(hostPathParentDirectory(path))
   }
 
   private onWindowFocus = () => {

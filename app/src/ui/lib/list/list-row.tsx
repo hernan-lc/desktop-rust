@@ -1,5 +1,5 @@
 import * as React from 'react'
-import classNames from 'classnames'
+import { classNames } from '../../../lib/classnames'
 import { RowIndexPath } from './list-row-index-path'
 import { Tooltip } from '../tooltip'
 import { createObservableRef, ObservableRef } from '../observable-ref'
@@ -283,7 +283,7 @@ export class ListRow extends React.Component<IListRowProps, {}> {
         role={
           sectionHasHeader && rowIndex.row === 0
             ? 'presentation'
-            : role ?? 'option'
+            : (role ?? 'option')
         }
         aria-setsize={ariaSetSize}
         aria-posinset={ariaPosInSet}

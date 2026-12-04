@@ -13,13 +13,12 @@ time as the team learns, listens and refines how we work with the community.
 #### Table Of Contents
 
 - [What should I know before I get started?](#what-should-i-know-before-i-get-started)
-  * [Code of Conduct](#code-of-conduct)
-  * [The Roadmap](#the-roadmap)
+  - [Code of Conduct](#code-of-conduct)
 
 - [How Can I Contribute?](#how-can-i-contribute)
-  * [Reporting Bugs](#reporting-bugs)
-  * [Suggesting Enhancements](#suggesting-enhancements)
-  * [Help Wanted](#help-wanted)
+  - [Reporting Bugs](#reporting-bugs)
+  - [Suggesting Enhancements](#suggesting-enhancements)
+  - [Help Wanted](#help-wanted)
 
 - [Process Documentation](#process-documentation)
 
@@ -30,16 +29,6 @@ time as the team learns, listens and refines how we work with the community.
 This project adheres to the Contributor Covenant [code of conduct](../CODE_OF_CONDUCT.md).
 By participating, you are expected to uphold this code.
 Please report unacceptable behavior to [opensource+desktop@github.com](mailto:opensource+desktop@github.com).
-
-### The Roadmap
-
-We are working on a roadmap you can read [here](https://github.com/desktop/desktop/blob/development/docs/process/roadmap.md).
-The immediate milestones are more detailed, and the latter milestones are more
-fuzzy and subject to change.
-
-If you have ideas or suggestions please read the
-[Suggesting Enhancements](#suggesting-enhancements) section below to understand
-how to contribute your feedback.
 
 ## How Can I Contribute?
 
@@ -55,7 +44,7 @@ reports :mag_right:.
 
 Before creating bug reports, please check [this list](#before-submitting-a-bug-report)
 as you might find out that you don't need to create one. When you are creating
-a bug report, please [include as many details as possible](#how-do-i-submit-a-good-bug-report).
+a bug report, please [include as many details as possible](#how-do-i-submit-a-bug-report).
 Fill out the required template, the information it asks for helps us resolve issues faster.
 
 #### Before Submitting A Bug Report
@@ -89,7 +78,7 @@ community understand your suggestion :pencil: and find related suggestions
 
 Before creating enhancement suggestions, please check [this list](#before-submitting-an-enhancement-suggestion)
 as you might find out that you don't need to create one. When you are creating
-an enhancement suggestion, please [include as many details as possible](#how-do-i-submit-a-good-enhancement-suggestion).
+an enhancement suggestion, please [include as many details as possible](#how-do-i-submit-an-enhancement-suggestion).
 Fill in [the template](ISSUE_TEMPLATE/feature_request.yaml), including the steps
 that you imagine you would take if the feature you're requesting existed.
 
@@ -109,16 +98,16 @@ and fill out the provided issue template.
 
 Some additional advice:
 
-* **Use a clear and descriptive title** for the feature request
-* **Provide a step-by-step description of the suggested enhancement**
+- **Use a clear and descriptive title** for the feature request
+- **Provide a step-by-step description of the suggested enhancement**
   This additional context helps the maintainers understand the enhancement from
   your perspective
-* **Explain why this enhancement would be useful** to GitHub Desktop users
-* **Include screenshots and animated GIFs** if relevant to help you demonstrate
+- **Explain why this enhancement would be useful** to GitHub Desktop users
+- **Include screenshots and animated GIFs** if relevant to help you demonstrate
   the steps or point out the part of GitHub Desktop which the suggestion is
   related to. You can use [this tool](http://www.cockos.com/licecap/) to record
   GIFs on macOS and Windows
-* **List some other applications where this enhancement exists, if applicable**
+- **List some other applications where this enhancement exists, if applicable**
 
 ### Help Wanted
 
@@ -137,7 +126,7 @@ interested in the issue.
 
 ### Set Up Your Machine
 
-Start [here](https://github.com/desktop/desktop/blob/development/docs/contributing/setup.md).
+Start with the [development environment setup guide](https://github.com/desktop/desktop/blob/development/docs/contributing/setup.md).
 
 
 ## Process Documentation
