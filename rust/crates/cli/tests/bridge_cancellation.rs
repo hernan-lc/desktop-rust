@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
     os::unix::{
-        ffi::{OsStrExt, OsStringExt},
+        ffi::OsStrExt,
         fs::{PermissionsExt, symlink},
     },
     path::{Path, PathBuf},

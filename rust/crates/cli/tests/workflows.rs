@@ -2,7 +2,9 @@
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::ffi::OsStr;
-use std::{fs, path::PathBuf, process::Command};
+#[cfg(unix)]
+use std::process::Command;
+use std::{fs, path::PathBuf};
 
 use support::Fixture;
 

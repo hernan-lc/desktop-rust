@@ -8,6 +8,7 @@ use std::{
     process::{Command, Output, Stdio},
 };
 
+#[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 
 pub fn copilot_prebuild_dir() -> String {
@@ -24,6 +25,7 @@ pub fn copilot_prebuild_dir() -> String {
     format!("{os}-{arch}")
 }
 
+#[cfg(unix)]
 pub fn raw_editor_name() -> std::ffi::OsString {
     if cfg!(target_os = "macos") {
         std::ffi::OsString::from("raw- \" $(touch must-not-exist)\n.txt")
