@@ -37,8 +37,6 @@ uuid = { version = "1", features = ["v4"] }
 sha2 = "0.10.9"
 base64 = "0.22.1"
 include_dir = "0.7"
-desktop-core = { path = "rust/crates/core" }
-desktop-bridge = { path = "rust/crates/bridge" }
 
 [profile.release]
 opt-level = 2

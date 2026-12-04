@@ -1,6 +1,9 @@
 //! Host-owned capture of the login-shell environment used for Git hooks.
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
+#[cfg(unix)]
+use anyhow::{Context, bail};
 use serde_json::{Value, json};
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::{ExitStatus, Stdio};

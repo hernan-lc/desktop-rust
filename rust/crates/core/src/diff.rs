@@ -2129,7 +2129,10 @@ impl Scratch {
     fn new(index_path: &Path) -> Result<Self> {
         let parent = index_path.parent().context("index has no parent")?;
         let directory = parent.join(format!("desktop-diff-{}", uuid::Uuid::new_v4()));
+        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;

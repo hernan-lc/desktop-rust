@@ -2,7 +2,9 @@
 //! race Git after the final review; an interrupted push must not be retried
 //! without inspecting the destination.
 use crate::{RendererPushRequest, Repository, args, process};
-use anyhow::{Context, Result, ensure};
+#[cfg(unix)]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 

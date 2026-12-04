@@ -216,6 +216,8 @@ impl Repository {
             }
             let mut options = std::fs::OpenOptions::new();
             options.write(true).create_new(true);
+            #[cfg(not(unix))]
+            let _ = mode;
             #[cfg(unix)]
             if let Some(mode) = mode {
                 use std::os::unix::fs::OpenOptionsExt;

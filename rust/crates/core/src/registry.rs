@@ -1125,6 +1125,7 @@ impl Registry {
     /// Publication intents live in the private registry, not in an untrusted Git directory.
     /// Use the same lock filename as ordinary updates, but open every file without
     /// following symlinks and replace the registry relative to the checked directory.
+    #[cfg(unix)]
     pub(crate) fn publication_store<T>(
         &self,
         repository: &Path,
@@ -1295,6 +1296,18 @@ impl Registry {
             saved.map_err(|_| anyhow::anyhow!("Cannot persist publication registry"))?;
         }
         Ok(result)
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn publication_store<T>(
+        &self,
+        _repository: &Path,
+        _git_directory: &Path,
+        _common_directory: &Path,
+        _write: bool,
+        _work: impl FnOnce(&mut SavedRepositories) -> Result<T>,
+    ) -> Result<T> {
+        anyhow::bail!("Publication registry is unavailable on this platform")
     }
 
     pub(crate) fn publication_record_matches(

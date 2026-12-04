@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Repository, accounts::StoredAccount, args, process};
+use crate::{Repository, args, process};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -175,7 +175,7 @@ pub(super) async fn clone_repository_selected_unavailable_implementation(
     let pinned_stage = staging_try!(pinned_clone_directory(&stage_handle, Path::new("/proc")));
     staging_try!(container_handle.sync_all());
     staging_try!(parent_handle.sync_all());
-    let stored = StoredAccount {
+    let stored = crate::StoredAccount {
         revision: 1,
         assignment: crate::AccountAssignment::Assigned {
             host: host.clone(),

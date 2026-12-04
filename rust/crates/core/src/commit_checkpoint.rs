@@ -190,7 +190,10 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 fn private_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
     let mut builder = fs::DirBuilder::new();
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -597,7 +600,10 @@ impl Repository {
             "desktop-checkpoint-inspect-{}",
             uuid::Uuid::new_v4()
         ));
+        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
@@ -719,7 +725,10 @@ impl Repository {
         let base = self.checkpoint_directory().await?;
         let id = uuid::Uuid::new_v4().to_string();
         let temporary = base.join(format!(".preparing-{id}"));
+        #[cfg(unix)]
         let mut builder = fs::DirBuilder::new();
+        #[cfg(not(unix))]
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;

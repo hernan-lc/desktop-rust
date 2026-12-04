@@ -86,7 +86,6 @@ fn stat_json(meta: &std::fs::Metadata) -> Value {
     }
     #[cfg(not(unix))]
     {
-        use std::os::windows::fs::MetadataExt;
         let _ = meta;
         json!({
             "dev": 0,
