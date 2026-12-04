@@ -178,6 +178,23 @@ impl Drop for Suite {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
+
+fn raw_bytes(prefix: &str) -> Vec<u8> {
+    let mut bytes = prefix.as_bytes().to_vec();
+    if !cfg!(target_os = "macos") {
+        bytes.push(0xff);
+    }
+    bytes.push(b'\n');
+    bytes
+}
+
+fn raw_os(prefix: &str) -> OsString {
+    if cfg!(target_os = "macos") {
+        OsString::from(format!("{prefix}\n"))
+    } else {
+        OsString::from_vec(raw_bytes(prefix))
+    }
+}
 fn id(value: &Value) -> &str {
     value["undo_id"].as_str().unwrap()
 }
@@ -319,7 +336,7 @@ fn native_paths_encodings_and_prepared_recovery() {
     let s = Suite::new();
     for label in ["raw", "encoded", "sha256", "split", "linked", "reftable"] {
         let filename = if label == "raw" {
-            OsString::from_vec(b"-raw-\xff\n".to_vec())
+            raw_os("-raw-")
         } else {
             OsString::from("file")
         };
@@ -762,7 +779,7 @@ fn edited_conflict_review_rejects_stale_context_and_preserves_other_staged_files
 fn staging_conflicts_accepts_native_hashes_encodings_raw_paths_and_deletion() {
     let s = Suite::new();
     for kind in ["sha256", "encoded", "split", "raw", "deleted", "markers"] {
-        let raw = OsString::from_vec(b"raw-\xff\n".to_vec());
+        let raw = raw_os("raw-");
         let filename = if kind == "raw" {
             raw.as_os_str()
         } else {
@@ -793,7 +810,7 @@ fn staging_conflicts_accepts_native_hashes_encodings_raw_paths_and_deletion() {
             fs::write(&file, bytes).unwrap();
         }
         let path = if kind == "raw" {
-            json!({"bytes":b"raw-\xff\n".to_vec()})
+            json!({"bytes":raw_bytes("raw-")})
         } else {
             json!("file")
         };
