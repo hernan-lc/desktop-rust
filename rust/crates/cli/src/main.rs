@@ -770,6 +770,19 @@ struct CliRepositoryScope {
     registry: Option<desktop_core::Registry>,
     record_id: Option<String>,
 }
+fn canonical_or_absolute(path: &std::path::Path) -> Result<PathBuf> {
+    Ok(path
+        .canonicalize()
+        .map(desktop_core::display_canonical)
+        .or_else(|_| std::path::absolute(path))?)
+}
+
+fn canonical_or_original(path: &std::path::Path) -> PathBuf {
+    path.canonicalize()
+        .map(desktop_core::display_canonical)
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
 impl CliRepositoryScope {
     fn bind(&self, repository: Repository) -> Repository {
         match (&self.registry, &self.record_id) {
@@ -790,19 +803,14 @@ impl CliRepositoryScope {
         let Some(registry) = &self.registry else {
             return Ok(true);
         };
-        let path = path
-            .canonicalize()
-            .map(desktop_core::display_canonical)
-            .or_else(|_| std::path::absolute(path))?;
+        let path = canonical_or_absolute(path)?;
         // Refusing a fallback does not inherit an ancestor's credentials. A
         // failed native open inside saved state must remain an error.
-        Ok(!registry.read()?.repositories.iter().any(|saved| {
-            let saved = saved
-                .canonicalize()
-                .map(desktop_core::display_canonical)
-                .unwrap_or_else(|_| saved.clone());
-            path.starts_with(saved)
-        }))
+        Ok(!registry
+            .read()?
+            .repositories
+            .iter()
+            .any(|saved| path.starts_with(canonical_or_original(saved))))
     }
 }
 
@@ -1323,53 +1331,4 @@ fn discard_selection(
 }
 
 #[cfg(test)]
-mod account_scope_tests {
-    use super::*;
-    #[test]
-    fn explicit_repository_fallback_cannot_discard_saved_or_invalid_assignment_scope() {
-        let directory = std::env::temp_dir().join(format!("desktop-cli-scope-{}", uuid_for_test()));
-        std::fs::create_dir_all(directory.join("saved/subdir")).unwrap();
-        let registry = desktop_core::Registry::new(directory.join("repositories.json"));
-        registry.add(directory.join("saved"), false).unwrap();
-        let scope = CliRepositoryScope {
-            registry: Some(registry.clone()),
-            record_id: None,
-        };
-        assert!(
-            !scope
-                .permits_unbound_github(&directory.join("saved/subdir"))
-                .unwrap()
-        );
-        assert!(
-            scope
-                .permits_unbound_github(&directory.join("unrelated"))
-                .unwrap()
-        );
-        let fixed = CliRepositoryScope {
-            registry: Some(registry),
-            record_id: Some("retained-record".into()),
-        };
-        assert!(
-            !fixed
-                .permits_unbound_github(&directory.join("unrelated"))
-                .unwrap()
-        );
-        std::fs::write(directory.join("repositories.json"), b"invalid registry").unwrap();
-        assert!(
-            scope
-                .permits_unbound_github(&directory.join("unrelated"))
-                .is_err()
-        );
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-    fn uuid_for_test() -> String {
-        format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        )
-    }
-}
+mod account_scope_tests;
