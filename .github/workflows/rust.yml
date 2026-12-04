@@ -27,9 +27,12 @@ env:
   # The repository defaults Cargo to one job for low-memory devices; CI runners
   # have enough memory to compile dependencies in parallel.
   CARGO_BUILD_JOBS: '4'
+  # Linux linking is a significant cost in uncached Rust jobs. mold is a
+  # drop-in replacement for GNU ld; macOS/Windows keep their platform linkers.
+  RUSTFLAGS: -C link-arg=-fuse-ld=mold
 
 jobs:
-  headless:
+  frontend-tooling:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -41,32 +44,20 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Set up Rust
-        run: |
-          rustup update stable --no-self-update
-          rustup default stable
-          rustup component add rustfmt clippy
-      - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
-        with:
-          workspaces: . -> rust/target
-          shared-key: linux
-          cache-on-failure: true
       - name: Install the renderer and build its bundle
-        # The renderer is the React app built by Vite. The root package.json
-        # dependency install scripts are not run here.
-        # Vite must run before any Rust crate that embeds out/vite-dist.
+        # Vite output is validated here because Rust jobs embed it later.
         run: |
           npm install --global pnpm@11.17.0
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm check:ipc
           pnpm migration:check
+          pnpm architecture:check
           pnpm vite:build
           test -f out/vite-dist/ipc-shim.js
           test -f out/vite-dist/index.html
           test -f out/vite-dist/highlighter.js
           test -f out/vite-dist/desktop-auth-scheme
-      - name: Check migrated frontend tooling and tests
+      - name: Check frontend tooling and generated files
         run: |
           pnpm lint
           pnpm validate-changelog
@@ -74,13 +65,86 @@ jobs:
           pnpm check:types
           pnpm compile:script
           pnpm exec tsc -p rust/tests/tsconfig.json
-          pnpm test
           npm ci --prefix rust/tests/branch-rules-oracle --ignore-scripts --no-audit --no-fund
           npm run typecheck --prefix rust/tests/branch-rules-oracle
           node --import @oxc-node/core/register rust/tests/branch-rules-oracle/oracle.mts --check
           node --import @oxc-node/core/register rust/tests/branch-rules-oracle/oracle.mts --check --current-re2js
           node --import @oxc-node/core/register rust/tests/branch-rules-oracle/build-engine.mts --check
           git diff --name-status --exit-code
+
+  frontend-tests:
+    name: frontend tests shard ${{ matrix.shard }}/4
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Install the mold linker
+        run: |
+          sudo apt-get install -y mold || {
+            sudo apt-get update
+            sudo apt-get install -y mold
+          }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Set up Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> rust/target
+          shared-key: linux
+          cache-on-failure: true
+      - name: Install test dependencies
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm vite:build
+      - name: Run this Vitest shard
+        run: pnpm test --shard=${{ matrix.shard }}/4
+
+  rust-headless:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Verify submodules are present
+        run: git submodule update --init --recursive
+      - name: Install the mold linker
+        run: |
+          sudo apt-get install -y mold || {
+            sudo apt-get update
+            sudo apt-get install -y mold
+          }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Set up Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> rust/target
+          shared-key: linux
+          cache-on-failure: true
+      - name: Build renderer assets required by Rust crates
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm vite:build
       - name: Check Rust (headless workspace)
         env:
           DESKTOP_TEST_REQUIRE_LFS: '1'
@@ -91,6 +155,42 @@ jobs:
           DESKTOP_TEST_REQUIRE_COPILOT_RUNTIME=1 cargo test -p desktop-core installed_runtime_responds_to_handshake_and_ping_when_present --locked
           cargo test -p desktop-native --test smoke_launch --locked
           cargo build --workspace --exclude desktop-app --locked
+
+  integration-offline:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Verify submodules are present
+        run: git submodule update --init --recursive
+      - name: Install the mold linker
+        run: |
+          sudo apt-get install -y mold || {
+            sudo apt-get update
+            sudo apt-get install -y mold
+          }
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Set up Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> rust/target
+          shared-key: linux
+          cache-on-failure: true
+      - name: Install integration dependencies
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm vite:build
+      - name: Build the Rust backend used by integration tests
+        run: cargo build -p desktop-cli --locked
       - name: Exercise the frontend transport against the real bridge
         run: DESKTOP_TEST_BRIDGE=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts app/test/unit/backend-websocket-integration-test.ts rust/tests/github-adapter.test.ts
       - name: Exercise the installed GitHub CLI against a local HTTPS API
@@ -103,10 +203,7 @@ jobs:
           DESKTOP_TEST_ACCOUNTS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/repository-accounts.test.ts
           DESKTOP_TEST_PR_CREATE=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/github-create.test.ts
           node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/git-http-fixture.test.ts
-          DESKTOP_TEST_GIT_CREDS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/git-credentials.test.ts
-          DESKTOP_TEST_GIT_CREDS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/git-credential-policy.test.ts
-          DESKTOP_TEST_GIT_CREDS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/git-credential-checkout.test.ts
-          DESKTOP_TEST_GIT_CREDS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/github-checkout-tracking.test.ts
+          DESKTOP_TEST_GIT_CREDS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/git-credentials.test.ts rust/tests/git-credential-policy.test.ts rust/tests/git-credential-checkout.test.ts rust/tests/github-checkout-tracking.test.ts
       - name: Exercise the opt-in embedded browser frontend
         run: |
           cargo test -p desktop-bridge --features embedded-ui --test lifecycle --locked
@@ -133,14 +230,14 @@ jobs:
       - name: Install Linux webview dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth mold
       - name: Set up Rust
         run: |
           rustup update stable --no-self-update
           rustup default stable
           rustup component add clippy
       - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> rust/target
           shared-key: linux
@@ -206,13 +303,13 @@ jobs:
       - name: Install Linux webview dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth mold
       - name: Set up Rust
         run: |
           rustup update stable --no-self-update
           rustup default stable
       - name: Cache Rust dependencies and build artifacts
-        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: . -> rust/target
           shared-key: linux

@@ -50,6 +50,8 @@ for (const option of switchArgs) {
       '--testNamePattern',
       option.slice('--test-name-pattern='.length)
     )
+  } else if (option.startsWith('--shard=')) {
+    vitestArgs.push('--shard', option.slice('--shard='.length))
   } else {
     throw new Error(`Unsupported Vitest option: ${option}`)
   }

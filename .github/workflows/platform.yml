@@ -1,0 +1,183 @@
+name: Platform compile
+
+on:
+  push:
+    branches: [development]
+    paths:
+      - 'rust/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/platform.yml'
+  pull_request:
+    branches: [development]
+    paths:
+      - 'rust/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/platform.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_BUILD_JOBS: '4'
+
+jobs:
+  headless-compile:
+    name: ${{ matrix.os }} headless compile
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> rust/target
+          shared-key: ${{ matrix.os }}
+          cache-on-failure: true
+      - name: Check headless crates compile
+        working-directory: rust
+        run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
+      - name: Compile headless tests without running platform-specific suites
+        working-directory: rust
+        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --no-run --locked
+
+  shell-compile:
+    name: ${{ matrix.os }} shell compile
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> rust/target
+          shared-key: ${{ matrix.os }}-shell
+          cache-on-failure: true
+      - name: Install renderer dependencies
+        shell: bash
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build renderer assets
+        shell: bash
+        run: pnpm vite:build
+      - name: Check desktop shell compiles
+        working-directory: rust
+        run: cargo check -p desktop-app --locked
+
+  macos-compile:
+    # GitHub-hosted macOS arm64 capacity is constrained. Validate headless and
+    # shell compilation in one job so each workflow run needs only one macOS runner.
+    name: macos-26 compile
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> rust/target
+          shared-key: macos-26-combined
+          cache-on-failure: true
+      - name: Install renderer dependencies
+        shell: bash
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check headless crates compile
+        working-directory: rust
+        run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
+      - name: Compile headless tests without running platform-specific suites
+        working-directory: rust
+        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --no-run --locked
+      - name: Build renderer assets
+        shell: bash
+        run: pnpm vite:build
+      - name: Check desktop shell compiles
+        working-directory: rust
+        run: cargo check -p desktop-app --locked
+
+  dev-package:
+    if: github.event_name != 'pull_request'
+    name: ${{ matrix.os }} unsigned development package
+    needs: [shell-compile, macos-compile]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> rust/target
+          shared-key: ${{ matrix.os }}-shell
+          cache-on-failure: true
+      - name: Install renderer dependencies
+        shell: bash
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build unsigned development package
+        shell: bash
+        run: node --import @oxc-node/core/register script/package-rust.ts auto
+      - name: Upload unsigned development package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: desktop-rust-${{ matrix.os }}-unsigned-dev
+          path: dist/
+          retention-days: 7

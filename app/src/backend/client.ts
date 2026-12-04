@@ -68,7 +68,6 @@ import {
   isBackendGitPath,
   isCopilotCommitDiff,
   rewriteUncertainSideEffectError,
-  serializeGitEnvironment,
   toBackendError,
   registerAskpassPromptHandler,
   invalidResponse,
@@ -81,6 +80,11 @@ import { IndexBackend } from './client-index'
 import { RendererBackend } from './client-renderer'
 import { CommitBackend } from './client-commit'
 import { HostIntegrationBackend } from './client-host-integration'
+import { RepositoryInfoBackend } from './client-repository-info'
+import { RepositoryMutationBackend } from './client-repository-mutations'
+import { OperationStateBackend } from './client-operation-state'
+import { ConflictResolutionBackend } from './client-conflict-resolution'
+import { RepositoryLifecycleBackend } from './client-repository-lifecycle'
 import { ComparisonSession } from './client-comparison-session'
 import { RemoteBackend } from './client-remote'
 import { RebaseBackend } from './client-rebase'
@@ -613,51 +617,27 @@ export class BackendClient {
   /** Read the installed Git version through the Rust host. */
   /** Read one allowlisted global Git setting through Rust. */
   /** Write one allowlisted global Git setting through Rust. */
+  // Repository metadata, Git configuration, LFS and creation-file domain.
+  private readonly repositoryInfoBackend = new RepositoryInfoBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
   /** Prepare the global Git config file and return the path chosen by Git. */
   async globalGitConfigPath(): Promise<string> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: { type: 'global_config_path' },
-          })
-        : await this.request('git_global_config_path', {})
-    if (
-      typeof value !== 'string' ||
-      value.length === 0 ||
-      value.length > 65536 ||
-      value.includes('\0')
-    ) {
-      throw invalidResponse('Invalid global Git configuration path')
-    }
-    return value
+    return this.repositoryInfoBackend.globalGitConfigPath()
   }
 
   /** Check Git LFS availability without invoking a renderer process shim. */
   async lfsAvailable(): Promise<boolean> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', { operation: { type: 'lfs_status' } })
-        : await this.request('lfs_tool_status', {})
-    if (!isRecord(value) || typeof value.available !== 'boolean') {
-      throw invalidResponse('Invalid Git LFS status response')
-    }
-    return value.available
+    return this.repositoryInfoBackend.lfsAvailable()
   }
 
   /** Install the global LFS filters through the Rust host. */
   async installGlobalLfsFilters(force: boolean): Promise<void> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: { type: 'lfs_install', force },
-          })
-        : await this.request('lfs_install', {
-            scope: 'global',
-            force,
-            skip_repo: true,
-            skip_smudge: false,
-          })
-    this.validateLfsInstallResult(value)
+    return this.repositoryInfoBackend.installGlobalLfsFilters(force)
   }
 
   /** Install LFS hooks for the requested repository. */
@@ -665,60 +645,15 @@ export class BackendClient {
     repositoryPath: string,
     force: boolean
   ): Promise<void> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'lfs_install_repository',
-              repository_path: repositoryPath,
-              force,
-            },
-          })
-        : await this.request('lfs_repository', {
-            path: repositoryPath,
-            action: { type: 'install_hooks', force },
-          })
-    this.validateLfsInstallResult(value)
-  }
-
-  private validateLfsInstallResult(value: unknown): void {
-    if (
-      !isRecord(value) ||
-      !Number.isInteger(value.code) ||
-      typeof value.stdout !== 'string' ||
-      typeof value.stderr !== 'string'
-    ) {
-      throw invalidResponse('Invalid Git LFS setup response')
-    }
-    if (value.code !== 0) {
-      throw new BackendError({
-        code: 'lfs_install_failed',
-        message:
-          'Git LFS configuration was not fully installed; inspect existing hooks and filters before retrying',
-        retryable: false,
-      })
-    }
+    return this.repositoryInfoBackend.installRepositoryLfsHooks(
+      repositoryPath,
+      force
+    )
   }
 
   /** Read whether the repository has any Git LFS tracking patterns. */
   async repositoryUsesLfs(repositoryPath: string): Promise<boolean> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(repositoryPath, 'lfs_status', {})
-        : await this.request('lfs_repository', {
-            path: repositoryPath,
-            action: { type: 'status' },
-          })
-    if (
-      !isRecord(value) ||
-      typeof value.available !== 'boolean' ||
-      (value.available
-        ? typeof value.using_lfs !== 'boolean'
-        : value.using_lfs !== null)
-    ) {
-      throw invalidResponse('Invalid repository Git LFS status response')
-    }
-    return value.using_lfs === true
+    return this.repositoryInfoBackend.repositoryUsesLfs(repositoryPath)
   }
 
   /** Read effective Git LFS attributes for literal repository-relative paths. */
@@ -726,23 +661,10 @@ export class BackendClient {
     repositoryPath: string,
     paths: ReadonlyArray<string>
   ): Promise<ReadonlyArray<boolean>> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(repositoryPath, 'lfs_file_tracking', {
-            paths,
-          })
-        : await this.request('lfs_repository', {
-            path: repositoryPath,
-            action: { type: 'file_tracking', paths },
-          })
-    if (
-      !Array.isArray(value) ||
-      value.length !== paths.length ||
-      !value.every(item => typeof item === 'boolean')
-    ) {
-      throw invalidResponse('Invalid Git LFS attribute response')
-    }
-    return value
+    return this.repositoryInfoBackend.repositoryLfsFileTracking(
+      repositoryPath,
+      paths
+    )
   }
 
   /** Read an allowlisted local or inherited repository setting. */
@@ -752,40 +674,17 @@ export class BackendClient {
     onlyLocal: boolean,
     canonicalBool: boolean
   ): Promise<string | null> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(repositoryPath, 'git_read_setting', {
-            key,
-            only_local: onlyLocal,
-            canonical_bool: canonicalBool,
-          })
-        : await this.request('git_read_repository_setting', {
-            path: repositoryPath,
-            key,
-            only_local: onlyLocal,
-            canonical_bool: canonicalBool,
-          })
-    if (
-      value !== null &&
-      (typeof value !== 'string' ||
-        (canonicalBool && value !== 'true' && value !== 'false'))
-    ) {
-      throw invalidResponse('Invalid Git setting response')
-    }
-    return value
+    return this.repositoryInfoBackend.repositoryGitReadSetting(
+      repositoryPath,
+      key,
+      onlyLocal,
+      canonicalBool
+    )
   }
 
   /** Read the selected repository's Git description. */
   async repositoryGitDescription(repositoryPath: string): Promise<string> {
-    const value = await this.repositoryRead(
-      repositoryPath,
-      'git_description',
-      {}
-    )
-    if (typeof value !== 'string') {
-      throw invalidResponse('Invalid repository description response')
-    }
-    return value
+    return this.repositoryInfoBackend.repositoryGitDescription(repositoryPath)
   }
 
   /** Return a credential-free link for a locally configured submodule. */
@@ -793,26 +692,10 @@ export class BackendClient {
     repositoryPath: string,
     path: string
   ): Promise<string | null> {
-    const value = await this.repositoryRead(
+    return this.repositoryInfoBackend.repositorySubmoduleDisplayUrl(
       repositoryPath,
-      'submodule_display_url',
-      this.transport === 'wry' ? { submodule_path: path } : { path }
+      path
     )
-    if (value === null) return null
-    if (typeof value === 'string' && value.length <= 16384) {
-      try {
-        const url = new URL(value)
-        if (
-          url.protocol === 'https:' &&
-          url.username === '' &&
-          url.password === '' &&
-          url.search === '' &&
-          url.hash === ''
-        )
-          return value
-      } catch {}
-    }
-    throw invalidResponse('Invalid submodule link response')
   }
 
   /** Write the description of the explicitly requested repository. */
@@ -820,22 +703,10 @@ export class BackendClient {
     repositoryPath: string,
     description: string
   ): Promise<void> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'set_description',
-              repository_path: repositoryPath,
-              description,
-            },
-          })
-        : await this.request('set_repository_description', {
-            path: repositoryPath,
-            description,
-          })
-    if (value !== null) {
-      throw invalidResponse('Invalid repository description update response')
-    }
+    return this.repositoryInfoBackend.setRepositoryGitDescription(
+      repositoryPath,
+      description
+    )
   }
 
   /** Read or update the repository-root ignore file. */
@@ -845,39 +716,10 @@ export class BackendClient {
       | { readonly type: 'read' }
       | { readonly type: 'save' | 'append'; readonly text: string }
   ): Promise<string | null> {
-    const params = { path: repositoryPath, action }
-    if (
-      this.transport !== 'wry' &&
-      new TextEncoder().encode(
-        JSON.stringify({
-          ...params,
-          method: 'repository_git_ignore',
-          id: Number.MAX_SAFE_INTEGER,
-        })
-      ).length > 65536
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Ignore file update exceeds the bridge request limit'
-      )
-    }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'git_ignore',
-              repository_path: repositoryPath,
-              action,
-            },
-          })
-        : await this.request('repository_git_ignore', params)
-    if (
-      value !== null &&
-      (action.type !== 'read' || typeof value !== 'string')
-    ) {
-      throw invalidResponse('Invalid ignore file response')
-    }
-    return value as string | null
+    return this.repositoryInfoBackend.repositoryGitIgnore(
+      repositoryPath,
+      action
+    )
   }
 
   /** Write a file offered by the new-repository dialog. */
@@ -886,36 +728,11 @@ export class BackendClient {
     kind: 'readme' | 'gitignore' | 'license' | 'git_attributes',
     contents: string
   ): Promise<void> {
-    const params = { path: repositoryPath, kind, contents }
-    if (
-      this.transport !== 'wry' &&
-      new TextEncoder().encode(
-        JSON.stringify({
-          ...params,
-          method: 'write_repository_creation_file',
-          id: Number.MAX_SAFE_INTEGER,
-        })
-      ).length > 65536
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Creation file exceeds the bridge request limit'
-      )
-    }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'write_creation_file',
-              repository_path: repositoryPath,
-              kind,
-              contents,
-            },
-          })
-        : await this.request('write_repository_creation_file', params)
-    if (value !== null) {
-      throw invalidResponse('Invalid creation file update response')
-    }
+    return this.repositoryInfoBackend.writeRepositoryCreationFile(
+      repositoryPath,
+      kind,
+      contents
+    )
   }
 
   /** Stage the displayed paths and make the first commit at an explicit root. */
@@ -1853,27 +1670,23 @@ export class BackendClient {
     )
   }
 
+  // Repository initialization and effective-identity domain.
+  private readonly repositoryLifecycleBackend = new RepositoryLifecycleBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
   /** Initialize the requested directory without changing the selected repository. */
   async initializeDesktopRepository(
     path: string,
     defaultBranch: string
   ): Promise<void> {
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'initialize_repository',
-              repository_path: path,
-              default_branch: defaultBranch,
-            },
-          })
-        : await this.request('initialize_desktop_repository', {
-            path,
-            default_branch: defaultBranch,
-          })
-    if (value !== null) {
-      throw invalidResponse('Invalid repository initialization response')
-    }
+    return this.repositoryLifecycleBackend.initializeDesktopRepository(
+      path,
+      defaultBranch
+    )
   }
 
   /** Resolve the author or committer identity Git would use. */
@@ -1882,25 +1695,11 @@ export class BackendClient {
     role: 'author' | 'committer',
     environment?: Record<string, string | undefined>
   ): Promise<string | null> {
-    const serializedEnvironment = serializeGitEnvironment(environment)
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(
-            repositoryPath,
-            role === 'author'
-              ? 'git_author_identity'
-              : 'git_committer_identity',
-            { environment: serializedEnvironment }
-          )
-        : await this.request('git_repository_effective_identity', {
-            path: repositoryPath,
-            role,
-            environment: serializedEnvironment,
-          })
-    if (value !== null && (typeof value !== 'string' || value.length > 65536)) {
-      throw invalidResponse('Invalid effective Git identity response')
-    }
-    return value
+    return this.repositoryLifecycleBackend.repositoryEffectiveGitIdentity(
+      repositoryPath,
+      role,
+      environment
+    )
   }
 
   /** Resolve ordinary fetch remotes, or return null for sensitive URL forms. */
@@ -2083,61 +1882,10 @@ export class BackendClient {
       readonly isPrunable: boolean
     }>
   > {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(
-            repositoryPath,
-            fromGitDir ? 'worktrees_from_git_dir' : 'worktrees',
-            {}
-          )
-        : await this.request(
-            fromGitDir
-              ? 'repository_worktrees_from_git_dir'
-              : 'repository_worktrees',
-            { path: repositoryPath }
-          )
-    const invalid = () => invalidResponse('Invalid working tree list')
-    if (!Array.isArray(value)) throw invalid()
-    const seen = new Set<string>()
-    return value.map((entry, index) => {
-      if (
-        !isRecord(entry) ||
-        !isBackendGitPath(entry.path) ||
-        typeof entry.head !== 'string' ||
-        !(entry.branch === null || typeof entry.branch === 'string') ||
-        typeof entry.detached !== 'boolean' ||
-        !(entry.locked === null || typeof entry.locked === 'string') ||
-        !(entry.prunable === null || typeof entry.prunable === 'string') ||
-        entry.main !== (index === 0) ||
-        typeof entry.bare !== 'boolean'
-      )
-        throw invalid()
-      let path: string
-      try {
-        path =
-          typeof entry.path === 'string'
-            ? entry.path
-            : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-                new Uint8Array(entry.path.bytes)
-              )
-      } catch {
-        throw backendFailure(
-          'unsupported_path',
-          'A working tree path cannot be represented safely'
-        )
-      }
-      if (!path || path.includes('\0') || seen.has(path)) throw invalid()
-      seen.add(path)
-      return {
-        path,
-        head: entry.head,
-        branch: entry.branch,
-        isDetached: entry.detached,
-        type: entry.main ? 'main' : 'linked',
-        isLocked: entry.locked !== null,
-        isPrunable: entry.prunable !== null,
-      }
-    })
+    return this.repositoryLifecycleBackend.repositoryWorktrees(
+      repositoryPath,
+      fromGitDir
+    )
   }
 
   /** Resolve one remote, retaining a distinct fallback for sensitive URLs. */
@@ -2993,31 +2741,29 @@ export class BackendClient {
     )
   }
 
+  // Working-file, conflict-resolution snapshot and index-verification domain.
+  private readonly conflictResolutionBackend = new ConflictResolutionBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options),
+    (repositoryPath, method, params) =>
+      this.repositoryRendererRequest(
+        repositoryPath,
+        method as 'renderer_resolution_begin',
+        params
+      ),
+    this.comparisonSession
+  )
+
   async repositoryWorkingFileMetadataVersions(
     repositoryPath: string,
     paths: ReadonlyArray<string>
   ): Promise<ReadonlyArray<string | null>> {
-    const value = await this.repositoryRendererRequest(
+    return this.conflictResolutionBackend.repositoryWorkingFileMetadataVersions(
       repositoryPath,
-      'renderer_working_file_metadata',
-      { paths }
+      paths
     )
-    if (
-      !isRecord(value) ||
-      !Array.isArray(value.versions) ||
-      value.versions.length !== paths.length ||
-      value.versions.some(
-        version =>
-          version !== null &&
-          (typeof version !== 'string' ||
-            version.length === 0 ||
-            version.length > 512 ||
-            [...version].some(character => character.charCodeAt(0) < 0x20))
-      )
-    ) {
-      throw invalidResponse('Invalid working file metadata response')
-    }
-    return value.versions as ReadonlyArray<string | null>
   }
 
   async repositoryWriteWorkingFile(
@@ -3025,63 +2771,13 @@ export class BackendClient {
     path: string,
     contents: string
   ): Promise<void> {
-    const content = new TextEncoder().encode(contents)
-    if (content.length > 70_000_000)
-      throw backendFailure(
-        'invalid_request',
-        'Working file contents exceed the supported size'
-      )
-    const upload = await this.repositoryRendererRequest(
+    return this.conflictResolutionBackend.repositoryWriteWorkingFile(
       repositoryPath,
-      'renderer_resolution_begin',
-      {}
+      path,
+      contents
     )
-    if (
-      !isRecord(upload) ||
-      upload.kind !== 'snapshot' ||
-      upload.size !== 0 ||
-      typeof upload.id !== 'string' ||
-      !/^[0-9a-f-]{36}$/.test(upload.id)
-    )
-      throw invalidResponse('Invalid working file upload')
-    const uploadId = upload.id
-    try {
-      for (let offset = 0; offset < content.length; ) {
-        const chunk = content.subarray(offset, offset + 24 * 1024)
-        const data = btoa(String.fromCharCode(...chunk))
-        const result = await this.repositoryRendererRequest(
-          repositoryPath,
-          'renderer_resolution_append',
-          { snapshot_id: uploadId, offset, data }
-        )
-        offset += chunk.length
-        if (!isRecord(result) || result.size !== offset)
-          throw invalidResponse('Invalid working file upload progress')
-      }
-      const value = await this.repositoryRendererRequest(
-        repositoryPath,
-        'renderer_write_working_file',
-        { path, snapshot_id: uploadId, size: content.length }
-      )
-      if (!isRecord(value) || value.written !== true)
-        throw invalidResponse('Working file write outcome is uncertain')
-    } catch (error) {
-      try {
-        await this.repositoryRendererRequest(
-          repositoryPath,
-          'renderer_compare_diff_release',
-          { snapshot_id: uploadId }
-        )
-      } catch {}
-      throw error
-    }
   }
 
-  /**
-   * Capture the conflict certificate used for a suggestion. Delete-vs-modify
-   * actions pass `null, true` to include large files, symlinks and gitlinks
-   * without loading their contents into the renderer.
-   */
   async repositoryCopilotConflictBasis(
     repositoryPath: string,
     path: string,
@@ -3094,169 +2790,26 @@ export class BackendClient {
     readonly ours: boolean
     readonly theirs: boolean
   }> {
-    if (
-      maxWorkingBytes !== null &&
-      (!Number.isSafeInteger(maxWorkingBytes) ||
-        maxWorkingBytes < 0 ||
-        maxWorkingBytes > 70_000_000)
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid conflict file size limit'
-      )
-    }
-    const value = await this.repositoryRendererRequest(
+    return this.conflictResolutionBackend.repositoryCopilotConflictBasis(
       repositoryPath,
-      'conflict_detail',
-      {
-        path,
-        ...(maxWorkingBytes === null
-          ? {}
-          : { max_working_bytes: maxWorkingBytes }),
-        certificate_only: true,
-      }
+      path,
+      maxWorkingBytes,
+      allowNonRegular
     )
-    const invalid = () => invalidResponse('Invalid conflict review')
-    if (isRecord(value) && value.kind === 'too_large') {
-      throw backendFailure(
-        'file_too_large',
-        'Conflict file exceeds the supported size'
-      )
-    }
-    if (
-      !isRecord(value) ||
-      typeof value.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(value.basis) ||
-      !Array.isArray(value.stages)
-    ) {
-      throw invalid()
-    }
-    const stages = new Set<number>()
-    for (const item of value.stages) {
-      if (
-        !isRecord(item) ||
-        (item.stage !== 1 && item.stage !== 2 && item.stage !== 3) ||
-        stages.has(item.stage)
-      ) {
-        throw invalid()
-      }
-      stages.add(item.stage)
-    }
-    if (!stages.has(2) && !stages.has(3)) {
-      throw invalid()
-    }
-    const working = value.working
-    if (working === null && allowNonRegular) {
-      return {
-        basis: value.basis,
-        sha256: null,
-        size: null,
-        ours: stages.has(2),
-        theirs: stages.has(3),
-      }
-    }
-    if (
-      !isRecord(working) ||
-      (working.kind !== 'regular' &&
-        working.kind !== 'absent' &&
-        !(allowNonRegular && working.kind === 'symlink'))
-    ) {
-      throw backendFailure(
-        'unsupported',
-        'Conflict file type cannot be reviewed'
-      )
-    }
-    const hashed = working.kind === 'regular' || working.kind === 'symlink'
-    if (
-      hashed &&
-      (typeof working.sha256 !== 'string' ||
-        !/^[a-f0-9]{64}$/.test(working.sha256) ||
-        typeof working.size !== 'number' ||
-        !Number.isSafeInteger(working.size) ||
-        working.size < 0)
-    ) {
-      throw invalid()
-    }
-    return {
-      basis: value.basis,
-      sha256:
-        hashed && typeof working.sha256 === 'string' ? working.sha256 : null,
-      size: hashed && typeof working.size === 'number' ? working.size : null,
-      ours: stages.has(2),
-      theirs: stages.has(3),
-    }
   }
 
-  /** Recheck a conflicted path and resolve it with a journaled Rust operation. */
   async repositoryResolveManualConflict(
     repositoryPath: string,
     path: string,
     choice: 'ours' | 'theirs' | 'delete' | 'edited',
     expected: { readonly ours: boolean; readonly theirs: boolean }
   ): Promise<void> {
-    const detail = await this.repositoryRendererRequest(
+    return this.conflictResolutionBackend.repositoryResolveManualConflict(
       repositoryPath,
-      'conflict_detail',
-      { path }
+      path,
+      choice,
+      expected
     )
-    if (
-      !isRecord(detail) ||
-      typeof detail.basis !== 'string' ||
-      !/^[0-9a-f]{64}$/.test(detail.basis)
-    )
-      throw invalidResponse('Invalid conflict review; refresh the repository')
-    if (!Array.isArray(detail.stages))
-      throw invalidResponse('Invalid conflict stages')
-    const stages = new Set<number>()
-    for (const stage of detail.stages) {
-      if (
-        !isRecord(stage) ||
-        (stage.stage !== 1 && stage.stage !== 2 && stage.stage !== 3) ||
-        stages.has(stage.stage)
-      )
-        throw invalidResponse('Invalid conflict stages')
-      stages.add(stage.stage)
-    }
-    if (stages.has(2) !== expected.ours || stages.has(3) !== expected.theirs)
-      throw backendFailure(
-        'conflict_changed',
-        'Conflict sides changed; refresh and review the resolution'
-      )
-    let result: unknown
-    try {
-      result =
-        choice === 'edited'
-          ? await this.repositoryRendererRequest(
-              repositoryPath,
-              'stage_conflict',
-              { path, basis: detail.basis, allow_markers: true }
-            )
-          : await this.repositoryRendererRequest(
-              repositoryPath,
-              'resolve_conflict',
-              { path, basis: detail.basis, choice }
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect the conflict and recovery history before retrying`,
-        retryable: false,
-        recoveryId: cause.recoveryId,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      result.code !== 0 ||
-      typeof result.undo_id !== 'string' ||
-      !/^[a-f0-9-]{36}$/.test(result.undo_id)
-    )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Conflict resolution outcome is uncertain; inspect the conflict and recovery history',
-        retryable: false,
-      })
   }
 
   async repositoryReadSnapshot(
@@ -3265,71 +2818,12 @@ export class BackendClient {
     params: Record<string, unknown>,
     expectedSha256?: string
   ): Promise<Uint8Array | null> {
-    if (
-      expectedSha256 !== undefined &&
-      (method !== 'renderer_working_file' ||
-        !/^[a-f0-9]{64}$/.test(expectedSha256))
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid working file certificate'
-      )
-    }
-    const requestedLimit = params.max_bytes
-    if (
-      requestedLimit !== undefined &&
-      (method !== 'renderer_working_file' ||
-        typeof requestedLimit !== 'number' ||
-        !Number.isSafeInteger(requestedLimit) ||
-        requestedLimit < 0 ||
-        requestedLimit > 70_000_000)
-    ) {
-      throw backendFailure('invalid_request', 'Invalid working file size limit')
-    }
-    const maxBytes =
-      typeof requestedLimit === 'number'
-        ? requestedLimit
-        : method === 'renderer_staged_diff'
-          ? 10 * 1024 * 1024
-          : 70_000_000
-    const releaseTurn = await this.comparisonSession.acquireTurn()
-    try {
-      const value = await this.repositoryRendererRequest(
-        repositoryPath,
-        method,
-        expectedSha256 === undefined ? params : { ...params, sha256: true }
-      )
-      if (
-        method === 'renderer_working_file' &&
-        requestedLimit !== undefined &&
-        isRecord(value) &&
-        value.kind === 'too_large'
-      )
-        throw backendFailure(
-          'file_too_large',
-          'Working file exceeds the supported size'
-        )
-      const result = await this.comparisonSession.decodeComparisonSnapshot(
-        repositoryPath,
-        value,
-        method === 'renderer_staged_diff',
-        maxBytes
-      )
-      if (result !== null && !(result instanceof Uint8Array))
-        throw invalidResponse('Invalid comparison snapshot')
-      if (
-        expectedSha256 !== undefined &&
-        (!isRecord(value) || value.sha256 !== expectedSha256)
-      ) {
-        throw backendFailure(
-          'conflict_changed',
-          'Conflict file changed while reading'
-        )
-      }
-      return result
-    } finally {
-      releaseTurn()
-    }
+    return this.conflictResolutionBackend.repositoryReadSnapshot(
+      repositoryPath,
+      method,
+      params,
+      expectedSha256
+    )
   }
 
   async repositoryResolutionDiff(
@@ -3338,107 +2832,24 @@ export class BackendClient {
     options: { content: string } | { stage: 'ours' | 'theirs' },
     hideWhitespace: boolean
   ): Promise<{ oldContents: string; newContents: string; raw: Uint8Array }> {
-    const releaseTurn = await this.comparisonSession.acquireTurn()
-    let uploadId: string | undefined
-    try {
-      const content = new TextEncoder().encode(
-        'content' in options ? options.content : ''
-      )
-      if (content.length > 70_000_000)
-        throw backendFailure(
-          'invalid_request',
-          'Resolution content exceeds the supported size'
-        )
-      const upload = await this.repositoryRendererRequest(
-        repositoryPath,
-        'renderer_resolution_begin',
-        {}
-      )
-      if (
-        !isRecord(upload) ||
-        upload.kind !== 'snapshot' ||
-        upload.size !== 0 ||
-        typeof upload.id !== 'string' ||
-        !/^[0-9a-f-]{36}$/.test(upload.id)
-      )
-        throw invalidResponse('Invalid resolution upload')
-      uploadId = upload.id
-      for (let offset = 0; offset < content.length; ) {
-        const chunk = content.subarray(offset, offset + 24 * 1024)
-        const data = btoa(String.fromCharCode(...chunk))
-        const result = await this.repositoryRendererRequest(
-          repositoryPath,
-          'renderer_resolution_append',
-          { snapshot_id: uploadId, offset, data }
-        )
-        offset += chunk.length
-        if (!isRecord(result) || result.size !== offset)
-          throw invalidResponse('Invalid resolution upload progress')
-      }
-      const value = await this.repositoryRendererRequest(
-        repositoryPath,
-        'renderer_resolution_diff',
-        {
-          snapshot_id: uploadId,
-          size: content.length,
-          path,
-          stage: 'stage' in options ? (options.stage === 'ours' ? 2 : 3) : null,
-          hide_whitespace: hideWhitespace,
-        }
-      )
-      const result = await this.comparisonSession.decodeComparisonSnapshot(
-        repositoryPath,
-        value,
-        false
-      )
-      if (!(result instanceof Uint8Array) || result.length < 8)
-        throw invalidResponse('Invalid resolution preview')
-      const lengths = new DataView(result.buffer, result.byteOffset, 8)
-      const oldLength = lengths.getUint32(0)
-      const newLength = lengths.getUint32(4)
-      const end = 8 + oldLength + newLength
-      if (end > result.length)
-        throw invalidResponse('Invalid resolution preview lengths')
-      const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
-      return {
-        oldContents: decoder.decode(result.subarray(8, 8 + oldLength)),
-        newContents: decoder.decode(result.subarray(8 + oldLength, end)),
-        raw: result.subarray(end),
-      }
-    } finally {
-      if (uploadId !== undefined)
-        await this.comparisonSession.releaseComparisonSnapshot(uploadId)
-      releaseTurn()
-    }
+    return this.conflictResolutionBackend.repositoryResolutionDiff(
+      repositoryPath,
+      path,
+      options,
+      hideWhitespace
+    )
   }
 
-  /** Capture a review basis without publishing the selected index or committing. */
   async verifySelectedIndex(
     repositoryPath: string,
     review: Pick<ISelectedCommitReview, 'tree' | 'head' | 'branch'>
   ): Promise<boolean> {
-    const operation = {
-      method: 'verify_selected_index',
-      tree: review.tree,
-      head: review.head,
-      branch: review.branch,
-    }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'selected_commit_preview',
-              repository_path: repositoryPath,
-              operation,
-            },
-          })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (!isRecord(value) || typeof value.matches !== 'boolean')
-      throw invalidResponse('Invalid staged tree verification')
-    return value.matches
+    return this.conflictResolutionBackend.verifySelectedIndex(
+      repositoryPath,
+      review
+    )
   }
 
-  /** Live output is best-effort and bounded; the result contains the final output tails. */
   async repositoryInterpretTrailers(
     repositoryPath: string,
     message: string,
@@ -3447,39 +2858,14 @@ export class BackendClient {
     unfold: boolean,
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    const operation = {
-      method: 'interpret_trailers',
+    return this.conflictResolutionBackend.repositoryInterpretTrailers(
+      repositoryPath,
       message,
       trailers,
       parse,
       unfold,
-      environment: serializeGitEnvironment(environment),
-    }
-    const size = new TextEncoder().encode(
-      JSON.stringify({
-        ...operation,
-        id: Number.MAX_SAFE_INTEGER,
-        repository_id: 'f'.repeat(64),
-      })
-    ).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure(
-        'invalid_request',
-        'Commit trailer request exceeds the transport limit'
-      )
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'interpret_trailers',
-              repository_path: repositoryPath,
-              operation,
-            },
-          })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
-      throw invalidResponse('Invalid Git trailer response')
-    return value
+      environment
+    )
   }
 
   // index domain — delegated to the extracted IndexBackend module.
@@ -3614,6 +3000,17 @@ export class BackendClient {
     return this.repositoryClearIndex(repositoryPath, true)
   }
 
+  // Guarded repository mutation domain — ref transactions, index reset/checkout,
+  // initial HEAD deletion and submodules.
+  private readonly repositoryMutationBackend = new RepositoryMutationBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options),
+    (requestId, decisionId, ignore) =>
+      this.respondHookDecision(requestId, decisionId, ignore)
+  )
+
   /** Run a prepared ref transaction while the owning renderer verifies state. */
   async repositoryUpdateRefWithVerification(
     repositoryPath: string,
@@ -3627,181 +3024,22 @@ export class BackendClient {
     verify: () => Promise<void>,
     options: BackendRequestOptions = {}
   ): Promise<void> {
-    const validOid = (value: string) =>
-      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value)
-    const validReference = (value: string) =>
-      value === 'HEAD' ||
-      (value.startsWith('refs/') &&
-        value.length <= 4096 &&
-        value.split('/').every(
-          part =>
-            part.length > 0 &&
-            !part.startsWith('.') &&
-            !part.endsWith('.') &&
-            !part.endsWith('.lock') &&
-            !part.includes('..') &&
-            [...part].every(character => {
-              const code = character.charCodeAt(0)
-              return (
-                code > 0x20 && code !== 0x7f && !'~^:?*[\\'.includes(character)
-              )
-            })
-        ))
-    if (
-      !validReference(input.reference) ||
-      !validOid(input.old_value) ||
-      (input.new_value !== null && !validOid(input.new_value)) ||
-      (input.reason !== undefined &&
-        (input.reason.length === 0 ||
-          input.reason.length > 4096 ||
-          [...input.reason].some(
-            character =>
-              character.charCodeAt(0) < 0x20 || character.charCodeAt(0) === 0x7f
-          )))
-    ) {
-      throw backendFailure('invalid_request', 'Invalid guarded ref transaction')
-    }
-
-    let verification: Promise<void> | undefined
-    let verificationError: unknown
-    let verificationFailed = false
-    const onCommitEvent = (event: unknown) => {
-      if (
-        !isRecord(event) ||
-        event.event !== 'hook_decision' ||
-        typeof event.decision_id !== 'string' ||
-        !/^[0-9a-f-]{36}$/.test(event.decision_id)
-      ) {
-        return
-      }
-      const decisionId = event.decision_id
-      const requestId = event.request_id
-      const respond = (verified: boolean) => {
-        this.respondHookDecision(requestId, decisionId, verified)
-      }
-      if (verification !== undefined) {
-        respond(false)
-        return
-      }
-      verification = (async () => {
-        try {
-          await verify()
-          respond(true)
-        } catch (error) {
-          verificationError = error
-          verificationFailed = true
-          respond(false)
-        }
-      })()
-    }
-
-    const operation = {
-      method: 'renderer_update_ref_transaction',
-      reference: input.reference,
-      old_value: input.old_value,
-      new_value: input.new_value,
-      ...(input.reason === undefined ? {} : { reason: input.reason }),
-      environment: serializeGitEnvironment(input.environment),
-    }
-    const requestOptions: BackendRequestOptions = {
-      ...options,
-      deadlineMs: 125_000,
-      onCommitEvent,
-    }
-    let operationError: unknown
-    try {
-      if (this.transport === 'wry') {
-        await this.request(
-          'git_info',
-          {
-            operation: {
-              type: 'update_ref_transaction',
-              repository_path: repositoryPath,
-              operation,
-            },
-          },
-          requestOptions
-        )
-      } else {
-        await this.repositoryRead(
-          repositoryPath,
-          operation.method,
-          operation,
-          requestOptions
-        )
-      }
-    } catch (error) {
-      operationError = toBackendError(error)
-    }
-    await verification
-    if (operationError !== undefined) {
-      if (verificationFailed) {
-        throw new AggregateError(
-          [operationError, verificationError],
-          'Git ref guard and guarded work failed'
-        )
-      }
-      throw operationError
-    }
-    if (verificationFailed) {
-      throw verificationError
-    }
-    if (verification === undefined) {
-      throw invalidResponse('Git ref transaction did not prepare')
-    }
+    return this.repositoryMutationBackend.repositoryUpdateRefWithVerification(
+      repositoryPath,
+      input,
+      verify,
+      options
+    )
   }
 
   async repositoryDeleteInitialHead(
     repositoryPath: string,
     expectedOid: string
   ): Promise<void> {
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expectedOid))
-      throw backendFailure('invalid_request', 'Invalid expected commit ID')
-    const operation = {
-      method: 'renderer_delete_initial_head',
-      expected_oid: expectedOid,
-    }
-    let value: unknown
-    try {
-      value =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: 'delete_initial_head',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect HEAD and the index before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(value) ||
-      !Number.isSafeInteger(value.code) ||
-      typeof value.stdout !== 'string' ||
-      typeof value.stderr !== 'string'
+    return this.repositoryMutationBackend.repositoryDeleteInitialHead(
+      repositoryPath,
+      expectedOid
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'HEAD deletion outcome is uncertain; inspect HEAD and the index',
-        retryable: false,
-      })
-    if (value.code !== 0)
-      throw backendFailure(
-        'git_error',
-        `${value.stderr || 'Unable to delete HEAD'}; inspect HEAD and the index`
-      )
   }
 
   private async repositoryMutateIndex(
@@ -3809,135 +3047,27 @@ export class BackendClient {
     paths: ReadonlyArray<string>,
     action: 'checkout' | 'reset' | 'head'
   ): Promise<void> {
-    if ((paths.length === 0 && action !== 'head') || paths.length > 4096)
-      throw backendFailure('invalid_request', 'Invalid index selection')
-    const operation = {
-      method:
-        action === 'checkout'
-          ? 'renderer_checkout_index'
-          : action === 'head'
-            ? 'renderer_checkout_head_paths'
-            : 'renderer_reset_index',
+    return this.repositoryMutationBackend.repositoryMutateIndex(
+      repositoryPath,
       paths,
-    }
-    const size = new TextEncoder().encode(
-      JSON.stringify({
-        ...operation,
-        id: Number.MAX_SAFE_INTEGER,
-        repository_id: 'f'.repeat(64),
-      })
-    ).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure(
-        'invalid_request',
-        'Index selection exceeds the request limit'
-      )
-    let value: unknown
-    try {
-      value =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: action === 'reset' ? 'reset_index' : 'checkout_index',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect the selected files before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(value) ||
-      !Number.isSafeInteger(value.code) ||
-      typeof value.stdout !== 'string' ||
-      typeof value.stderr !== 'string'
+      action
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Index operation outcome is uncertain; inspect the selected files',
-        retryable: false,
-      })
-    if (value.code !== 0 && (action !== 'checkout' || value.code !== 1))
-      throw backendFailure(
-        'git_error',
-        `${value.stderr || 'Index operation failed'}; inspect the selected files`
-      )
   }
 
   async repositorySubmoduleStatus(repositoryPath: string): Promise<string> {
-    const operation = { method: 'renderer_submodule_status' }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'submodule_status',
-              repository_path: repositoryPath,
-              operation,
-            },
-          })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
-      throw invalidResponse('Invalid submodule status response')
-    return value
+    return this.repositoryMutationBackend.repositorySubmoduleStatus(
+      repositoryPath
+    )
   }
 
   async repositoryUpdateSubmodules(
     repositoryPath: string,
     allowFileProtocol: boolean
   ): Promise<void> {
-    const operation = {
-      method: 'renderer_update_submodules',
-      allow_file_protocol: allowFileProtocol,
-    }
-    let value: unknown
-    try {
-      value =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: 'update_submodules',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect submodules before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(value) ||
-      !Number.isSafeInteger(value.code) ||
-      typeof value.stdout !== 'string' ||
-      typeof value.stderr !== 'string'
+    return this.repositoryMutationBackend.repositoryUpdateSubmodules(
+      repositoryPath,
+      allowFileProtocol
     )
-      throw invalidResponse(
-        'Submodule update outcome is uncertain; inspect submodules'
-      )
-    if (value.code !== 0)
-      throw backendFailure(
-        'git_error',
-        `${value.stderr || 'Submodule update failed'}; inspect submodules`
-      )
   }
 
   // Merge domain — delegated to the extracted MergeBackend module.
@@ -4582,6 +3712,14 @@ export class BackendClient {
 
   /** Start a reviewed rebase without replaying an uncertain result. */
   /** Continue a reviewed rebase without replaying an uncertain result. */
+  // Cherry-pick operation state and repository status domain.
+  private readonly operationStateBackend = new OperationStateBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
   /** Start a reviewed cherry-pick without replaying an uncertain result. */
   async startRepositoryCherryPick(
     repositoryPath: string,
@@ -4589,95 +3727,11 @@ export class BackendClient {
     expected: { readonly head: string; readonly branch: string | null },
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict'> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (
-      !oid.test(expected.head) ||
-      commits.length === 0 ||
-      commits.length > 4096 ||
-      commits.some(id => !oid.test(id) || id.length !== expected.head.length) ||
-      (expected.branch !== null && !expected.branch.startsWith('refs/heads/'))
-    )
-      throw backendFailure(
-        'invalid_request',
-        'Reviewed commit IDs and current branch are required'
-      )
-    const call = (
-      method:
-        | 'renderer_cherry_pick_start_preview'
-        | 'renderer_cherry_pick_start',
-      extra: Record<string, unknown> = {}
-    ) => {
-      const options =
-        method === 'renderer_cherry_pick_start' ? { onProgress } : {}
-      return this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'start_cherry_pick',
-                repository_path: repositoryPath,
-                operation: {
-                  method,
-                  commits,
-                  expected_head: expected.head,
-                  expected_branch: expected.branch,
-                  ...extra,
-                },
-              },
-            },
-            options
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            {
-              commits,
-              expected_head: expected.head,
-              expected_branch: expected.branch,
-              ...extra,
-            },
-            options
-          )
-    }
-    const preview = await call('renderer_cherry_pick_start_preview')
-    if (
-      !isRecord(preview) ||
-      preview.head !== expected.head ||
-      preview.branch !== expected.branch ||
-      !Array.isArray(preview.commits) ||
-      preview.commits.length !== commits.length ||
-      preview.commits.some((id, i) => id !== commits[i]) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid cherry-pick review')
-    let result: unknown
-    try {
-      result = await call('renderer_cherry_pick_start', {
-        basis: preview.basis,
-      })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect cherry-pick state and history before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse(
-        'Cherry-pick outcome is uncertain; inspect the repository'
-      )
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure(
-      'git_error',
-      `${result.stderr || 'Unable to start cherry-pick'}; inspect the repository`
+    return this.operationStateBackend.startRepositoryCherryPick(
+      repositoryPath,
+      commits,
+      expected,
+      onProgress
     )
   }
 
@@ -4688,74 +3742,11 @@ export class BackendClient {
     empty: boolean,
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict'> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
-      throw backendFailure(
-        'invalid_request',
-        'A reviewed cherry-pick is required'
-      )
-    const call = (
-      method:
-        | 'renderer_cherry_pick_continue_preview'
-        | 'renderer_cherry_pick_continue',
-      extra: Record<string, unknown> = {}
-    ) => {
-      const options =
-        method === 'renderer_cherry_pick_continue' ? { onProgress } : {}
-      return this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'continue_cherry_pick',
-                repository_path: repositoryPath,
-                operation: { method, expected, ...extra },
-              },
-            },
-            options
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            { expected, ...extra },
-            options
-          )
-    }
-    const preview = await call('renderer_cherry_pick_continue_preview')
-    if (
-      !isRecord(preview) ||
-      preview.head !== expected ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid cherry-pick review')
-    let result: unknown
-    try {
-      result = await call('renderer_cherry_pick_continue', {
-        basis: preview.basis,
-        empty,
-      })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect cherry-pick state and history before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse(
-        'Cherry-pick outcome is uncertain; inspect the repository'
-      )
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure(
-      'git_error',
-      `${result.stderr || 'Unable to continue cherry-pick'}; inspect the repository`
+    return this.operationStateBackend.continueRepositoryCherryPick(
+      repositoryPath,
+      expected,
+      empty,
+      onProgress
     )
   }
 
@@ -4764,48 +3755,12 @@ export class BackendClient {
     repositoryPath: string,
     kind: 'merge' | 'rebase' | 'cherry_pick'
   ): Promise<void> {
-    const operation = { method: 'recover', kind, action: 'abort' }
-    let result: unknown
-    try {
-      result =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: 'abort_git_operation',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect the repository before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
+    return this.operationStateBackend.abortRepositoryGitOperation(
+      repositoryPath,
+      kind
     )
-      throw invalidResponse(
-        'Abort outcome is uncertain; inspect the repository'
-      )
-    if (result.code !== 0)
-      throw backendFailure(
-        'git_error',
-        `${result.stderr || 'Unable to abort the Git operation'}; inspect the repository`
-      )
   }
 
-  /** Read the active rebase and its fixed progress files from the Rust host. */
   /** Read the active cherry-pick sequencer from its repository-owned Git directory. */
   async repositoryCherryPickState(repositoryPath: string): Promise<{
     readonly head: string
@@ -4815,37 +3770,7 @@ export class BackendClient {
       readonly todo: string
     } | null
   } | null> {
-    const value = await this.repositoryRead(
-      repositoryPath,
-      'renderer_cherry_pick_state',
-      {}
-    )
-    if (value === null) return null
-    if (
-      !isRecord(value) ||
-      typeof value.head !== 'string' ||
-      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.head)
-    )
-      throw invalidResponse('Invalid cherry-pick state')
-    if (value.sequence === null) return { head: value.head, sequence: null }
-    if (
-      !isRecord(value.sequence) ||
-      typeof value.sequence.head !== 'string' ||
-      value.sequence.head.length > 128 ||
-      typeof value.sequence.abort_safety !== 'string' ||
-      value.sequence.abort_safety.length > 128 ||
-      typeof value.sequence.todo !== 'string' ||
-      value.sequence.todo.length > 1_048_576
-    )
-      throw invalidResponse('Invalid cherry-pick sequence')
-    return {
-      head: value.head,
-      sequence: {
-        head: value.sequence.head,
-        abortSafety: value.sequence.abort_safety,
-        todo: value.sequence.todo,
-      },
-    }
+    return this.operationStateBackend.repositoryCherryPickState(repositoryPath)
   }
 
   async repositoryLastFetch(
@@ -4854,24 +3779,7 @@ export class BackendClient {
     | { readonly kind: 'empty' | 'unavailable' }
     | { readonly kind: 'fetched'; readonly time: number }
   > {
-    const value = await this.repositoryRead(
-      repositoryPath,
-      'renderer_last_fetch',
-      {}
-    )
-    if (
-      isRecord(value) &&
-      (value.kind === 'empty' || value.kind === 'unavailable')
-    )
-      return { kind: value.kind }
-    if (
-      isRecord(value) &&
-      value.kind === 'fetched' &&
-      Number.isSafeInteger(value.time) &&
-      Math.abs(value.time as number) <= 8_640_000_000_000_000
-    )
-      return { kind: 'fetched', time: value.time as number }
-    throw invalidResponse('Invalid last fetch time')
+    return this.operationStateBackend.repositoryLastFetch(repositoryPath)
   }
 
   async repositoryStatusContext(
@@ -4887,44 +3795,10 @@ export class BackendClient {
       readonly baseBranchTip: string
     } | null
   }> {
-    const value =
-      creation && this.transport === 'ws'
-        ? await this.request('read_repository_creation_status', {
-            path: repositoryPath,
-            action: { type: 'context' },
-          })
-        : await this.repositoryRead(repositoryPath, 'status_context', {})
-    if (
-      !isRecord(value) ||
-      typeof value.mergeHeadFound !== 'boolean' ||
-      typeof value.squashMsgFound !== 'boolean' ||
-      typeof value.isCherryPickingHeadFound !== 'boolean'
-    ) {
-      throw invalidResponse('Invalid repository status context response')
-    }
-    const rebase = value.rebaseInternalState
-    let rebaseInternalState = null
-    if (rebase !== null) {
-      if (
-        !isRecord(rebase) ||
-        typeof rebase.originalBranchTip !== 'string' ||
-        typeof rebase.targetBranch !== 'string' ||
-        typeof rebase.baseBranchTip !== 'string'
-      ) {
-        throw invalidResponse('Invalid repository rebase context response')
-      }
-      rebaseInternalState = {
-        originalBranchTip: rebase.originalBranchTip,
-        targetBranch: rebase.targetBranch,
-        baseBranchTip: rebase.baseBranchTip,
-      }
-    }
-    return {
-      mergeHeadFound: value.mergeHeadFound,
-      squashMsgFound: value.squashMsgFound,
-      isCherryPickingHeadFound: value.isCherryPickingHeadFound,
-      rebaseInternalState,
-    }
+    return this.operationStateBackend.repositoryStatusContext(
+      repositoryPath,
+      creation
+    )
   }
 
   async repositoryConflictDetails(
@@ -4936,28 +3810,11 @@ export class BackendClient {
     readonly numstat: string
     readonly attributes: string
   }> {
-    const value =
-      creation && this.transport === 'ws'
-        ? await this.request('read_repository_creation_status', {
-            path: repositoryPath,
-            action: { type: 'conflict_details', kind },
-          })
-        : await this.repositoryRead(repositoryPath, 'status_conflict_details', {
-            kind,
-          })
-    if (
-      !isRecord(value) ||
-      typeof value.check !== 'string' ||
-      typeof value.numstat !== 'string' ||
-      typeof value.attributes !== 'string'
-    ) {
-      throw invalidResponse('Invalid conflict details response')
-    }
-    return {
-      check: value.check,
-      numstat: value.numstat,
-      attributes: value.attributes,
-    }
+    return this.operationStateBackend.repositoryConflictDetails(
+      repositoryPath,
+      kind,
+      creation
+    )
   }
 
   /** Fetch byte-preserving status records for one explicit repository. */
@@ -4967,24 +3824,12 @@ export class BackendClient {
     options: BackendRequestOptions = {},
     creation = false
   ): Promise<ReadonlyArray<DetailedStatusRecord>> {
-    if (creation && this.transport === 'ws') {
-      return this.request(
-        'read_repository_creation_status',
-        {
-          path: repositoryPath,
-          action: { type: 'detailed', include_untracked: includeUntracked },
-        },
-        options
-      ) as Promise<ReadonlyArray<DetailedStatusRecord>>
-    }
-    return this.repositoryRead(
+    return this.operationStateBackend.detailedRepositoryStatus(
       repositoryPath,
-      'status_detailed',
-      {
-        include_untracked: includeUntracked,
-      },
-      options
-    ) as Promise<ReadonlyArray<DetailedStatusRecord>>
+      includeUntracked,
+      options,
+      creation
+    )
   }
 
   // ---------------------------------------------------------------------------

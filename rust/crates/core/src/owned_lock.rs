@@ -58,25 +58,87 @@ fn forget(entry: &Arc<LockEntry>, lock_id: u64) {
 
 /// Stable file identity: `(dev, ino)` on unix, the platform equivalents of
 /// `(volume, file index)` on Windows. Never synthesizes a zero inode.
-fn file_identity(meta: &std::fs::Metadata) -> (u64, u64) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        (meta.dev(), meta.ino())
+#[cfg(windows)]
+fn windows_file_identity(
+    handle: windows_sys::Win32::Foundation::HANDLE,
+) -> std::io::Result<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        (
-            meta.volume_serial_number(),
-            meta.file_index().unwrap_or_default(),
+    Ok((
+        info.dwVolumeSerialNumber as u64,
+        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+    ))
+}
+
+#[cfg(unix)]
+fn file_identity(_file: &File, meta: &std::fs::Metadata) -> Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn file_identity(file: &File, _meta: &std::fs::Metadata) -> Result<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    Ok(windows_file_identity(file.as_raw_handle() as _)?)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_identity(_file: &File, meta: &std::fs::Metadata) -> Result<(u64, u64)> {
+    let _ = meta;
+    Ok((0, 0))
+}
+
+#[cfg(unix)]
+fn identity_at_path(_path: &std::path::Path, meta: &std::fs::Metadata) -> Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Ok((meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+fn identity_at_path(path: &std::path::Path, _meta: &std::fs::Metadata) -> Result<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
         )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(std::io::Error::last_os_error().into());
     }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = meta;
-        (0, 0)
+    let identity = windows_file_identity(handle);
+    unsafe {
+        CloseHandle(handle);
     }
+    Ok(identity?)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn identity_at_path(_path: &std::path::Path, meta: &std::fs::Metadata) -> Result<(u64, u64)> {
+    let _ = meta;
+    Ok((0, 0))
 }
 
 fn file_mode(meta: &std::fs::Metadata) -> u32 {
@@ -174,7 +236,7 @@ impl Repository {
             Ok((file, meta))
         })
         .await?;
-        let (dev, ino) = file_identity(&meta);
+        let (dev, ino) = file_identity(&file, &meta)?;
         let mode_bits = file_mode(&meta);
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let lock_id = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -233,7 +295,7 @@ impl Repository {
                     &format!("lstat '{}'", entry.path.display()),
                 )),
                 Ok(meta) => {
-                    if file_identity(&meta) != (entry.dev, entry.ino) {
+                    if identity_at_path(&entry.path, &meta)? != (entry.dev, entry.ino) {
                         entry.consumed.store(true, Ordering::SeqCst);
                         anyhow::bail!("Owned file lock was replaced: {}", entry.path.display());
                     }
@@ -355,7 +417,7 @@ impl Repository {
                     ));
                 }
                 Ok(meta) => {
-                    if file_identity(&meta) != (entry.dev, entry.ino) {
+                    if identity_at_path(&entry.path, &meta)? != (entry.dev, entry.ino) {
                         entry.consumed.store(true, Ordering::SeqCst);
                         bail!("Owned file lock was replaced: {}", entry.path.display());
                     }

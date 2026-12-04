@@ -45,7 +45,10 @@
     "validate-changelog": "node --import @oxc-node/core/register script/validate-changelog.ts",
     "vite:dev": "vite --configLoader runner",
     "vite:build": "vite build --configLoader runner && vite build --configLoader runner -c vite.highlighter.config.ts && vite build --configLoader runner -c vite.ipc-shim.config.ts",
-    "vite:preview": "vite preview --configLoader runner"
+    "vite:preview": "vite preview --configLoader runner",
+    "architecture:status": "node --import @oxc-node/core/register script/architecture-metrics.ts",
+    "architecture:check": "node --import @oxc-node/core/register script/architecture-metrics.ts --check",
+    "architecture:baseline": "node --import @oxc-node/core/register script/architecture-metrics.ts --update"
   },
   "author": {
     "name": "GitHub, Inc.",
