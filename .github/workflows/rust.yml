@@ -7,8 +7,6 @@ on:
       - '*.md'
       - '.github/**'
       - '!.github/workflows/rust.yml'
-      - '!.github/workflows/triage-prs.yml'
-      - '!.github/workflows/triage-issues.yml'
   pull_request:
     branches: [development]
     paths-ignore:
@@ -16,8 +14,6 @@ on:
       - '*.md'
       - '.github/**'
       - '!.github/workflows/rust.yml'
-      - '!.github/workflows/triage-prs.yml'
-      - '!.github/workflows/triage-issues.yml'
   workflow_dispatch:
 
 concurrency:

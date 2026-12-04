@@ -358,6 +358,20 @@ exec "$ACCOUNT_REAL_GIT" "$@"
     }
   }
   dispose(): void {
-    rmSync(this.root, { recursive: true, force: true })
+    const retryable = new Set(['EBUSY', 'ENOTEMPTY', 'EPERM'])
+    const signal = new Int32Array(new SharedArrayBuffer(4))
+    let lastError: unknown
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        rmSync(this.root, { recursive: true, force: true })
+        return
+      } catch (error) {
+        lastError = error
+        const code = (error as NodeJS.ErrnoException).code
+        if (!retryable.has(code ?? '')) break
+        Atomics.wait(signal, 0, 0, 100)
+      }
+    }
+    throw lastError
   }
 }

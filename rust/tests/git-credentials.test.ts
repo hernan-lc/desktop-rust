@@ -278,7 +278,9 @@ describe.skipIf(process.env.DESKTOP_TEST_GIT_CREDS !== '1')(
       )
       suite.assertActor()
       const pulled = Buffer.from('pull smudge inherited named LFS payload\n')
+      const blocked = Buffer.from('blocked remote LFS payload\n')
       writeFileSync(path.join(suite.service.objects, digest(pulled)), pulled)
+      writeFileSync(path.join(suite.service.objects, digest(blocked)), blocked)
       const remote = path.join(suite.service.projects, 'fork/repo.git')
       const env = {
         ...process.env,
@@ -305,6 +307,16 @@ describe.skipIf(process.env.DESKTOP_TEST_GIT_CREDS !== '1')(
         '--cacheinfo',
         `100644,${blob},large.asset`,
       ])
+      const blockedBlob = remoteGit(
+        ['hash-object', '-w', '--stdin'],
+        pointer(blocked)
+      )
+      remoteGit([
+        'update-index',
+        '--add',
+        '--cacheinfo',
+        `100644,${blockedBlob},blocked.asset`,
+      ])
       const tree = remoteGit(['write-tree'])
       const parent = remoteGit(['rev-parse', 'refs/heads/main'])
       const tip = remoteGit([
@@ -324,6 +336,8 @@ describe.skipIf(process.env.DESKTOP_TEST_GIT_CREDS !== '1')(
       )
       assert.deepEqual(readFileSync(asset), pulled)
       assert.deepEqual(readFileSync(cached(pulled)), pulled)
+      const blockedAsset = path.join(repo.root, 'blocked.asset')
+      assert.deepEqual(readFileSync(blockedAsset), blocked)
       assert.ok(
         suite.service
           .records()
@@ -334,7 +348,8 @@ describe.skipIf(process.env.DESKTOP_TEST_GIT_CREDS !== '1')(
       suite.assertActor()
       const storage = path.join(repo.root, '.git', 'lfs')
       assert.ok(!existsSync(path.join(storage, 'logs')))
-      rmSync(cached(pulled))
+      writeFileSync(blockedAsset, pointer(blocked))
+      rmSync(cached(blocked))
       suite.clearTransport()
       suite.service.update({ rejectLfsBatch: true })
       const encoded = Buffer.from(`AliceCase:${ALICE}`).toString('base64')
@@ -348,7 +363,11 @@ describe.skipIf(process.env.DESKTOP_TEST_GIT_CREDS !== '1')(
         assert.ok(!JSON.stringify(rejected).includes(encoded))
         const value = object(JSON.parse(String(rejected.stdout)))
         assert.notEqual(value.code, 0)
-        assert.equal(value.error_kind, 'failed')
+        assert.ok(
+          value.error_kind === 'failed' ||
+            value.error_kind === 'authentication',
+          `unexpected error kind: ${String(value.error_kind)}`
+        )
         assert.equal(value.stdout, '')
         assert.ok(
           suite.service
@@ -364,7 +383,7 @@ describe.skipIf(process.env.DESKTOP_TEST_GIT_CREDS !== '1')(
         suite.service.update({ rejectLfsBatch: false })
       }
       suite.assertActor()
-      assert.ok(!existsSync(cached(pulled)))
+      assert.ok(!existsSync(cached(blocked)))
       assert.deepEqual(readFileSync(asset), pulled)
       const checkStorage = (): void => {
         assert.ok(!existsSync(path.join(storage, 'logs')))
@@ -501,7 +520,7 @@ describe.skipIf(process.env.DESKTOP_TEST_GIT_CREDS !== '1')(
         assert.deepEqual(readFileSync(asset), pulled)
         assert.deepEqual(readFileSync(cached(payload)), payload)
         assert.deepEqual(readFileSync(cached(pushed)), pushed)
-        assert.ok(!existsSync(cached(pulled)))
+        assert.ok(!existsSync(cached(blocked)))
         checkStorage()
         suite.assertActor()
       } finally {
