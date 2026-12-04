@@ -1,4 +1,4 @@
-//! Persistent repository selection, independent of Electron and browser storage.
+//! Persistent repository selection, independent of the legacy shell and browser storage.
 use crate::{Repository, accounts::StoredAccount, args, process};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,9 @@ use std::{
 #[derive(Clone)]
 pub struct Registry {
     path: PathBuf,
+    // Exact descriptor paths remain valid in cloned registries used by
+    // detached blocking operations after the caller is cancelled.
+    owned_handles: Option<std::sync::Arc<Vec<std::sync::Arc<fs::File>>>>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -25,6 +28,100 @@ pub struct SavedRepositories {
     /// Authoritative publication intents survive removal of a saved record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) publication_intents: Vec<PublicationIntent>,
+    /// Private write-ahead records for selected-account clone publication.
+    #[serde(skip)]
+    pub(crate) clone_intents: Vec<CloneIntent>,
+}
+
+/// Open each private sidecar once, without following its final component, and
+/// enforce the bound on that same descriptor even if the pathname is swapped.
+fn open_private_sidecar(path: &Path) -> Result<Option<fs::File>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: inspect the link itself, never its target.
+        options.custom_flags(0x0020_0000);
+    }
+    match options.open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => bail!("Cannot safely inspect private registry metadata"),
+    }
+}
+
+fn read_private_descriptor(file: &fs::File, limit: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let before = file.metadata()?;
+    anyhow::ensure!(
+        before.is_file() && before.len() <= limit,
+        "Invalid private registry metadata"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        anyhow::ensure!(before.nlink() == 1, "Invalid private registry metadata");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        anyhow::ensure!(
+            before.file_attributes() & 0x400 == 0,
+            "Invalid private registry metadata"
+        );
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    let after = file.metadata()?;
+    anyhow::ensure!(
+        bytes.len() as u64 == before.len()
+            && after.len() == before.len()
+            && after.modified().ok() == before.modified().ok(),
+        "Private registry metadata changed while reading"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        anyhow::ensure!(
+            before.dev() == after.dev()
+                && before.ino() == after.ino()
+                && after.nlink() == 1
+                && before.ctime() == after.ctime()
+                && before.ctime_nsec() == after.ctime_nsec(),
+            "Private registry metadata changed while reading"
+        );
+    }
+    Ok(bytes)
+}
+
+fn read_private_sidecar(path: &Path, limit: u64) -> Result<Option<Vec<u8>>> {
+    open_private_sidecar(path)?
+        .map(|file| read_private_descriptor(&file, limit))
+        .transpose()
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CloneIntent {
+    pub(crate) id: String,
+    pub(crate) phase: String,
+    pub(crate) url: String,
+    pub(crate) certificate: Option<String>,
+    #[serde(with = "record_path")]
+    pub(crate) stage: PathBuf,
+    #[serde(with = "record_path")]
+    pub(crate) destination: PathBuf,
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) parent_identity: Option<(u64, u64)>,
+    pub(crate) account: StoredAccount,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -155,12 +252,78 @@ impl SavedRepositories {
         view.as_object_mut()
             .context("Invalid saved repository view")?
             .remove("publication_intents");
+        view.as_object_mut()
+            .context("Invalid saved repository view")?
+            .remove("clone_intents");
         Ok(view)
     }
 
     fn validate(&self) -> Result<()> {
         use std::collections::HashSet;
         let mut paths = HashSet::new();
+        let mut clone_ids = HashSet::new();
+        anyhow::ensure!(
+            self.clone_intents.len() <= 2000,
+            "Invalid clone recovery ledger"
+        );
+        for intent in &self.clone_intents {
+            let parent = intent
+                .stage
+                .parent()
+                .context("Invalid clone recovery stage")?;
+            let name = parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(".desktop-clone-"));
+            anyhow::ensure!(
+                uuid::Uuid::parse_str(&intent.id).is_ok_and(|id| id.to_string() == intent.id)
+                    && matches!(intent.phase.as_str(), "downloading" | "checkout" | "ready")
+                    && match (&*intent.phase, &intent.certificate) {
+                        ("ready", Some(hash)) =>
+                            hash.len() == 64
+                                && hash
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_digit()
+                                        || (b'a'..=b'f').contains(&byte)),
+                        ("downloading" | "checkout", None) => true,
+                        _ => false,
+                    }
+                    && intent
+                        .url
+                        .get(..8)
+                        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+                    && !intent.url.contains(['@', '?', '#', '\n', '\r', '\0'])
+                    && crate::RepositoryIdentity::from_url(&intent.url).is_ok()
+                    && clone_ids.insert(&intent.id)
+                    && intent.stage.is_absolute()
+                    && intent.destination.is_absolute()
+                    && intent
+                        .stage
+                        .file_name()
+                        .is_some_and(|name| name == "repository")
+                    && parent.parent() == intent.destination.parent()
+                    && name
+                        .is_some_and(|name| uuid::Uuid::parse_str(name)
+                            .is_ok_and(|id| id.to_string() == name))
+                    && matches!(
+                        intent.account.assignment,
+                        crate::AccountAssignment::Assigned { .. }
+                    )
+                    && intent.account.revision == 1
+                    && intent.account.association.is_none()
+                    && intent.account.source_remote.as_deref() == Some("origin"),
+                "Invalid clone recovery ledger"
+            );
+            intent.account.validate()?;
+            let identity = crate::RepositoryIdentity::from_url(&intent.url)?;
+            let crate::AccountAssignment::Assigned { host, .. } = &intent.account.assignment else {
+                unreachable!()
+            };
+            anyhow::ensure!(
+                identity.host.eq_ignore_ascii_case(host),
+                "Invalid clone recovery account host"
+            );
+        }
         for path in &self.repositories {
             anyhow::ensure!(
                 path.is_absolute() && paths.insert(path),
@@ -308,7 +471,14 @@ impl Registry {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path: std::path::absolute(&path).unwrap_or(path),
+            owned_handles: None,
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn with_owned_handles(mut self, handles: Vec<std::sync::Arc<fs::File>>) -> Self {
+        self.owned_handles = Some(std::sync::Arc::new(handles));
+        self
     }
 
     /// Credential-free identity for this registry's configuration namespace.
@@ -326,7 +496,7 @@ impl Registry {
     }
 
     pub fn read(&self) -> Result<SavedRepositories> {
-        match fs::read(&self.path) {
+        let mut data = match fs::read(&self.path) {
             Ok(bytes) => {
                 let data: SavedRepositories = serde_json::from_slice(&bytes)
                     .context("read repository registry; existing data was not overwritten")?;
@@ -334,14 +504,97 @@ impl Registry {
                     bail!("unsupported repository registry version {}", data.version);
                 }
                 data.validate()?;
-                Ok(data)
+                data
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(SavedRepositories {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => SavedRepositories {
                 version: 1,
                 ..Default::default()
-            }),
-            Err(error) => Err(error.into()),
+            },
+            Err(error) => return Err(error.into()),
+        };
+        data.clone_intents = self.read_clone_intents()?;
+        data.validate()?;
+        Ok(data)
+    }
+
+    fn clone_intents_path(&self) -> PathBuf {
+        let mut path = self.path.as_os_str().to_os_string();
+        path.push(".clone-intents.json");
+        path.into()
+    }
+
+    fn read_clone_intents(&self) -> Result<Vec<CloneIntent>> {
+        let mut records = Vec::new();
+        for (path, v2) in [
+            (self.clone_intents_path(), false),
+            (self.clone_intents_v2_path(), true),
+        ] {
+            if let Some(value) = read_private_sidecar(&path, 16 * 1024 * 1024)? {
+                let entries = serde_json::from_slice::<Vec<CloneIntent>>(&value)
+                    .context("Invalid clone recovery ledger")?;
+                anyhow::ensure!(entries.len() <= 1000, "Invalid clone recovery ledger");
+                anyhow::ensure!(
+                    entries
+                        .iter()
+                        .all(|item| item.parent_identity.is_some() == v2),
+                    "Invalid clone recovery ledger version"
+                );
+                records.extend(entries);
+            }
         }
+        Ok(records)
+    }
+
+    fn clone_intents_v2_path(&self) -> PathBuf {
+        let mut path = self.path.as_os_str().to_os_string();
+        path.push(".clone-intents-v2.json");
+        path.into()
+    }
+
+    fn write_clone_intents(&self, previous: &[CloneIntent], next: &[CloneIntent]) -> Result<()> {
+        let legacy = |items: &[CloneIntent]| {
+            items
+                .iter()
+                .filter(|item| item.parent_identity.is_none())
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        anyhow::ensure!(
+            serde_json::to_vec(&legacy(previous))? == serde_json::to_vec(&legacy(next))?,
+            "Older clone recovery records require manual inspection"
+        );
+        let expected = serde_json::to_vec(
+            &previous
+                .iter()
+                .filter(|item| item.parent_identity.is_some())
+                .collect::<Vec<_>>(),
+        )?;
+        let next_v2 = next
+            .iter()
+            .filter(|item| item.parent_identity.is_some())
+            .cloned()
+            .collect::<Vec<_>>();
+        anyhow::ensure!(
+            serde_json::to_vec_pretty(&next_v2)?.len().saturating_add(1) <= 16 * 1024 * 1024,
+            "Clone recovery ledger is full; inspect existing records"
+        );
+        let path = self.clone_intents_v2_path();
+        crate::storage::update(
+            &path,
+            || match read_private_sidecar(&path, 16 * 1024 * 1024)? {
+                Some(bytes) => Ok(serde_json::from_slice::<Vec<CloneIntent>>(&bytes)?),
+                None => Ok(Vec::new()),
+            },
+            |current| {
+                anyhow::ensure!(
+                    serde_json::to_vec(current)? == expected,
+                    "Clone recovery ledger changed"
+                );
+                *current = next_v2;
+                Ok(())
+            },
+        )?;
+        Ok(())
     }
 
     /// Call with a root returned by Repository::open. Select and deduplicate atomically.
@@ -365,6 +618,275 @@ impl Registry {
         })
     }
 
+    /// Save a newly cloned root and its verified account together, without
+    /// selecting it while checkout is still incomplete.
+    fn add_assigned_clone(
+        &self,
+        root: PathBuf,
+        account: StoredAccount,
+    ) -> Result<SavedRepositoryRecord> {
+        account.validate()?;
+        let mut saved = None;
+        self.update(|data| {
+            anyhow::ensure!(
+                data.record_for_path(&root).is_none(),
+                "Clone destination is already saved; inspect it before retrying"
+            );
+            let record = SavedRepositoryRecord {
+                id: uuid::Uuid::new_v4().to_string(),
+                path: root.clone(),
+                account: account.clone(),
+            };
+            data.repositories.push(root.clone());
+            data.persist_record(record.clone());
+            saved = Some(record);
+            Ok(())
+        })?;
+        saved.context("Clone account could not be saved")
+    }
+
+    /// Persist recovery information before an irreversible directory publish.
+    fn begin_clone_intent(&self, intent: CloneIntent) -> Result<()> {
+        self.update(|data| {
+            anyhow::ensure!(
+                data.record_for_path(&intent.destination).is_none(),
+                "Clone destination is already saved"
+            );
+            anyhow::ensure!(
+                data.clone_intents
+                    .iter()
+                    .filter(|saved| saved.parent_identity.is_some())
+                    .count()
+                    < 1000,
+                "Clone recovery ledger is full; inspect existing records"
+            );
+            anyhow::ensure!(
+                !data
+                    .clone_intents
+                    .iter()
+                    .any(|saved| saved.destination == intent.destination),
+                "Another clone already needs recovery for this destination"
+            );
+            data.clone_intents.push(intent.clone());
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    /// Complete a verified publication without changing an unrelated selection.
+    fn finish_clone_intent(
+        &self,
+        intent: &CloneIntent,
+        select: bool,
+    ) -> Result<SavedRepositoryRecord> {
+        // Hash outside the global registry lock; the short locked section
+        // checks both the ledger and the destination's directory identity.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let (parent, certificate_path) = pinned_clone_destination(intent)?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        verify_clone_certificate(&certificate_path, intent)?;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        verify_clone_identity(&intent.destination, intent.device, intent.inode)?;
+        let mut completed = None;
+        self.update(|data| {
+            anyhow::ensure!(
+                data.clone_intents
+                    .iter()
+                    .filter(|saved| saved.destination == intent.destination)
+                    .count()
+                    == 1,
+                "Conflicting clone recovery records require manual inspection"
+            );
+            let saved = data
+                .clone_intents
+                .iter()
+                .find(|saved| saved.id == intent.id)
+                .context("Clone recovery record changed")?;
+            anyhow::ensure!(
+                saved.phase == "ready"
+                    && saved.certificate == intent.certificate
+                    && saved.url == intent.url
+                    && saved.stage == intent.stage
+                    && saved.destination == intent.destination
+                    && saved.device == intent.device
+                    && saved.inode == intent.inode
+                    && saved.parent_identity == intent.parent_identity
+                    && serde_json::to_vec(&saved.account)? == serde_json::to_vec(&intent.account)?,
+                "Clone recovery record changed"
+            );
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let _ = pinned_clone_destination(intent)?;
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            verify_clone_identity(&intent.destination, intent.device, intent.inode)?;
+            let record = if let Some(existing) = data.record_for_path(&intent.destination) {
+                anyhow::ensure!(
+                    existing.id == intent.id
+                        && serde_json::to_vec(&existing.account)?
+                            == serde_json::to_vec(&saved.account)?,
+                    "Clone destination was saved separately; inspect it before retrying"
+                );
+                existing
+            } else {
+                anyhow::ensure!(
+                    data.record_by_id(&intent.id).is_none(),
+                    "Clone identity was saved elsewhere; inspect it before retrying"
+                );
+                let record = SavedRepositoryRecord {
+                    id: intent.id.clone(),
+                    path: intent.destination.clone(),
+                    account: saved.account.clone(),
+                };
+                data.repositories.push(record.path.clone());
+                data.persist_record(record.clone());
+                record
+            };
+            if select {
+                data.selected = Some(record.path.clone());
+            }
+            completed = Some(record);
+            Ok(())
+        })?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        drop(parent);
+        let completed = completed.context("Clone publication could not be saved")?;
+        // The main registry must be durable before removing the separate
+        // journal. If interrupted here, the stable record ID makes replay
+        // idempotent and never adopts another repository's account.
+        self.update(|data| {
+            anyhow::ensure!(
+                data.clone_intents
+                    .iter()
+                    .filter(|saved| saved.destination == intent.destination)
+                    .count()
+                    == 1,
+                "Conflicting clone recovery records require manual inspection"
+            );
+            let saved = data
+                .clone_intents
+                .iter()
+                .find(|saved| saved.id == intent.id)
+                .context("Clone recovery record changed")?;
+            let record = data
+                .record_by_id(&intent.id)
+                .context("Clone publication record changed")?;
+            anyhow::ensure!(
+                saved.phase == "ready"
+                    && saved.certificate == intent.certificate
+                    && saved.url == intent.url
+                    && saved.stage == intent.stage
+                    && saved.destination == intent.destination
+                    && saved.device == intent.device
+                    && saved.inode == intent.inode
+                    && saved.parent_identity == intent.parent_identity
+                    && serde_json::to_vec(&saved.account)? == serde_json::to_vec(&intent.account)?
+                    && record.path == intent.destination
+                    && serde_json::to_vec(&record.account)? == serde_json::to_vec(&intent.account)?,
+                "Clone publication record changed"
+            );
+            data.clone_intents.retain(|saved| saved.id != intent.id);
+            Ok(())
+        })?;
+        Ok(completed)
+    }
+
+    fn advance_clone_intent(
+        &self,
+        intent: &CloneIntent,
+        from: &str,
+        to: &str,
+        certificate: Option<String>,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            matches!(
+                (from, to),
+                ("downloading", "checkout") | ("checkout", "ready")
+            ),
+            "Invalid clone recovery transition"
+        );
+        anyhow::ensure!(
+            (to == "ready") == certificate.is_some(),
+            "Invalid clone recovery certificate"
+        );
+        self.update(|data| {
+            anyhow::ensure!(
+                data.clone_intents
+                    .iter()
+                    .filter(|saved| saved.destination == intent.destination)
+                    .count()
+                    == 1,
+                "Conflicting clone recovery records require manual inspection"
+            );
+            let saved = data
+                .clone_intents
+                .iter_mut()
+                .find(|saved| saved.id == intent.id)
+                .context("Clone recovery record changed")?;
+            anyhow::ensure!(
+                saved.phase == from
+                    && saved.url == intent.url
+                    && saved.stage == intent.stage
+                    && saved.destination == intent.destination
+                    && saved.device == intent.device
+                    && saved.inode == intent.inode
+                    && saved.parent_identity == intent.parent_identity
+                    && serde_json::to_vec(&saved.account)? == serde_json::to_vec(&intent.account)?,
+                "Clone recovery record changed"
+            );
+            saved.phase = to.into();
+            saved.certificate = certificate.clone();
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn ensure_uncontested_clone(&self, intent: &CloneIntent) -> Result<()> {
+        let state = self.read()?;
+        anyhow::ensure!(
+            state
+                .clone_intents
+                .iter()
+                .filter(|saved| saved.destination == intent.destination)
+                .count()
+                == 1,
+            "Conflicting clone recovery records require manual inspection"
+        );
+        Ok(())
+    }
+
+    /// Recovery records contain no credential material. They are returned only
+    /// on an explicit recovery request, never in the regular repository list.
+    pub fn clone_recovery_records(&self) -> Result<serde_json::Value> {
+        let state = self.read()?;
+        let mut counts = std::collections::HashMap::new();
+        for intent in &state.clone_intents {
+            *counts.entry(&intent.destination).or_insert(0_usize) += 1;
+        }
+        let records = state
+            .clone_intents
+            .iter()
+            .map(|intent| {
+                let conflicted = counts.get(&intent.destination) != Some(&1);
+                let recoverable =
+                    !conflicted && intent.parent_identity.is_some() && intent.phase == "ready";
+                let mut value = serde_json::to_value(intent)?;
+                let object = value
+                    .as_object_mut()
+                    .context("Invalid clone recovery record")?;
+                // Recovery UIs need only the paths and phase. URL, account, file
+                // identities and certificates remain private to the journal.
+                object.retain(|key, _| {
+                    matches!(key.as_str(), "id" | "phase" | "stage" | "destination")
+                });
+                object.insert("recoverable".into(), serde_json::Value::Bool(recoverable));
+                object.insert("conflicted".into(), serde_json::Value::Bool(conflicted));
+                Ok(value)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(serde_json::Value::Array(records))
+    }
+
     pub fn select(&self, root: PathBuf) -> Result<SavedRepositories> {
         self.update(move |data| {
             if !data.repositories.contains(&root) {
@@ -375,6 +897,14 @@ impl Registry {
                 .context("Repository is not saved")?;
             data.persist_record(record);
             data.selected = Some(root);
+            Ok(())
+        })
+    }
+
+    /// Clear only the current selection; saved repositories and accounts remain.
+    pub fn clear_selection(&self) -> Result<SavedRepositories> {
+        self.update(|data| {
+            data.selected = None;
             Ok(())
         })
     }
@@ -448,6 +978,49 @@ impl Registry {
             Ok(())
         })?;
         updated.context("Saved repository account was not updated")
+    }
+
+    /// Move a reviewed saved worktree record without stealing an unrelated
+    /// selection or replacing a destination's separately saved identity.
+    pub(crate) fn relocate_worktree_record(
+        &self,
+        source: &SavedRepositoryRecord,
+        target: PathBuf,
+        follow_current: bool,
+    ) -> Result<Option<SavedRepositoryRecord>> {
+        let mut moved = None;
+        self.update(|data| {
+            let Some(mut record) = data.record_by_id(&source.id) else {
+                return Ok(());
+            };
+            anyhow::ensure!(
+                record.path == source.path && record.account.revision == source.account.revision,
+                "Saved worktree account changed; reload before moving it"
+            );
+            if target == source.path {
+                moved = Some(record);
+                return Ok(());
+            }
+            anyhow::ensure!(
+                data.record_for_path(&target).is_none(),
+                "The destination already has a saved repository identity"
+            );
+            for path in &mut data.repositories {
+                if *path == source.path {
+                    *path = target.clone();
+                }
+            }
+            if follow_current && data.selected.as_deref() == Some(source.path.as_path()) {
+                data.selected = Some(target.clone());
+            } else if data.selected.as_deref() == Some(source.path.as_path()) {
+                data.selected = None;
+            }
+            record.path = target.clone();
+            data.persist_record(record.clone());
+            moved = Some(record);
+            Ok(())
+        })?;
+        Ok(moved)
     }
 
     /// Keep a saved record stable while performing bounded local recovery I/O.
@@ -539,8 +1112,13 @@ impl Registry {
             &self.path,
             || self.read(),
             |data| {
+                let prior_intents = data.clone_intents.clone();
                 action(data)?;
-                data.validate()
+                data.validate()?;
+                if serde_json::to_vec(&data.clone_intents)? != serde_json::to_vec(&prior_intents)? {
+                    self.write_clone_intents(&prior_intents, &data.clone_intents)?;
+                }
+                Ok(())
             },
         )
     }
@@ -733,6 +1311,352 @@ impl Registry {
     }
 }
 
+#[cfg(unix)]
+fn verify_clone_identity(path: &Path, device: u64, inode: u64) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path).context("Clone destination cannot be inspected")?;
+    anyhow::ensure!(
+        metadata.file_type().is_dir() && metadata.dev() == device && metadata.ino() == inode,
+        "Clone destination changed; inspect it before recovery"
+    );
+    Ok(())
+}
+
+fn clone_certificate(path: &Path) -> Result<String> {
+    Ok(crate::renderer_worktree::removal_tree_certificate(path)?
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn verify_clone_certificate(path: &Path, intent: &CloneIntent) -> Result<()> {
+    let expected = intent
+        .certificate
+        .as_deref()
+        .context("Clone recovery certificate is missing")?;
+    anyhow::ensure!(
+        clone_certificate(path)? == expected,
+        "Clone contents changed; inspect the staging directory before recovery"
+    );
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn pinned_clone_directory(handle: &fs::File, proc_root: &Path) -> Result<PathBuf> {
+    use std::os::{fd::AsRawFd, unix::fs::MetadataExt};
+    let expected = handle.metadata()?;
+    anyhow::ensure!(expected.is_dir(), "Clone staging path is not a directory");
+    let path = proc_root
+        .join(std::process::id().to_string())
+        .join("fd")
+        .join(handle.as_raw_fd().to_string());
+    let actual = fs::metadata(&path)
+        .context("Selected-account clone requires an accessible process descriptor filesystem")?;
+    anyhow::ensure!(
+        actual.is_dir() && actual.dev() == expected.dev() && actual.ino() == expected.ino(),
+        "Cannot safely pin clone staging directory"
+    );
+    Ok(path)
+}
+/// Walk an already-canonical parent without ever following a substituted link.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn open_clone_parent(path: &Path) -> Result<fs::File> {
+    use std::os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+    };
+    use std::path::Component;
+    anyhow::ensure!(path.is_absolute(), "Clone parent must be absolute");
+    let mut directory = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open("/")?;
+    let mut expected = PathBuf::from("/");
+    for component in path.components() {
+        let Component::Normal(name) = component else {
+            anyhow::ensure!(
+                matches!(component, Component::RootDir),
+                "Invalid clone parent component"
+            );
+            continue;
+        };
+        let name =
+            std::ffi::CString::new(name.as_bytes()).context("Invalid clone parent component")?;
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error()).context("Cannot safely open clone parent");
+        }
+        directory = unsafe { fs::File::from_raw_fd(fd) };
+        expected.push(std::ffi::OsStr::from_bytes(name.as_bytes()));
+        let pinned = pinned_clone_directory(&directory, Path::new("/proc"))?;
+        anyhow::ensure!(
+            fs::canonicalize(&pinned)? == expected,
+            "Clone parent changed while opening directories"
+        );
+    }
+    Ok(directory)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn canonical_clone_destination(path: &Path) -> Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let name = absolute
+        .file_name()
+        .context("destination needs a directory name")?;
+    let parent = absolute
+        .parent()
+        .context("destination needs a parent directory")?
+        .canonicalize()
+        .context("Selected-account clone requires an existing destination parent")?;
+    Ok(parent.join(name))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn ensure_clone_destination_outside_sensitive_home(destination: &Path, home: &Path) -> Result<()> {
+    anyhow::ensure!(
+        destination != home
+            && ![".ssh", ".gnupg", ".config", ".gitconfig"]
+                .iter()
+                .any(|name| {
+                    let path = home.join(name);
+                    destination.starts_with(&path)
+                        || fs::canonicalize(&path)
+                            .is_ok_and(|resolved| destination.starts_with(resolved))
+                }),
+        "Clone destination targets a sensitive system location"
+    );
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn revalidate_clone_parent(handle: &fs::File, expected: &Path, home: &Path) -> Result<()> {
+    let pinned = pinned_clone_directory(handle, Path::new("/proc"))?;
+    let actual = fs::canonicalize(pinned).context("Clone parent is unavailable")?;
+    anyhow::ensure!(
+        actual == expected,
+        "Clone parent changed during account verification"
+    );
+    ensure_clone_destination_outside_sensitive_home(&actual.join(".desktop-clone-check"), home)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn pinned_clone_destination(intent: &CloneIntent) -> Result<(fs::File, PathBuf)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let parent_path = intent
+        .destination
+        .parent()
+        .context("Invalid clone destination")?;
+    let parent = open_clone_parent(parent_path)?;
+    let metadata = parent.metadata()?;
+    anyhow::ensure!(
+        Some((metadata.dev(), metadata.ino())) == intent.parent_identity,
+        "Clone destination parent changed; inspect it before recovery"
+    );
+    let path = pinned_clone_directory(&parent, Path::new("/proc"))?.join(
+        intent
+            .destination
+            .file_name()
+            .context("Invalid clone destination")?,
+    );
+    let child = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&path)?;
+    let metadata = child.metadata()?;
+    anyhow::ensure!(
+        (metadata.dev(), metadata.ino()) == (intent.device, intent.inode),
+        "Published clone directory changed"
+    );
+    Ok((parent, path))
+}
+
+/// Publish or resume publication of an owned staging directory without ever
+/// replacing an existing destination. The source and target parents remain
+/// pinned by directory handles across the rename and identity check.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn publish_clone_intent(registry: &Registry, intent: &CloneIntent) -> Result<()> {
+    publish_clone_intent_before_rename(registry, intent, || Ok(()), || Ok(()))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn publish_clone_intent_before_rename(
+    registry: &Registry,
+    intent: &CloneIntent,
+    before_lock: impl FnOnce() -> Result<()>,
+    after_recheck: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    use cap_std::fs::Dir;
+    use std::os::unix::fs::MetadataExt;
+    use std::{
+        ffi::{CString, OsStr},
+        os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    };
+    #[allow(clippy::unnecessary_cast)] // libc field widths differ on 32-bit targets.
+    fn identity(directory: &Dir, name: &OsStr) -> Result<Option<(u64, u64)>> {
+        let name = CString::new(name.as_bytes()).context("Invalid clone path")?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // The dirfd and C string remain valid throughout this non-following stat.
+        let result = unsafe {
+            libc::fstatat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if result != 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::NotFound {
+                return Ok(None);
+            }
+            return Err(error).context("Cannot inspect clone publication");
+        }
+        // fstatat initialized the structure on success.
+        let stat = unsafe { stat.assume_init() };
+        anyhow::ensure!(
+            stat.st_mode & libc::S_IFMT == libc::S_IFDIR,
+            "Clone publication path is not a directory"
+        );
+        Ok(Some((stat.st_dev as u64, stat.st_ino as u64)))
+    }
+    anyhow::ensure!(
+        intent.phase == "ready",
+        "Clone is not ready for publication; inspect the staging directory"
+    );
+    let source_parent = intent
+        .stage
+        .parent()
+        .context("Invalid clone staging path")?;
+    let target_parent = intent
+        .destination
+        .parent()
+        .context("Invalid clone destination")?;
+    let source_name = intent
+        .stage
+        .file_name()
+        .context("Invalid clone staging name")?;
+    let target_name = intent
+        .destination
+        .file_name()
+        .context("Invalid clone destination name")?;
+    let expected_parent = intent
+        .parent_identity
+        .context("Older clone recovery requires manual inspection")?;
+    let target_handle =
+        open_clone_parent(target_parent).context("Clone destination directory is unavailable")?;
+    let metadata = target_handle.metadata()?;
+    anyhow::ensure!(
+        (metadata.dev(), metadata.ino()) == expected_parent,
+        "Clone destination parent changed; inspect it before recovery"
+    );
+    let source_handle =
+        open_clone_parent(source_parent).context("Clone staging directory is unavailable")?;
+    let source_dir = Dir::from_std_file(source_handle);
+    let target_dir = Dir::from_std_file(target_handle);
+    let expected = (intent.device, intent.inode);
+    if let Some(actual) = identity(&source_dir, source_name)? {
+        anyhow::ensure!(
+            actual == expected,
+            "Clone staging directory changed; inspect it before recovery"
+        );
+        let pinned_source = PathBuf::from(format!(
+            "/proc/{}/fd/{}",
+            std::process::id(),
+            source_dir.as_raw_fd()
+        ))
+        .join(source_name);
+        verify_clone_certificate(&pinned_source, intent)?;
+        anyhow::ensure!(
+            identity(&source_dir, source_name)? == Some(expected),
+            "Clone staging directory changed during review"
+        );
+        before_lock()?;
+        // Legacy writers use this same lock. Keep it through the short
+        // identity check and rename, never through the tree scan above.
+        let lock = crate::storage::lock(&registry.path)?;
+        let state = registry.read()?;
+        anyhow::ensure!(
+            state
+                .clone_intents
+                .iter()
+                .filter(|saved| saved.destination == intent.destination)
+                .count()
+                == 1,
+            "Conflicting clone recovery records require manual inspection"
+        );
+        let saved = state
+            .clone_intents
+            .iter()
+            .find(|saved| saved.id == intent.id)
+            .context("Clone recovery record changed")?;
+        anyhow::ensure!(
+            saved.phase == "ready"
+                && saved.certificate == intent.certificate
+                && saved.url == intent.url
+                && saved.stage == intent.stage
+                && saved.destination == intent.destination
+                && saved.device == intent.device
+                && saved.inode == intent.inode
+                && saved.parent_identity == intent.parent_identity
+                && serde_json::to_vec(&saved.account)? == serde_json::to_vec(&intent.account)?,
+            "Clone recovery record changed"
+        );
+        anyhow::ensure!(
+            identity(&source_dir, source_name)? == Some(expected),
+            "Clone staging directory changed during review"
+        );
+        after_recheck()?;
+        crate::cancellation::Cancellation::current().check()?;
+        let source = CString::new(source_name.as_bytes()).context("Invalid clone staging name")?;
+        let target =
+            CString::new(target_name.as_bytes()).context("Invalid clone destination name")?;
+        // Both names are single path components and both parent FDs remain live.
+        let result = unsafe {
+            libc::renameat2(
+                source_dir.as_raw_fd(),
+                source.as_ptr(),
+                target_dir.as_raw_fd(),
+                target.as_ptr(),
+                libc::RENAME_NOREPLACE as _,
+            )
+        };
+        if result != 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("Clone destination cannot be published without replacing existing data");
+        }
+        drop(lock);
+        source_dir.open(".")?.into_std().sync_all()?;
+        target_dir.open(".")?.into_std().sync_all()?;
+    }
+    anyhow::ensure!(
+        identity(&target_dir, target_name)? == Some(expected),
+        "Published clone differs from the reviewed staging directory"
+    );
+    verify_clone_identity(&intent.destination, intent.device, intent.inode)?;
+    let pinned_target = PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        target_dir.as_raw_fd()
+    ))
+    .join(target_name);
+    verify_clone_certificate(&pinned_target, intent)
+}
+
+#[cfg(not(unix))]
+fn verify_clone_identity(_path: &Path, _device: u64, _inode: u64) -> Result<()> {
+    bail!("Clone recovery is unavailable on this platform")
+}
+
 /// Initialize a new working tree without reinitializing an existing repository.
 pub async fn initialize(path: &Path) -> Result<Repository> {
     let destination = prepare_destination(path)?;
@@ -756,26 +1680,904 @@ pub async fn initialize(path: &Path) -> Result<Repository> {
     Repository::open(&destination).await
 }
 
+/// Initialize the directory chosen in Desktop without selecting or registering it.
+pub async fn initialize_desktop_repository(path: &Path, branch: &str) -> Result<()> {
+    anyhow::ensure!(path.is_absolute(), "repository path must be absolute");
+    anyhow::ensure!(
+        path.file_name().is_some(),
+        "repository path must name a directory"
+    );
+    anyhow::ensure!(
+        !branch.is_empty() && branch.len() <= 4096 && !branch.contains("@{"),
+        "invalid default branch"
+    );
+    let check = process::initialization_command(
+        &std::env::current_dir()?,
+        &args(&["check-ref-format", &format!("refs/heads/{branch}")]),
+    )
+    .await?;
+    anyhow::ensure!(check.code == 0, "invalid default branch");
+    let requested = path.to_owned();
+    let directory = crate::cancellation::blocking(move || {
+        fs::create_dir_all(&requested)?;
+        Ok(requested.canonicalize()?)
+    })
+    .await?;
+    anyhow::ensure!(
+        directory.parent().is_some(),
+        "filesystem root cannot be initialized here"
+    );
+    let bare =
+        process::initialization_command(&directory, &args(&["rev-parse", "--is-bare-repository"]))
+            .await?;
+    anyhow::ensure!(
+        matches!(bare.code, 0 | 128),
+        "Unable to inspect repository destination"
+    );
+    anyhow::ensure!(
+        bare.code != 0
+            || !String::from_utf8_lossy(&bare.stdout)
+                .trim()
+                .eq_ignore_ascii_case("true"),
+        "Destination is already a bare repository"
+    );
+    let git_directory = directory.join(".git");
+    crate::cancellation::blocking(move || {
+        fs::create_dir(&git_directory)
+            .context("Destination already has a Git directory or cannot be initialized")?;
+        Ok(())
+    })
+    .await?;
+    let setting = format!("init.defaultBranch={branch}");
+    let output =
+        process::initialization_command(&directory, &args(&["-c", &setting, "init"])).await?;
+    anyhow::ensure!(
+        output.code == 0,
+        "Repository initialization failed; inspect the destination before retrying"
+    );
+    Ok(())
+}
+
 /// Clone using system Git and its credential configuration. No secrets enter the registry.
 pub async fn clone_repository(url: &str, path: &Path) -> Result<Repository> {
+    clone_repository_with_options(url, path, CloneOptions::default()).await
+}
+
+/// Clone options accepted by the native clone endpoint. Defaults preserve the
+/// original endpoint's behavior for existing callers.
+#[derive(Default)]
+pub struct CloneOptions {
+    pub branch: Option<String>,
+    pub default_branch: Option<String>,
+    pub recursive: bool,
+    pub report_progress: bool,
+    pub proxy: Option<crate::RendererProxy>,
+    pub allow_protocol: Option<String>,
+    /// Renderer-supplied `GIT_CONFIG_PARAMETERS` applied after the environment
+    /// scrub in every credential arrangement.
+    pub config_parameters: Option<String>,
+    /// An explicitly chosen stored account for a repository that cannot yet
+    /// resolve its saved assignment. Only the identity crosses this boundary;
+    /// the credential broker opens the stored session natively.
+    pub account: Option<CloneAccount>,
+}
+
+/// An explicitly selected stored account; its numeric actor is verified before
+/// any clone transport receives credentials.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CloneAccount {
+    pub host: String,
+    pub login: String,
+    pub id: u64,
+}
+
+/// Clone privately with a selected account. A write-ahead recovery record
+/// precedes transport and publication never replaces data.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+async fn clone_repository_selected_unavailable_implementation(
+    registry: Registry,
+    url: &str,
+    path: &Path,
+    options: CloneOptions,
+    account: CloneAccount,
+) -> Result<Repository> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+    anyhow::ensure!(
+        !options.recursive,
+        "Selected-account recursive clones are not supported yet"
+    );
+    for value in [&options.branch, &options.default_branch]
+        .into_iter()
+        .flatten()
+    {
+        anyhow::ensure!(
+            !value.is_empty()
+                && value.len() <= 4096
+                && !value.starts_with('-')
+                && !value.chars().any(char::is_control),
+            "Invalid clone branch"
+        );
+    }
+    let destination = canonical_clone_destination(path)?;
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .context("Cannot inspect the user's home directory")?;
+    let home = fs::canonicalize(home).context("Cannot inspect the user's home directory")?;
+    ensure_clone_destination_outside_sensitive_home(&destination, &home)?;
+    match fs::symlink_metadata(&destination) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => bail!("Selected-account clone requires a destination that does not yet exist"),
+        Err(error) => return Err(error).context("Cannot inspect clone destination"),
+    }
+    let parent = destination
+        .parent()
+        .context("repository needs a parent directory")?;
+    let parent_handle = std::sync::Arc::new(
+        open_clone_parent(parent)
+            .context("Selected-account clone requires an existing destination parent")?,
+    );
+    let parent_metadata = parent_handle.metadata()?;
+    let pinned_parent = pinned_clone_directory(&parent_handle, Path::new("/proc"))?;
+    let host = account.host.to_ascii_lowercase();
+    let chosen = crate::github_api::ChosenAccount {
+        host: &host,
+        login: &account.login,
+        id: Some(account.id),
+    };
+    crate::git_credentials::clone::verify_clone_account(&pinned_parent, url, chosen).await?;
+    let rewritten = process::run(
+        &pinned_parent,
+        &args(&["ls-remote", "--get-url", "--", url]),
+    )
+    .await?;
+    anyhow::ensure!(
+        rewritten.code == 0 && rewritten.stdout.strip_suffix(b"\n") == Some(url.as_bytes()),
+        "Selected-account clone does not support URL rewrites"
+    );
+    revalidate_clone_parent(&parent_handle, parent, &home)?;
+    let clone_id = uuid::Uuid::new_v4().to_string();
+    let container = parent.join(format!(".desktop-clone-{clone_id}"));
+    let anchored_container = pinned_parent.join(
+        container
+            .file_name()
+            .context("Invalid clone staging name")?,
+    );
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&anchored_container)
+        .context("Cannot create private clone staging directory")?;
+    macro_rules! staging_try {
+        ($operation:expr) => {
+            $operation.with_context(|| {
+                format!(
+                    "Clone staging is retained for inspection at {}",
+                    container.display()
+                )
+            })?
+        };
+    }
+    let container_handle = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&anchored_container)
+    {
+        Ok(handle) => std::sync::Arc::new(handle),
+        Err(error) => {
+            return Err(error).with_context(|| {
+                format!(
+                    "Cannot pin clone staging container; inspect {}",
+                    container.display()
+                )
+            });
+        }
+    };
+    let container_metadata = staging_try!(container_handle.metadata());
+    staging_try!(verify_clone_identity(
+        &container,
+        container_metadata.dev(),
+        container_metadata.ino()
+    ));
+    let pinned_container = staging_try!(pinned_clone_directory(
+        &container_handle,
+        Path::new("/proc")
+    ));
+    let stage = container.join("repository");
+    let anchored_stage = pinned_container.join("repository");
+    staging_try!(
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&anchored_stage)
+            .context("Cannot create private clone staging repository")
+    );
+    let stage_handle = std::sync::Arc::new(staging_try!(
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&anchored_stage)
+            .context("Cannot pin clone staging directory")
+    ));
+    let metadata = staging_try!(stage_handle.metadata());
+    anyhow::ensure!(metadata.is_dir(), "Clone staging path is not a directory");
+    staging_try!(verify_clone_identity(
+        &stage,
+        metadata.dev(),
+        metadata.ino()
+    ));
+    let pinned_stage = staging_try!(pinned_clone_directory(&stage_handle, Path::new("/proc")));
+    staging_try!(container_handle.sync_all());
+    staging_try!(parent_handle.sync_all());
+    let stored = StoredAccount {
+        revision: 1,
+        assignment: crate::AccountAssignment::Assigned {
+            host: host.clone(),
+            login: account.login.clone(),
+            id: account.id,
+        },
+        association: None,
+        source_remote: Some("origin".into()),
+    };
+    let mut intent = CloneIntent {
+        id: clone_id,
+        phase: "downloading".into(),
+        url: url.to_owned(),
+        certificate: None,
+        stage: stage.clone(),
+        destination: destination.clone(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        parent_identity: Some((parent_metadata.dev(), parent_metadata.ino())),
+        account: stored.clone(),
+    };
+    let initial_registry = registry.clone();
+    let initial_intent = intent.clone();
+    crate::cancellation::blocking(move || initial_registry.begin_clone_intent(initial_intent))
+        .await
+        .with_context(|| {
+            format!(
+                "Clone staging could not be recorded; inspect {}",
+                stage.display()
+            )
+        })?;
+    let work = async {
+        crate::git_credentials::clone::clone_no_checkout(
+            &pinned_parent,
+            url,
+            &pinned_stage,
+            &stage_handle,
+            &container_handle,
+            &container,
+            options.branch.as_deref(),
+            options.default_branch.as_deref(),
+            chosen,
+            options.report_progress,
+        )
+        .await?;
+        verify_clone_identity(&stage, intent.device, intent.inode)?;
+        let phase_registry = registry.clone();
+        let phase_intent = intent.clone();
+        crate::cancellation::blocking(move || {
+            phase_registry.advance_clone_intent(&phase_intent, "downloading", "checkout", None)
+        })
+        .await?;
+        intent.phase = "checkout".into();
+        // Templates are installed after the provisional broker has stopped.
+        let init =
+            process::initialization_command(&pinned_stage, &args(&["init", "--quiet"])).await?;
+        anyhow::ensure!(init.code == 0, "Cannot install clone templates");
+        let mut repository = Repository::open_pinned(&pinned_stage).await?;
+        anyhow::ensure!(repository.path() == stage, "Clone staging path changed");
+        verify_clone_identity(&stage, intent.device, intent.inode)?;
+        // All repository subprocesses and the temporary saved-record binding
+        // use the held descriptor, even if the staging pathname is renamed.
+        repository.path = pinned_stage.clone();
+        let origin =
+            process::run(&pinned_stage, &args(&["remote", "get-url", "--", "origin"])).await?;
+        anyhow::ensure!(
+            origin.code == 0 && origin.stdout.strip_suffix(b"\n") == Some(url.as_bytes()),
+            "Clone source changed during checkout"
+        );
+        let temporary_registry = Registry::new(pinned_container.join("registry.json"))
+            .with_owned_handles(vec![container_handle.clone(), stage_handle.clone()]);
+        let save_registry = temporary_registry.clone();
+        let save_stage = pinned_stage.clone();
+        let save_account = stored.clone();
+        let record = crate::cancellation::blocking(move || {
+            save_registry.add_assigned_clone(save_stage, save_account)
+        })
+        .await?;
+        let repository = repository.with_saved_record(temporary_registry, record.id);
+        let _lock = repository.stash_lock().await?;
+        let state = repository.account_state().await?;
+        anyhow::ensure!(
+            state.view.assignment == stored.assignment,
+            "Clone account changed before checkout"
+        );
+        let basis = state.view.basis;
+        let head = process::run(&pinned_stage, &args(&["rev-parse", "--verify", "HEAD"])).await?;
+        if head.code != 0 {
+            let symbolic =
+                process::run(&pinned_stage, &args(&["symbolic-ref", "-q", "HEAD"])).await?;
+            anyhow::ensure!(symbolic.code == 0, "Clone HEAD cannot be inspected");
+            let reference = std::str::from_utf8(&symbolic.stdout)?
+                .strip_suffix('\n')
+                .context("Invalid clone HEAD")?;
+            let exists = process::run(
+                &pinned_stage,
+                &args(&["show-ref", "--exists", "--", reference]),
+            )
+            .await?;
+            anyhow::ensure!(exists.code == 2, "Clone HEAD target is invalid");
+        } else {
+            for entry in fs::read_dir(&pinned_stage)? {
+                anyhow::ensure!(
+                    entry?.file_name() == ".git",
+                    "Clone staging directory changed before checkout"
+                );
+            }
+            let operation = crate::Operation::RendererCheckoutDirect {
+                branch: String::new(),
+                basis: String::new(),
+                allow_file_protocol: false,
+            };
+            let output = crate::git_credentials::clone::pinned_checkout(
+                crate::git_credentials::scope(&repository, &operation, async {
+                    repository.ensure_account_basis(&basis).await?;
+                    process::run_checkout(&pinned_stage, &args(&["checkout", "HEAD"])).await
+                }),
+            )
+            .await?;
+            anyhow::ensure!(output.code == 0, "Clone checkout failed");
+        }
+        repository.ensure_account_basis(&basis).await?;
+        drop(_lock);
+        crate::git_credentials::clone::verify_clone_account(&pinned_stage, url, chosen).await?;
+        let origin =
+            process::run(&pinned_stage, &args(&["remote", "get-url", "--", "origin"])).await?;
+        anyhow::ensure!(
+            origin.code == 0 && origin.stdout.strip_suffix(b"\n") == Some(url.as_bytes()),
+            "Clone source changed during checkout"
+        );
+        verify_clone_identity(&stage, intent.device, intent.inode)?;
+        let certificate_handle = container_handle.clone();
+        let certificate = crate::cancellation::blocking(move || {
+            let path =
+                pinned_clone_directory(&certificate_handle, Path::new("/proc"))?.join("repository");
+            clone_certificate(&path)
+        })
+        .await?;
+        let phase_registry = registry.clone();
+        let phase_intent = intent.clone();
+        let phase_certificate = certificate.clone();
+        crate::cancellation::blocking(move || {
+            phase_registry.advance_clone_intent(
+                &phase_intent,
+                "checkout",
+                "ready",
+                Some(phase_certificate),
+            )
+        })
+        .await?;
+        intent.phase = "ready".into();
+        intent.certificate = Some(certificate);
+        let conflict_registry = registry.clone();
+        let conflict_intent = intent.clone();
+        crate::cancellation::blocking(move || {
+            conflict_registry.ensure_uncontested_clone(&conflict_intent)
+        })
+        .await?;
+        let publish_intent = intent.clone();
+        let publish_registry = registry.clone();
+        crate::cancellation::blocking(move || {
+            publish_clone_intent(&publish_registry, &publish_intent)
+        })
+        .await?;
+        let save_registry = registry.clone();
+        let save_intent = intent.clone();
+        let record = crate::cancellation::blocking(move || {
+            save_registry.finish_clone_intent(&save_intent, false)
+        })
+        .await?;
+        let mut repository = Repository::open_pinned(&pinned_stage).await?;
+        anyhow::ensure!(
+            repository.path() == destination,
+            "Published clone destination changed; inspect it before retrying"
+        );
+        repository.path = destination.clone();
+        repository.retained_clone_staging = Some(container.clone());
+        let repository = repository.with_saved_record(registry.clone(), record.id);
+        // A same-user hook can replace entries in this exposed container. Do
+        // not unlink them based on a raceable ownership check; retain it for
+        // explicit inspection even after publication succeeds.
+        drop(stage_handle);
+        drop(container_handle);
+        Ok::<_, anyhow::Error>(repository)
+    }
+    .await;
+    let broker_home = container.join("broker-home");
+    work.map_err(|_| anyhow::anyhow!("Clone may have completed; inspect recovery record {}, staging directory {}, and broker HOME {} if present before retrying", intent.id, stage.display(), broker_home.display()))
+}
+
+/// Resume only a finished staged clone, rechecking its actor, origin and
+/// directory identity. Earlier phases are intentionally not replayed.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+async fn recover_selected_clone_unavailable_implementation(
+    registry: Registry,
+    id: &str,
+) -> Result<(SavedRepositoryRecord, PathBuf)> {
+    use std::os::unix::fs::MetadataExt;
+    let state = registry.read()?;
+    let intent = state
+        .clone_intents
+        .iter()
+        .find(|intent| intent.id == id)
+        .cloned()
+        .context("Clone recovery record not found")?;
+    anyhow::ensure!(
+        state
+            .clone_intents
+            .iter()
+            .filter(|saved| saved.destination == intent.destination)
+            .count()
+            == 1,
+        "Conflicting clone recovery records require manual inspection"
+    );
+    anyhow::ensure!(
+        intent.phase == "ready",
+        "Clone download or checkout was interrupted; inspect its staging directory before retrying"
+    );
+    let expected_parent = intent
+        .parent_identity
+        .context("Older clone recovery requires manual inspection")?;
+    let parent = open_clone_parent(
+        intent
+            .destination
+            .parent()
+            .context("Invalid clone destination")?,
+    )?;
+    let metadata = parent.metadata()?;
+    anyhow::ensure!(
+        (metadata.dev(), metadata.ino()) == expected_parent,
+        "Clone destination parent changed; inspect it before recovery"
+    );
+    let candidate = match fs::symlink_metadata(&intent.stage) {
+        Ok(_) => &intent.stage,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => &intent.destination,
+        Err(error) => return Err(error).context("Cannot inspect clone staging directory"),
+    };
+    let candidate_handle = open_clone_parent(candidate)?;
+    let metadata = candidate_handle.metadata()?;
+    anyhow::ensure!(
+        (metadata.dev(), metadata.ino()) == (intent.device, intent.inode),
+        "Clone recovery directory changed"
+    );
+    let pinned_candidate = pinned_clone_directory(&candidate_handle, Path::new("/proc"))?;
+    let candidate_parent = open_clone_parent(
+        candidate
+            .parent()
+            .context("Invalid clone recovery parent")?,
+    )?;
+    let certificate_name = candidate
+        .file_name()
+        .context("Invalid clone recovery name")?
+        .to_owned();
+    let certificate_intent = intent.clone();
+    crate::cancellation::blocking(move || {
+        let path =
+            pinned_clone_directory(&candidate_parent, Path::new("/proc"))?.join(certificate_name);
+        verify_clone_certificate(&path, &certificate_intent)
+    })
+    .await?;
+    let repository = Repository::open_pinned(&pinned_candidate).await?;
+    anyhow::ensure!(
+        repository.path() == candidate,
+        "Clone recovery path changed"
+    );
+    let origin = process::run(
+        &pinned_candidate,
+        &args(&["remote", "get-url", "--", "origin"]),
+    )
+    .await?;
+    anyhow::ensure!(
+        origin.code == 0 && origin.stdout.strip_suffix(b"\n") == Some(intent.url.as_bytes()),
+        "Clone recovery source changed"
+    );
+    let crate::AccountAssignment::Assigned { host, login, id } = &intent.account.assignment else {
+        bail!("Clone recovery account is invalid")
+    };
+    let account = crate::github_api::ChosenAccount {
+        host,
+        login,
+        id: Some(*id),
+    };
+    crate::git_credentials::clone::verify_clone_account(&pinned_candidate, &intent.url, account)
+        .await?;
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .context("Cannot inspect the user's home directory")?;
+    let home = fs::canonicalize(home).context("Cannot inspect the user's home directory")?;
+    ensure_clone_destination_outside_sensitive_home(&intent.destination, &home)?;
+    let publish_intent = intent.clone();
+    let publish_registry = registry.clone();
+    crate::cancellation::blocking(move || publish_clone_intent(&publish_registry, &publish_intent)).await.map_err(|_| anyhow::anyhow!("Clone may have been published; inspect its destination and recovery record before retrying"))?;
+    let save_registry = registry.clone();
+    let save_intent = intent.clone();
+    let record = crate::cancellation::blocking(move || save_registry.finish_clone_intent(&save_intent, false)).await.map_err(|_| anyhow::anyhow!("Clone may have been published; inspect its destination and recovery record before retrying"))?;
+    // A recovered process no longer holds the original staging-container
+    // descriptor. Leave its metadata for explicit inspection rather than
+    // deleting files through a potentially replaced pathname.
+    let retained = intent
+        .stage
+        .parent()
+        .context("Invalid clone staging path")?
+        .to_owned();
+    Ok((record, retained))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub async fn recover_selected_clone(registry: Registry, id: &str) -> Result<SavedRepositoryRecord> {
+    recover_selected_clone_with_staging(registry, id)
+        .await
+        .map(|(record, _)| record)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub async fn recover_selected_clone_with_staging(
+    registry: Registry,
+    id: &str,
+) -> Result<(SavedRepositoryRecord, PathBuf)> {
+    recover_selected_clone_unavailable_implementation(registry, id).await
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub async fn recover_selected_clone(
+    _registry: Registry,
+    _id: &str,
+) -> Result<SavedRepositoryRecord> {
+    bail!("Selected-account clone recovery is unavailable on this platform")
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub async fn recover_selected_clone_with_staging(
+    _registry: Registry,
+    _id: &str,
+) -> Result<(SavedRepositoryRecord, PathBuf)> {
+    bail!("Selected-account clone recovery is unavailable on this platform")
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub async fn clone_repository_selected(
+    registry: Registry,
+    url: &str,
+    path: &Path,
+    options: CloneOptions,
+    account: CloneAccount,
+) -> Result<Repository> {
+    clone_repository_selected_unavailable_implementation(registry, url, path, options, account)
+        .await
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub async fn clone_repository_selected(
+    _registry: Registry,
+    _url: &str,
+    _path: &Path,
+    _options: CloneOptions,
+    _account: CloneAccount,
+) -> Result<Repository> {
+    bail!("Selected-account clone is unavailable on this platform")
+}
+
+pub async fn clone_repository_with_options(
+    url: &str,
+    path: &Path,
+    options: CloneOptions,
+) -> Result<Repository> {
+    if let Some(proxy) = &options.proxy {
+        proxy.validate()?;
+    }
+    if let Some(allow_protocol) = &options.allow_protocol {
+        anyhow::ensure!(
+            allow_protocol.len() <= 4096
+                && !allow_protocol
+                    .chars()
+                    .any(|character| character == '\0' || character.is_control()),
+            "invalid Git protocol allowlist"
+        );
+    }
+    if let Some(config_parameters) = &options.config_parameters {
+        anyhow::ensure!(
+            config_parameters.len() <= 256 * 1024 && !config_parameters.contains(' '),
+            "invalid clone config parameters"
+        );
+    }
+    if let Some(account) = &options.account {
+        crate::StoredAccount {
+            revision: 0,
+            assignment: crate::AccountAssignment::Assigned {
+                host: account.host.clone(),
+                login: account.login.clone(),
+                id: account.id,
+            },
+            association: None,
+            source_remote: None,
+        }
+        .validate()?;
+    }
     if url.is_empty()
         || url.starts_with('-')
         || url.contains(['\0', '\n', '\r'])
         || url.starts_with("ext::")
+        || url.starts_with("ext.exe::")
     {
         bail!("invalid clone URL");
     }
+    for value in [&options.branch, &options.default_branch]
+        .into_iter()
+        .flatten()
+    {
+        anyhow::ensure!(
+            !value.is_empty()
+                && value.len() <= 4096
+                && !value.starts_with('-')
+                && !value.chars().any(char::is_control),
+            "invalid clone branch"
+        );
+    }
+    let home = clone_home_directory().context("Cannot determine the user's home directory")?;
+    #[cfg(windows)]
+    let app_data = std::env::var_os("APPDATA")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from);
+    #[cfg(not(windows))]
+    let app_data: Option<PathBuf> = None;
+    ensure_ordinary_clone_destination(path, Some(&home), app_data.as_deref())?;
     let destination = prepare_destination(path)?;
+    // Check the resolved destination again after creating missing parents. Git
+    // still owns the final operation and independent writers can race it.
+    ensure_ordinary_clone_destination(&destination, Some(&home), app_data.as_deref())?;
     let parent = destination
         .parent()
         .context("repository needs a parent directory")?;
-    let mut command = args(&["clone", "--", url]);
-    command.push(destination.as_os_str().to_owned());
-    let output = process::run(parent, &command).await?;
-    if output.code != 0 {
-        bail!("{}", output.text().stderr);
+    let mut command = args(&[
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "protocol.ext.exe.allow=never",
+    ]);
+    if let Some(default_branch) = &options.default_branch {
+        command.extend(args(&[
+            "-c",
+            &format!("init.defaultBranch={default_branch}"),
+        ]));
     }
-    Repository::open(&destination).await
+    command.push("clone".into());
+    if options.report_progress {
+        command.push("--progress".into());
+    }
+    if options.recursive {
+        command.push("--recursive".into());
+    }
+    if let Some(branch) = &options.branch {
+        command.push(format!("--branch={branch}").into());
+    }
+    command.extend(args(&["--", url]));
+    command.push(destination.as_os_str().to_owned());
+    let output = match &options.account {
+        Some(account) => {
+            #[cfg(unix)]
+            {
+                crate::git_credentials::clone::clone_with_account(
+                    parent,
+                    url,
+                    &command,
+                    account,
+                    options.default_branch.as_deref(),
+                    options.report_progress,
+                    options.proxy.as_ref(),
+                )
+                .await?
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = account;
+                bail!("Selected-account clone is unavailable on this platform")
+            }
+        }
+        None => {
+            process::run_clone_with_transport(
+                parent,
+                &command,
+                options.report_progress,
+                options.proxy.as_ref(),
+                options.allow_protocol.as_deref(),
+                options.config_parameters.as_deref(),
+            )
+            .await?
+        }
+    };
+    if output.code != 0 {
+        bail!("{}", clone_failure_message(&output));
+    }
+    Repository::open(&destination).await.map_err(|_| {
+        anyhow::anyhow!("Clone completed, but its repository could not be opened; inspect the destination before retrying")
+    })
+}
+
+fn clone_home_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let configured = std::env::var_os("USERPROFILE");
+    #[cfg(not(windows))]
+    let configured = std::env::var_os("HOME");
+    configured
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            #[allow(deprecated)]
+            std::env::home_dir()
+        })
+}
+
+/// Resolve existing links while preserving the names of missing descendants.
+fn canonical_clone_candidate(path: &Path) -> Result<PathBuf> {
+    Ok(resolve_clone_candidate(path)?.0)
+}
+
+/// Also retain missing paths traversed before `..`: `create_dir_all` can
+/// create these even when they are not part of the final destination.
+fn resolve_clone_candidate(path: &Path) -> Result<(PathBuf, Vec<PathBuf>)> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut resolved = PathBuf::new();
+    let mut traversed_missing = Vec::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::Prefix(_) | std::path::Component::RootDir => {
+                resolved.push(component.as_os_str());
+            }
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !resolved.exists() {
+                    traversed_missing.push(resolved.clone());
+                }
+                if !resolved.pop() {
+                    anyhow::ensure!(resolved.has_root(), "Cannot resolve clone path parent");
+                }
+            }
+            std::path::Component::Normal(name) => {
+                let candidate = resolved.join(name);
+                match fs::canonicalize(&candidate) {
+                    Ok(path) => resolved = crate::repository_discovery::display_canonical(path),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        resolved.push(name);
+                    }
+                    Err(error) => return Err(error).context("Cannot inspect clone destination"),
+                }
+            }
+        }
+    }
+    Ok((resolved, traversed_missing))
+}
+
+/// Preserve aliases at every resolvable ancestor as well as the final target.
+/// This catches a differently-cased sensitive name that is itself a symlink.
+fn clone_candidate_aliases(path: &Path) -> Result<Vec<PathBuf>> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let (destination, traversed_missing) = resolve_clone_candidate(&absolute)?;
+    let mut candidates = vec![destination];
+    candidates.extend(traversed_missing);
+    for ancestor in absolute.ancestors() {
+        if let Ok(resolved) = fs::canonicalize(ancestor) {
+            let suffix = absolute.strip_prefix(ancestor)?;
+            let candidate = crate::repository_discovery::normalize(
+                &crate::repository_discovery::display_canonical(resolved).join(suffix),
+            );
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+fn clone_path_starts_with(path: &Path, base: &Path) -> bool {
+    // The existing renderer compares lowercased paths on every platform.
+    // Preserve byte-exact comparison when an OS path is not valid Unicode.
+    let mut components = path.components();
+    base.components().all(|base| {
+        components.next().is_some_and(|part| {
+            match (part.as_os_str().to_str(), base.as_os_str().to_str()) {
+                (Some(part), Some(base)) => part.to_lowercase() == base.to_lowercase(),
+                _ => part.as_os_str() == base.as_os_str(),
+            }
+        })
+    })
+}
+
+/// Reject the same sensitive destinations as the original renderer, including
+/// existing aliases of those directories. No directories are created here.
+fn ensure_ordinary_clone_destination(
+    path: &Path,
+    home: Option<&Path>,
+    app_data: Option<&Path>,
+) -> Result<()> {
+    let destinations = clone_candidate_aliases(path)?;
+    if let Some(home) = home {
+        let home = canonical_clone_candidate(home)?;
+        for destination in &destinations {
+            anyhow::ensure!(
+                !(clone_path_starts_with(destination, &home)
+                    && clone_path_starts_with(&home, destination)),
+                "Clone destination targets a sensitive system location"
+            );
+        }
+        for name in [".ssh", ".gnupg", ".config", ".gitconfig"] {
+            let protected = home.join(name);
+            // An inaccessible protected target should not prevent cloning to
+            // an unrelated directory; still reject its lexical path.
+            let resolved = canonical_clone_candidate(&protected).ok();
+            for destination in &destinations {
+                anyhow::ensure!(
+                    !clone_path_starts_with(destination, &protected)
+                        && !resolved
+                            .as_ref()
+                            .is_some_and(|resolved| clone_path_starts_with(destination, resolved)),
+                    "Clone destination targets a sensitive system location"
+                );
+            }
+        }
+    }
+    if let Some(app_data) = app_data {
+        let app_data = canonical_clone_candidate(app_data)?;
+        for destination in &destinations {
+            anyhow::ensure!(
+                !clone_path_starts_with(destination, &app_data),
+                "Clone destination targets a sensitive system location"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Clone output may contain raw URLs (including credentials added by a Git
+/// rewrite) or remote-controlled text. Only fixed descriptions cross the API.
+pub(crate) fn clone_failure_message(output: &process::RawOutput) -> &'static str {
+    match crate::fetch_error::classify(&output.stderr, &output.stdout, None) {
+        Some(
+            "https_authentication_failed"
+            | "ssh_authentication_failed"
+            | "ssh_permission_denied"
+            | "ssh_key_unverified",
+        ) => "Clone authentication failed. Check your credentials and access to the repository.",
+        Some("host_resolution_failed" | "host_down") => {
+            "The remote host could not be reached. Check your connection and remote URL."
+        }
+        Some("remote_disconnection") => {
+            "The remote disconnected during clone. Check your connection and try again."
+        }
+        Some(
+            "https_repository_not_found"
+            | "ssh_repository_not_found"
+            | "remote_repository_unavailable",
+        ) => {
+            "The remote repository could not be accessed. Check that it exists and that you have access."
+        }
+        Some("bad_config_value") => "Clone failed because a Git configuration value is invalid.",
+        _ if String::from_utf8_lossy(&output.stderr).lines().any(|line| {
+            line.starts_with("fatal: repository '") && line.ends_with("' does not exist")
+        }) =>
+        {
+            "The remote repository could not be accessed. Check that it exists and that you have access."
+        }
+        _ => "Clone failed. Check the remote and destination before retrying.",
+    }
 }
 
 fn prepare_destination(path: &Path) -> Result<PathBuf> {
@@ -797,7 +2599,7 @@ fn prepare_destination(path: &Path) -> Result<PathBuf> {
     Ok(parent.canonicalize()?.join(name))
 }
 
-/// Keep native configuration independent of Electron and available without HOME on Windows.
+/// Keep native configuration independent of the legacy shell and available without HOME on Windows.
 fn config_directory(mut env: impl FnMut(&str) -> Option<std::ffi::OsString>) -> Result<PathBuf> {
     let mut nonempty = |key: &str| env(key).filter(|value| !value.is_empty());
     let base = match nonempty("XDG_CONFIG_HOME") {
@@ -832,379 +2634,4 @@ fn config_directory(mut env: impl FnMut(&str) -> Option<std::ffi::OsString>) -> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::OsString;
-
-    struct RegistryFixture {
-        directory: PathBuf,
-        registry: Registry,
-    }
-    impl RegistryFixture {
-        fn new() -> Self {
-            let directory =
-                std::env::temp_dir().join(format!("desktop-registry-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&directory).unwrap();
-            Self {
-                registry: Registry::new(directory.join("registry.json")),
-                directory,
-            }
-        }
-    }
-    impl Drop for RegistryFixture {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.directory);
-        }
-    }
-    fn disable_account(
-        registry: &Registry,
-        record: &SavedRepositoryRecord,
-    ) -> SavedRepositoryRecord {
-        registry
-            .compare_and_replace_account(
-                &record.id,
-                record.account.revision,
-                StoredAccount {
-                    revision: record.account.revision + 1,
-                    assignment: crate::accounts::AccountAssignment::None {},
-                    association: None,
-                    source_remote: record.account.source_remote.clone(),
-                },
-            )
-            .unwrap()
-    }
-
-    #[test]
-    fn publication_identity_requires_matching_actor_and_reviewed_source() {
-        let mut identity = PublicationIdentity {
-            host: "github.com".into(),
-            owner: "Alice".into(),
-            name: "project".into(),
-            actor_login: "Alice".into(),
-            actor_id: 42,
-            owner_id: 42,
-            target: crate::AccountTarget::Assigned {
-                host: "github.com".into(),
-                login: "Alice".into(),
-            },
-            account_basis: "a".repeat(64),
-            source_fingerprint: "b".repeat(64),
-        };
-        assert!(identity.validate().is_ok());
-        let hash = identity.destination_hash().unwrap();
-        identity.owner = "ALICE".into();
-        assert_eq!(identity.destination_hash().unwrap(), hash);
-        identity.owner_id = 43;
-        assert!(identity.validate().is_err());
-        identity.owner_id = 42;
-        identity.target = crate::AccountTarget::None {};
-        assert!(identity.validate().is_err());
-        identity.target = crate::AccountTarget::Effective {};
-        identity.source_fingerprint = "invalid".into();
-        assert!(identity.validate().is_err());
-    }
-
-    #[test]
-    fn publication_ledger_is_persistent_but_omitted_from_public_views() {
-        let fixture = RegistryFixture::new();
-        let path = fixture.directory.join("repo");
-        fixture.registry.add(path.clone(), true).unwrap();
-        let record = fixture.registry.record_for_path(&path).unwrap().unwrap();
-        let mut data = fixture.registry.read().unwrap();
-        data.publication_intents.push(PublicationIntent {
-            id: uuid::Uuid::new_v4().to_string(),
-            repository_id: "a".repeat(64),
-            common_id: "b".repeat(64),
-            record_id: record.id,
-            phase: "created".into(),
-            destination_hash: "c".repeat(64),
-            remote_id: Some(8_765_432_109_876_543),
-            acknowledged: false,
-            identity: None,
-        });
-        fs::write(&fixture.registry.path, serde_json::to_vec(&data).unwrap()).unwrap();
-        let loaded = fixture.registry.read().unwrap();
-        assert_eq!(loaded.publication_intents.len(), 1);
-        let persisted = serde_json::to_value(&loaded).unwrap();
-        let view = loaded.public_view().unwrap();
-        assert!(persisted.get("publication_intents").is_some());
-        assert!(view.get("publication_intents").is_none());
-        for key in ["version", "selected", "repositories", "records"] {
-            assert_eq!(view.get(key), persisted.get(key));
-        }
-        assert!(!view.to_string().contains("8765432109876543"));
-        fixture.registry.forget(&path).unwrap();
-        let retained = fixture.registry.read().unwrap();
-        assert_eq!(retained.publication_intents.len(), 1);
-        assert!(
-            retained
-                .public_view()
-                .unwrap()
-                .get("publication_intents")
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn legacy_record_lookup_is_read_only_and_account_upgrade_keeps_identity() {
-        let fixture = RegistryFixture::new();
-        let path = fixture.directory.join("repo");
-        let original = serde_json::to_vec(
-            &serde_json::json!({"version":1,"selected":path,"repositories":[path]}),
-        )
-        .unwrap();
-        fs::write(&fixture.registry.path, &original).unwrap();
-        let record = fixture.registry.record_for_path(&path).unwrap().unwrap();
-        assert_eq!(record.id, legacy_id(&path));
-        assert_eq!(
-            fixture
-                .registry
-                .record_by_id(&record.id)
-                .unwrap()
-                .unwrap()
-                .path,
-            path
-        );
-        assert_eq!(fs::read(&fixture.registry.path).unwrap(), original);
-        let updated = disable_account(&fixture.registry, &record);
-        assert_eq!(updated.id, record.id);
-        assert_eq!(fixture.registry.read().unwrap().records.len(), 1);
-        let after = fs::read(&fixture.registry.path).unwrap();
-        assert!(
-            fixture
-                .registry
-                .compare_and_replace_account(
-                    &record.id,
-                    0,
-                    StoredAccount {
-                        revision: 1,
-                        ..Default::default()
-                    }
-                )
-                .is_err()
-        );
-        assert_eq!(fs::read(&fixture.registry.path).unwrap(), after);
-    }
-
-    #[test]
-    fn worktree_switch_relocates_source_and_adopts_an_existing_target() {
-        let fixture = RegistryFixture::new();
-        let source = fixture.directory.join("source");
-        let target = fixture.directory.join("target");
-        let other = fixture.directory.join("other");
-        fixture.registry.add(source.clone(), true).unwrap();
-        let reviewed_source = fixture.registry.record_for_path(&source).unwrap().unwrap();
-        let source_record = disable_account(&fixture.registry, &reviewed_source);
-        let relocated = fixture
-            .registry
-            .switch_worktree_record(Some(&reviewed_source), target.clone())
-            .unwrap();
-        assert_eq!(relocated.id, source_record.id);
-        assert_eq!(relocated.account.revision, 1);
-        assert!(
-            fixture
-                .registry
-                .switch_worktree_record(Some(&source_record), other.clone())
-                .is_err()
-        );
-        assert!(matches!(
-            relocated.account.assignment,
-            crate::accounts::AccountAssignment::None {}
-        ));
-        assert!(fixture.registry.record_for_path(&source).unwrap().is_none());
-        assert_eq!(
-            fixture.registry.read().unwrap().repositories,
-            vec![target.clone()]
-        );
-        assert!(
-            fixture
-                .registry
-                .select_record(&source_record.id, &source)
-                .is_err()
-        );
-        fixture.registry.add(other.clone(), false).unwrap();
-        let other_record = fixture.registry.record_for_path(&other).unwrap().unwrap();
-        let adopted = fixture
-            .registry
-            .switch_worktree(Some(&relocated.id), other.clone())
-            .unwrap();
-        assert_eq!(adopted.id, other_record.id);
-        assert_eq!(adopted.account.revision, 0);
-        assert_eq!(
-            fixture
-                .registry
-                .record_by_id(&relocated.id)
-                .unwrap()
-                .unwrap()
-                .path,
-            target
-        );
-        assert_eq!(fixture.registry.read().unwrap().selected, Some(other));
-    }
-
-    #[test]
-    fn forget_and_readd_never_revives_an_old_bound_record() {
-        let fixture = RegistryFixture::new();
-        let path = fixture.directory.join("repo");
-        fixture.registry.add(path.clone(), true).unwrap();
-        let old = fixture.registry.record_for_path(&path).unwrap().unwrap();
-        fixture.registry.forget(&path).unwrap();
-        assert!(fixture.registry.select_record(&old.id, &path).is_err());
-        assert!(fixture.registry.record_by_id(&old.id).unwrap().is_none());
-        fixture.registry.add(path.clone(), true).unwrap();
-        let new = fixture.registry.record_for_path(&path).unwrap().unwrap();
-        assert_ne!(new.id, old.id);
-        assert!(
-            fixture
-                .registry
-                .compare_and_replace_account(
-                    &old.id,
-                    0,
-                    StoredAccount {
-                        revision: 1,
-                        ..Default::default()
-                    }
-                )
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn registry_rejects_duplicate_and_unrelated_records() {
-        let fixture = RegistryFixture::new();
-        let path = fixture.directory.join("repo");
-        fixture.registry.add(path.clone(), true).unwrap();
-        let mut data = fixture.registry.read().unwrap();
-        data.records.push(data.records[0].clone());
-        assert!(data.validate().is_err());
-        data.records.pop();
-        data.records[0].path = fixture.directory.join("unsaved");
-        assert!(data.validate().is_err());
-        data.records.clear();
-        data.selected = Some(fixture.directory.join("unsaved"));
-        assert!(data.validate().is_err());
-    }
-
-    #[test]
-    fn malformed_present_account_records_never_default_to_effective() {
-        let fixture = RegistryFixture::new();
-        let path = fixture.directory.join("repo");
-        fixture.registry.add(path, true).unwrap();
-        let original = serde_json::to_value(fixture.registry.read().unwrap()).unwrap();
-        let mut older = original.clone();
-        older["records"][0]["account"]
-            .as_object_mut()
-            .unwrap()
-            .remove("source_remote");
-        let older_bytes = serde_json::to_vec(&older).unwrap();
-        fs::write(&fixture.registry.path, &older_bytes).unwrap();
-        let older = fixture.registry.read().unwrap();
-        assert!(older.records[0].account.source_remote.is_none());
-        assert_eq!(fs::read(&fixture.registry.path).unwrap(), older_bytes);
-        for malformed in 0..5 {
-            let mut data = original.clone();
-            let record = data["records"][0].as_object_mut().unwrap();
-            match malformed {
-                0 => {
-                    record.remove("account");
-                }
-                1 => {
-                    record["account"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("assignment");
-                }
-                2 => {
-                    record["account"]["assignment"] = serde_json::json!({"mode":"unknown"});
-                }
-                3 => {
-                    record["account"]["assignment"] = serde_json::json!({"mode":"assigned","host":"github.com","login":"account"});
-                }
-                4 => {
-                    record["account"]["assignment"] = serde_json::json!({"mode":"assigned","host":"github.com","login":"account","id":0});
-                }
-                _ => unreachable!(),
-            }
-            let bytes = serde_json::to_vec(&data).unwrap();
-            fs::write(&fixture.registry.path, &bytes).unwrap();
-            assert!(
-                fixture.registry.read().is_err(),
-                "malformed account case {malformed}"
-            );
-            assert_eq!(fs::read(&fixture.registry.path).unwrap(), bytes);
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn record_paths_preserve_distinct_native_bytes() {
-        use std::os::unix::ffi::OsStringExt;
-        let fixture = RegistryFixture::new();
-        let first = fixture
-            .directory
-            .join(std::ffi::OsString::from_vec(b"repo-\xff".to_vec()));
-        let second = fixture
-            .directory
-            .join(std::ffi::OsString::from_vec(b"repo-\xfe".to_vec()));
-        fixture.registry.add(first.clone(), true).unwrap();
-        fixture.registry.add(second.clone(), false).unwrap();
-        let left = fixture.registry.record_for_path(&first).unwrap().unwrap();
-        let right = fixture.registry.record_for_path(&second).unwrap().unwrap();
-        assert_ne!(left.id, right.id);
-        assert_eq!(
-            fixture
-                .registry
-                .record_by_id(&left.id)
-                .unwrap()
-                .unwrap()
-                .path,
-            first
-        );
-        assert_eq!(
-            fixture
-                .registry
-                .record_by_id(&right.id)
-                .unwrap()
-                .unwrap()
-                .path,
-            second
-        );
-        assert_ne!(
-            fixture.registry.namespace_id(),
-            Registry::new(fixture.directory.join("other.json")).namespace_id()
-        );
-    }
-
-    #[test]
-    fn config_paths_honor_explicit_override_and_native_location() {
-        let home = std::env::temp_dir().join("desktop-home");
-        let local = std::env::temp_dir().join("desktop-local-app-data");
-        let explicit = std::env::temp_dir().join("desktop-explicit");
-        assert_eq!(
-            config_directory(|key| match key {
-                "XDG_CONFIG_HOME" => Some(explicit.clone().into_os_string()),
-                _ => None,
-            })
-            .unwrap(),
-            explicit
-        );
-        assert!(config_directory(|_| None).is_err());
-        assert!(
-            config_directory(|key| (key == "XDG_CONFIG_HOME").then(|| OsString::from("relative")))
-                .is_err()
-        );
-        let native = config_directory(|key| match key {
-            "XDG_CONFIG_HOME" => Some(OsString::new()),
-            "HOME" => Some(home.clone().into_os_string()),
-            "LOCALAPPDATA" => Some(local.clone().into_os_string()),
-            _ => None,
-        })
-        .unwrap();
-        #[cfg(target_os = "windows")]
-        assert_eq!(native, local);
-        #[cfg(target_os = "macos")]
-        assert_eq!(native, home.join("Library/Application Support"));
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        assert_eq!(native, home.join(".config"));
-    }
-}
+mod tests;

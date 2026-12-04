@@ -1,7 +1,4 @@
-import { writeFile } from 'fs/promises'
-import * as Path from 'path'
-
-const DefaultReadmeName = 'README.md'
+import { backend } from '../../backend/client'
 
 function defaultReadmeContents(name: string, description?: string): string {
   return description !== undefined
@@ -17,7 +14,9 @@ export async function writeDefaultReadme(
   name: string,
   description?: string
 ): Promise<void> {
-  const fullPath = Path.join(path, DefaultReadmeName)
-  const contents = defaultReadmeContents(name, description)
-  await writeFile(fullPath, contents)
+  await backend().writeRepositoryCreationFile(
+    path,
+    'readme',
+    defaultReadmeContents(name, description)
+  )
 }

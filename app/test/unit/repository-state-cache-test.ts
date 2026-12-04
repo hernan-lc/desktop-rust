@@ -7,7 +7,7 @@ import {
   wholeSelectionResponse,
 } from '../helpers/copilot-assisted-commit'
 import { createTempDirectory } from '../helpers/temp'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import { RepositoryStateCache } from '../../src/lib/stores/repository-state-cache'
 import { Repository } from '../../src/models/repository'
@@ -191,7 +191,7 @@ describe('repository state transfer during assisted runs', () => {
     })
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)

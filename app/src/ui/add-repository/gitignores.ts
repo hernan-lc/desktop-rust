@@ -1,9 +1,7 @@
-import * as Path from 'path'
-import { readdir, readFile, writeFile } from 'fs/promises'
+import { backend } from '../../backend/client'
+import { listBundledGitIgnores, readBundledTemplate } from './bundled-templates'
 
 const GitIgnoreExtension = '.gitignore'
-
-const root = Path.join(__dirname, 'static', 'gitignore')
 
 let cachedGitIgnores: Map<string, string> | null = null
 
@@ -11,15 +9,12 @@ async function getCachedGitIgnores(): Promise<Map<string, string>> {
   if (cachedGitIgnores != null) {
     return cachedGitIgnores
   } else {
-    const files = await readdir(root)
+    const files = await listBundledGitIgnores()
     const ignoreFiles = files.filter(file => file.endsWith(GitIgnoreExtension))
 
     cachedGitIgnores = new Map()
     for (const file of ignoreFiles) {
-      cachedGitIgnores.set(
-        Path.basename(file, GitIgnoreExtension),
-        Path.join(root, file)
-      )
+      cachedGitIgnores.set(file.slice(0, -GitIgnoreExtension.length), file)
     }
 
     return cachedGitIgnores
@@ -36,14 +31,14 @@ export async function getGitIgnoreNames(): Promise<ReadonlyArray<string>> {
 async function getGitIgnoreText(name: string): Promise<string> {
   const gitIgnores = await getCachedGitIgnores()
 
-  const path = gitIgnores.get(name)
-  if (!path) {
+  const file = gitIgnores.get(name)
+  if (!file) {
     throw new Error(
       `Unknown gitignore: ${name}. Only names returned from getGitIgnoreNames() can be used.`
     )
   }
 
-  return await readFile(path, 'utf8')
+  return readBundledTemplate(`static/gitignore/${file}`)
 }
 
 /** Write the named gitignore to the repository. */
@@ -51,7 +46,6 @@ export async function writeGitIgnore(
   repositoryPath: string,
   name: string
 ): Promise<void> {
-  const fullPath = Path.join(repositoryPath, '.gitignore')
   const text = await getGitIgnoreText(name)
-  await writeFile(fullPath, text)
+  await backend().writeRepositoryCreationFile(repositoryPath, 'gitignore', text)
 }

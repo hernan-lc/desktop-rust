@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+clone-prototype = []
+# Packaged executables must not discover Copilot from an arbitrary working tree.
+packaged-runtime = []
+
 [dependencies]
 cap-std = "4.0.3"
 cap-fs-ext = "4.0.3"
@@ -13,11 +18,17 @@ serde_json.workspace = true
 tokio.workspace = true
 uuid.workspace = true
 sha2.workspace = true
+sha1 = "0.10.7"
 base64.workspace = true
+reqwest = { workspace = true, features = ["rustls-tls-native-roots"] }
+url = "2.5"
 rquickjs = { version = "0.14.0", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 rquickjs = { version = "0.14.0", default-features = false, features = ["std", "bindgen"] }

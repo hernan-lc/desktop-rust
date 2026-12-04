@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it, vi } from 'vitest'
 import assert from 'node:assert'
 
 import {
@@ -11,6 +11,10 @@ import {
   IConflictContextCommit,
   IConflictContextPullRequest,
 } from '../../src/lib/copilot-conflict-context'
+
+// These pure hunk and prompt tests do not collect commit history from Git.
+vi.mock('../../src/lib/git/merge', () => ({ getMergeBase: vi.fn() }))
+vi.mock('../../src/lib/git/log', () => ({ getCommits: vi.fn() }))
 
 /**
  * Promote a file-level context into the unified resolution context the
@@ -365,6 +369,7 @@ describe('copilot-conflict-context', () => {
         files: [
           {
             path: 'src/app.ts',
+            conflictBasis: 'private-certificate-not-for-copilot',
             hunks: [
               {
                 oursContent: 'const x = 1',
@@ -392,6 +397,7 @@ describe('copilot-conflict-context', () => {
       assert.ok(result.includes('export default'))
       // Should not include base section for two-way conflict
       assert.ok(!result.includes('Base (common ancestor)'))
+      assert.ok(!result.includes('private-certificate-not-for-copilot'))
     })
 
     it('uses language from file extension in code fences', () => {

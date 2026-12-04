@@ -1,8 +1,8 @@
-import {
+import type {
   IAssistedCommitSnapshot,
   IValidatedAssistedCommitPlan,
 } from '../../models/assisted-commit'
-import { ICopilotAssistedCommitRequest } from '../../models/copilot-assisted-commit'
+import type { ICopilotAssistedCommitRequest } from '../../models/copilot-assisted-commit'
 import { DiffSelectionType } from '../../models/diff'
 import { planAssistedCommits } from '../assisted-commit-planning'
 import { assistedCommitRequestsEqual } from '../assisted-commit-request'
@@ -10,11 +10,11 @@ import { arrayEquals } from '../equality'
 import { getAccountForRepository } from '../get-account-for-repository'
 import {
   AssistedCommitError,
-  AssistedCommitProgress,
+  type AssistedCommitProgress,
   createSingleAssistedCommitPlan,
   executeAssistedCommitPlan,
   getAssistedCommitExecutionMetadata,
-  IAssistedCommitResult,
+  type IAssistedCommitResult,
   validateAssistedCommitPlan,
   withAssistedCommitSnapshot,
 } from '../git/assisted-commit'
@@ -24,15 +24,15 @@ import {
   protectAssistedCommitResources,
   withoutRepositoryGitAccess,
 } from '../git/repository-operation'
-import { useRepoRulesLogic } from '../helpers/repo-rules'
-import { AssistedCommitContext } from './context'
-import { AssistedCommitDialogs } from './dialogs'
-import { AssistedCommitReaders } from './readers'
-import { AssistedCommitSelection } from './selection'
-import { AssistedCommitState } from './state'
-import { AssistedCommitPush } from './push'
+import { useRepoRulesLogic as repoRulesEnabled } from '../helpers/repo-rules'
+import type { AssistedCommitContext } from './context'
+import type { AssistedCommitDialogs } from './dialogs'
+import type { AssistedCommitReaders } from './readers'
+import type { AssistedCommitSelection } from './selection'
+import type { AssistedCommitState } from './state'
+import type { AssistedCommitPush } from './push'
 import { verifyAcceptedOwner } from './push-ownership'
-import {
+import type {
   IAssistedCommitPreparedIntent,
   IAssistedCommitRepository,
   IAssistedCommitRun,
@@ -88,16 +88,22 @@ export async function executeAssistedCommitRun(
     state.intents.delete(request.intent)
   }
   context.assertInputs(run)
-  state.protect(run, await getAssistedCommitProtectedPaths(repository.path))
+  state.protect(
+    run,
+    await getAssistedCommitProtectedPaths(repository.path, {
+      tolerateObjectRoutingDiagnostics: true,
+    })
+  )
   run.originalResourceProtection = run.resourceProtection
-  const verifiedVersions = await readers.read(repository, run, async () => {
+  const verifiedVersions = await readers.read(repository, run, async scope => {
     if (run.pushAfterAssistedCommit && run.pushDestination === undefined) {
       run.pushDestination = await push.readDestination(
         repository,
-        run.initialState
+        run.initialState,
+        scope
       )
     }
-    return selections.verifyRequested(repository, run.request.files)
+    return selections.verifyRequested(repository, run.request.files, scope)
   })
   if (run.inputVersions === undefined) {
     run.inputVersions = verifiedVersions
@@ -138,7 +144,12 @@ export async function executeAssistedCommitRun(
     cancelRequested: false,
   })
   context.check(run)
-  state.protect(run, await getAssistedCommitProtectedPaths(repository.path))
+  state.protect(
+    run,
+    await getAssistedCommitProtectedPaths(repository.path, {
+      tolerateObjectRoutingDiagnostics: true,
+    })
+  )
   context.check(run)
   run.lease = await acquireAssistedCommitGitLease(
     repository.path,
@@ -147,14 +158,14 @@ export async function executeAssistedCommitRun(
   )
   await context.assertFreshInputs(run)
   await run.lease.run(
-    () => selections.verifyRequested(repository, run.request.files),
+    scope => selections.verifyRequested(repository, run.request.files, scope),
     true
   )
   await context.assertFreshInputs(run)
   const onProgress = (progress: AssistedCommitProgress) =>
     withoutRepositoryGitAccess(() => context.progress(run, progress))
   const options = { signal: run.controller.signal, onProgress }
-  const result = await run.lease.run(() =>
+  const result = await run.lease.run(scope =>
     withAssistedCommitSnapshot(
       repository,
       run.request,
@@ -162,7 +173,7 @@ export async function executeAssistedCommitRun(
         run.snapshot = snapshot
         context.check(run)
         selections.assertCapturedHead(run, snapshot.originalHead)
-        await selections.verifyRequested(repository, run.request.files)
+        await selections.verifyRequested(repository, run.request.files, scope)
         await context.assertFreshInputs(run)
         run.snapshotAuthorized = true
         selections.retire(repository, run.request.files)
@@ -236,7 +247,7 @@ export async function executeAssistedCommitRun(
               )
             }
             if (
-              useRepoRulesLogic(
+              repoRulesEnabled(
                 getAccountForRepository(
                   context.configuration().accounts,
                   repository
@@ -288,7 +299,7 @@ export async function executeAssistedCommitRun(
         run.recoveryCapability = result
         return result
       },
-      options
+      { ...options, scope }
     )
   )
   return result
@@ -304,7 +315,7 @@ async function validateAssistedCommitMessages(
     context.configuration().accounts,
     run.repository
   )
-  if (!useRepoRulesLogic(account, run.repository)) {
+  if (!repoRulesEnabled(account, run.repository)) {
     return
   }
   const rules = run.initialState.changesState.currentRepoRulesInfo

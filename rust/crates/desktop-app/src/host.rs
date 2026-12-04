@@ -19,14 +19,14 @@
 //!    deadlocks when Rust is calling into `Host` from a worker thread.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tao::event_loop::EventLoopProxy;
 
-use desktop_core::error::{AppError, Result};
-use desktop_core::ipc::protocol::{Host, RpcResult, WindowAction, WindowQuery};
-use desktop_core::models::WindowState;
+use crate::error::{AppError, Result};
+use crate::ipc::protocol::{Host, RpcResult, WindowAction, WindowQuery};
+use crate::models::WindowState;
 
 /// Reply channel used by modal actions that must return a value to the caller.
 pub type ActionReply = mpsc::SyncSender<Result<Value>>;
@@ -42,8 +42,23 @@ pub enum AppEvent {
     },
     /// Resolve a pending renderer `invoke` promise.
     RpcResult { id: u64, result: RpcResult },
+    /// Deliver progress only to the callback for this pending invocation.
+    RpcProgress { id: u64, payload: Value },
     /// A native (muda) menu item was clicked.
     NativeMenu(String),
+    /// Paths selected by a native operating-system file drop.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    NativeFileDrop(Vec<String>),
+    /// Completion of the explicit webview smoke test.
+    SmokeResult(bool),
+    /// Request a normal shutdown from the debug development supervisor.
+    #[cfg(debug_assertions)]
+    DevelopmentShutdown,
+    /// Request normal shutdown from the packaged desktop supervisor.
+    #[cfg(feature = "packaged-ui")]
+    PackagedShutdown,
+    /// Executor shutdown completed or reached its deadline.
+    ShutdownComplete { drained: bool },
 }
 
 /// Cached, thread-safe mirror of the parts of `tao::Window` that `desktop-core`
@@ -69,11 +84,20 @@ impl Default for WindowInfo {
     }
 }
 
+/// Events delivered to the webview per `Flush`. A larger backlog is split
+/// across flushes, so the UI thread can handle other user events in between.
+const BATCH_EVENTS: usize = 64;
+/// Serialized payload delivered per `Flush`.
+const BATCH_BYTES: usize = 256 * 1024;
+
 pub struct TaoHost {
     proxy: EventLoopProxy<AppEvent>,
     info: Arc<Mutex<WindowInfo>>,
     outbox: Mutex<Vec<(String, Value)>>,
     running: AtomicBool,
+    /// At most one `Flush` is queued at a time. Cleared when a flush starts,
+    /// so an event published during the flush queues the next one.
+    flush_scheduled: AtomicBool,
 }
 
 impl TaoHost {
@@ -83,15 +107,57 @@ impl TaoHost {
             info,
             outbox: Mutex::new(Vec::new()),
             running: AtomicBool::new(true),
+            flush_scheduled: AtomicBool::new(false),
         })
     }
 
-    /// Take every pending main-process event, preserving insertion order.
-    pub fn drain(&self) -> Vec<(String, Value)> {
-        std::mem::take(&mut *self.outbox.lock().unwrap_or_else(|e| e.into_inner()))
+    /// Post a `Flush` unless one is already queued.
+    pub fn schedule_flush(&self) {
+        if !self.flush_scheduled.swap(true, Ordering::AcqRel) {
+            // A failed Flush means the loop is gone; there is nothing left to do.
+            let _ = self.proxy.send_event(AppEvent::Flush);
+        }
+    }
+
+    /// Called when a `Flush` starts. Events published from now on schedule
+    /// their own flush instead of relying on the one that is running.
+    pub fn flush_started(&self) {
+        self.flush_scheduled.store(false, Ordering::Release);
+    }
+
+    /// Take the next batch, in insertion order, bounded by events and bytes.
+    /// The outbox lock is released before the caller runs any JavaScript.
+    pub fn take_batch(&self) -> Vec<(String, Value)> {
+        let mut outbox = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+        let mut taken = 0usize;
+        let mut bytes = 0usize;
+        let mut count = 0usize;
+        for (_, args) in outbox.iter() {
+            if count == BATCH_EVENTS {
+                break;
+            }
+            let size = args.to_string().len();
+            // Always take at least one event, even an oversized one.
+            if count > 0 && bytes + size > BATCH_BYTES {
+                break;
+            }
+            bytes += size;
+            count += 1;
+            taken = count;
+        }
+        outbox.drain(..taken).collect()
+    }
+
+    pub fn has_pending(&self) -> bool {
+        !self
+            .outbox
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
     }
 
     /// Re-queue events whose script evaluation failed (webview still loading).
+    /// They go back to the front, so the order is kept.
     pub fn requeue(&self, mut events: Vec<(String, Value)>) {
         if events.is_empty() {
             return;
@@ -116,11 +182,7 @@ impl TaoHost {
     }
 
     fn query(&self, query: WindowQuery) -> Value {
-        let info = self
-            .info
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let info = self.info.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match query {
             WindowQuery::IsMaximized => json!(info.maximized),
             WindowQuery::IsFocused => json!(info.focused),
@@ -136,12 +198,22 @@ impl TaoHost {
 
 impl Host for TaoHost {
     fn emit(&self, channel: &str, args: Value) {
-        self.outbox
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((channel.to_string(), args));
-        // A failed Flush means the loop is gone; there is nothing left to do.
-        let _ = self.proxy.send_event(AppEvent::Flush);
+        {
+            let mut outbox = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+            // Snapshots replace the one before them when nothing sits between
+            // the two, so the renderer applies the latest state without
+            // reordering any other event.
+            let replaceable = channel == crate::app::STATE_CHANGED
+                && outbox.last().is_some_and(|(last, _)| last == channel);
+            if replaceable {
+                if let Some(last) = outbox.last_mut() {
+                    last.1 = args;
+                }
+            } else {
+                outbox.push((channel.to_string(), args));
+            }
+        }
+        self.schedule_flush();
     }
 
     fn window(&self, action: WindowAction) -> Result<Value> {
@@ -156,7 +228,7 @@ impl Host for TaoHost {
         }
 
         // Modal dialogs and context menus must run on the UI thread and must
-        // return a value. Block only for these four actions. All callers reach
+        // return a value. Block only for these three actions. All callers reach
         // this from a worker thread (see `Bridge::ipc_handler`), so the event
         // loop is free to answer.
         let needs_reply = matches!(
@@ -164,7 +236,6 @@ impl Host for TaoHost {
             WindowAction::ShowOpenDialog(_)
                 | WindowAction::ShowSaveDialog(_)
                 | WindowAction::ShowMessageBox(_)
-                | WindowAction::ShowContextMenu(_)
         );
 
         if needs_reply {
@@ -178,7 +249,10 @@ impl Host for TaoHost {
                 .unwrap_or_else(|_| Err(AppError::msg("host did not answer the window action")));
         }
 
-        self.post(AppEvent::WindowAction { action, reply: None })?;
+        self.post(AppEvent::WindowAction {
+            action,
+            reply: None,
+        })?;
         Ok(Value::Null)
     }
 }

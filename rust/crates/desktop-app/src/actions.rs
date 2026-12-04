@@ -8,18 +8,17 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tao::window::{Theme, Window};
 use wry::WebView;
 
-use desktop_core::app::DesktopApp;
-use desktop_core::error::{AppError, Result};
-use desktop_core::ipc::protocol::{
-    MessageOptions, OpenDialogOptions, SaveDialogOptions, SerializableMenuItem, WindowAction,
-    WindowQuery,
+use crate::app::DesktopApp;
+use crate::error::{AppError, Result};
+use crate::ipc::protocol::{
+    MessageOptions, OpenDialogOptions, SaveDialogOptions, WindowAction, WindowQuery,
 };
-use desktop_core::models::ThemeSource;
-use desktop_core::platform;
+use crate::models::ThemeSource;
+use crate::platform;
 
 use crate::host::WindowInfo;
 
@@ -43,7 +42,7 @@ pub fn apply(
         Err(error) => {
             tracing::error!(%error, "window action failed");
             app.emit(
-                desktop_core::ipc::channels::event::ERROR,
+                crate::ipc::channels::event::ERROR,
                 vec![json!({ "type": "window", "message": error.to_string() })],
             );
             (Value::Null, ActionEffect::Nothing)
@@ -64,21 +63,21 @@ fn apply_inner(
         WindowAction::Minimize => {
             window.set_minimized(true);
             info.lock().unwrap_or_else(|e| e.into_inner()).window_state =
-                desktop_core::models::WindowState::Minimized;
+                crate::models::WindowState::Minimized;
             Value::Null
         }
         WindowAction::Maximize => {
             window.set_maximized(true);
             let mut guard = info.lock().unwrap_or_else(|e| e.into_inner());
             guard.maximized = true;
-            guard.window_state = desktop_core::models::WindowState::Maximized;
+            guard.window_state = crate::models::WindowState::Maximized;
             Value::Null
         }
         WindowAction::Unmaximize => {
             window.set_maximized(false);
             let mut guard = info.lock().unwrap_or_else(|e| e.into_inner());
             guard.maximized = false;
-            guard.window_state = desktop_core::models::WindowState::Normal;
+            guard.window_state = crate::models::WindowState::Normal;
             Value::Null
         }
         WindowAction::Close | WindowAction::Quit | WindowAction::QuitAndInstallUpdate => {
@@ -147,7 +146,6 @@ fn apply_inner(
         WindowAction::ShowOpenDialog(options) => show_open_dialog(&options),
         WindowAction::ShowSaveDialog(options) => show_save_dialog(&options),
         WindowAction::ShowMessageBox(options) => show_message_box(&options),
-        WindowAction::ShowContextMenu(items) => show_context_menu(&items, app),
         WindowAction::InstallCli(install) => {
             platform::install_cli(install, &app.paths.user_data, &app.paths.exec_path)?;
             Value::Null
@@ -171,11 +169,14 @@ fn query(query: WindowQuery, info: &Arc<Mutex<WindowInfo>>) -> Value {
 }
 
 // ---------------------------------------------------------------------------
-// Dialogs (rfd) — Electron's `dialog.showOpenDialog` / `showSaveDialog` /
-// `showMessageBox` response shapes are preserved for renderer compatibility.
+// Dialogs (rfd). Results have the shape the renderer's IPC contract expects
+// (`app/src/lib/ipc-shared.ts`), not the legacy shell's raw `dialog` results.
 // ---------------------------------------------------------------------------
 
-fn apply_filters(mut dialog: rfd::FileDialog, filters: &[desktop_core::ipc::protocol::FileFilter]) -> rfd::FileDialog {
+fn apply_filters(
+    mut dialog: rfd::FileDialog,
+    filters: &[crate::ipc::protocol::FileFilter],
+) -> rfd::FileDialog {
     for filter in filters {
         let extensions: Vec<&str> = filter.extensions.iter().map(String::as_str).collect();
         dialog = dialog.add_filter(filter.name.as_str(), &extensions);
@@ -241,8 +242,13 @@ fn show_open_dialog(options: &OpenDialogOptions) -> Value {
             .unwrap_or_default()
     };
 
-    let canceled = paths.is_empty();
-    json!({ "canceled": canceled, "filePaths": paths })
+    // The renderer's `show-open-dialog` contract (AppWindow.showOpenDialog):
+    // the first selected path, or null when the dialog was dismissed.
+    paths
+        .into_iter()
+        .next()
+        .map(Value::String)
+        .unwrap_or(Value::Null)
 }
 
 fn show_save_dialog(options: &SaveDialogOptions) -> Value {
@@ -263,10 +269,9 @@ fn show_save_dialog(options: &SaveDialogOptions) -> Value {
     }
     dialog = apply_filters(dialog, &options.filters);
 
-    let path = dialog
-        .save_file()
-        .map(|p| p.to_string_lossy().into_owned());
-    json!({ "canceled": path.is_none(), "filePath": path })
+    let path = dialog.save_file().map(|p| p.to_string_lossy().into_owned());
+    // `show-save-dialog` resolves with the chosen path or null.
+    path.map(Value::String).unwrap_or(Value::Null)
 }
 
 fn show_message_box(options: &MessageOptions) -> Value {
@@ -306,36 +311,59 @@ fn show_message_box(options: &MessageOptions) -> Value {
     json!(index)
 }
 
-/// Context menus are rendered by the web layer (`only frontend in web`).
-/// Rust supplies the serialized menu model; the DOM owns the presentation.
-fn show_context_menu(items: &[SerializableMenuItem], app: &Arc<DesktopApp>) -> Value {
-    app.emit(
-        "context-menu",
-        vec![json!({ "items": items, "x": 0, "y": 0 })],
-    );
-    Value::Null
-}
-
 /// Accept `#rgb`, `#rrggbb`, `#rrggbbaa` and the `rgb(r,g,b)` form used by
 /// `app/src/ui/lib/globals.ts` for window background updates.
 fn parse_color(value: &str) -> Option<(u8, u8, u8, u8)> {
     let trimmed = value.trim();
-    if let Some(inner) = trimmed.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
+    if let Some(inner) = trimmed
+        .strip_prefix("rgb(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
         let mut parts = inner.split(',').map(|p| p.trim().parse::<u8>().ok());
         return Some((parts.next()??, parts.next()??, parts.next()??, 255));
     }
     let hex = trimmed.trim_start_matches('#');
     let parse = |range: std::ops::Range<usize>| u8::from_str_radix(hex.get(range)?, 16).ok();
     match hex.len() {
-        3 => Some((
-            parse(0..1)? * 17,
-            parse(1..2)? * 17,
-            parse(2..3)? * 17,
-            255,
-        )),
+        3 => Some((parse(0..1)? * 17, parse(1..2)? * 17, parse(2..3)? * 17, 255)),
         6 => Some((parse(0..2)?, parse(2..4)?, parse(4..6)?, 255)),
         8 => Some((parse(0..2)?, parse(2..4)?, parse(4..6)?, parse(6..8)?)),
         _ => None,
+    }
+}
+
+/// Run a text editing command in the web view, as the legacy shell's Edit menu
+/// roles did.
+pub fn edit(webview: &WebView, command: crate::menu_model::EditCommand) {
+    use crate::menu_model::EditCommand;
+
+    // WebKitGTK only lets the embedder paste; script-initiated paste is
+    // refused without a user gesture.
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        use webkit2gtk::WebViewExt;
+        use wry::WebViewExtUnix;
+
+        let name = match command {
+            EditCommand::Undo => "Undo",
+            EditCommand::Redo => "Redo",
+            EditCommand::Cut => "Cut",
+            EditCommand::Copy => "Copy",
+            EditCommand::Paste => "Paste",
+        };
+        webview.webview().execute_editing_command(name);
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    {
+        let name = match command {
+            EditCommand::Undo => "undo",
+            EditCommand::Redo => "redo",
+            EditCommand::Cut => "cut",
+            EditCommand::Copy => "copy",
+            EditCommand::Paste => "paste",
+        };
+        let _ = webview.evaluate_script(&format!("document.execCommand('{name}')"));
     }
 }
 

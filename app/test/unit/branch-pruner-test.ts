@@ -1,4 +1,5 @@
-import { describe, it, beforeEach, afterEach } from 'node:test'
+import 'fake-indexeddb/auto'
+import { describe, it, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert'
 import { BranchPruner } from '../../src/lib/stores/helpers/branch-pruner'
 import { Repository } from '../../src/models/repository'
@@ -8,7 +9,7 @@ import { RepositoryStateCache } from '../../src/lib/stores/repository-state-cach
 import { setupFixtureRepository } from '../helpers/repositories'
 import { shell } from '../helpers/test-app-shell'
 import { TestRepositoriesDatabase } from '../helpers/databases'
-import { exec } from 'dugite'
+import { exec } from '../helpers/host-git-exec'
 import {
   createRepository as createPrunedRepository,
   setupRepository,

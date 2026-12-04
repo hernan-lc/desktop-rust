@@ -1,5 +1,4 @@
 import * as React from 'react'
-import * as Path from 'path'
 import { Dispatcher } from '../dispatcher'
 import { addSafeDirectory, getRepositoryType } from '../../lib/git'
 import { Button } from '../lib/button'
@@ -11,7 +10,8 @@ import { PopupType } from '../../models/popup'
 import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
 import { FoldoutType } from '../../lib/app-state'
 
-import untildify from 'untildify'
+import { untildify } from '../../lib/untildify'
+import { isHostPathAbsolute } from '../../lib/path-basename'
 import { showOpenDialog } from '../main-process-proxy'
 import { Ref } from '../lib/ref'
 import { InputError } from '../lib/input-description/input-error'
@@ -278,7 +278,17 @@ export class AddExistingRepository extends React.Component<
   }
 
   private resolvedPath(path: string): string {
-    return Path.resolve('/', untildify(this.unquotePath(path)))
+    const expanded = untildify(this.unquotePath(path))
+    if (isHostPathAbsolute(expanded)) {
+      return expanded
+    }
+    if (!__WIN32__) {
+      return `/${expanded}`
+    }
+    const drive = /^[a-zA-Z]:/.test(process.cwd())
+      ? process.cwd().slice(0, 2)
+      : ''
+    return `${drive}${String.fromCharCode(92)}${expanded}`
   }
 
   private unquotePath(path: string): string {

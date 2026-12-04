@@ -124,6 +124,12 @@ pub(crate) struct Session {
     account: Option<ExpectedAccount>,
 }
 impl Session {
+    /// Borrow the verified credential for an operation that owns this session.
+    /// The caller must keep it out of diagnostics and serialized responses.
+    pub(crate) fn credential(&self) -> &str {
+        &self.token
+    }
+
     /// Capture the effective environment/store token without refreshing it.
     /// Cancellation remains an outer error; all other command failures are
     /// sanitized inner results, including the original nonzero exit status.
@@ -274,6 +280,14 @@ impl Session {
 
     /// Remove this session's credential from both output streams before publication.
     pub(crate) fn redact_output(&self, mut output: process::RawOutput) -> process::RawOutput {
+        for secret in self.redaction_secrets() {
+            output.stdout = redact_credential(output.stdout, &secret);
+            output.stderr = redact_credential(output.stderr, &secret);
+        }
+        output
+    }
+
+    pub(crate) fn redaction_secrets(&self) -> Vec<Vec<u8>> {
         use base64::Engine as _;
         let mut secrets = vec![
             self.token.as_bytes().to_vec(),
@@ -289,11 +303,7 @@ impl Session {
                     .into_bytes(),
             );
         }
-        for secret in secrets {
-            output.stdout = redact_credential(output.stdout, &secret);
-            output.stderr = redact_credential(output.stderr, &secret);
-        }
-        output
+        secrets
     }
 
     /// Also redact alternate Base64 encodings for a verified actor, including
@@ -568,7 +578,7 @@ fn token_arguments(host: &str, login: Option<&str>) -> Vec<OsString> {
     arguments
 }
 
-fn valid_login(login: &str) -> bool {
+pub(crate) fn valid_login(login: &str) -> bool {
     !login.is_empty()
         && login.len() <= 256
         && !login.starts_with('-')

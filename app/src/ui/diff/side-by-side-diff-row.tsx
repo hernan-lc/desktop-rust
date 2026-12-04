@@ -9,7 +9,7 @@ import {
   isRowChanged,
 } from './diff-helpers'
 import { ILineTokens } from '../../lib/highlighter/types'
-import classNames from 'classnames'
+import { classNames } from '../../lib/classnames'
 import { Octicon, OcticonSymbolVariant } from '../octicons'
 import * as octicons from '../octicons/octicons.generated'
 import { shallowEquals, structuralEquals } from '../../lib/equality'
@@ -649,8 +649,8 @@ export class SideBySideDiffRow extends React.Component<
               {diffType === DiffRowType.Added
                 ? 'added'
                 : diffType === DiffRowType.Deleted
-                ? 'deleted'
-                : 'modified'}
+                  ? 'deleted'
+                  : 'modified'}
             </span>
           )}
         </span>
@@ -667,8 +667,8 @@ export class SideBySideDiffRow extends React.Component<
           selectionState === DiffSelectionType.All
             ? true
             : selectionState === DiffSelectionType.Partial
-            ? 'mixed'
-            : false
+              ? 'mixed'
+              : false
         }
         onChange={this.onClickHunk}
         onFocus={this.onHunkFocus}

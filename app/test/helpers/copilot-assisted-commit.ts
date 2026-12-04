@@ -5,7 +5,6 @@ import type {
   SessionEventPayload,
 } from '@github/copilot-sdk'
 import type { Model } from '../../src/lib/copilot/types'
-import { TestContext } from 'node:test'
 import { Account } from '../../src/models/account'
 import {
   IAssistedCommitAnalysis,
@@ -27,6 +26,8 @@ import {
 } from '../../src/lib/stores/copilot-store'
 import { createTestAccountsStore } from './app-store-test-harness'
 import assert from 'node:assert'
+import { vi } from 'vitest'
+import type { TestCleanupContext } from './temp'
 
 export const syntheticAnalysis: IAssistedCommitAnalysis = {
   snapshotId: 'synthetic-snapshot',
@@ -154,17 +155,17 @@ export function createPlannerStore(
   })(createTestAccountsStore())
 }
 
-export function createMockPlanner(t: TestContext) {
+export function createMockPlanner(t: TestCleanupContext) {
   const errors = new Set<
     (data: SessionEventPayload<'session.error'>['data']) => void
   >()
-  const send = t.mock.fn(
+  const send = vi.fn(
     async (
       _options: MessageOptions
     ): Promise<AssistantMessageEvent | undefined> =>
       assistantMessage(JSON.stringify(wholeSelectionResponse()))
   )
-  const disconnect = t.mock.fn(async () => {})
+  const disconnect = vi.fn(async () => {})
   const messages = new Set<(event: AssistantMessageEvent) => void>()
   const idle = new Set<() => void>()
   const session: ICopilotPlanningSession = {
@@ -191,28 +192,24 @@ export function createMockPlanner(t: TestContext) {
     },
     disconnect,
   }
-  const createSession = t.mock.fn(async (_config: SessionConfig) => session)
-  const stop = t.mock.fn(async (): Promise<ReadonlyArray<Error>> => [])
-  const forceStop = t.mock.fn(async () => {})
+  const createSession = vi.fn(async (_config: SessionConfig) => session)
+  const stop = vi.fn(async (): Promise<ReadonlyArray<Error>> => [])
+  const forceStop = vi.fn(async () => {})
   const client: ICopilotPlanningClient = {
     createSession,
     stop,
     forceStop,
   }
-  const createClient = t.mock.fn(
+  const createClient = vi.fn(
     async (_account: Account, _repositoryPath: string) => client
   )
   const store = createPlannerStore(createClient)
-  const listModels = t.mock.method(
-    store,
-    'listModels',
-    async (): Promise<ReadonlyArray<Model> | null> => []
-  )
-  const cachedModels = t.mock.method(
-    store,
-    'getCachedModelList',
-    (): ReadonlyArray<Model> | null => []
-  )
+  const listModels = vi
+    .spyOn(store, 'listModels')
+    .mockImplementation(async (): Promise<ReadonlyArray<Model> | null> => [])
+  const cachedModels = vi
+    .spyOn(store, 'getCachedModelList')
+    .mockImplementation((): ReadonlyArray<Model> | null => [])
   return {
     store,
     client,

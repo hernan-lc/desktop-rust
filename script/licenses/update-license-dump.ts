@@ -1,3 +1,4 @@
+import { directoryOf } from '../esm-utils'
 import * as path from 'path'
 import { promisify } from 'util'
 
@@ -43,19 +44,19 @@ const assertValidLicensesIn = async (dir: string) => {
       licensesMessage += `${key} (${license.repository}): ${license.license}\n`
     }
 
-    const overridesPath = path.join(__dirname, 'license-overrides.ts')
+    const overridesPath = path.join(
+      directoryOf(import.meta.url),
+      'license-overrides.ts'
+    )
 
     const message = `The following dependencies have unknown or non-permissive licenses. Check it out and update ${overridesPath} if appropriate:\n${licensesMessage}`
     throw new Error(message)
   }
 }
 
-export async function updateLicenseDump(
-  projectRoot: string,
-  outRoot: string
-): Promise<void> {
+/** Collect the Desktop and dependency notices used by packaged renderers. */
+export async function createLicenseDump(projectRoot: string) {
   const appRoot = path.join(projectRoot, 'app')
-  const outPath = path.join(outRoot, 'static', 'licenses.json')
 
   await assertValidLicensesIn(projectRoot)
   await assertValidLicensesIn(appRoot)
@@ -78,6 +79,16 @@ export async function updateLicenseDump(
     source: `https://github.com/desktop/desktop/blob/release-${appVersion}/LICENSE`,
     sourceText: licenseText,
   }
+
+  return summary
+}
+
+export async function updateLicenseDump(
+  projectRoot: string,
+  outRoot: string
+): Promise<void> {
+  const outPath = path.join(outRoot, 'static', 'licenses.json')
+  const summary = await createLicenseDump(projectRoot)
 
   await writeFile(outPath, JSON.stringify(summary), { encoding: 'utf8' })
 }

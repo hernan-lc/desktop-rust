@@ -1,0 +1,40 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "skipLibCheck": true,
+    "strict": true,
+    "noEmit": true
+  },
+  "files": [
+    "github-cli.test.ts",
+    "github-adapter.test.ts",
+    "branch-name-rules.test.ts",
+    "repository-accounts.test.ts",
+    "github-create.test.ts",
+    "git-http-fixture.test.ts",
+    "git-credentials.test.ts",
+    "git-credential-policy.test.ts",
+    "git-credential-checkout.test.ts",
+    "github-checkout-tracking.test.ts",
+    "fixtures/gh.ts",
+    "fixtures/branch-rules-gh.ts",
+    "fixtures/accounts.ts",
+    "fixtures/account-bridge.ts",
+    "fixtures/account-gh.ts",
+    "fixtures/creation.ts",
+    "fixtures/creation-gh.ts",
+    "fixtures/creation-api-worker.ts",
+    "fixtures/git-http.ts",
+    "fixtures/git-http-worker.ts",
+    "fixtures/credentials.ts",
+    "fixtures/native-credential-helper.ts",
+    "fixtures/native-ssh.ts",
+    "fixtures/credential-probe.ts",
+    "fixtures/reference-credential-hook.ts",
+    "fixtures/lfs-route.ts"
+  ]
+}

@@ -1,6 +1,6 @@
 # GitHub Desktop - Copilot Instructions
 
-This repository contains GitHub Desktop, an open-source Electron-based GitHub application written in TypeScript and React.
+This repository contains GitHub Desktop, with a TypeScript/React renderer and a Rust backend/native shell. Linux is the validated migration target.
 
 ## Agent workflow
 
@@ -11,11 +11,11 @@ PR-preparation skill.
 
 - **Language**: TypeScript (strict mode enabled)
 - **UI Framework**: React 16.x
-- **Runtime**: Electron > 38.x (see `app/.npmrc` for specific version)
-- **Build Tool**: Webpack with parallel builds
-- **Package Manager**: npm (bundled with the Node.js version in `.nvmrc`)
+- **Runtime**: a Rust host (Tao/Wry webview) serving the React renderer over IPC
+- **Build Tools**: Vite for the renderer and highlighter; Cargo builds the Rust workspace
+- **Package Manager**: pnpm (see `packageManager` in `package.json`); existing scripts also use npm
 - **Node Version**: >= 22.12.0 (see `.nvmrc` for the recommended version)
-- **Testing**: Node.js built-in test runner (run using `npm test`, optionally providing one or more test files e.g `npm test -- app/test/unit/repository-list-test.ts`)
+- **Testing**: Vitest for TypeScript suites and Cargo for Rust tests.
 
 ## Code Style & Conventions
 
@@ -65,8 +65,7 @@ GitHub Desktop has been developed for many years through many iterations of tech
 
 ### Import Restrictions
 
-- **Never import `ipcRenderer` directly** from `electron` or `electron/renderer` - use `import * as ipcRenderer from 'ipc-renderer'` (app/src/lib/ipc-renderer.ts) for strongly typed IPC methods
-- **Never import `ipcMain` directly** from `electron` or `electron/main` - use `import * as ipcMain from 'ipc-main'` (app/src/lib/ipc-main.ts) for strongly typed IPC methods
+- **Never import the host IPC (`hostIpc`) directly** - use `import * as ipcRenderer from 'ipc-renderer'` (app/src/lib/ipc-renderer.ts) for strongly typed IPC methods
 
 ### Code Quality
 
@@ -84,48 +83,48 @@ GitHub Desktop has been developed for many years through many iterations of tech
 - **Format**: Use a short title line followed by blank line before detailed description
 - **AppStore methods**: Internal methods called by Dispatcher should be prefixed with `_` and include comment: `/** This shouldn't be called directly. See 'Dispatcher'. */`
 
-### ESLint Rules
+### Lint Rules
 
-The codebase uses comprehensive ESLint rules. Key custom rules:
-- `insecure-random`: Prevents use of insecure random number generation
-- `react-no-unbound-dispatcher-props`: Enforces proper dispatcher prop handling
-- `react-readonly-props-and-state`: Prevents mutation of React props and state
-- `react-proper-lifecycle-methods`: Enforces correct React lifecycle usage
-- `no-loosely-typed-webcontents-ipc`: Ensures type-safe IPC communication
+Oxlint performs JavaScript/TypeScript static analysis. Project-specific rules
+live in `oxlint-rules/` and cover insecure randomness, loosely typed webview IPC,
+unbound dispatcher props, readonly React props/state, and correct React lifecycle
+method usage. Run them with `pnpm lint:security` and test them with
+`pnpm test:oxlint`.
 
 ## Building & Testing
 
 ### Development Workflow
 
 ```bash
-# Install dependencies
-npm ci
+# Install the Rust/Vite renderer dependencies
+git submodule update --init --recursive
+pnpm install --frozen-lockfile --ignore-scripts
 
-# Development build
-npm run build:dev
+# Build and start the Rust desktop, watching the renderer
+pnpm start
 ```
 
 ### Testing
 
 ```bash
 # Run all unit tests
-npm test
+pnpm test
 
 # Run specific test file
-npm test -- <file>
+pnpm test -- <file>
 
 # Run tests in directory
-npm test -- <directory>
+pnpm test -- <directory>
 
 # Run script tests
-npm run test:script
+pnpm test:script
 
-# Run ESLint tests
-npm run test:eslint
+# Run project oxlint rule tests
+pnpm test:oxlint
 ```
 
 **Test Conventions**:
-- Use Node.js built-in test runner (not Jest or Mocha)
+- Use Vitest for all TypeScript tests.
 - Test files should be in `app/test/unit/` directory
 - Use `.ts` or `.tsx` extensions
 - Avoid synchronous tests; use async/await.
@@ -134,22 +133,22 @@ npm run test:eslint
 
 ```bash
 # Run all linters
-npm run lint
+pnpm lint
 
-# Fix auto-fixable issues
-npm run lint:fix
+# Fix auto-fixable issues and format
+pnpm lint:fix
 
-# Lint source code
-npm run lint:src
+# Run oxlint only
+pnpm lint:oxlint
+
+# Check formatting with Biome
+pnpm format:check
 
 # Check Markdown files
-npm run markdownlint
+pnpm markdownlint
 
-# Format with Prettier
-npm run prettier
-
-# Fix Prettier issues
-npm run prettier -- --write
+# Format the repository with Biome
+pnpm format
 ```
 
 ## Security & Quality
@@ -174,11 +173,12 @@ npm run prettier -- --write
   - `app/static/`: Static assets
   - `app/styles/`: SASS stylesheets
 - **`script/`**: Build and utility scripts
+- **`rust/`**: Rust host, domain logic, CLI, bridge, and desktop shell
 - **`docs/`**: Documentation
   - `docs/contributing/`: Contributor guides
   - `docs/process/`: Process documentation
   - `docs/technical/`: Technical documentation
-- **`eslint-rules/`**: Custom ESLint rules
+- **`oxlint-rules/`**: Custom oxlint rules
 - **`.github/`**: GitHub-specific files (workflows, issue templates, contributing guide)
 
 ## Development Tips
@@ -210,7 +210,7 @@ This project adheres to the Contributor Covenant [Code of Conduct](../CODE_OF_CO
 
 1. **Keep changes minimal**: Make the smallest possible changes to achieve the goal
 2. **Run tests frequently**: Test after each meaningful change
-3. **Run `npm run lint:fix` after any code change**: This runs Prettier and ESLint with auto-fix to ensure formatting and lint rules are satisfied before committing
+3. **Run `pnpm lint:fix` after any code change**: This applies oxlint fixes and Biome formatting before committing
 4. **Update documentation**: Update docs if changes affect documented behavior
 5. **Follow existing patterns**: Match the style and patterns already in the codebase
 6. **Don't remove working code**: Only modify what's necessary for the task
@@ -219,8 +219,8 @@ This project adheres to the Contributor Covenant [Code of Conduct](../CODE_OF_CO
 
 When changing stats fields, dimensions, measures, serialization, or endpoint request envelopes:
 
-1. Run `npm run generate-example-usage-data`.
-2. Run `npm test -- app/test/unit/usage-data-test.ts`.
+1. Run `pnpm generate-example-usage-data`.
+2. Run `pnpm test -- app/test/unit/usage-data-test.ts`.
 3. Commit the updated `docs/process/usage-data.json`.
 
 Never edit `docs/process/usage-data.json` manually. It must match the request body generated by `StatsStore`.

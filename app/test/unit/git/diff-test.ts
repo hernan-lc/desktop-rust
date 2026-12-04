@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import * as path from 'path'
 import { appendFile, writeFile } from 'fs/promises'
@@ -28,16 +28,14 @@ import {
   getWorkingDirectoryDiff,
   getWorkingDirectoryImage,
   getBlobImage,
-  getBinaryPaths,
   getBranchMergeBaseChangedFiles,
   getBranchMergeBaseDiff,
   getCommitDiff,
   getCommitRangeDiff,
-  git,
 } from '../../../src/lib/git'
 import { getStatusOrThrow } from '../../helpers/status'
 
-import { GitError as DugiteError, exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { makeCommit, switchTo } from '../../helpers/repository-scaffolding'
 import { join } from 'node:path'
 
@@ -54,56 +52,55 @@ describe('git/diff', () => {
   describe('historical diffs with literal filenames', () => {
     for (const fileName of [PathspecMagicFileName, 'file*.txt']) {
       for (const operation of ['commit', 'merge-base', 'range'] as const) {
-        it(
-          `loads only ${fileName} in a ${operation} diff`,
-          { skip: process.platform === 'win32' },
-          async t => {
-            const repository = await setupEmptyRepository(t)
-            const files = [fileName, 'file-other.txt']
-            for (const filePath of files) {
-              await writeFile(
-                path.join(repository.path, filePath),
-                'base content\n'
-              )
-            }
-            const runGit = async (args: string[]) => {
-              const result = await exec(args, repository.path)
-              assert.strictEqual(result.exitCode, 0, result.stderr)
-              return result.stdout.trim()
-            }
-            await runGit(['add', '--all'])
-            await runGit(['commit', '-m', 'Initial files'])
-            const base = await runGit(['rev-parse', 'HEAD'])
+        it(`loads only ${fileName} in a ${operation} diff`, {
+          skip: process.platform === 'win32',
+        }, async t => {
+          const repository = await setupEmptyRepository(t)
+          const files = [fileName, 'file-other.txt']
+          for (const filePath of files) {
             await writeFile(
-              path.join(repository.path, fileName),
-              'selected change\n'
+              path.join(repository.path, filePath),
+              'base content\n'
             )
-            await writeFile(
-              path.join(repository.path, 'file-other.txt'),
-              'unrelated change\n'
-            )
-            await runGit(['add', '--all'])
-            await runGit(['commit', '-m', 'Change both files'])
-            const first = await runGit(['rev-parse', 'HEAD'])
-            await writeFile(
-              path.join(repository.path, fileName),
-              'selected final\n'
-            )
-            await writeFile(
-              path.join(repository.path, 'file-other.txt'),
-              'unrelated final\n'
-            )
-            await runGit(['add', '--all'])
-            await runGit(['commit', '-m', 'Change both files again'])
-            const latest = await runGit(['rev-parse', 'HEAD'])
-            const file = new FileChange(fileName, {
-              kind: AppFileStatusKind.Modified,
-            })
+          }
+          const runGit = async (args: string[]) => {
+            const result = await exec(args, repository.path)
+            assert.strictEqual(result.exitCode, 0, result.stderr)
+            return result.stdout.trim()
+          }
+          await runGit(['add', '--all'])
+          await runGit(['commit', '-m', 'Initial files'])
+          const base = await runGit(['rev-parse', 'HEAD'])
+          await writeFile(
+            path.join(repository.path, fileName),
+            'selected change\n'
+          )
+          await writeFile(
+            path.join(repository.path, 'file-other.txt'),
+            'unrelated change\n'
+          )
+          await runGit(['add', '--all'])
+          await runGit(['commit', '-m', 'Change both files'])
+          const first = await runGit(['rev-parse', 'HEAD'])
+          await writeFile(
+            path.join(repository.path, fileName),
+            'selected final\n'
+          )
+          await writeFile(
+            path.join(repository.path, 'file-other.txt'),
+            'unrelated final\n'
+          )
+          await runGit(['add', '--all'])
+          await runGit(['commit', '-m', 'Change both files again'])
+          const latest = await runGit(['rev-parse', 'HEAD'])
+          const file = new FileChange(fileName, {
+            kind: AppFileStatusKind.Modified,
+          })
 
-            const diff =
-              operation === 'commit'
-                ? await getCommitDiff(repository, file, latest)
-                : operation === 'merge-base'
+          const diff =
+            operation === 'commit'
+              ? await getCommitDiff(repository, file, latest)
+              : operation === 'merge-base'
                 ? await getBranchMergeBaseDiff(
                     repository,
                     file,
@@ -114,16 +111,15 @@ describe('git/diff', () => {
                   )
                 : await getCommitRangeDiff(repository, file, [first, latest])
 
-            assert.strictEqual(diff.kind, DiffType.Text)
-            assert.ok(diff.kind === DiffType.Text)
-            assert.strictEqual(
-              diff.text,
-              operation === 'commit'
-                ? '@@ -1 +1 @@\n-selected change\n+selected final'
-                : '@@ -1 +1 @@\n-base content\n+selected final'
-            )
-          }
-        )
+          assert.strictEqual(diff.kind, DiffType.Text)
+          assert.ok(diff.kind === DiffType.Text)
+          assert.strictEqual(
+            diff.text,
+            operation === 'commit'
+              ? '@@ -1 +1 @@\n-selected change\n+selected final'
+              : '@@ -1 +1 @@\n-base content\n+selected final'
+          )
+        })
       }
     }
   })
@@ -263,42 +259,37 @@ describe('git/diff', () => {
 
   describe('getWorkingDirectoryDiff', () => {
     for (const fileName of [PathspecMagicFileName, 'file*.txt']) {
-      it(
-        `loads only the selected file's diff for ${fileName}`,
-        { skip: process.platform === 'win32' },
-        async t => {
-          const repo = await setupRepositoryWithPathspecMagicFile(t)
-          await writeFile(path.join(repo.path, fileName), 'base content\n')
-          await writeFile(
-            path.join(repo.path, 'file-other.txt'),
-            'base other\n'
-          )
-          await exec(['add', '--all'], repo.path)
-          await exec(['commit', '-m', 'Add diff files'], repo.path)
+      it(`loads only the selected file's diff for ${fileName}`, {
+        skip: process.platform === 'win32',
+      }, async t => {
+        const repo = await setupRepositoryWithPathspecMagicFile(t)
+        await writeFile(path.join(repo.path, fileName), 'base content\n')
+        await writeFile(path.join(repo.path, 'file-other.txt'), 'base other\n')
+        await exec(['add', '--all'], repo.path)
+        await exec(['commit', '-m', 'Add diff files'], repo.path)
 
-          await writeFile(path.join(repo.path, fileName), 'selected change\n')
-          await writeFile(
-            path.join(repo.path, 'file-other.txt'),
-            'other change\n'
-          )
-          await writeFile(
-            path.join(repo.path, 'unrelated.txt'),
-            'unrelated change\n'
-          )
+        await writeFile(path.join(repo.path, fileName), 'selected change\n')
+        await writeFile(
+          path.join(repo.path, 'file-other.txt'),
+          'other change\n'
+        )
+        await writeFile(
+          path.join(repo.path, 'unrelated.txt'),
+          'unrelated change\n'
+        )
 
-          const status = await getStatusOrThrow(repo)
-          const file = status.workingDirectory.files.find(
-            f => f.path === fileName
-          )
-          assert.ok(file)
+        const status = await getStatusOrThrow(repo)
+        const file = status.workingDirectory.files.find(
+          f => f.path === fileName
+        )
+        assert.ok(file)
 
-          const diff = await getTextDiff(repo, file)
-          assert.strictEqual(
-            diff.text,
-            '@@ -1 +1 @@\n-base content\n+selected change'
-          )
-        }
-      )
+        const diff = await getTextDiff(repo, file)
+        assert.strictEqual(
+          diff.text,
+          '@@ -1 +1 @@\n-base content\n+selected change'
+        )
+      })
     }
 
     it('counts lines for new file', async t => {
@@ -538,89 +529,6 @@ describe('git/diff', () => {
 
       const diff = await getTextDiff(repo, files[0])
       assert.equal(diff.text, `@@ -0,0 +1 @@\n+${testString}`)
-    })
-  })
-
-  describe('getBinaryPaths', () => {
-    describe('in empty repo', () => {
-      it('throws since HEAD doesnt exist', async t => {
-        const repo = await setupEmptyRepository(t)
-        await assert.rejects(() => getBinaryPaths(repo, 'HEAD', []))
-      })
-    })
-
-    describe('with files using binary merge driver', () => {
-      it('includes plain text files using binary driver', async t => {
-        const repo = await setupEmptyRepository(t)
-        writeFile(path.join(repo.path, 'foo.bin'), 'foo\n')
-        writeFile(
-          path.join(repo.path, '.gitattributes'),
-          '*.bin merge=binary\n'
-        )
-        await git(['add', '.'], repo.path, '')
-        await git(['commit', '-m', 'initial'], repo.path, '')
-        await git(['checkout', '-b', 'branch-a'], repo.path, '')
-        await writeFile(path.join(repo.path, 'foo.bin'), 'bar\n')
-        await git(['commit', '-a', '-m', 'second'], repo.path, '')
-        await git(['checkout', '-'], repo.path, '')
-        await writeFile(path.join(repo.path, 'foo.bin'), 'foozball\n')
-        await git(['commit', '-a', '-m', 'third'], repo.path, '')
-        await git(['merge', 'branch-a'], repo.path, '', {
-          expectedErrors: new Set([DugiteError.MergeConflicts]),
-        })
-
-        assert.deepStrictEqual(
-          await getBinaryPaths(repo, 'MERGE_HEAD', [
-            {
-              kind: 'entry',
-              path: 'foo.bin',
-              statusCode: 'UU',
-              submoduleStatusCode: '????',
-            },
-          ]),
-          ['foo.bin']
-        )
-      })
-    })
-
-    describe('in repo with text only files', () => {
-      it('returns an empty array', async t => {
-        const testRepoPath = await setupFixtureRepository(
-          t,
-          'repo-with-changes'
-        )
-        const repo = new Repository(testRepoPath, -1, null, false)
-        assert.equal((await getBinaryPaths(repo, 'HEAD', [])).length, 0)
-      })
-    })
-    describe('in repo with image changes', t => {
-      it('returns all changed image files', async t => {
-        const testRepoPath = await setupFixtureRepository(
-          t,
-          'repo-with-image-changes'
-        )
-        const repo = new Repository(testRepoPath, -1, null, false)
-        assert.deepStrictEqual(await getBinaryPaths(repo, 'HEAD', []), [
-          'modified-image.jpg',
-          'new-animated-image.gif',
-          'new-image.png',
-        ])
-      })
-    })
-    describe('in repo with merge conflicts on image files', () => {
-      it('returns all conflicted image files', async t => {
-        const testRepoPath = await setupFixtureRepository(
-          t,
-          'detect-conflict-in-binary-file'
-        )
-        const repo = new Repository(testRepoPath, -1, null, false)
-        await exec(['checkout', 'make-a-change'], repo.path)
-        await exec(['merge', 'master'], repo.path)
-
-        assert.deepStrictEqual(await getBinaryPaths(repo, 'MERGE_HEAD', []), [
-          'my-cool-image.png',
-        ])
-      })
     })
   })
 

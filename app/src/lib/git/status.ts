@@ -1,4 +1,3 @@
-import { getFilesWithConflictMarkers } from './diff-check'
 import {
   WorkingDirectoryStatus,
   WorkingDirectoryFileChange,
@@ -11,23 +10,23 @@ import {
   UnmergedEntrySummary,
 } from '../../models/status'
 import {
-  parsePorcelainStatus,
   mapStatus,
   IStatusEntry,
   IStatusHeader,
   isStatusHeader,
   isStatusEntry,
+  statusItemsFromBackend,
 } from '../status-parser'
+import { backend } from '../../backend/client'
+import {
+  type IRepositoryGitScope,
+  withRepositoryGitOperation,
+} from './repository-operation'
 import { DiffSelectionType, DiffSelection } from '../../models/diff'
 import { Repository } from '../../models/repository'
 import { IAheadBehind } from '../../models/branch'
 import { fatalError } from '../../lib/fatal-error'
-import { isMergeHeadSet, isSquashMsgSet } from './merge'
-import { getBinaryPaths } from './diff'
-import { getRebaseInternalState } from './rebase'
 import { RebaseInternalState } from '../../models/rebase'
-import { isCherryPickHeadFound } from './cherry-pick'
-import { git } from '.'
 
 /** The encapsulation of the result from 'git status' */
 export interface IStatusResult {
@@ -202,54 +201,105 @@ export async function getStatus(
 export async function getStatus(
   repository: Repository,
   includeUntracked: boolean,
+  rejectOnError: true,
+  forCreation: true
+): Promise<IStatusResult>
+export async function getStatus(
+  repository: Repository,
+  includeUntracked: boolean,
   rejectOnError: false
 ): Promise<IStatusResult | null>
 export async function getStatus(
   repository: Repository,
+  includeUntracked: boolean,
+  rejectOnError: true,
+  forCreation: boolean,
+  scope?: IRepositoryGitScope
+): Promise<IStatusResult>
+export async function getStatus(
+  repository: Repository,
+  includeUntracked: boolean,
+  rejectOnError: false,
+  forCreation?: boolean,
+  scope?: IRepositoryGitScope
+): Promise<IStatusResult | null>
+export async function getStatus(
+  repository: Repository,
   includeUntracked = true,
-  rejectOnError = false
+  rejectOnError = false,
+  forCreation = false,
+  scope?: IRepositoryGitScope
 ): Promise<IStatusResult | null> {
-  const args = [
-    '--no-optional-locks',
-    'status',
-    ...(includeUntracked ? ['--untracked-files=all'] : []),
-    '--branch',
-    '--porcelain=2',
-    '-z',
-  ]
-
-  const { stdout, exitCode } = await git(args, repository.path, 'getStatus', {
-    successExitCodes: new Set(rejectOnError ? [0] : [0, 128]),
-    encoding: 'buffer',
-  })
-
-  if (exitCode === 128) {
-    log.debug(
-      `'git status' returned 128 for '${repository.path}' and is likely missing its .git directory`
-    )
-    return null
+  const parsed = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    async () => {
+      try {
+        const records = await backend().detailedRepositoryStatus(
+          repository.path,
+          includeUntracked,
+          {},
+          forCreation
+        )
+        return statusItemsFromBackend(records)
+      } catch (error) {
+        if (rejectOnError) throw error
+        if (
+          error instanceof Error &&
+          'code' in error &&
+          (error.code === 'cancelled' || error.code === 'timeout')
+        ) {
+          throw error
+        }
+        const type = await backend().repositoryType(repository.path)
+        if (type.kind === 'missing' || type.kind === 'bare') return null
+        throw error
+      }
+    },
+    true,
+    undefined,
+    scope
+  )
+  if (parsed === undefined) {
+    throw new Error('The Rust backend is required for repository status')
   }
-
-  const parsed = parsePorcelainStatus(stdout)
+  if (parsed === null) return null
   const headers = parsed.filter(isStatusHeader)
   const entries = parsed.filter(isStatusEntry)
 
-  const mergeHeadFound = await isMergeHeadSet(repository)
+  const context = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () => backend().repositoryStatusContext(repository.path, forCreation),
+    true,
+    undefined,
+    scope
+  )
+  const mergeHeadFound = context.mergeHeadFound
   const conflictedFilesInIndex = entries.filter(e =>
     conflictStatusCodes.includes(e.statusCode)
   )
-  const rebaseInternalState = await getRebaseInternalState(repository)
+  const rebaseInternalState = context.rebaseInternalState
 
-  const conflictDetails = await getConflictDetails(
-    repository,
-    mergeHeadFound,
-    conflictedFilesInIndex,
-    rebaseInternalState
+  const resolvedConflictDetails = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () =>
+      getBridgeConflictDetails(
+        repository,
+        mergeHeadFound,
+        conflictedFilesInIndex,
+        rebaseInternalState,
+        forCreation
+      ),
+    true,
+    undefined,
+    scope
   )
 
   // Map of files keyed on their paths.
   const files = entries.reduce(
-    (files, entry) => buildStatusMap(files, entry, conflictDetails),
+    (files, entry) => buildStatusMap(files, entry, resolvedConflictDetails),
     new Map<string, WorkingDirectoryFileChange>()
   )
 
@@ -268,9 +318,9 @@ export async function getStatus(
 
   const workingDirectory = WorkingDirectoryStatus.fromFiles([...files.values()])
 
-  const isCherryPickingHeadFound = await isCherryPickHeadFound(repository)
+  const isCherryPickingHeadFound = context.isCherryPickingHeadFound
 
-  const squashMsgFound = await isSquashMsgSet(repository)
+  const squashMsgFound = context.squashMsgFound
 
   return {
     currentBranch,
@@ -389,114 +439,44 @@ function parseStatusHeader(results: IStatusHeadersData, header: IStatusHeader) {
   }
 }
 
-async function getMergeConflictDetails(
-  repository: Repository,
-  conflictedFilesInIndex: ReadonlyArray<IStatusEntry>
-) {
-  const conflictCountsByPath = await getFilesWithConflictMarkers(
-    repository.path
-  )
-  const binaryFilePaths = await getBinaryPaths(
-    repository,
-    'MERGE_HEAD',
-    conflictedFilesInIndex
-  )
-  return {
-    conflictCountsByPath,
-    binaryFilePaths,
-  }
-}
-
-async function getRebaseConflictDetails(
-  repository: Repository,
-  conflictedFilesInIndex: ReadonlyArray<IStatusEntry>
-) {
-  const conflictCountsByPath = await getFilesWithConflictMarkers(
-    repository.path
-  )
-  const binaryFilePaths = await getBinaryPaths(
-    repository,
-    'REBASE_HEAD',
-    conflictedFilesInIndex
-  )
-  return {
-    conflictCountsByPath,
-    binaryFilePaths,
-  }
-}
-
-/**
- * We need to do these operations to detect conflicts that were the result
- * of popping a stash into the index
- */
-async function getWorkingDirectoryConflictDetails(
-  repository: Repository,
-  conflictedFilesInIndex: ReadonlyArray<IStatusEntry>
-) {
-  const conflictCountsByPath = await getFilesWithConflictMarkers(
-    repository.path
-  )
-  let binaryFilePaths: ReadonlyArray<string> = []
-  try {
-    // its totally fine if HEAD doesn't exist, which throws an error
-    binaryFilePaths = await getBinaryPaths(
-      repository,
-      'HEAD',
-      conflictedFilesInIndex
-    )
-  } catch {}
-
-  return {
-    conflictCountsByPath,
-    binaryFilePaths,
-  }
-}
-
-/**
- * gets the conflicted files count and binary file paths in a given repository.
- * for computing an `IStatusResult`.
- *
- * @param repository to get details from
- * @param mergeHeadFound whether a merge conflict has been detected
- * @param conflictedFilesInIndex all files marked as being conflicted in the
- *                               index. Used to check for files using the binary
- *                               merge driver and whether it looks like a stash
- *                               has introduced conflicts
- * @param rebaseInternalState details about the current rebase operation (if
- * found)
- */
-async function getConflictDetails(
+async function getBridgeConflictDetails(
   repository: Repository,
   mergeHeadFound: boolean,
   conflictedFilesInIndex: ReadonlyArray<IStatusEntry>,
-  rebaseInternalState: RebaseInternalState | null
+  rebaseInternalState: RebaseInternalState | null,
+  forCreation = false
 ): Promise<ConflictFilesDetails> {
-  try {
-    if (mergeHeadFound) {
-      return await getMergeConflictDetails(repository, conflictedFilesInIndex)
-    }
-
-    if (rebaseInternalState !== null) {
-      return await getRebaseConflictDetails(repository, conflictedFilesInIndex)
-    }
-
-    // If there's conflicted files in the index but we don't have a merge head
-    // or a rebase internal state, then we're likely in a situation where a
-    // stash has introduced conflicts
-    if (conflictedFilesInIndex.length > 0) {
-      return await getWorkingDirectoryConflictDetails(
-        repository,
-        conflictedFilesInIndex
-      )
-    }
-  } catch (error) {
-    log.error(
-      'Unexpected error from git operations in getConflictDetails',
-      error
+  if (
+    !mergeHeadFound &&
+    rebaseInternalState === null &&
+    conflictedFilesInIndex.length === 0
+  ) {
+    return { conflictCountsByPath: new Map(), binaryFilePaths: [] }
+  }
+  const kind = mergeHeadFound
+    ? 'merge'
+    : rebaseInternalState !== null
+      ? 'rebase'
+      : 'working'
+  const details = forCreation
+    ? await backend().repositoryConflictDetails(repository.path, kind, true)
+    : await backend().repositoryConflictDetails(repository.path, kind)
+  const counts = new Map<string, number>()
+  for (const [, path] of details.check.matchAll(
+    /^(.+):\d+: leftover conflict marker/gm
+  )) {
+    counts.set(path, (counts.get(path) ?? 0) + 1)
+  }
+  const binary = new Set(
+    Array.from(
+      details.numstat.matchAll(/-\t-\t(?:\0.+\0)?([^\0]*)/gi),
+      match => match[1]
     )
+  )
+  const attrs = details.attributes.split('\0')
+  for (let i = 0; i + 2 < attrs.length; i += 3) {
+    if (attrs[i + 1] === 'merge' && attrs[i + 2] === 'binary')
+      binary.add(attrs[i])
   }
-  return {
-    conflictCountsByPath: new Map<string, number>(),
-    binaryFilePaths: new Array<string>(),
-  }
+  return { conflictCountsByPath: counts, binaryFilePaths: [...binary] }
 }

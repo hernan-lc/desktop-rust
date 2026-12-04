@@ -1,107 +1,110 @@
-import { git } from './core'
-import { GitError } from 'dugite'
 import { Repository } from '../../models/repository'
+import { Branch, BranchType, ITrackingBranch } from '../../models/branch'
+import { backend } from '../../backend/client'
 import {
-  Branch,
-  BranchType,
-  IBranchTip,
-  ITrackingBranch,
-} from '../../models/branch'
-import { createForEachRefParser } from './git-delimiter-parser'
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /** Get all the branches. */
 export async function getBranches(
   repository: Repository,
+  scope?: IRepositoryGitScope,
   ...prefixes: string[]
 ): Promise<ReadonlyArray<Branch>> {
-  const { formatArgs, parse } = createForEachRefParser({
-    fullName: '%(refname)',
-    shortName: '%(refname:short)',
-    upstreamShortName: '%(upstream:short)',
-    sha: '%(objectname)',
-    symRef: '%(symref)',
-  })
-
   if (!prefixes || !prefixes.length) {
     prefixes = ['refs/heads', 'refs/remotes']
   }
 
-  // TODO: use expectedErrors here to handle a specific error
-  // see https://github.com/desktop/desktop/pull/5299#discussion_r206603442 for
-  // discussion about what needs to change
-  const result = await git(
-    ['for-each-ref', ...formatArgs, ...prefixes],
+  const read = () => backend().repositoryBranches(repository.path, prefixes)
+  const mapBranches = (
+    branches: ReadonlyArray<{
+      readonly name: string
+      readonly upstream: string | null
+      readonly oid: string
+      readonly ref: string
+    }>
+  ) =>
+    branches.map(
+      branch =>
+        new Branch(
+          branch.name,
+          branch.upstream,
+          { sha: branch.oid },
+          branch.ref.startsWith('refs/heads')
+            ? BranchType.Local
+            : BranchType.Remote,
+          branch.ref
+        )
+    )
+
+  return withRepositoryGitOperation(
     repository.path,
-    'getBranches',
-    { expectedErrors: new Set([GitError.NotAGitRepository]) }
+    'read',
+    async () => mapBranches(await read()),
+    true,
+    undefined,
+    scope
   )
-
-  if (result.gitError === GitError.NotAGitRepository) {
-    return []
-  }
-
-  const branches = []
-
-  for (const ref of parse(result.stdout)) {
-    // excude symbolic refs from the branch list
-    if (ref.symRef.length > 0) {
-      continue
-    }
-
-    const tip: IBranchTip = { sha: ref.sha }
-
-    const type = ref.fullName.startsWith('refs/heads')
-      ? BranchType.Local
-      : BranchType.Remote
-
-    const upstream =
-      ref.upstreamShortName.length > 0 ? ref.upstreamShortName : null
-
-    branches.push(new Branch(ref.shortName, upstream, tip, type, ref.fullName))
-  }
-
-  return branches
 }
 
 /**
  * Gets all branches that differ from their upstream (i.e. they're ahead,
  * behind or both), excluding the current branch.
- * Useful to narrow down a list of branches that could potentially be fast
- * forwarded.
- *
- * @param repository Repository to get the branches from.
  */
 export async function getBranchesDifferingFromUpstream(
-  repository: Repository
+  repository: Repository,
+  scope?: IRepositoryGitScope
 ): Promise<ReadonlyArray<ITrackingBranch>> {
-  const { formatArgs, parse } = createForEachRefParser({
-    fullName: '%(refname)',
-    sha: '%(objectname)', // SHA
-    upstream: '%(upstream)',
-    symref: '%(symref)',
-    head: '%(HEAD)',
-  })
-
   const prefixes = ['refs/heads', 'refs/remotes']
 
-  const result = await git(
-    ['for-each-ref', ...formatArgs, ...prefixes],
+  const read = () => backend().repositoryBranches(repository.path, prefixes)
+  const mapBranches = (
+    branches: ReadonlyArray<{
+      readonly ref: string
+      readonly oid: string
+      readonly upstream_ref: string | null
+      readonly current: boolean
+    }>
+  ) =>
+    trackingBranches(
+      branches.map(branch => ({
+        fullName: branch.ref,
+        sha: branch.oid,
+        upstream: branch.upstream_ref ?? '',
+        symref: '',
+        head: branch.current ? '*' : ' ',
+      }))
+    )
+
+  return withRepositoryGitOperation(
     repository.path,
-    'getBranchesDifferingFromUpstream',
-    { expectedErrors: new Set([GitError.NotAGitRepository]) }
+    'read',
+    async () => mapBranches(await read()),
+    true,
+    undefined,
+    scope
   )
+}
 
-  if (result.gitError === GitError.NotAGitRepository) {
-    return []
-  }
+interface ITrackingRef {
+  readonly fullName: string
+  readonly sha: string
+  readonly upstream: string
+  readonly symref: string
+  readonly head: string
+}
 
+function trackingBranches(
+  refs: ReadonlyArray<ITrackingRef>
+): ReadonlyArray<ITrackingBranch> {
   const localBranches = []
   const remoteBranchShas = new Map<string, string>()
 
   // First we need to collect the relevant info from the command output:
   // - For local branches with upstream: name, ref, SHA and the upstream.
   // - For remote branches we only need the sha (and the ref as key).
-  for (const ref of parse(result.stdout)) {
+  for (const ref of refs) {
     if (ref.symref.length > 0 || ref.head === '*') {
       // Exclude symbolic refs and the current branch
       continue

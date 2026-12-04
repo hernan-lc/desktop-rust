@@ -1,19 +1,17 @@
-import { copyFile, mkdir, readFile, rm, writeFile } from 'fs/promises'
-import { lstatSync } from 'fs'
 import { CommitIdentity } from '../../../models/commit-identity'
-import { join } from 'path'
 import {
   IAssistedCommitHead,
   IAssistedCommitSnapshot,
   IValidatedAssistedCommitPlan,
 } from '../../../models/assisted-commit'
+import { backend } from '../../../backend/client'
+import { joinUserHostPath } from '../../path-basename'
 import { formatCommitMessage } from '../../format-commit-message'
-import { isErrnoException } from '../../errno-exception'
-import { HookCallbackOptions } from '../core'
+import { HookCallbackOptions, TerminalOutput } from '../core'
 import { getAuthorIdentity, getCommitterIdentity } from '../var'
 import { updateRefWithVerification, withRefLock } from '../update-ref'
 import { IOwnedFileLease, releaseOwnedFileLock } from '../owned-file-lock'
-import { captureFileVersionFence } from '../file-version-fence'
+import { AssistedCommitFileVersionMismatchError } from '../file-version-fence'
 import {
   AssistedCommitError,
   checkAssistedCommitCancellation,
@@ -21,22 +19,21 @@ import {
   IAssistedCommitRecoveryToken,
 } from './error'
 import {
+  assistedCommitGitRoutingEnvironment,
   ensureNoRepositoryOperation,
   gitPath,
   indexStatesEqual,
   installIndex,
   IOwnedIndexLock,
   lockIndex,
-  privateGit,
+  objectReadEnvironment,
   readHead,
   readIndexState,
-  readOptionalFile,
   releaseIndexLock,
-  removeGitLineEnding,
   verifyHead,
   verifyIndex,
   verifySelectedFiles,
-  verifySelectedFileVersionsSync,
+  verifySelectedFileVersions,
 } from './git'
 import { IAssistedCommitOperationOptions } from './progress'
 import { disposeAssistedCommitSnapshot } from './snapshot'
@@ -87,104 +84,52 @@ export async function getAssistedCommitExecutionMetadata(
     )
   }
   const configuration = { env: data.environment }
-  const messages: string[] = []
-  const directory = join(data.temporaryDirectory, 'message-validation')
-  const preview = {
-    repository: data.repository,
-    environment: {
-      ...data.environment,
-      GIT_DIR: directory,
-      GIT_COMMON_DIR: directory,
-      GIT_INDEX_FILE: join(directory, 'index'),
-    },
-  }
   data.phase = 'validating'
-  let failure: unknown
-  let failed = false
   try {
     checkAssistedCommitCancellation(options.signal)
     const author = await getAuthorIdentity(data.repository, configuration)
     const committer = await getCommitterIdentity(data.repository, configuration)
-    await mkdir(join(directory, 'objects'), { recursive: true })
-    await mkdir(join(directory, 'refs', 'heads'), { recursive: true })
-    await copyFile(
-      join(data.temporaryDirectory, 'config'),
-      join(directory, 'config')
-    )
-    await writeFile(
-      join(directory, 'HEAD'),
-      snapshot.originalHead.sha === null
-        ? 'ref: refs/heads/message-validation\n'
-        : `${snapshot.originalHead.sha}\n`
-    )
-    const noHooks = [
-      '-c',
-      `core.hooksPath=${join(directory, 'no-hooks')}`,
-      '-c',
-      'commit.gpgsign=false',
-    ]
-    for (const [index, commit] of validated.plan.commits.entries()) {
+    const inputMessages: string[] = []
+    for (const commit of validated.plan.commits) {
       checkAssistedCommitCancellation(options.signal)
-      const message = await formatCommitMessage(
-        data.repository,
-        {
-          summary: commit.title,
-          description: commit.description ?? '',
-          trailers: data.request.trailers,
-        },
-        configuration
+      inputMessages.push(
+        await formatCommitMessage(
+          data.repository,
+          {
+            summary: commit.title,
+            description: commit.description ?? '',
+            trailers: data.request.trailers,
+          },
+          configuration,
+          data.scope
+        )
       )
-      await privateGit(
-        preview,
-        [...noHooks, 'read-tree', validated.trees[index]],
-        'assistedCommitMessageValidationTree'
-      )
-      await privateGit(
-        preview,
-        [
-          ...noHooks,
-          'commit',
-          '--allow-empty',
-          '--no-verify',
-          '-F',
-          '-',
-          ...(data.request.signOffCommits ? ['--signoff'] : []),
-        ],
-        'assistedCommitNativeMessageValidation',
-        { stdin: message }
-      )
-      const object = await privateGit(
-        preview,
-        ['cat-file', 'commit', 'HEAD'],
-        'assistedCommitReadValidatedMessage'
-      )
-      const separator = object.stdout.indexOf('\n\n')
+    }
+    const objects = await backend().repositoryAssistedCommitValidateMessages(
+      data.repository.path,
+      snapshot.originalHead.sha,
+      validated.trees,
+      inputMessages,
+      data.request.signOffCommits,
+      objectReadEnvironment(data.environment),
+      options.signal
+    )
+    const messages: string[] = []
+    for (const object of objects) {
+      const stdout = object.toString('utf8')
+      const separator = stdout.indexOf('\n\n')
       if (separator === -1) {
         throw new AssistedCommitError(
           'commit-failed',
           'Could not read complete native commit message'
         )
       }
-      messages.push(object.stdout.slice(separator + 2))
+      messages.push(stdout.slice(separator + 2))
       checkAssistedCommitCancellation(options.signal)
     }
     return { author, committer, messages }
-  } catch (error) {
-    failed = true
-    failure = error
-    throw error
   } finally {
-    try {
-      await rm(directory, { recursive: true, force: true })
-    } catch (error) {
-      throw new AssistedCommitError(
-        'cleanup-failed',
-        'Could not clean up private native message validation',
-        { cause: failed ? new AggregateError([failure, error]) : error }
-      )
-    } finally {
-      data.phase = 'captured'
-    }
+    data.phase = 'captured'
   }
 }
 
@@ -234,13 +179,10 @@ async function cleanupOwnedLocks(
 }
 
 async function privateTip(data: IAssistedCommitData): Promise<string | null> {
-  const result = await privateGit(
-    data,
-    ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}'],
-    'assistedCommitPrivateTip',
-    { successExitCodes: new Set([0, 1]) }
+  return backend().repositoryAssistedCommitPrivateTip(
+    data.repository.path,
+    objectReadEnvironment(data.environment)
   )
-  return result.exitCode === 0 ? removeGitLineEnding(result.stdout) : null
 }
 
 async function verifyCreatedCommit(
@@ -249,38 +191,31 @@ async function verifyCreatedCommit(
   parent: string | null,
   tree: string
 ): Promise<IAssistedCommitCreatedCommit> {
-  const replacements = await privateGit(
-    data,
-    ['replace', '--list'],
-    'assistedCommitVerifyPrivateHistory'
-  )
-  if (
-    replacements.stdout.length > 0 ||
-    (await readOptionalFile(
-      join(data.temporaryDirectory, 'info', 'grafts')
-    )) !== null
-  ) {
+  const verification =
+    await backend().repositoryAssistedCommitVerifyCreatedCommit(
+      data.repository.path,
+      sha,
+      parent,
+      tree,
+      objectReadEnvironment(data.environment)
+    )
+  if (verification.replacementOrGraft) {
     throw new AssistedCommitError(
       'commit-failed',
       'A hook introduced private replacement or grafted history'
     )
   }
-  const object = await privateGit(
-    data,
-    ['--no-replace-objects', 'cat-file', 'commit', sha],
-    'assistedCommitVerifyCommit'
-  )
-  const separator = object.stdout.indexOf('\n\n')
-  const header = object.stdout.slice(0, separator).split('\n')
+  const stdout = verification.object.toString('utf8')
+  const separator = stdout.indexOf('\n\n')
+  const header = stdout.slice(0, separator).split('\n')
   const parents: string[] = []
   let parentEnd = 1
   while (header[parentEnd]?.startsWith('parent ')) {
     parents.push(header[parentEnd].slice(7))
     parentEnd++
   }
-  const message = object.stdout.slice(separator + 2)
+  const message = stdout.slice(separator + 2)
   if (
-    !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ||
     separator === -1 ||
     header[0] !== `tree ${tree}` ||
     parents.length !== (parent === null ? 0 : 1) ||
@@ -293,12 +228,7 @@ async function verifyCreatedCommit(
       `Git or a hook created unexpected commit content or history (${sha})`
     )
   }
-  const indexTree = await privateGit(
-    data,
-    ['write-tree'],
-    'assistedCommitVerifyHookIndex'
-  )
-  if (removeGitLineEnding(indexTree.stdout) !== tree) {
+  if (verification.hookIndexTree !== tree) {
     throw new AssistedCommitError(
       'commit-failed',
       'A hook staged content outside the planned cumulative tree'
@@ -360,7 +290,9 @@ async function recover(
         ownedTip,
         data.snapshot.originalHead.sha,
         'rollback: interrupted assisted commits',
-        () => verifyHead(data, ownedTip)
+        () => verifyHead(data, ownedTip),
+        assistedCommitGitRoutingEnvironment(),
+        data.scope
       )
       await verifyHead(data, data.snapshot.originalHead.sha)
       history = 'restored'
@@ -383,7 +315,7 @@ async function recover(
     }
   }
   try {
-    const current = await readIndexState(data.indexPath)
+    const current = await readIndexState(data.repository, data.indexPath)
     if (!indexStatesEqual(current, data.originalIndex)) {
       if (history === 'interfered') {
         index = 'interfered'
@@ -447,7 +379,7 @@ async function recover(
   } catch (error) {
     errors.push(error)
     try {
-      const current = await readIndexState(data.indexPath)
+      const current = await readIndexState(data.repository, data.indexPath)
       index = indexStatesEqual(current, data.originalIndex)
         ? attemptedIndexRestoration
           ? 'restored'
@@ -510,7 +442,6 @@ export async function executeAssistedCommitPlan(
   let installedIndex: IIndexState | undefined
   const ownedLocks: IOwnedFileLease[] = []
   const callbackErrors: unknown[] = []
-  let hookAborted = false
   try {
     checkAssistedCommitCancellation(options.signal)
     await verifyHead(data, expectedTip)
@@ -528,7 +459,8 @@ export async function executeAssistedCommitPlan(
             description: commit.description ?? '',
             trailers: data.request.trailers,
           },
-          { env: data.environment }
+          { env: data.environment },
+          data.scope
         )
       )
     }
@@ -554,74 +486,134 @@ export async function executeAssistedCommitPlan(
           'The private transaction HEAD changed unexpectedly'
         )
       }
-      const configuration = [
-        '-c',
-        `core.hooksPath=${join(data.temporaryDirectory, 'no-hooks')}`,
-      ]
-      await privateGit(
-        data,
-        [...configuration, 'read-tree', tree],
-        'assistedCommitPrepareCommit'
+      const prepared = await backend().repositoryAssistedCommitIndexTree(
+        data.repository.path,
+        tree,
+        {
+          useEnvironmentIndex: true,
+          environment: objectReadEnvironment(data.environment),
+        }
       )
+      if (prepared.tree !== tree) {
+        throw new AssistedCommitError(
+          'commit-failed',
+          'Could not prepare the planned cumulative commit tree'
+        )
+      }
       checkAssistedCommitCancellation(options.signal)
-      const args = [
-        'commit',
-        '-F',
-        '-',
-        ...(data.request.skipCommitHooks ? ['--no-verify'] : []),
-        ...(data.request.signOffCommits ? ['--signoff'] : []),
-        ...(snapshot.analysis.changes.length === 0 &&
-        data.request.allowEmptyCommit
-          ? ['--allow-empty']
-          : []),
-      ]
       let commitError: unknown
+      const outputChunks: Buffer[] = []
+      const outputListeners = new Set<(chunk: TerminalOutput) => void>()
+      const notifyOutput = (bytes: Uint8Array) => {
+        const chunk = Buffer.from(bytes)
+        outputChunks.push(chunk)
+        for (const listener of outputListeners) {
+          try {
+            listener(chunk)
+          } catch {
+            /* Output observers cannot terminate a commit. */
+          }
+        }
+      }
       try {
-        await privateGit(data, args, 'assistedCommitCreateCommit', {
-          stdin: messages[index],
-          interceptHooks: [
-            'pre-commit',
-            'prepare-commit-msg',
-            'commit-msg',
-            'post-commit',
-            'pre-auto-gc',
-          ],
-          onHookProgress: progress => {
+        options.onTerminalOutputAvailable?.(listener => {
+          for (const chunk of outputChunks) {
             try {
-              options.onHookProgress?.(progress)
-            } catch (error) {
-              callbackErrors.push(error)
+              listener(chunk)
+            } catch {
+              /* Output observers cannot terminate a commit. */
             }
-          },
-          onHookFailure:
-            options.onHookFailure === undefined
-              ? undefined
-              : async (name, output) => {
-                  const cancelled = () => options.signal?.aborted === true
-                  if (cancelled()) {
-                    return 'abort'
-                  }
-                  try {
-                    const result = await options.onHookFailure?.(name, output)
-                    hookAborted = result === 'abort'
-                    return cancelled() || result !== 'ignore'
-                      ? 'abort'
-                      : 'ignore'
-                  } catch (error) {
-                    callbackErrors.push(error)
-                    return 'abort'
-                  }
-                },
-          onTerminalOutputAvailable: subscribe => {
-            try {
-              options.onTerminalOutputAvailable?.(subscribe)
-            } catch (error) {
-              callbackErrors.push(error)
-            }
-          },
+          }
+          outputListeners.add(listener)
+          return { unsubscribe: () => outputListeners.delete(listener) }
         })
       } catch (error) {
+        callbackErrors.push(error)
+      }
+      let hookAbortRequested = false
+      let hookAborted = false
+      const hookCancellation = new AbortController()
+      let activeHook: object | undefined
+      try {
+        const result = await backend().repositoryAssistedCommitCreate(
+          data.repository.path,
+          messages[index],
+          {
+            skipHooks: data.request.skipCommitHooks,
+            signOff: data.request.signOffCommits,
+            allowEmpty:
+              snapshot.analysis.changes.length === 0 &&
+              data.request.allowEmptyCommit,
+            environment: objectReadEnvironment(data.environment),
+            signal: hookCancellation.signal,
+            onHookProgress: progress => {
+              const token = {}
+              activeHook = progress.status === 'started' ? token : undefined
+              try {
+                options.onHookProgress?.(
+                  progress.status === 'started'
+                    ? {
+                        hookName: progress.hookName,
+                        status: 'started',
+                        abort: () => {
+                          if (activeHook !== token) return
+                          hookAbortRequested = true
+                          if (
+                            progress.hookName === 'pre-commit' ||
+                            progress.hookName === 'prepare-commit-msg' ||
+                            progress.hookName === 'commit-msg'
+                          ) {
+                            hookCancellation.abort()
+                          }
+                        },
+                      }
+                    : { hookName: progress.hookName, status: progress.status }
+                )
+              } catch (error) {
+                callbackErrors.push(error)
+              }
+            },
+            ...(options.onHookFailure === undefined
+              ? {}
+              : {
+                  onHookFailure: async (name: string, output: Uint8Array) => {
+                    const cancelled = () =>
+                      hookAbortRequested || options.signal?.aborted === true
+                    if (cancelled()) {
+                      return 'abort' as const
+                    }
+                    try {
+                      const decision = await options.onHookFailure?.(
+                        name,
+                        Buffer.from(output)
+                      )
+                      if (cancelled()) {
+                        return 'abort' as const
+                      }
+                      hookAborted = decision === 'abort'
+                      return decision === 'ignore'
+                        ? ('ignore' as const)
+                        : ('abort' as const)
+                    } catch (error) {
+                      callbackErrors.push(error)
+                      return 'abort' as const
+                    }
+                  },
+                }),
+            onOutput: output => notifyOutput(output.bytes),
+          }
+        )
+        if (result.code !== 0) {
+          commitError = new Error(
+            result.stderr.toString('utf8') ||
+              result.stdout.toString('utf8') ||
+              `Unknown error (exit code ${result.code})`
+          )
+        }
+      } catch (error) {
         commitError = error
+      } finally {
+        activeHook = undefined
       }
       // Even a failing command can have advanced its private ref. Always observe
       // it after Git settles; never infer ownership from commit's console output.
@@ -637,6 +629,9 @@ export async function executeAssistedCommitPlan(
         await options.onVerifyCommit?.(createdCommit)
       }
       checkAssistedCommitCancellation(options.signal)
+      if (hookAbortRequested) {
+        throw new AssistedCommitError('cancelled', 'Assisted commit cancelled')
+      }
       if (
         commitError !== undefined ||
         callbackErrors.length > 0 ||
@@ -672,7 +667,9 @@ export async function executeAssistedCommitPlan(
             await verifyIndex(data)
             await verifySelectedFiles(data)
             checkAssistedCommitCancellation(options.signal)
-          }
+          },
+          assistedCommitGitRoutingEnvironment(),
+          data.scope
         )
       } catch (error) {
         try {
@@ -702,28 +699,18 @@ export async function executeAssistedCommitPlan(
       })
       checkAssistedCommitCancellation(options.signal)
     }
-    const finalIndexPath = join(data.temporaryDirectory, 'final-index')
-    const configuration = [
-      '-c',
-      `core.hooksPath=${join(data.temporaryDirectory, 'no-hooks')}`,
-    ]
-    await privateGit(
-      data,
-      [...configuration, 'read-tree', snapshot.selectedTree],
-      'assistedCommitFinalIndex',
+    const finalIndexResult = await backend().repositoryAssistedCommitIndexTree(
+      data.repository.path,
+      snapshot.selectedTree,
       {
-        env: { GIT_INDEX_FILE: finalIndexPath },
+        includeIndex: true,
+        environment: objectReadEnvironment(data.environment),
       }
     )
-    const finalTree = await privateGit(
-      data,
-      [...configuration, 'write-tree'],
-      'assistedCommitCheckFinalIndex',
-      {
-        env: { GIT_INDEX_FILE: finalIndexPath },
-      }
-    )
-    if (removeGitLineEnding(finalTree.stdout) !== snapshot.selectedTree) {
+    if (
+      finalIndexResult.tree !== snapshot.selectedTree ||
+      finalIndexResult.index === null
+    ) {
       throw new AssistedCommitError(
         'commit-failed',
         'A hook changed the final index synchronization tree'
@@ -733,7 +720,7 @@ export async function executeAssistedCommitPlan(
     await verifySelectedFiles(data)
     checkAssistedCommitCancellation(options.signal)
     installedIndex = {
-      bytes: await readFile(finalIndexPath),
+      bytes: finalIndexResult.index,
       mode:
         data.originalIndex.bytes === null
           ? lock.stat.mode & 0o777
@@ -831,13 +818,13 @@ export async function executeAssistedCommitPlan(
       allErrors.length > 0
         ? 'recovery-failed'
         : error instanceof AssistedCommitError
-        ? error.code
-        : 'commit-failed',
+          ? error.code
+          : 'commit-failed',
       allErrors.length > 0
         ? 'Assisted commit interrupted; external interference or cleanup failure prevented complete recovery'
         : error instanceof Error
-        ? error.message
-        : 'Assisted commit failed',
+          ? error.message
+          : 'Assisted commit failed',
       { cause: error, recovery: fullRecovery }
     )
   }
@@ -1032,9 +1019,9 @@ export async function acceptVerifiedAssistedCommitTransaction(
  */
 export async function prepareAssistedCommitTransactionForPush(
   result: IAssistedCommitResult,
-  verifyDestination: () => Promise<() => void>,
+  verifyDestination: () => Promise<IPushEntryVerification>,
   options: IAssistedCommitOperationOptions = {}
-): Promise<() => void> {
+): Promise<IPushEntryVerification> {
   const transaction = completedTransactions.get(result)
   if (transaction === undefined || transaction.recovering) {
     throw new AssistedCommitError(
@@ -1042,9 +1029,11 @@ export async function prepareAssistedCommitTransactionForPush(
       'Assisted commit result is unavailable for push acceptance'
     )
   }
+  const fenceIds: string[] = []
+  const releaseFenceIds: string[] = []
   let indexLock: IOwnedIndexLock | undefined
-  let verifyBacking: (() => void) | undefined
-  let verifyRemote: (() => void) | undefined
+  let verifyBacking: (() => Promise<void>) | undefined
+  let remote: IPushEntryVerification | undefined
   let failed = false
   let failure: unknown
   try {
@@ -1063,18 +1052,38 @@ export async function prepareAssistedCommitTransactionForPush(
           result.head.ref ?? 'HEAD'
         )
         const packedRefs = await gitPath(data.repository, 'packed-refs')
-        verifyBacking = await captureFileVersionFence([
-          data.repository.path,
-          join(data.repository.path, '.git'),
-          data.gitDirectory,
-          join(data.gitDirectory, 'HEAD'),
-          join(data.gitDirectory, 'commondir'),
-          join(data.gitDirectory, 'gitdir'),
-          refPath,
-          packedRefs,
-          data.indexPath,
-        ])
-        verifyRemote = await verifyDestination()
+        const backingFence =
+          await backend().repositoryAssistedCommitFenceCapture(
+            data.repository.path,
+            [
+              data.repository.path,
+              joinUserHostPath(data.repository.path, '.git'),
+              data.gitDirectory,
+              joinUserHostPath(data.gitDirectory, 'HEAD'),
+              joinUserHostPath(data.gitDirectory, 'commondir'),
+              joinUserHostPath(data.gitDirectory, 'gitdir'),
+              refPath,
+              packedRefs,
+              data.indexPath,
+            ],
+            'versions',
+            4096
+          )
+        fenceIds.push(backingFence)
+        releaseFenceIds.push(backingFence)
+        verifyBacking = async () => {
+          const mismatched =
+            await backend().repositoryAssistedCommitFenceVerify(
+              data.repository.path,
+              backingFence
+            )
+          if (mismatched !== null) {
+            throw new AssistedCommitFileVersionMismatchError(mismatched)
+          }
+        }
+        remote = await verifyDestination()
+        fenceIds.push(...remote.fenceIds)
+        releaseFenceIds.push(...remote.releaseFenceIds)
         await ensureNoRepositoryOperation(data.repository)
         await verifyHead(data, transaction.expectedTip)
         await verifyIndex(data, transaction.installedIndex)
@@ -1082,7 +1091,7 @@ export async function prepareAssistedCommitTransactionForPush(
         checkAssistedCommitCancellation(options.signal)
         guard.assertHeld()
         try {
-          verifyBacking()
+          await verifyBacking()
         } catch (error) {
           throw new AssistedCommitError(
             'repository-changed',
@@ -1090,7 +1099,7 @@ export async function prepareAssistedCommitTransactionForPush(
             { cause: error }
           )
         }
-        verifyRemote()
+        await remote.verify()
       },
       owned => transaction.ownedLocks.push(owned)
     )
@@ -1099,6 +1108,16 @@ export async function prepareAssistedCommitTransactionForPush(
   } catch (error) {
     failed = true
     failure = error
+    await Promise.all(
+      releaseFenceIds.map(fenceId =>
+        backend()
+          .repositoryAssistedCommitFenceRelease(
+            transaction.data.repository.path,
+            fenceId
+          )
+          .catch(() => {})
+      )
+    )
     throw error
   } finally {
     if (indexLock !== undefined) {
@@ -1114,15 +1133,15 @@ export async function prepareAssistedCommitTransactionForPush(
     }
   }
   const backing = verifyBacking
-  const remote = verifyRemote
-  if (backing === undefined || remote === undefined) {
+  const destination = remote
+  if (backing === undefined || destination === undefined) {
     throw new AssistedCommitError(
       'disposed',
       'Push verification did not finish'
     )
   }
   let entered = false
-  return function acceptPushEntrySync() {
+  const enter = async () => {
     if (
       entered ||
       completedTransactions.get(result) !== transaction ||
@@ -1135,7 +1154,7 @@ export async function prepareAssistedCommitTransactionForPush(
     }
     checkAssistedCommitCancellation(options.signal)
     try {
-      backing()
+      await backing()
     } catch (error) {
       throw new AssistedCommitError(
         'repository-changed',
@@ -1143,42 +1162,52 @@ export async function prepareAssistedCommitTransactionForPush(
         { cause: error }
       )
     }
-    verifyAssistedPushParentsSync(transaction.data)
-    verifySelectedFileVersionsSync(transaction.data)
-    remote()
+    await verifyAssistedPushParents(transaction.data)
+    await verifySelectedFileVersions(transaction.data)
+    await destination.verify()
     finalizeAssistedCommitTransaction(result)
     entered = true
   }
+  return {
+    verify: enter,
+    fenceIds: [...new Set(fenceIds)],
+    releaseFenceIds: [...new Set(releaseFenceIds)],
+  }
+}
+
+/** A push-entry verification plus the host fence ids it certifies. */
+export interface IPushEntryVerification {
+  readonly verify: () => Promise<void>
+  readonly fenceIds: ReadonlyArray<string>
+  readonly releaseFenceIds: ReadonlyArray<string>
 }
 
 /** A matching leaf inode cannot authorize a newly substituted symlink ancestor. */
-function verifyAssistedPushParentsSync(data: IAssistedCommitData): void {
+async function verifyAssistedPushParents(
+  data: IAssistedCommitData
+): Promise<void> {
   const parents = new Set(
     data.files.flatMap(({ file }) => {
       const parts = file.path.split('/')
       return parts
         .slice(0, -1)
         .map((_, index) =>
-          join(data.snapshot.repositoryPath, ...parts.slice(0, index + 1))
+          joinUserHostPath(
+            data.snapshot.repositoryPath,
+            ...parts.slice(0, index + 1)
+          )
         )
     })
   )
-  for (const path of parents) {
-    try {
-      // eslint-disable-next-line no-sync
-      const stat = lstatSync(path)
-      if (!stat.isDirectory() || stat.isSymbolicLink()) {
-        throw new AssistedCommitError(
-          'unsafe-selection',
-          `Selected path has an unsafe ancestor at push entry: ${path}`
-        )
-      }
-    } catch (error) {
-      if (isErrnoException(error) && error.code === 'ENOENT') {
-        continue
-      }
-      throw error
-    }
+  const result = await backend().repositoryAssistedCommitPushParentsVerify(
+    data.repository.path,
+    [...parents]
+  )
+  if (result.kind === 'unsafe') {
+    throw new AssistedCommitError(
+      'unsafe-selection',
+      `Selected path has an unsafe ancestor at push entry: ${result.path}`
+    )
   }
 }
 

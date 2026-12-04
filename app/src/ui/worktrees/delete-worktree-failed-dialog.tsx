@@ -1,13 +1,16 @@
 import * as React from 'react'
-import * as Path from 'path'
+import { platformPathBasename } from '../../lib/path-basename'
 
 import { Dialog, DialogContent, DialogFooter } from '../dialog'
 import { Ref } from '../lib/ref'
 import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
-import { Repository } from '../../models/repository'
+import type { Repository } from '../../models/repository'
 import { getUnderlyingError, isRawGitError } from '../app-error'
 import { Terminal } from '../terminal'
-import { IDeleteWorktreeOptions, WorktreeEntry } from '../../models/worktree'
+import type {
+  IDeleteWorktreeOptions,
+  WorktreeEntry,
+} from '../../models/worktree'
 
 interface IDeleteWorktreeFailedDialogProps {
   readonly repository: Repository
@@ -44,7 +47,7 @@ export class DeleteWorktreeFailedDialog extends React.Component<
   }
 
   public render() {
-    const name = Path.basename(this.props.worktreePath)
+    const name = platformPathBasename(this.props.worktreePath)
 
     return (
       <Dialog

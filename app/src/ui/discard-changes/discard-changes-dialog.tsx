@@ -1,13 +1,12 @@
 import * as React from 'react'
 
-import { Repository } from '../../models/repository'
-import { Dispatcher } from '../dispatcher'
-import { WorkingDirectoryFileChange } from '../../models/status'
+import type { Repository } from '../../models/repository'
+import type { Dispatcher } from '../dispatcher'
+import type { WorkingDirectoryFileChange } from '../../models/status'
 import { Dialog, DialogContent, DialogFooter } from '../dialog'
-import { PathText } from '../lib/path-text'
 import { Checkbox, CheckboxValue } from '../lib/checkbox'
-import { TrashNameLabel } from '../lib/context-menu'
 import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
+import { backend } from '../../backend/client'
 
 interface IDiscardChangesProps {
   readonly repository: Repository
@@ -33,25 +32,74 @@ interface IDiscardChangesState {
   readonly isDiscardingChanges: boolean
 
   readonly confirmDiscardChanges: boolean
+  readonly nativePreview: {
+    readonly basis: string
+    readonly files: ReadonlyArray<string>
+  } | null
+  readonly nativeError: string | null
+  readonly loadingPreview: boolean
 }
-
-/**
- * If we're discarding any more than this number, we won't bother listing them
- * all.
- */
-const MaxFilesToList = 10
 
 /** A component to confirm and then discard changes. */
 export class DiscardChanges extends React.Component<
   IDiscardChangesProps,
   IDiscardChangesState
 > {
+  private mounted = false
+  private previewGeneration = 0
   public constructor(props: IDiscardChangesProps) {
     super(props)
 
     this.state = {
       isDiscardingChanges: false,
       confirmDiscardChanges: this.props.confirmDiscardChanges,
+      nativePreview: null,
+      nativeError: null,
+      loadingPreview: true,
+    }
+  }
+
+  public componentDidMount() {
+    this.mounted = true
+    void this.loadNativePreview()
+  }
+
+  public componentDidUpdate(prevProps: IDiscardChangesProps) {
+    if (
+      prevProps.repository.path !== this.props.repository.path ||
+      prevProps.files !== this.props.files
+    )
+      void this.loadNativePreview()
+  }
+
+  public componentWillUnmount() {
+    this.mounted = false
+    this.previewGeneration++
+  }
+
+  private async loadNativePreview() {
+    const generation = ++this.previewGeneration
+    this.setState({
+      loadingPreview: true,
+      nativeError: null,
+      nativePreview: null,
+    })
+    try {
+      const preview = await backend().repositoryDiscardBatchPreview(
+        this.props.repository.path,
+        this.props.files.map(file => file.path)
+      )
+      if (this.mounted && generation === this.previewGeneration)
+        this.setState({ nativePreview: preview, loadingPreview: false })
+    } catch (error) {
+      if (this.mounted && generation === this.previewGeneration)
+        this.setState({
+          loadingPreview: false,
+          nativeError:
+            error instanceof Error
+              ? error.message
+              : 'Could not review these changes.',
+        })
     }
   }
 
@@ -90,8 +138,7 @@ export class DiscardChanges extends React.Component<
         <DialogContent>
           {this.renderFileList()}
           <p id="discard-changes-confirmation-message">
-            Changes can be restored by retrieving them from the {TrashNameLabel}
-            .
+            A backup will be available in Recovery history.
           </p>
           {this.renderConfirmDiscardChanges()}
         </DialogContent>
@@ -100,7 +147,9 @@ export class DiscardChanges extends React.Component<
           <OkCancelButtonGroup
             destructive={true}
             okButtonText={this.getOkButtonLabel()}
-            okButtonDisabled={isDiscardingChanges}
+            okButtonDisabled={
+              isDiscardingChanges || this.state.nativePreview === null
+            }
             cancelButtonDisabled={isDiscardingChanges}
           />
         </DialogFooter>
@@ -130,37 +179,44 @@ export class DiscardChanges extends React.Component<
   }
 
   private renderFileList() {
-    if (this.props.files.length > MaxFilesToList) {
+    if (this.state.loadingPreview)
       return (
-        <p id="discard-changes-confirmation-file-list">
-          Are you sure you want to discard all {this.props.files.length} changed
-          files?
+        <p id="discard-changes-confirmation-file-list">Reviewing changes…</p>
+      )
+    if (this.state.nativeError !== null)
+      return (
+        <p id="discard-changes-confirmation-file-list" role="alert">
+          {this.state.nativeError}
         </p>
       )
-    } else {
-      return (
-        <div id="discard-changes-confirmation-file-list">
-          <p>Are you sure you want to discard all changes to:</p>
-          <div className="file-list">
-            <ul>
-              {this.props.files.map(p => (
-                <li key={p.id}>
-                  <PathText path={p.path} />
-                </li>
-              ))}
-            </ul>
-          </div>
+    return (
+      <div id="discard-changes-confirmation-file-list">
+        <p>Discard changes to these files?</p>
+        <div className="file-list">
+          <ul>
+            {this.state.nativePreview?.files.map(path => (
+              <li key={path}>
+                <bdi
+                  style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+                >
+                  {path}
+                </bdi>
+              </li>
+            ))}
+          </ul>
         </div>
-      )
-    }
+      </div>
+    )
   }
 
   private discard = async () => {
+    if (this.state.nativePreview === null) return
     this.setState({ isDiscardingChanges: true })
 
     await this.props.dispatcher.discardChanges(
       this.props.repository,
-      this.props.files
+      this.props.files,
+      this.state.nativePreview?.basis
     )
 
     this.props.onConfirmDiscardChangesChanged(this.state.confirmDiscardChanges)

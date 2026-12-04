@@ -1,36 +1,37 @@
-import { Account } from '../../models/account'
-import { Branch } from '../../models/branch'
-import { IRemote } from '../../models/remote'
-import { IPushProgress } from '../../models/progress'
-import { AssistedCommitRunOutcome } from '../../models/assisted-commit-run'
-import { PushOptions } from '../git'
-import {
+import type { Account } from '../../models/account'
+import type { Branch } from '../../models/branch'
+import type { IRemote } from '../../models/remote'
+import type { IPushProgress } from '../../models/progress'
+import type { AssistedCommitRunOutcome } from '../../models/assisted-commit-run'
+import type { PushOptions } from '../git'
+import type {
   AssistedCommitPushDestination,
   IAssistedCommitPublicationResources,
 } from '../git/assisted-commit-push'
-import {
+import type {
   IAssistedCommitHead,
   IAssistedCommitSnapshot,
   IValidatedAssistedCommitPlan,
 } from '../../models/assisted-commit'
-import { CloningRepository } from '../../models/cloning-repository'
-import { ICommitContext } from '../../models/commit'
-import { ICopilotAssistedCommitRequest } from '../../models/copilot-assisted-commit'
-import { Repository } from '../../models/repository'
-import { WorkingDirectoryFileChange } from '../../models/status'
-import { IRepositoryState } from '../app-state'
-import { IBYOKProvider } from '../copilot/byok'
-import {
+import type { CloningRepository } from '../../models/cloning-repository'
+import type { ICommitContext } from '../../models/commit'
+import type { ICopilotAssistedCommitRequest } from '../../models/copilot-assisted-commit'
+import type { Repository } from '../../models/repository'
+import type { WorkingDirectoryFileChange } from '../../models/status'
+import type { IRepositoryState } from '../app-state'
+import type { IBYOKProvider } from '../copilot/byok'
+import type {
   IAssistedCommitCleanupToken,
   IAssistedCommitRecovery,
   IAssistedCommitRecoveryToken,
   IAssistedCommitResult,
 } from '../git/assisted-commit'
-import {
+import type {
   IAssistedCommitGitLease,
   IRepositoryGitResourceProtection,
+  IRepositoryGitScope,
 } from '../git/repository-operation'
-import {
+import type {
   CopilotModelRequest,
   CopilotModelSelections,
 } from '../stores/copilot-store'
@@ -49,10 +50,17 @@ export interface IAssistedCommitRepository {
   readonly recordPush: (repository: Repository) => void
   readonly refresh: (
     repository: Repository,
-    clearPartialState: boolean
+    clearPartialState: boolean,
+    scope?: IRepositoryGitScope
   ) => Promise<void>
-  readonly refreshAll: (repository: Repository) => Promise<void>
-  readonly loadHistory: (repository: Repository) => Promise<void>
+  readonly refreshAll: (
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ) => Promise<void>
+  readonly loadHistory: (
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ) => Promise<void>
   readonly recordCommit: (
     repository: Repository,
     initialState: IRepositoryState,
@@ -162,8 +170,8 @@ export type AssistedCommitPushOutcome =
 export interface IAssistedCommitPushObserver {
   readonly onProgress: (progress: IPushProgress) => void
   readonly onPushed: () => void
-  readonly completePublication?: () => Promise<void>
-  readonly verifyFollowUpOwner?: () => void
+  readonly completePublication?: (scope?: IRepositoryGitScope) => Promise<void>
+  readonly verifyFollowUpOwner?: () => void | Promise<void>
 }
 
 /** Completion of one exact run or manual-consumption owner. */

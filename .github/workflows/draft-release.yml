@@ -52,19 +52,19 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version-file: '.nvmrc'
-          cache: npm
-          cache-dependency-path: |
-            package-lock.json
-            app/package-lock.json
-            vendor/*/package-lock.json
+
+      - name: Prepare Rust compiler
+        run: rustup default stable
 
       - name: Install dependencies
-        run: npm ci
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Determine previous and next versions
         id: version
         run: >
-          npm exec -- ts-node -P script/tsconfig.json script/draft-release/ci.ts
+          node --import @oxc-node/core/register script/draft-release/ci.ts
           version ${{ inputs.channel }}
 
       - name: Generate release notes (beta only)
@@ -92,7 +92,7 @@ jobs:
         run: |
           if [ "$CHANNEL" = "production" ]; then
             # Production: aggregate existing beta entries via shared script
-            ENTRIES=$(npm exec --silent -- ts-node -P script/tsconfig.json \
+            ENTRIES=$(node --import @oxc-node/core/register \
               script/draft-release/ci.ts changelog-entries "$PREVIOUS")
           else
             # Beta: extract descriptions from structured JSON output
@@ -174,19 +174,15 @@ jobs:
             git checkout -b "$BRANCH"
           fi
 
-          # Bump app/package.json and its lockfile, and update changelog.json
-          npm exec --silent -- ts-node -P script/tsconfig.json \
+          # Bump app/package.json and update changelog.json
+          node --import @oxc-node/core/register \
             script/draft-release/ci.ts prepare "$NEXT_VERSION" "$ENTRIES"
 
-          # Ensure changelog.json passes Prettier (ci.ts writes with
-          # JSON.stringify which differs from Prettier's formatting)
-          npm exec -- prettier --write changelog.json
+          # Format the changelog with the project formatter.
+          node --import @oxc-node/core/register \
+            script/draft-release/format-json-cli.ts changelog.json
 
           git add app/package.json changelog.json
-          # Release refs from before the npm migration have no npm lockfile.
-          if [ -f app/package-lock.json ]; then
-            git add app/package-lock.json
-          fi
           git commit -m "Draft release $NEXT_VERSION"
           git push origin "$BRANCH"
           echo "✅ Pushed $BRANCH — release-pr.yml will create the draft PR"

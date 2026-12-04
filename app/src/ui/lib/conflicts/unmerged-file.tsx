@@ -7,7 +7,6 @@ import {
   ManualConflict,
   GitStatusEntry,
 } from '../../../models/status'
-import { join } from 'path'
 import { Repository } from '../../../models/repository'
 import { Dispatcher } from '../../dispatcher'
 import { showContextualMenu } from '../../../lib/menu-item'
@@ -28,6 +27,7 @@ import {
   getLabelForManualResolutionOption,
 } from '../../../lib/status'
 import { revealInFileManager } from '../../../lib/app-shell'
+import { joinRepositoryFilePath } from '../../../lib/path-basename'
 import { DialogPreferredFocusClassName } from '../../dialog'
 
 const defaultConflictsResolvedMessage = 'No conflicts remaining'
@@ -90,8 +90,7 @@ export const renderUnmergedFile: React.FunctionComponent<{
       path: props.path,
       status: props.status,
       resolvedExternalEditor: props.resolvedExternalEditor,
-      onOpenEditorClick: () =>
-        props.openFileInExternalEditor(join(props.repository.path, props.path)),
+      onOpenEditorClick: () => props.openFileInExternalEditor(props.path),
       repository: props.repository,
       dispatcher: props.dispatcher,
       ourBranch: props.ourBranch,
@@ -406,7 +405,10 @@ const makeMarkerConflictDropdownClickHandler = (
   ) => void
 ) => {
   return () => {
-    const absoluteFilePath = join(repository.path, relativeFilePath)
+    const absoluteFilePath = joinRepositoryFilePath(
+      repository.path,
+      relativeFilePath
+    )
     const items: IMenuItem[] = [
       {
         label: OpenWithDefaultProgramLabel,

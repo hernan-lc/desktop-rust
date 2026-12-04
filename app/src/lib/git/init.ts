@@ -1,11 +1,8 @@
 import { getDefaultBranch } from '../helpers/default-branch'
-import { git } from './core'
+import { backend } from '../../backend/client'
 
 /** Init a new git repository in the given path. */
 export async function initGitRepository(path: string): Promise<void> {
-  await git(
-    ['-c', `init.defaultBranch=${await getDefaultBranch()}`, 'init'],
-    path,
-    'initGitRepository'
-  )
+  const branch = await getDefaultBranch()
+  await backend().initializeDesktopRepository(path, branch)
 }

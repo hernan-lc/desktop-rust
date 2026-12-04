@@ -1,20 +1,31 @@
-import { git } from './core'
 import { Repository } from '../../models/repository'
+import { backend } from '../../backend/client'
 
-interface ILFSTrackOutput {
-  readonly patterns: ReadonlyArray<{
-    readonly tracked: boolean
-  }>
+let lfsAvailable: Promise<boolean> | undefined
+
+/**
+ * Whether the `git lfs` command exists. The bundled Git always shipped with
+ * Git LFS; a system Git may not have it installed, in which case `git lfs`
+ * is an unknown command. Checked once per run.
+ */
+export function isLFSAvailable(): Promise<boolean> {
+  lfsAvailable ??= backend()
+    .lfsAvailable()
+    .catch(error => {
+      lfsAvailable = undefined
+      throw error
+    })
+  return lfsAvailable
 }
 
 /** Install the global LFS filters. */
 export async function installGlobalLFSFilters(force: boolean): Promise<void> {
-  const args = ['lfs', 'install', '--skip-repo']
-  if (force) {
-    args.push('--force')
+  if (!(await isLFSAvailable())) {
+    log.warn('Git LFS is not installed, skipping global LFS filter setup')
+    return
   }
 
-  await git(args, __dirname, 'installGlobalLFSFilter')
+  await backend().installGlobalLfsFilters(force)
 }
 
 /** Install LFS hooks in the repository. */
@@ -22,39 +33,21 @@ export async function installLFSHooks(
   repository: Repository,
   force: boolean
 ): Promise<void> {
-  const args = ['lfs', 'install']
-  if (force) {
-    args.push('--force')
+  if (!(await isLFSAvailable())) {
+    log.warn('Git LFS is not installed, skipping LFS hook setup')
+    return
   }
 
-  await git(args, repository.path, 'installLFSHooks')
+  await backend().installRepositoryLfsHooks(repository.path, force)
 }
 
 /** Is the repository configured to track any paths with LFS? */
 export async function isUsingLFS(repository: Repository): Promise<boolean> {
-  const env = {
-    GIT_LFS_TRACK_NO_INSTALL_HOOKS: '1',
-  }
-  const result = await git(
-    ['lfs', 'track', '--json'],
-    repository.path,
-    'isUsingLFS',
-    {
-      env,
-    }
-  )
-
-  try {
-    const output = JSON.parse(result.stdout) as Partial<ILFSTrackOutput>
-
-    if (!Array.isArray(output.patterns)) {
-      return false
-    }
-
-    return output.patterns.some(pattern => pattern.tracked)
-  } catch {
+  if (!(await isLFSAvailable())) {
     return false
   }
+
+  return backend().repositoryUsesLfs(repository.path)
 }
 
 /**
@@ -70,31 +63,10 @@ export async function isTrackedByLFS(
   repository: Repository,
   path: string
 ): Promise<boolean> {
-  const { stdout } = await git(
-    ['check-attr', 'filter', path],
-    repository.path,
-    'checkAttrForLFS'
-  )
-
-  // "git check-attr -a" will output every filter it can find in .gitattributes
-  // and it looks like this:
-  //
-  // README.md: diff: lfs
-  // README.md: merge: lfs
-  // README.md: text: unset
-  // README.md: filter: lfs
-  //
-  // To verify git-lfs this test will just focus on that last row, "filter",
-  // and the value associated with it. If nothing is found in .gitattributes
-  // the output will look like this
-  //
-  // README.md: filter: unspecified
-
-  const lfsFilterRegex = /: filter: lfs/
-
-  const match = lfsFilterRegex.exec(stdout)
-
-  return match !== null
+  const result = await backend().repositoryLfsFileTracking(repository.path, [
+    path,
+  ])
+  return result[0]
 }
 
 /**
@@ -108,15 +80,16 @@ export async function filesNotTrackedByLFS(
   repository: Repository,
   filePaths: ReadonlyArray<string>
 ): Promise<ReadonlyArray<string>> {
-  const filesNotTrackedByGitLFS = new Array<string>()
-
-  for (const file of filePaths) {
-    const isTracked = await isTrackedByLFS(repository, file)
-
-    if (!isTracked) {
-      filesNotTrackedByGitLFS.push(file)
-    }
+  const untracked: string[] = []
+  for (let offset = 0; offset < filePaths.length; offset += 1000) {
+    const paths = filePaths.slice(offset, offset + 1000)
+    const tracked = await backend().repositoryLfsFileTracking(
+      repository.path,
+      paths
+    )
+    paths.forEach((path, index) => {
+      if (!tracked[index]) untracked.push(path)
+    })
   }
-
-  return filesNotTrackedByGitLFS
+  return untracked
 }

@@ -64,6 +64,17 @@ export class CloningRepositoriesStore extends BaseStore {
         branch: options.branch,
         defaultBranch: options.defaultBranch,
         fallbackAccount,
+        ...(assignment != null &&
+        Number.isSafeInteger(assignment.account.id) &&
+        assignment.account.id > 0
+          ? {
+              account: {
+                endpoint: assignment.account.endpoint,
+                login: assignment.account.login,
+                id: assignment.account.id,
+              },
+            }
+          : {}),
       }
       await cloneRepo(url, path, cloneOptions, progress => {
         this.stateByID.set(repository.id, progress)

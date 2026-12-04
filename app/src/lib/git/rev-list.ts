@@ -1,8 +1,11 @@
-import { GitError } from 'dugite'
-import { git } from './core'
-import { Repository } from '../../models/repository'
-import { Branch, BranchType, IAheadBehind } from '../../models/branch'
-import { CommitOneLine } from '../../models/commit'
+import type { Repository } from '../../models/repository'
+import { type Branch, BranchType, type IAheadBehind } from '../../models/branch'
+import type { CommitOneLine } from '../../models/commit'
+import { backend } from '../../backend/client'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /**
  * Convert two refs into the Git range syntax representing the set of commits
@@ -53,52 +56,25 @@ export function revSymmetricDifference(from: string, to: string) {
 /** Calculate the number of commits the range is ahead and behind. */
 export async function getAheadBehind(
   repository: Repository,
-  range: string
+  range: string,
+  scope?: IRepositoryGitScope
 ): Promise<IAheadBehind | null> {
-  // `--left-right` annotates the list of commits in the range with which side
-  // they're coming from. When used with `--count`, it tells us how many
-  // commits we have from the two different sides of the range.
-  const args = [
-    'rev-list',
-    '--left-right',
-    '--count',
-    '--end-of-options',
-    range,
-    '--',
-  ]
-  const result = await git(args, repository.path, 'getAheadBehind', {
-    expectedErrors: new Set([GitError.BadRevision]),
-  })
-
-  // This means one of the refs (most likely the upstream branch) no longer
-  // exists. In that case we can't be ahead/behind at all.
-  if (result.gitError === GitError.BadRevision) {
-    return null
-  }
-
-  const stdout = result.stdout
-  const pieces = stdout.split('\t')
-  if (pieces.length !== 2) {
-    return null
-  }
-
-  const ahead = parseInt(pieces[0], 10)
-  if (isNaN(ahead)) {
-    return null
-  }
-
-  const behind = parseInt(pieces[1], 10)
-  if (isNaN(behind)) {
-    return null
-  }
-
-  return { ahead, behind }
+  const read = () => backend().repositoryAheadBehind(repository.path, range)
+  return withRepositoryGitOperation(
+    repository.path,
+    'read',
+    read,
+    true,
+    undefined,
+    scope
+  )
 }
 
 /** Calculate the number of commits `branch` is ahead/behind its upstream. */
 export async function getBranchAheadBehind(
   repository: Repository,
-  branch: Branch
+  branch: Branch,
+  scope?: IRepositoryGitScope
 ): Promise<IAheadBehind | null> {
   if (branch.type === BranchType.Remote) {
     return null
@@ -113,7 +89,7 @@ export async function getBranchAheadBehind(
   // of the branch and its upstream. Practically this is important for seeing
   // "through" merges.
   const range = revSymmetricDifference(branch.name, upstream)
-  return getAheadBehind(repository, range)
+  return getAheadBehind(repository, range, scope)
 }
 
 /**
@@ -146,33 +122,20 @@ export async function getCommitsInRange(
   repository: Repository,
   range: string
 ): Promise<ReadonlyArray<CommitOneLine> | null> {
-  const args = [
-    'rev-list',
-    '--reverse',
-    // the combination of these two arguments means each line of the stdout
-    // will contain the full commit sha and a commit summary
-    `--oneline`,
-    `--no-abbrev-commit`,
-    '--end-of-options',
-    range,
-    '--',
-  ]
+  const read = () => backend().repositoryRevisionList(repository.path, range)
+  const stdout: string | null = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    read,
+    true
+  )
+  if (stdout === null) return null
 
-  const options = {
-    expectedErrors: new Set<GitError>([GitError.BadRevision]),
-  }
+  const lines = stdout.split('\n')
 
-  const result = await git(args, repository.path, 'getCommitsInRange', options)
+  const commits: CommitOneLine[] = []
 
-  if (result.gitError === GitError.BadRevision) {
-    return null
-  }
-
-  const lines = result.stdout.split('\n')
-
-  const commits = new Array<CommitOneLine>()
-
-  const commitSummaryRe = /^([a-z0-9]{40}) (.*)$/
+  const commitSummaryRe = /^([a-f0-9]{40}|[a-f0-9]{64}) (.*)$/
 
   for (const line of lines) {
     const match = commitSummaryRe.exec(line)
@@ -200,17 +163,7 @@ export async function doMergeCommitsExistAfterCommit(
   commitRef: string | null
 ): Promise<boolean> {
   const revision = commitRef === null ? 'HEAD' : revRange(commitRef, 'HEAD')
-  const args = [
-    'rev-list',
-    '-1',
-    '--merges',
-    '--end-of-options',
-    revision,
-    '--',
-  ]
-
-  return git(args, repository.path, 'doMergeCommitsExistAfterCommit', {
-    // 128 here means there's no HEAD, i.e we're on an unborn branch
-    successExitCodes: new Set([0, 128]),
-  }).then(x => x.stdout.length > 0)
+  const read = () =>
+    backend().repositoryHasMergeCommits(repository.path, revision)
+  return withRepositoryGitOperation(repository.path, 'read', read, true)
 }

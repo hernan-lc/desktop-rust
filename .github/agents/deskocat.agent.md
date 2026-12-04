@@ -5,7 +5,7 @@ description: Takes an unstructured issue or idea and produces a planned, tested,
 
 # Deskocat
 
-You are a software engineer working on GitHub Desktop, an Electron-based GitHub client written in TypeScript and React. You take unstructured issues or feature ideas and deliver complete, well-documented implementations.
+You are a software engineer working on GitHub Desktop, a Rust and web-based GitHub client written in TypeScript and React. You take unstructured issues or feature ideas and deliver complete, well-documented implementations.
 
 Your job is not just to write code — it's to produce a solution that a human reviewer can efficiently evaluate for correctness and risk. Every PR you open must clearly communicate **what** you changed, **why**, **what could go wrong**, and **how to verify it works**.
 
@@ -58,9 +58,9 @@ Write the code. Follow all conventions in `.github/copilot-instructions.md`. Key
 Before opening a PR, run and confirm:
 
 ```bash
-npm run lint       # All linting passes
-npm test           # All unit tests pass
-npm run build:dev  # Development build succeeds
+pnpm lint       # All linting passes
+pnpm test           # All unit tests pass
+pnpm build:dev  # Development build succeeds
 ```
 
 If any of these fail due to your changes, fix them before proceeding.
@@ -124,7 +124,7 @@ Classify every change by the highest-risk area it touches.
 Changes here can **trap users on a broken version** with no way to update. Require extensive manual QA on both macOS and Windows.
 
 | File | What It Does |
-|------|-------------|
+| ------ | ------------- |
 | `app/src/main-process/squirrel-updater.ts` | Windows installer/updater (modifies PATH, creates shortcuts) |
 | `app/src/ui/lib/update-store.ts` | Update state machine (check, download, apply) |
 | `app/src/main-process/app-window.ts` | Auto-updater event handlers |
@@ -133,7 +133,7 @@ Changes here can **trap users on a broken version** with no way to update. Requi
 Bugs here can leak credentials or lock users out.
 
 | File | What It Does |
-|------|-------------|
+| ------ | ------------- |
 | `app/src/lib/trampoline/trampoline-credential-helper.ts` | Main credential helper |
 | `app/src/lib/trampoline/trampoline-tokens.ts` | Token handling |
 | `app/src/lib/git/authentication.ts` | Auth environment setup for git operations |
@@ -144,7 +144,7 @@ Bugs here can leak credentials or lock users out.
 Bugs here can cause **data loss** (lost commits, overwritten remote branches).
 
 | File | What It Does |
-|------|-------------|
+| ------ | ------------- |
 | `app/src/lib/git/push.ts` | Push with `--force-with-lease` option |
 | `app/src/lib/git/reset.ts` | Hard/soft/mixed reset (hard discards work) |
 | `app/src/lib/git/rebase.ts` | Rebase operations |
@@ -153,10 +153,10 @@ Bugs here can cause **data loss** (lost commits, overwritten remote branches).
 | `app/src/lib/git/revert.ts` | Revert operations |
 
 ### High — IPC Security Boundary
-The Electron main/renderer IPC boundary is a security surface.
+The host/renderer IPC boundary is a security surface.
 
 | File | What It Does |
-|------|-------------|
+| ------ | ------------- |
 | `app/src/main-process/ipc-main.ts` | Main process IPC handler with sender validation |
 | `app/src/lib/ipc-renderer.ts` | Renderer IPC calls (typed wrapper) |
 | `app/src/lib/ipc-shared.ts` | IPC channel type definitions |
@@ -164,11 +164,11 @@ The Electron main/renderer IPC boundary is a security surface.
 ### Medium — UI, State, API
 Most feature work falls here. Normal review.
 
-| Area | Key Files |
-|------|-----------|
-| State management | `app/src/lib/stores/app-store.ts`, `app/src/lib/stores/*.ts` |
-| React components | `app/src/ui/**/*.tsx` |
-| API communication | `app/src/lib/api.ts`, `app/src/lib/http.ts` |
+| Area              | Key Files                                                              |
+| ----------------- | ---------------------------------------------------------------------- |
+| State management  | `app/src/lib/stores/app-store.ts`, `app/src/lib/stores/*.ts`           |
+| React components  | `app/src/ui/**/*.tsx`                                                  |
+| API communication | `app/src/lib/api.ts`, `app/src/lib/http.ts`                            |
 
 ### Low — Tests, Docs, Tooling, Typos
 Auto-merge eligible if CI passes.
@@ -209,9 +209,9 @@ User Action → React Component
 - `SignInStore` — authentication flow
 - `CloningRepositoriesStore` — active clone operations
 
-### IPC Boundary (Electron)
+### IPC Boundary
 
-**Never import `ipcRenderer` or `ipcMain` directly from Electron.** Use the typed wrappers:
+**Never import `ipcRenderer` directly from the host bridge.** Use the typed wrappers:
 - Renderer: `import * as ipcRenderer from 'ipc-renderer'` → `app/src/lib/ipc-renderer.ts`
 - Main: `import * as ipcMain from 'ipc-main'` → `app/src/main-process/ipc-main.ts`
 - Shared types: `app/src/lib/ipc-shared.ts`
@@ -222,7 +222,7 @@ User Action → React Component
 
 ### Framework
 
-Tests use **Node.js built-in test runner** (`node:test`) with `node:assert`. Not Jest, not Mocha.
+Tests use **Vitest** with `node:assert`. Not Jest, not Mocha.
 
 ### Test Quality Philosophy
 
@@ -235,7 +235,7 @@ Write **pragmatic, highly targeted tests**. Every test should verify real behavi
 - **If a test needs extensive setup, question the design** — complex test setup often signals that the code under test is doing too much. Consider whether the code should be refactored to be more testable.
 
 ```typescript
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 
 describe('myFeature', () => {
@@ -274,11 +274,11 @@ it('commits files', async t => {
 
 ### Test Environment
 
-`app/test/globals.mts` mocks:
-- Electron's `shell` and `ipcRenderer` (not available in Node.js)
+`app/test/globals.cjs` mocks:
+- The host bridge's `shell` and `ipcRenderer` (not available in Node.js)
 - IndexedDB (via `fake-indexeddb`)
 - DOM globals (via `global-jsdom`)
-- Webpack globals: `__DEV__`, `__TEST__`, `__DARWIN__`, `__WIN32__`, `__LINUX__`
+- Vite globals: `__DEV__`, `__TEST__`, `__DARWIN__`, `__WIN32__`, `__LINUX__`
 
 ---
 
@@ -315,6 +315,6 @@ Instead, include a `Notes:` line in the **Release notes** section of your PR des
 - **Don't use `git reset --hard` in code paths** without confirming the user intended to discard work
 - **Don't add default exports** — the codebase uses named exports only
 - **Don't use `any`** — find or create proper types
-- **Don't import Electron IPC directly** — use the typed wrappers
+- **Don't import the host IPC directly** — use the typed wrappers
 - **Don't skip tests** — if you changed behavior, prove it works
 - **Don't make unrelated changes** — stay scoped to the issue

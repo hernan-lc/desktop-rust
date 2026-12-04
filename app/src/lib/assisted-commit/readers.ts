@@ -1,19 +1,23 @@
 import { GitError } from '../git/core'
-import { GitError as DugiteError } from 'dugite'
-import { AssistedCommitPushError } from '../git/assisted-commit-push'
+import { GitErrorKind } from '../git/error-kind'
+import {
+  AssistedCommitPushError,
+  hasAssistedCommitPushOwnerProof,
+} from '../git/assisted-commit-push'
 import {
   verifyAcceptedOwner,
   withAcceptedSpawnFence,
   withAcceptedAliasFence,
 } from './push-ownership'
 import { Repository } from '../../models/repository'
-import { WorkingDirectoryFileChange } from '../../models/status'
+import type { WorkingDirectoryFileChange } from '../../models/status'
 import { ChangesSelectionKind } from '../app-state'
 import { assistedCommitErrorCauses } from '../assisted-commit-run'
 import { ErrorWithMetadata } from '../error-with-metadata'
-import { IStatusResult } from '../git'
+import type { IStatusResult } from '../git'
 import { AssistedCommitError } from '../git/assisted-commit'
 import {
+  type IRepositoryGitScope,
   getAssistedCommitProtectedPaths,
   isRepositoryGitPaused,
   protectAssistedCommitResources,
@@ -21,16 +25,16 @@ import {
   withRepositoryGitOperation,
 } from '../git/repository-operation'
 import { updateChangedFiles } from '../stores/updates/changes-state'
-import { AssistedCommitContext } from './context'
-import { AssistedCommitSelection } from './selection'
+import type { AssistedCommitContext } from './context'
+import type { AssistedCommitSelection } from './selection'
 import { updateWorkingDirectorySelectionDiff } from './selection-display'
-import { AssistedCommitState } from './state'
+import type { AssistedCommitState } from './state'
 import {
   createAssistedCommitSettlement,
-  IAssistedCommitConfiguration,
-  IAssistedCommitRepository,
-  IAssistedCommitRun,
-  IAssistedCommitSettlement,
+  type IAssistedCommitConfiguration,
+  type IAssistedCommitRepository,
+  type IAssistedCommitRun,
+  type IAssistedCommitSettlement,
 } from './types'
 
 /** Owns associated readers, deferred refresh delivery and manual selection consumption. */
@@ -66,11 +70,12 @@ export class AssistedCommitReaders {
   /** Refresh only the original accepted owner, including after pathname resolution. */
   public async refresh(
     repository: Repository,
-    operation: () => Promise<void>
+    operation: () => Promise<void>,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     const run = this.state.selectionOwner(repository)
     try {
-      verifyAcceptedOwner(run)
+      await verifyAcceptedOwner(run)
     } catch (error) {
       this.invalidate(repository, run, error)
       try {
@@ -87,27 +92,34 @@ export class AssistedCommitReaders {
       run?.finalized && run.pushDestination?.kind === 'configured'
         ? run.pushDestination.path
         : repository.path
-    if (isRepositoryGitPaused(executionPath)) {
+    if (isRepositoryGitPaused(executionPath, scope)) {
       this.deferRefresh(repository)
       return
     }
     return withRepositoryGitOperation(
       executionPath,
       'read',
-      () => withAcceptedSpawnFence(run, operation),
+      () => withAcceptedSpawnFence(run, operation, scope),
       false,
-      () => verifyAcceptedOwner(run)
+      () => verifyAcceptedOwner(run),
+      scope
     )
   }
 
   /** History selection delivery waits for the exact run's complete lifetime. */
-  public async loadHistory(repository: Repository): Promise<void> {
+  public async loadHistory(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const run = this.state.runs.get(repository.id)
     if (run !== undefined && (!run.finished || run.lease !== undefined)) {
       this.deferredHistory.set(repository.id, repository)
     } else {
       this.deferredHistory.delete(repository.id)
-      await this.repository.loadHistory(this.repository.getCurrent(repository))
+      await this.repository.loadHistory(
+        this.repository.getCurrent(repository),
+        scope
+      )
     }
   }
 
@@ -128,15 +140,16 @@ export class AssistedCommitReaders {
   public async read<T>(
     repository: Repository,
     run: IAssistedCommitRun | undefined,
-    operation: () => Promise<T>
+    operation: (scope: IRepositoryGitScope | undefined) => Promise<T>,
+    scope?: IRepositoryGitScope
   ): Promise<T> {
     const manual = this.manualSettlements.get(repository.id)
     if (manual?.repositoryPath === repository.path) {
       await manual.settlement.done
-      return this.read(repository, run, operation)
+      return this.read(repository, run, operation, scope)
     }
     try {
-      verifyAcceptedOwner(run)
+      await verifyAcceptedOwner(run)
     } catch (error) {
       this.invalidate(repository, run, error)
       try {
@@ -160,7 +173,7 @@ export class AssistedCommitReaders {
         this.selections.hasRestored(file.selection)
       )
     ) {
-      return operation()
+      return operation(scope)
     }
     const readers = this.state.selectionReaders.get(repository.id) ?? {
       pending: new Set<Promise<void>>(),
@@ -182,16 +195,23 @@ export class AssistedCommitReaders {
         executionPath,
         'read',
         () =>
-          withRepositoryGitErrorPropagation(() =>
-            withAcceptedSpawnFence(run, operation)
+          withRepositoryGitErrorPropagation(
+            strictScope => withAcceptedSpawnFence(run, operation, strictScope),
+            scope
           ),
         false,
-        () => verifyAcceptedOwner(run)
+        () => verifyAcceptedOwner(run),
+        scope
       )
-      verifyAcceptedOwner(run)
+      await verifyAcceptedOwner(run)
       return result
     } catch (error) {
-      this.invalidate(repository, run, error)
+      // A busy rejection means admission never happened: nothing was read,
+      // no partial state exists, and the run's own scoped machinery remains
+      // the selection authority — there is nothing to invalidate.
+      if (!(error instanceof AssistedCommitError && error.code === 'busy')) {
+        this.invalidate(repository, run, error)
+      }
       throw error
     } finally {
       readers.pending.delete(done)
@@ -252,17 +272,25 @@ export class AssistedCommitReaders {
   }
 
   /** Drain every admitted selection reader before sealing the run's settlement. */
-  public async finish(run: IAssistedCommitRun): Promise<void> {
+  public async finish(
+    run: IAssistedCommitRun,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     try {
-      verifyAcceptedOwner(run)
+      await verifyAcceptedOwner(run)
       await this.updateDiff(run.repository)
       do {
         while (run.selectionReaders.size > 0) {
           await Promise.all([...run.selectionReaders])
         }
         if (!run.finalized && run.selectionFence !== undefined) {
-          await withRepositoryGitOperation(run.repository.path, 'read', () =>
-            this.selections.verifyFence(run)
+          await withRepositoryGitOperation(
+            run.repository.path,
+            'read',
+            () => this.selections.verifyFence(run),
+            false,
+            undefined,
+            scope
           )
         }
       } while (run.selectionReaders.size > 0)
@@ -279,7 +307,8 @@ export class AssistedCommitReaders {
   /** Deliver deferred history once; failed visualization retains its request. */
   public async resumeHistory(
     repository: Repository,
-    retainedRun?: IAssistedCommitRun
+    retainedRun?: IAssistedCommitRun,
+    scope?: IRepositoryGitScope
   ): Promise<ErrorWithMetadata | undefined> {
     const deferred = this.deferredHistory.get(repository.id)
     const assisted = this.state.runs.get(repository.id)
@@ -288,7 +317,12 @@ export class AssistedCommitReaders {
       retainedRun.pushDestination?.kind === 'configured'
         ? retainedRun
         : assisted?.finalized && assisted.pushDestination?.kind === 'configured'
-        ? assisted
+          ? assisted
+          : undefined
+    const fencedAccepted =
+      accepted !== undefined &&
+      hasAssistedCommitPushOwnerProof(accepted.pushDestination)
+        ? accepted
         : undefined
     if (
       deferred === undefined ||
@@ -316,23 +350,34 @@ export class AssistedCommitReaders {
     }
     this.historyReaders.add(repository.id)
     try {
-      verifyAcceptedOwner(accepted)
+      await verifyAcceptedOwner(fencedAccepted)
       const execution = accepted?.repository ?? deferred
-      const read = () =>
-        withRepositoryGitErrorPropagation(() =>
-          this.repository.loadHistory(this.repository.getCurrent(execution))
+      const read = (readScope: IRepositoryGitScope | undefined) =>
+        withRepositoryGitErrorPropagation(
+          strictScope =>
+            this.repository.loadHistory(
+              this.repository.getCurrent(execution),
+              strictScope
+            ),
+          readScope
         )
       await withRepositoryGitOperation(
         accepted?.pushDestination?.kind === 'configured'
           ? accepted.pushDestination.path
           : execution.path,
         'read',
-        () =>
-          accepted === undefined
-            ? read()
-            : withAcceptedAliasFence(accepted, [deferred], read),
+        admittedScope =>
+          fencedAccepted === undefined
+            ? read(admittedScope)
+            : withAcceptedAliasFence(
+                fencedAccepted,
+                [deferred],
+                read,
+                admittedScope
+              ),
         false,
-        () => verifyAcceptedOwner(accepted)
+        () => verifyAcceptedOwner(fencedAccepted),
+        scope
       )
       if (this.deferredHistory.get(repository.id) === deferred) {
         this.deferredHistory.delete(repository.id)
@@ -351,7 +396,7 @@ export class AssistedCommitReaders {
             (cause instanceof AssistedCommitPushError &&
               cause.publicationStale) ||
             (cause instanceof GitError &&
-              cause.result.gitError === DugiteError.NotAGitRepository)
+              cause.result.gitError === GitErrorKind.NotAGitRepository)
         )
         if (stale && this.deferredHistory.get(repository.id) === deferred) {
           this.deferredHistory.delete(repository.id)
@@ -421,7 +466,8 @@ export class AssistedCommitReaders {
     propagateErrors: boolean,
     load: () => Promise<IStatusResult | null>,
     publish: (status: IStatusResult) => Promise<void>,
-    excludeNewFiles: boolean = false
+    excludeNewFiles: boolean = false,
+    scope?: IRepositoryGitScope
   ): Promise<IStatusResult | null> {
     const currentRun = this.state.selectionOwner(repository)
     if (currentRun?.selectionReadersClosed && !currentRun.finished) {
@@ -432,30 +478,37 @@ export class AssistedCommitReaders {
         propagateErrors,
         load,
         publish,
-        true
+        true,
+        scope
       )
     }
     const assistedRun = currentRun
-    return this.read(repository, assistedRun, () =>
-      withRepositoryGitOperation(
-        assistedRun?.finalized &&
-          assistedRun.pushDestination?.kind === 'configured'
-          ? assistedRun.pushDestination.path
-          : repository.path,
-        'read',
-        () =>
-          this.loadStatusCore(
-            repository,
-            clearPartialState && !excludeNewFiles,
-            propagateErrors,
-            assistedRun,
-            excludeNewFiles,
-            load,
-            publish
-          ),
-        false,
-        () => verifyAcceptedOwner(assistedRun)
-      )
+    return this.read(
+      repository,
+      assistedRun,
+      readScope =>
+        withRepositoryGitOperation(
+          assistedRun?.finalized &&
+            assistedRun.pushDestination?.kind === 'configured'
+            ? assistedRun.pushDestination.path
+            : repository.path,
+          'read',
+          () =>
+            this.loadStatusCore(
+              repository,
+              clearPartialState && !excludeNewFiles,
+              propagateErrors,
+              assistedRun,
+              excludeNewFiles,
+              load,
+              publish,
+              readScope
+            ),
+          false,
+          () => verifyAcceptedOwner(assistedRun),
+          readScope
+        ),
+      scope
     )
   }
 
@@ -466,16 +519,19 @@ export class AssistedCommitReaders {
     assistedRun: IAssistedCommitRun | undefined,
     excludeNewFiles: boolean,
     load: () => Promise<IStatusResult | null>,
-    publish: (status: IStatusResult) => Promise<void>
+    publish: (status: IStatusResult) => Promise<void>,
+    scope?: IRepositoryGitScope
   ): Promise<IStatusResult | null> {
     const status = await load()
 
     if (status === null) {
       return null
     }
-    await getAssistedCommitProtectedPaths(repository.path)
+    await getAssistedCommitProtectedPaths(repository.path, {
+      tolerateObjectRoutingDiagnostics: true,
+    })
     try {
-      await this.selections.verifyRestored(repository)
+      await this.selections.verifyRestored(repository, undefined, scope)
     } catch (error) {
       if (
         error instanceof AssistedCommitError &&
@@ -536,11 +592,14 @@ export class AssistedCommitReaders {
   }
 
   /** Delay display refreshes while the engine owns selection. */
-  public async updateDiff(repository: Repository): Promise<void> {
+  public async updateDiff(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const run = this.state.selectionOwner(repository)
     if (run?.selectionReadersClosed && !run.finished) {
       await run.settlement.done
-      return this.updateDiff(repository)
+      return this.updateDiff(repository, scope)
     }
     if (
       isRepositoryGitPaused(repository.path) ||
@@ -553,19 +612,32 @@ export class AssistedCommitReaders {
       this.deferRefresh(repository)
       return
     }
-    return this.read(repository, run, () =>
-      withRepositoryGitOperation(repository.path, 'read', () =>
-        this.updateDiffCore(repository)
-      )
+    return this.read(
+      repository,
+      run,
+      readScope =>
+        withRepositoryGitOperation(
+          repository.path,
+          'read',
+          () => this.updateDiffCore(repository, readScope),
+          false,
+          undefined,
+          readScope
+        ),
+      scope
     )
   }
 
-  private async updateDiffCore(repository: Repository): Promise<void> {
+  private async updateDiffCore(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const result = await updateWorkingDirectorySelectionDiff(
       repository,
       this.state,
       this.selections,
-      this.configuration().hideWhitespace
+      this.configuration().hideWhitespace,
+      scope
     )
     if (result.kind === 'invalid') {
       this.invalidate(repository, result.run, result.error)

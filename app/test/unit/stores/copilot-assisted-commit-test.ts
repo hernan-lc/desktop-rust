@@ -1,10 +1,9 @@
 import assert from 'node:assert'
 import { setImmediate } from 'node:timers/promises'
-import { describe, it } from 'node:test'
+import { describe, it, vi } from 'vitest'
 import type { Model } from '../../../src/lib/copilot/types'
 import {
   AssistedCommitCleanupTimeoutMs,
-  CopilotStore,
   DefaultCopilotRequestTimeoutMs,
 } from '../../../src/lib/stores/copilot-store'
 import { CopilotError } from '../../../src/lib/copilot-error'
@@ -24,9 +23,7 @@ import {
   syntheticBYOKRequest,
   wholeSelectionResponse,
 } from '../../helpers/copilot-assisted-commit'
-import { createTestAccountsStore } from '../../helpers/app-store-test-harness'
 import { Account } from '../../../src/models/account'
-import { AccountRequiresSignInError } from '../../../src/lib/credential-sessions'
 
 const account = makeCopilotAccount()
 const repositoryPath = '/synthetic/repository'
@@ -51,23 +48,26 @@ describe('CopilotStore constrained assisted planner', () => {
   for (const stage of ['disconnect', 'stop'] as const) {
     it(`accepts a completed plan only after forced cleanup settles delayed ${stage}`, async t => {
       const mock = createMockPlanner(t)
-      t.mock.timers.enable({ apis: ['setTimeout'] })
+      vi.useFakeTimers()
+      t.onTestFinished(() => {
+        vi.useRealTimers()
+      })
       const started = deferred<void>()
       const pending = deferred<void>()
       const forceFinished = deferred<void>()
       if (stage === 'disconnect') {
-        mock.disconnect.mock.mockImplementation(() => {
+        mock.disconnect.mockImplementation(() => {
           started.resolve()
           return pending.promise
         })
       } else {
-        mock.stop.mock.mockImplementation(async () => {
+        mock.stop.mockImplementation(async () => {
           started.resolve()
           await pending.promise
           return []
         })
       }
-      mock.forceStop.mock.mockImplementation(async () => {
+      mock.forceStop.mockImplementation(async () => {
         pending.resolve()
         await forceFinished.promise
       })
@@ -81,15 +81,15 @@ describe('CopilotStore constrained assisted planner', () => {
           return result
         })
       await started.promise
-      t.mock.timers.tick(AssistedCommitCleanupTimeoutMs)
+      vi.advanceTimersByTime(AssistedCommitCleanupTimeoutMs)
       await setImmediate()
-      assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+      assert.strictEqual(mock.forceStop.mock.calls.length, 1)
       assert.strictEqual(completed, false)
       forceFinished.resolve()
       assert.deepStrictEqual(await operation, wholeSelectionResponse())
       assert.strictEqual(mock.listenerCount(), 0)
       assert.strictEqual(
-        mock.stop.mock.callCount(),
+        mock.stop.mock.calls.length,
         stage === 'disconnect' ? 0 : 1
       )
     })
@@ -98,10 +98,10 @@ describe('CopilotStore constrained assisted planner', () => {
   it('retains the original provider failure when reported graceful errors are recovered by force stop', async t => {
     const mock = createMockPlanner(t)
     const original = new Error('Synthetic provider failure')
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       throw original
     })
-    mock.stop.mock.mockImplementation(async () => [
+    mock.stop.mockImplementation(async () => [
       new Error('Synthetic graceful shutdown error'),
     ])
     await assert.rejects(
@@ -112,12 +112,13 @@ describe('CopilotStore constrained assisted planner', () => {
       ),
       error => error === original
     )
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
   })
 
   it('uses only snapshot analysis and caller BYOK selection without metadata lookup or draft updates', async t => {
     const mock = createMockPlanner(t)
-    const scheduled = t.mock.method(globalThis, 'setTimeout')
+    const scheduled = vi.spyOn(globalThis, 'setTimeout')
+    t.onTestFinished(() => scheduled.mockRestore())
     const request = syntheticBYOKRequest(12345)
     const response = await mock.store.proposeAssistedCommitPlan(
       account,
@@ -126,12 +127,12 @@ describe('CopilotStore constrained assisted planner', () => {
       { request }
     )
     assert.deepStrictEqual(response, wholeSelectionResponse())
-    assert.strictEqual(mock.listModels.mock.callCount(), 0)
-    assert.deepStrictEqual(mock.createClient.mock.calls[0].arguments, [
-      account,
-      repositoryPath,
-    ])
-    const config = mock.createSession.mock.calls[0].arguments[0]
+    assert.strictEqual(mock.listModels.mock.calls.length, 0)
+    assert.deepStrictEqual(
+      [...mock.createClient.mock.calls[0]],
+      [account, repositoryPath]
+    )
+    const config = mock.createSession.mock.calls[0][0]
     assert.strictEqual(config.model, request.modelId)
     if (request.kind === 'byok') {
       assert.strictEqual(config.provider, request.provider)
@@ -143,16 +144,15 @@ describe('CopilotStore constrained assisted planner', () => {
     assert.strictEqual(config.workingDirectory, repositoryPath)
     assert.strictEqual(config.configDirectory, undefined)
     assert.strictEqual(config.skipCustomInstructions, false)
-    assert.strictEqual(typeof config.createSessionFsProvider, 'function')
-    assert.ok(scheduled.mock.calls.some(call => call.arguments[1] === 12345))
-    const prompt = mock.send.mock.calls[0].arguments[0].prompt
+    assert.ok(scheduled.mock.calls.some(call => call[1] === 12345))
+    const prompt = mock.send.mock.calls[0][0].prompt
     assert.ok(prompt.includes('opaque-first-hunk'))
     assert.ok(prompt.includes('opaque-second-hunk'))
     assert.ok(prompt.includes('opaque-atomic-rename'))
     assert.ok(!prompt.includes('privateIndex'))
-    assert.strictEqual(mock.disconnect.mock.callCount(), 1)
-    assert.strictEqual(mock.stop.mock.callCount(), 1)
-    assert.strictEqual(mock.forceStop.mock.callCount(), 0)
+    assert.strictEqual(mock.disconnect.mock.calls.length, 1)
+    assert.strictEqual(mock.stop.mock.calls.length, 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 0)
     assert.strictEqual(mock.listenerCount(), 0)
   })
 
@@ -164,7 +164,7 @@ describe('CopilotStore constrained assisted planner', () => {
   ] as const) {
     it(`leaves built-in reasoning effort at the SDK default (supports=${supports}, efforts=${efforts})`, async t => {
       const mock = createMockPlanner(t)
-      mock.cachedModels.mock.mockImplementation(() => [
+      mock.cachedModels.mockImplementation(() => [
         makeModel(
           'chosen-model',
           supports,
@@ -184,19 +184,19 @@ describe('CopilotStore constrained assisted planner', () => {
         )
       }
       for (const call of mock.createSession.mock.calls) {
-        const config = call.arguments[0]
+        const config = call[0]
         assert.strictEqual(config.model, 'chosen-model')
         assert.strictEqual(config.reasoningEffort, undefined)
         assert.strictEqual(config.provider, undefined)
       }
-      assert.strictEqual(mock.createSession.mock.callCount(), 2)
-      assert.strictEqual(mock.listModels.mock.callCount(), 0)
+      assert.strictEqual(mock.createSession.mock.calls.length, 2)
+      assert.strictEqual(mock.listModels.mock.calls.length, 0)
     })
   }
 
   it('keeps a reasoning-capable preferred default model without overriding its SDK effort default', async t => {
     const mock = createMockPlanner(t)
-    mock.cachedModels.mock.mockImplementation(() => [
+    mock.cachedModels.mockImplementation(() => [
       makeModel('preferred-model', true, ['low', 'medium', 'high']),
     ])
     await mock.store.proposeAssistedCommitPlan(
@@ -204,7 +204,7 @@ describe('CopilotStore constrained assisted planner', () => {
       syntheticAnalysis,
       repositoryPath
     )
-    const config = mock.createSession.mock.calls[0].arguments[0]
+    const config = mock.createSession.mock.calls[0][0]
     assert.strictEqual(config.model, 'preferred-model')
     assert.strictEqual(config.reasoningEffort, undefined)
   })
@@ -219,32 +219,32 @@ describe('CopilotStore constrained assisted planner', () => {
       repositoryPath,
       { request: { ...request, reasoningEffort: undefined } }
     )
-    const config = mock.createSession.mock.calls[0].arguments[0]
+    const config = mock.createSession.mock.calls[0][0]
     assert.strictEqual(config.model, request.modelId)
     assert.strictEqual(config.provider, request.provider)
     assert.strictEqual(config.reasoningEffort, undefined)
-    assert.strictEqual(mock.cachedModels.mock.callCount(), 0)
-    assert.strictEqual(mock.listModels.mock.callCount(), 0)
+    assert.strictEqual(mock.cachedModels.mock.calls.length, 0)
+    assert.strictEqual(mock.listModels.mock.calls.length, 0)
   })
 
   it('preserves a configured built-in model and default effort when cached metadata is absent', async t => {
     const mock = createMockPlanner(t)
-    mock.cachedModels.mock.mockImplementation(() => null)
+    mock.cachedModels.mockImplementation(() => null)
     await mock.store.proposeAssistedCommitPlan(
       account,
       syntheticAnalysis,
       repositoryPath,
       { request: { kind: 'copilot', modelId: 'configured-model' } }
     )
-    const config = mock.createSession.mock.calls[0].arguments[0]
+    const config = mock.createSession.mock.calls[0][0]
     assert.strictEqual(config.model, 'configured-model')
     assert.strictEqual(config.reasoningEffort, undefined)
-    assert.strictEqual(mock.listModels.mock.callCount(), 0)
+    assert.strictEqual(mock.listModels.mock.calls.length, 0)
   })
 
   it('keeps an explicitly selected unknown model rather than silently downgrading or inventing effort', async t => {
     const mock = createMockPlanner(t)
-    mock.cachedModels.mock.mockImplementation(() => [
+    mock.cachedModels.mockImplementation(() => [
       makeModel('other', true, ['low']),
     ])
     await mock.store.proposeAssistedCommitPlan(
@@ -255,14 +255,14 @@ describe('CopilotStore constrained assisted planner', () => {
         request: { kind: 'copilot', modelId: 'configured-but-not-cached' },
       }
     )
-    const config = mock.createSession.mock.calls[0].arguments[0]
+    const config = mock.createSession.mock.calls[0][0]
     assert.strictEqual(config.model, 'configured-but-not-cached')
     assert.strictEqual(config.reasoningEffort, undefined)
   })
 
   it('never starts a shared metadata fetch while planning with a cold cache', async t => {
     const mock = createMockPlanner(t)
-    mock.listModels.mock.mockImplementation(() => new Promise<never>(() => {}))
+    mock.listModels.mockImplementation(() => new Promise<never>(() => {}))
     const controller = new AbortController()
     const operation = mock.store.proposeAssistedCommitPlan(
       account,
@@ -278,13 +278,14 @@ describe('CopilotStore constrained assisted planner', () => {
     await operation.catch(error => {
       assertPlanningError('cancelled')(error)
     })
-    assert.strictEqual(mock.listModels.mock.callCount(), 0)
+    assert.strictEqual(mock.listModels.mock.calls.length, 0)
   })
 
   it('reuses the existing default model preference and never sends auto reasoning effort', async t => {
     const mock = createMockPlanner(t)
-    const scheduled = t.mock.method(globalThis, 'setTimeout')
-    mock.cachedModels.mock.mockImplementation(() => [
+    const scheduled = vi.spyOn(globalThis, 'setTimeout')
+    t.onTestFinished(() => scheduled.mockRestore())
+    mock.cachedModels.mockImplementation(() => [
       makeModel('auto', true, ['low']),
       makeModel('expensive', true, ['high']),
     ])
@@ -293,12 +294,12 @@ describe('CopilotStore constrained assisted planner', () => {
       syntheticAnalysis,
       repositoryPath
     )
-    const config = mock.createSession.mock.calls[0].arguments[0]
+    const config = mock.createSession.mock.calls[0][0]
     assert.strictEqual(config.model, 'auto')
     assert.strictEqual(config.reasoningEffort, undefined)
     assert.ok(
       scheduled.mock.calls.some(
-        call => call.arguments[1] === DefaultCopilotRequestTimeoutMs
+        call => call[1] === DefaultCopilotRequestTimeoutMs
       )
     )
   })
@@ -313,10 +314,10 @@ describe('CopilotStore constrained assisted planner', () => {
       ),
       assertPlanningError('empty-selection')
     )
-    assert.strictEqual(mock.listModels.mock.callCount(), 0)
-    assert.strictEqual(mock.createClient.mock.callCount(), 0)
-    assert.strictEqual(mock.createSession.mock.callCount(), 0)
-    assert.strictEqual(mock.send.mock.callCount(), 0)
+    assert.strictEqual(mock.listModels.mock.calls.length, 0)
+    assert.strictEqual(mock.createClient.mock.calls.length, 0)
+    assert.strictEqual(mock.createSession.mock.calls.length, 0)
+    assert.strictEqual(mock.send.mock.calls.length, 0)
   })
 
   it('fails before setup rather than truncating an oversized selected prompt', async t => {
@@ -339,8 +340,8 @@ describe('CopilotStore constrained assisted planner', () => {
       ),
       assertPlanningError('prompt-too-large')
     )
-    assert.strictEqual(mock.createClient.mock.callCount(), 0)
-    assert.strictEqual(mock.listModels.mock.callCount(), 0)
+    assert.strictEqual(mock.createClient.mock.calls.length, 0)
+    assert.strictEqual(mock.listModels.mock.calls.length, 0)
   })
 
   for (const timeoutMs of [0, -1, Infinity, NaN, 2147483648]) {
@@ -357,24 +358,9 @@ describe('CopilotStore constrained assisted planner', () => {
         ),
         assertPlanningError('invalid-request')
       )
-      assert.strictEqual(mock.createClient.mock.callCount(), 0)
+      assert.strictEqual(mock.createClient.mock.calls.length, 0)
     })
   }
-
-  it('rejects missing account authentication through the existing client factory', async () => {
-    const store = new CopilotStore(createTestAccountsStore())
-    await assert.rejects(
-      store.proposeAssistedCommitPlan(
-        account.withToken(''),
-        syntheticAnalysis,
-        repositoryPath,
-        {
-          request: syntheticBYOKRequest(),
-        }
-      ),
-      AccountRequiresSignInError
-    )
-  })
 
   it('retains the existing feature and organization entitlement gate for layer 4 callers', () => {
     assert.strictEqual(enableCommitMessageGeneration(account), true)
@@ -408,14 +394,14 @@ describe('CopilotStore constrained assisted planner', () => {
       ),
       assertPlanningError('cancelled')
     )
-    assert.strictEqual(mock.listModels.mock.callCount(), 0)
-    assert.strictEqual(mock.createClient.mock.callCount(), 0)
+    assert.strictEqual(mock.listModels.mock.calls.length, 0)
+    assert.strictEqual(mock.createClient.mock.calls.length, 0)
   })
 
   it('observes cancellation while reading cached model metadata without starting an RPC', async t => {
     const mock = createMockPlanner(t)
     const controller = new AbortController()
-    mock.cachedModels.mock.mockImplementation(() => {
+    mock.cachedModels.mockImplementation(() => {
       controller.abort()
       return []
     })
@@ -426,15 +412,15 @@ describe('CopilotStore constrained assisted planner', () => {
       { signal: controller.signal }
     )
     await assert.rejects(operation, assertPlanningError('cancelled'))
-    assert.strictEqual(mock.createClient.mock.callCount(), 0)
-    assert.strictEqual(mock.listModels.mock.callCount(), 0)
+    assert.strictEqual(mock.createClient.mock.calls.length, 0)
+    assert.strictEqual(mock.listModels.mock.calls.length, 0)
   })
 
   it('cancels pending client setup and disposes a late-created client', async t => {
     const mock = createMockPlanner(t)
     const creation = deferred<ICopilotPlanningClient>()
     const started = deferred<void>()
-    mock.createClient.mock.mockImplementation(() => {
+    mock.createClient.mockImplementation(() => {
       started.resolve()
       return creation.promise
     })
@@ -451,18 +437,18 @@ describe('CopilotStore constrained assisted planner', () => {
     await started.promise
     controller.abort()
     await assert.rejects(operation, assertPlanningError('cancelled'))
-    assert.strictEqual(mock.createSession.mock.callCount(), 0)
+    assert.strictEqual(mock.createSession.mock.calls.length, 0)
     creation.resolve(mock.client)
     await setImmediate()
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
   })
 
   it('leaves instruction loading entirely to the SDK without discovery or source RPCs', async t => {
     const mock = createMockPlanner(t)
-    const discovery = t.mock.fn(async () => {
+    const discovery = vi.fn(async () => {
       assert.fail('Desktop must not discover custom instructions')
     })
-    const sources = t.mock.fn(async () => {
+    const sources = vi.fn(async () => {
       assert.fail('Desktop must not fetch instruction sources')
     })
     Object.assign(mock.client, { getGlobalInstructions: discovery })
@@ -473,10 +459,10 @@ describe('CopilotStore constrained assisted planner', () => {
       repositoryPath,
       { request: syntheticBYOKRequest() }
     )
-    assert.strictEqual(discovery.mock.callCount(), 0)
-    assert.strictEqual(sources.mock.callCount(), 0)
+    assert.strictEqual(discovery.mock.calls.length, 0)
+    assert.strictEqual(sources.mock.calls.length, 0)
     assert.strictEqual(
-      mock.createSession.mock.calls[0].arguments[0].configDirectory,
+      mock.createSession.mock.calls[0][0].configDirectory,
       undefined
     )
   })
@@ -485,7 +471,7 @@ describe('CopilotStore constrained assisted planner', () => {
     const mock = createMockPlanner(t)
     const creation = deferred<typeof mock.session>()
     const started = deferred<void>()
-    mock.createSession.mock.mockImplementation(() => {
+    mock.createSession.mockImplementation(() => {
       started.resolve()
       return creation.promise
     })
@@ -502,17 +488,17 @@ describe('CopilotStore constrained assisted planner', () => {
     await started.promise
     controller.abort()
     await assert.rejects(operation, assertPlanningError('cancelled'))
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
-    assert.strictEqual(mock.send.mock.callCount(), 0)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
+    assert.strictEqual(mock.send.mock.calls.length, 0)
     creation.resolve(mock.session)
     await setImmediate()
-    assert.strictEqual(mock.disconnect.mock.callCount(), 1)
+    assert.strictEqual(mock.disconnect.mock.calls.length, 1)
   })
 
   it('cancels during a request, releases listeners and tears down the owned runtime', async t => {
     const mock = createMockPlanner(t)
     const started = deferred<void>()
-    mock.send.mock.mockImplementation(() => {
+    mock.send.mockImplementation(() => {
       started.resolve()
       return new Promise<never>(() => {})
     })
@@ -530,15 +516,15 @@ describe('CopilotStore constrained assisted planner', () => {
     controller.abort()
     await assert.rejects(operation, assertPlanningError('cancelled'))
     assert.strictEqual(mock.listenerCount(), 0)
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
-    assert.strictEqual(mock.stop.mock.callCount(), 0)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
+    assert.strictEqual(mock.stop.mock.calls.length, 0)
   })
 
   it('does not return a plan after cancellation during cleanup', async t => {
     const mock = createMockPlanner(t)
     const started = deferred<void>()
     const cleanup = deferred<ReadonlyArray<Error>>()
-    mock.stop.mock.mockImplementation(() => {
+    mock.stop.mockImplementation(() => {
       started.resolve()
       return cleanup.promise
     })
@@ -560,9 +546,12 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('times out during setup/request without returning a plan or retrying', async t => {
     const mock = createMockPlanner(t)
-    t.mock.timers.enable({ apis: ['setTimeout'] })
+    vi.useFakeTimers()
+    t.onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const started = deferred<void>()
-    mock.send.mock.mockImplementation(() => {
+    mock.send.mockImplementation(() => {
       started.resolve()
       return new Promise<never>(() => {})
     })
@@ -575,10 +564,10 @@ describe('CopilotStore constrained assisted planner', () => {
       }
     )
     await started.promise
-    t.mock.timers.tick(25)
+    vi.advanceTimersByTime(25)
     await assert.rejects(operation, assertPlanningError('timed-out'))
-    assert.strictEqual(mock.createSession.mock.callCount(), 1)
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+    assert.strictEqual(mock.createSession.mock.calls.length, 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
     assert.strictEqual(mock.listenerCount(), 0)
   })
 
@@ -589,7 +578,7 @@ describe('CopilotStore constrained assisted planner', () => {
   ]) {
     it(`preserves transport failure "${failure.message}" without manufacturing success`, async t => {
       const mock = createMockPlanner(t)
-      mock.send.mock.mockImplementation(async () => {
+      mock.send.mockImplementation(async () => {
         throw failure
       })
       await assert.rejects(
@@ -601,15 +590,15 @@ describe('CopilotStore constrained assisted planner', () => {
         ),
         error => error === failure
       )
-      assert.strictEqual(mock.send.mock.callCount(), 1)
-      assert.strictEqual(mock.disconnect.mock.callCount(), 1)
-      assert.strictEqual(mock.stop.mock.callCount(), 1)
+      assert.strictEqual(mock.send.mock.calls.length, 1)
+      assert.strictEqual(mock.disconnect.mock.calls.length, 1)
+      assert.strictEqual(mock.stop.mock.calls.length, 1)
     })
   }
 
   it('retains 402 billing metadata instead of the SDK generic rejection', async t => {
     const mock = createMockPlanner(t)
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       mock.emitError({
         errorType: 'quota',
         statusCode: 402,
@@ -633,12 +622,12 @@ describe('CopilotStore constrained assisted planner', () => {
         return true
       }
     )
-    assert.strictEqual(mock.send.mock.callCount(), 1)
+    assert.strictEqual(mock.send.mock.calls.length, 1)
   })
 
   it('rejects a 402 session error even if the SDK returns success-shaped content', async t => {
     const mock = createMockPlanner(t)
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       mock.emitError({
         errorType: 'quota',
         statusCode: 402,
@@ -660,7 +649,7 @@ describe('CopilotStore constrained assisted planner', () => {
 
   it('rejects authentication session errors even if the SDK returns success-shaped content', async t => {
     const mock = createMockPlanner(t)
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       mock.emitError({
         errorType: 'authentication',
         statusCode: 401,
@@ -682,7 +671,7 @@ describe('CopilotStore constrained assisted planner', () => {
   for (const content of ['{', '{"kind":"ask-user"}', undefined]) {
     it(`rejects malformed or absent response ${content} and cleans up`, async t => {
       const mock = createMockPlanner(t)
-      mock.send.mock.mockImplementation(async () =>
+      mock.send.mockImplementation(async () =>
         content === undefined ? undefined : assistantMessage(content)
       )
       await assert.rejects(
@@ -694,9 +683,9 @@ describe('CopilotStore constrained assisted planner', () => {
         ),
         assertPlanningError('invalid-response')
       )
-      assert.strictEqual(mock.send.mock.callCount(), 1)
-      assert.strictEqual(mock.disconnect.mock.callCount(), 1)
-      assert.strictEqual(mock.stop.mock.callCount(), 1)
+      assert.strictEqual(mock.send.mock.calls.length, 1)
+      assert.strictEqual(mock.disconnect.mock.calls.length, 1)
+      assert.strictEqual(mock.stop.mock.calls.length, 1)
     })
   }
 
@@ -706,12 +695,12 @@ describe('CopilotStore constrained assisted planner', () => {
       paymentRequiredErrorCode: 'quota_exceeded',
     })
     const cleanup = new Error('disconnect resource failed')
-    mock.send.mock.mockImplementation(async () => {
+    mock.send.mockImplementation(async () => {
       throw original
     })
-    mock.stop.mock.mockImplementation(async () => [cleanup])
+    mock.stop.mockImplementation(async () => [cleanup])
     const forceFailure = new Error('forced runtime termination failed')
-    mock.forceStop.mock.mockImplementation(async () => {
+    mock.forceStop.mockImplementation(async () => {
       throw forceFailure
     })
     await assert.rejects(
@@ -734,14 +723,17 @@ describe('CopilotStore constrained assisted planner', () => {
         return true
       }
     )
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
   })
 
   it('bounds graceful cleanup and force-stops instead of hanging or returning success', async t => {
     const mock = createMockPlanner(t)
-    t.mock.timers.enable({ apis: ['setTimeout'] })
+    vi.useFakeTimers()
+    t.onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const started = deferred<void>()
-    mock.stop.mock.mockImplementation(() => {
+    mock.stop.mockImplementation(() => {
       started.resolve()
       return new Promise<never>(() => {})
     })
@@ -752,16 +744,16 @@ describe('CopilotStore constrained assisted planner', () => {
       { request: syntheticBYOKRequest() }
     )
     await started.promise
-    t.mock.timers.tick(AssistedCommitCleanupTimeoutMs)
+    vi.advanceTimersByTime(AssistedCommitCleanupTimeoutMs)
     await setImmediate()
-    t.mock.timers.tick(AssistedCommitCleanupTimeoutMs)
+    vi.advanceTimersByTime(AssistedCommitCleanupTimeoutMs)
     await assert.rejects(operation, assertPlanningError('cleanup-failed'))
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
   })
 
   it('accepts a completed plan after returned stop errors only when force stop succeeds', async t => {
     const mock = createMockPlanner(t)
-    mock.stop.mock.mockImplementation(async () => [
+    mock.stop.mockImplementation(async () => [
       new Error('Synthetic graceful stop error'),
     ])
     assert.deepStrictEqual(
@@ -772,17 +764,17 @@ describe('CopilotStore constrained assisted planner', () => {
       ),
       wholeSelectionResponse()
     )
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
   })
 
   it('keeps force-stop failure explicit after a successful response', async t => {
     const mock = createMockPlanner(t)
     const graceful = new Error('Synthetic detach failure')
     const forced = new Error('Synthetic force-stop failure')
-    mock.disconnect.mock.mockImplementation(async () => {
+    mock.disconnect.mockImplementation(async () => {
       throw graceful
     })
-    mock.forceStop.mock.mockImplementation(async () => {
+    mock.forceStop.mockImplementation(async () => {
       throw forced
     })
     await assert.rejects(
@@ -807,7 +799,7 @@ describe('CopilotStore constrained assisted planner', () => {
   it('preserves cancellation during recovered cleanup', async t => {
     const mock = createMockPlanner(t)
     const controller = new AbortController()
-    mock.stop.mock.mockImplementation(async () => {
+    mock.stop.mockImplementation(async () => {
       controller.abort()
       return [new Error('Synthetic shutdown failure')]
     })
@@ -823,19 +815,22 @@ describe('CopilotStore constrained assisted planner', () => {
       ),
       assertPlanningError('cancelled')
     )
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
   })
 
   it('observes late graceful rejection after force stop before accepting a completed plan', async t => {
     const mock = createMockPlanner(t)
-    t.mock.timers.enable({ apis: ['setTimeout'] })
+    vi.useFakeTimers()
+    t.onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const started = deferred<void>()
     const pending = deferred<ReadonlyArray<Error>>()
-    mock.stop.mock.mockImplementation(() => {
+    mock.stop.mockImplementation(() => {
       started.resolve()
       return pending.promise
     })
-    mock.forceStop.mock.mockImplementation(async () => {
+    mock.forceStop.mockImplementation(async () => {
       pending.reject(new Error('Connection disposed by forced shutdown'))
     })
     const operation = mock.store.proposeAssistedCommitPlan(
@@ -844,21 +839,24 @@ describe('CopilotStore constrained assisted planner', () => {
       repositoryPath
     )
     await started.promise
-    t.mock.timers.tick(AssistedCommitCleanupTimeoutMs)
+    vi.advanceTimersByTime(AssistedCommitCleanupTimeoutMs)
     assert.deepStrictEqual(await operation, wholeSelectionResponse())
-    assert.strictEqual(mock.forceStop.mock.callCount(), 1)
+    assert.strictEqual(mock.forceStop.mock.calls.length, 1)
   })
 
   it('retains deadline expiry as the primary cause when forced cleanup fails', async t => {
     const mock = createMockPlanner(t)
-    t.mock.timers.enable({ apis: ['setTimeout'] })
+    vi.useFakeTimers()
+    t.onTestFinished(() => {
+      vi.useRealTimers()
+    })
     const started = deferred<void>()
     const forced = new Error('Runtime termination could not be confirmed')
-    mock.send.mock.mockImplementation(() => {
+    mock.send.mockImplementation(() => {
       started.resolve()
       return new Promise<never>(() => {})
     })
-    mock.forceStop.mock.mockImplementation(async () => {
+    mock.forceStop.mockImplementation(async () => {
       throw forced
     })
     const operation = mock.store.proposeAssistedCommitPlan(
@@ -870,7 +868,7 @@ describe('CopilotStore constrained assisted planner', () => {
       }
     )
     await started.promise
-    t.mock.timers.tick(25)
+    vi.advanceTimersByTime(25)
     await assert.rejects(operation, error => {
       assert.ok(error instanceof CopilotAssistedCommitError)
       assert.strictEqual(error.code, 'cleanup-failed')

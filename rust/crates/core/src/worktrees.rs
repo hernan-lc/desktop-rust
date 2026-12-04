@@ -2,7 +2,34 @@ use crate::{GitPath, Repository, args, os_from_bytes};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Enumerate a repository from an explicit working directory, including bare repositories.
+pub async fn worktrees_at(path: &Path) -> Result<Value> {
+    let path = path.canonicalize().context("resolve repository path")?;
+    let output =
+        crate::process::run(&path, &args(&["worktree", "list", "--porcelain", "-z"])).await?;
+    if output.code != 0 {
+        bail!("{}", output.text().stderr);
+    }
+    Ok(serde_json::to_value(parse_worktrees(&output.stdout)?)?)
+}
+
+/// Enumerate using a linked worktree's administrative directory even if its
+/// working directory has gone away, until Git prunes that metadata.
+pub async fn worktrees_from_git_dir(path: &Path) -> Result<Value> {
+    let path = path
+        .canonicalize()
+        .context("resolve worktree Git directory")?;
+    let mut command = args(&["--git-dir"]);
+    command.push(path.as_os_str().to_owned());
+    command.extend(args(&["worktree", "list", "--porcelain", "-z"]));
+    let output = crate::process::run(&path, &command).await?;
+    if output.code != 0 {
+        bail!("{}", output.text().stderr);
+    }
+    Ok(serde_json::to_value(parse_worktrees(&output.stdout)?)?)
+}
 
 #[derive(Serialize)]
 pub(crate) struct Worktree {
@@ -20,7 +47,7 @@ impl Repository {
     pub(crate) async fn worktrees(&self) -> Result<Value> {
         Ok(serde_json::to_value(self.worktree_records().await?)?)
     }
-    async fn worktree_records(&self) -> Result<Vec<Worktree>> {
+    pub(crate) async fn worktree_records(&self) -> Result<Vec<Worktree>> {
         let output = self
             .run(&args(&["worktree", "list", "--porcelain", "-z"]))
             .await?;
@@ -29,7 +56,7 @@ impl Repository {
         }
         parse_worktrees(&output.stdout)
     }
-    fn absolute_worktree_path(&self, path: GitPath) -> Result<PathBuf> {
+    pub(crate) fn absolute_worktree_path(&self, path: GitPath) -> Result<PathBuf> {
         let value = match path {
             GitPath::Text(text) => text.into(),
             GitPath::Bytes { bytes } => os_from_bytes(&bytes)?,
@@ -44,7 +71,7 @@ impl Repository {
             self.path.join(path)
         })
     }
-    async fn known_worktree(&self, path: GitPath) -> Result<PathBuf> {
+    pub(crate) async fn known_worktree(&self, path: GitPath) -> Result<PathBuf> {
         let path = self.absolute_worktree_path(path)?;
         let canonical = path.canonicalize().unwrap_or(path.clone());
         for entry in self.worktree_records().await? {

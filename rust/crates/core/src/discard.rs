@@ -4,6 +4,8 @@ use crate::{
     cancellation::{self, Cancellation},
     diff::{IndexTransaction, read_index},
     discard_fs::{self as work, FileState, Kind, WorkingFile},
+    index_object_backup::SavedObject,
+    shared_index_backup::SharedIndex,
 };
 use anyhow::{Context, Result, bail};
 use cap_std::{ambient_authority, fs::Dir};
@@ -17,6 +19,8 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -35,21 +39,6 @@ struct Change {
     after: FileState,
     before_index: Vec<IndexEntry>,
     after_index: Vec<IndexEntry>,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct SavedObject {
-    oid: String,
-    size: u64,
-    sha256: String,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct SharedIndex {
-    name: String,
-    common: bool,
-    size: u64,
-    sha256: String,
 }
 #[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -273,33 +262,59 @@ impl Repository {
 
     async fn prepare_discard(
         &self,
-        path: GitPath,
+        requested: Vec<GitPath>,
         scope: DiscardScope,
         selection: Option<DiscardSelection>,
     ) -> Result<Plan> {
-        let path = work::checked_path(path)?;
         anyhow::ensure!(
-            selection.is_none() || scope == DiscardScope::WorkingTree,
-            "selected lines only discard working changes"
+            !requested.is_empty() && requested.len() <= 4096,
+            "Select between 1 and 4096 files"
         );
-        let snapshot = self.snapshot().await?;
-        let changed = snapshot
+        anyhow::ensure!(
+            selection.is_none() || scope == DiscardScope::WorkingTree && requested.len() == 1,
+            "selected lines require one working-tree file"
+        );
+        let snapshot = Box::pin(self.snapshot()).await?;
+        let visible: std::collections::HashMap<_, _> = snapshot
             .files
             .iter()
-            .find(|change| {
-                work::checked_path(change.path.clone()).is_ok_and(|candidate| candidate == path)
+            .filter_map(|change| {
+                work::checked_path(change.path.clone())
+                    .ok()
+                    .map(|path| (path, change))
             })
-            .context("file has no visible changes to discard")?;
-        let mut paths = vec![path];
-        if scope == DiscardScope::AllChanges
-            && changed.index == 'R'
-            && let Some(original) = &changed.original_path
-        {
-            let original = work::checked_path(original.clone())?;
-            if !paths.contains(&original) {
-                paths.push(original);
+            .collect();
+        let mut paths = Vec::new();
+        let mut selected = std::collections::HashSet::new();
+        let mut affected = std::collections::HashSet::new();
+        let mut path_bytes = 0usize;
+        for path in requested {
+            let path = work::checked_path(path)?;
+            path_bytes = path_bytes.saturating_add(path.as_encoded_bytes().len());
+            anyhow::ensure!(path_bytes <= 1024 * 1024, "Selected paths exceed 1 MiB");
+            anyhow::ensure!(
+                selected.insert(path.clone()),
+                "Selected paths must not repeat"
+            );
+            let changed = visible
+                .get(&path)
+                .context("file has no visible changes to discard")?;
+            if affected.insert(path.clone()) {
+                paths.push(path);
+            }
+            if scope == DiscardScope::AllChanges
+                && changed.index == 'R'
+                && let Some(original) = &changed.original_path
+            {
+                let original = work::checked_path(original.clone())?;
+                if affected.insert(original.clone()) {
+                    path_bytes = path_bytes.saturating_add(original.as_encoded_bytes().len());
+                    anyhow::ensure!(path_bytes <= 1024 * 1024, "Affected paths exceed 1 MiB");
+                    paths.push(original);
+                }
             }
         }
+        anyhow::ensure!(paths.len() <= 8192, "Too many affected paths");
         let index_path = self.index_path().await?;
         let original_index = read_index(&index_path)?;
         let head = self.head_oid().await?;
@@ -341,7 +356,7 @@ impl Repository {
                 "submodules require their own recovery workflow"
             );
             let desired = if let Some(selection) = &selection {
-                self.discarded_selection(path, &selection.basis, &selection.lines)
+                Box::pin(self.discarded_selection(path, &selection.basis, &selection.lines))
                     .await?
                     .map(|(mode, oid)| IndexEntry {
                         mode,
@@ -362,14 +377,13 @@ impl Repository {
             } else {
                 before_index.clone()
             };
-            let after = self
-                .restore_bytes(
-                    path,
-                    desired.as_ref(),
-                    &space.file(position, "after"),
-                    &before,
-                )
-                .await?;
+            let after = Box::pin(self.restore_bytes(
+                path,
+                desired.as_ref(),
+                &space.file(position, "after"),
+                &before,
+            ))
+            .await?;
             let current = cancellation::blocking({
                 let root = self.path.clone();
                 let path = path.clone();
@@ -428,7 +442,15 @@ impl Repository {
             )
             .await?;
         let (objects, lfs, unavailable_lfs) = self
-            .save_index_objects(&space.directory, &changes, false)
+            .save_index_objects(
+                &space.directory,
+                changes
+                    .iter()
+                    .flat_map(|change| &change.before_index)
+                    .map(|entry| (entry.mode.clone(), entry.oid.clone()))
+                    .collect(),
+                false,
+            )
             .await?;
         debug_assert!(unavailable_lfs.is_empty());
         let shared = self
@@ -449,7 +471,7 @@ impl Repository {
         } else {
             (None, None)
         };
-        Ok(Plan {
+        let plan = Plan {
             record: Record {
                 purpose: Purpose::Discard,
                 unavailable_lfs: Vec::new(),
@@ -474,82 +496,12 @@ impl Repository {
             replacement_index,
             basis,
             space,
-        })
-    }
-
-    async fn save_index_objects(
-        &self,
-        directory: &Path,
-        changes: &[Change],
-        available_only: bool,
-    ) -> Result<(
-        Vec<SavedObject>,
-        Vec<crate::lfs::LfsObject>,
-        Vec<crate::lfs::LfsObject>,
-    )> {
-        let mut objects = Vec::<SavedObject>::new();
-        let mut lfs = Vec::<crate::lfs::LfsObject>::new();
-        for entry in changes.iter().flat_map(|change| &change.before_index) {
-            if entry.mode == "160000" || objects.iter().any(|object| object.oid == entry.oid) {
-                continue;
-            }
-            let path = directory.join(format!("object-{}", entry.oid));
-            success(
-                crate::process::git_to_file(
-                    &self.path,
-                    &args(&["--no-replace-objects", "cat-file", "blob", &entry.oid]),
-                    &path,
-                )
-                .await?,
-            )?;
-            let state =
-                cancellation::blocking(move || work::copy_state(fs::File::open(path)?, None))
-                    .await?;
-            if state.size < 1024 {
-                let bytes = fs::read(directory.join(format!("object-{}", entry.oid)))?;
-                // Empty LFS content has no cache object; the retained pointer
-                // and its size are sufficient to reconstruct the empty body.
-                if let Some(pointer) =
-                    crate::lfs::pointer(&bytes).filter(|pointer| pointer.size != 0)
-                {
-                    if let Some(existing) = lfs.iter().find(|object| object.oid == pointer.oid) {
-                        anyhow::ensure!(*existing == pointer, "inconsistent LFS pointer sizes");
-                    } else {
-                        lfs.push(pointer);
-                    }
-                }
-            }
-            objects.push(SavedObject {
-                oid: entry.oid.clone(),
-                size: state.size,
-                sha256: state.sha256,
-            });
-        }
-        if !lfs.is_empty() && !available_only {
-            crate::lfs::save_payloads(
-                self.lfs_media_directory().await?,
-                directory.to_owned(),
-                lfs.clone(),
-            )
-            .await?;
-        }
-        let mut unavailable = Vec::new();
-        if available_only && !lfs.is_empty() {
-            match self.lfs_media_directory().await {
-                Ok(media) => {
-                    let retained =
-                        crate::lfs::save_available_payloads(media, directory.to_owned(), lfs)
-                            .await?;
-                    lfs = retained.0;
-                    unavailable = retained.1;
-                }
-                Err(_) => {
-                    Cancellation::current().check()?;
-                    unavailable = std::mem::take(&mut lfs);
-                }
-            }
-        }
-        Ok((objects, lfs, unavailable))
+        };
+        anyhow::ensure!(
+            serde_json::to_vec_pretty(&plan.record)?.len() <= MAX_MANIFEST_BYTES,
+            "Recovery manifest exceeds 1 MiB; select fewer files"
+        );
+        Ok(plan)
     }
 
     pub(crate) async fn common_directory(&self) -> Result<PathBuf> {
@@ -567,139 +519,18 @@ impl Repository {
         .canonicalize()?)
     }
 
-    async fn save_shared_indexes(
-        &self,
-        directory: &Path,
-        original: &Option<Vec<u8>>,
-        replacement: Option<&Vec<u8>>,
-    ) -> Result<Vec<SharedIndex>> {
-        let mut shared = Vec::<SharedIndex>::new();
-        let git_directory = self.git_directory().await?.canonicalize()?;
-        let common = self.common_directory().await?;
-        for index in original.iter().chain(replacement) {
-            let probe = directory.join(format!("index-{}", uuid::Uuid::new_v4()));
-            work::private_write(&probe, index)?;
-            let _cleanup = AlternateIndex(probe.clone());
-            let result = success(
-                crate::process::run_git(
-                    &self.path,
-                    &args(&["rev-parse", "--path-format=absolute", "--shared-index-path"]),
-                    None,
-                    Some(&probe),
-                )
-                .await?,
-            )?;
-            let name = result.stdout.strip_suffix(b"\n").unwrap_or(&result.stdout);
-            if name.is_empty() {
-                continue;
-            }
-            let source = PathBuf::from(crate::os_from_bytes(name)?).canonicalize()?;
-            let name = source
-                .file_name()
-                .and_then(|value| value.to_str())
-                .context("invalid shared-index filename")?
-                .to_owned();
-            validate_shared_name(&name)?;
-            if shared.iter().any(|index| index.name == name) {
-                continue;
-            }
-            let parent = source
-                .parent()
-                .context("shared index has no directory")?
-                .to_owned();
-            anyhow::ensure!(
-                parent == git_directory || parent == common,
-                "shared index is outside Git metadata"
-            );
-            let destination = directory.join(&name);
-            let state = cancellation::blocking(move || {
-                work::copy_state(fs::File::open(source)?, Some(&destination))
-            })
-            .await?;
-            anyhow::ensure!(
-                state.size <= 64 * 1024 * 1024,
-                "shared index exceeds supported undo size"
-            );
-            shared.push(SharedIndex {
-                name,
-                common: parent == common && common != git_directory,
-                size: state.size,
-                sha256: state.sha256,
-            });
-        }
-        Ok(shared)
-    }
-
     async fn restore_saved_data(&self, directory: &Path, record: &Record) -> Result<()> {
-        let git_directory = self.git_directory().await?.canonicalize()?;
-        let common = self.common_directory().await?;
-        for shared in &record.shared {
-            validate_shared_name(&shared.name)?;
-            let path = directory.join(&shared.name);
-            let bytes = read_index(&path)?.context("missing saved shared index")?;
-            anyhow::ensure!(
-                bytes.len() as u64 == shared.size && checksum(&bytes) == shared.sha256,
-                "saved shared index was changed; undo data retained"
-            );
-            let target = if shared.common {
-                &common
-            } else {
-                &git_directory
-            }
-            .join(&shared.name);
-            match read_index(&target)? {
-                Some(existing) => anyhow::ensure!(
-                    existing == bytes,
-                    "shared index changed; undo data retained"
-                ),
-                None => {
-                    let temporary =
-                        target.with_extension(format!("desktop-{}", uuid::Uuid::new_v4()));
-                    work::private_write(&temporary, &bytes)?;
-                    fs::rename(&temporary, &target)?;
-                    sync_directory(target.parent().context("shared index has no parent")?)?;
-                }
-            }
-        }
-        for object in &record.objects {
-            validate_oid(&object.oid, record.hash_length)?;
-            let path = directory.join(format!("object-{}", object.oid));
-            let state = cancellation::blocking({
-                let path = path.clone();
-                move || work::copy_state(fs::File::open(path)?, None)
-            })
+        self.restore_shared_indexes(directory, &record.shared)
             .await?;
-            anyhow::ensure!(
-                state.size == object.size && state.sha256 == object.sha256,
-                "saved index blob was changed; undo data retained"
-            );
-            if record.version >= 2
-                && object.size < 1024
-                && let Some(pointer) =
-                    crate::lfs::pointer(&fs::read(&path)?).filter(|pointer| pointer.size != 0)
-            {
-                anyhow::ensure!(
-                    record.lfs.contains(&pointer) || record.unavailable_lfs.contains(&pointer),
-                    "saved LFS payload is missing from the undo record"
-                );
-            }
-            let mut command = args(&["hash-object", "-w", "--no-filters", "--"]);
-            command.push(path.into_os_string());
-            let restored = success(self.run(&command).await?)?;
-            anyhow::ensure!(
-                std::str::from_utf8(&restored.stdout)?.trim() == object.oid,
-                "saved index blob no longer matches its Git object ID"
-            );
-        }
-        if !record.lfs.is_empty() {
-            crate::lfs::restore_payloads(
-                self.lfs_media_directory().await?,
-                directory.to_owned(),
-                record.lfs.clone(),
-            )
-            .await?;
-        }
-        Ok(())
+        self.restore_index_objects(
+            directory,
+            &record.objects,
+            &record.lfs,
+            &record.unavailable_lfs,
+            record.hash_length,
+            record.version >= 2,
+        )
+        .await
     }
 
     async fn special_index(
@@ -747,7 +578,7 @@ impl Repository {
             || effective.stdout.is_empty() && self.at_head(head, path).await?.is_none())
     }
 
-    async fn lock_discard_refs(&self) -> Result<Vec<RefLock>> {
+    pub(crate) async fn lock_discard_refs(&self) -> Result<Vec<RefLock>> {
         let format = self.run(&args(&["rev-parse", "--show-ref-format"])).await?;
         anyhow::ensure!(
             !format.stdout.starts_with(b"reftable"),
@@ -1027,7 +858,15 @@ impl Repository {
             .await?
         };
         let (objects, lfs, unavailable_lfs) = self
-            .save_index_objects(&space.directory, &changes, true)
+            .save_index_objects(
+                &space.directory,
+                changes
+                    .iter()
+                    .flat_map(|change| &change.before_index)
+                    .map(|entry| (entry.mode.clone(), entry.oid.clone()))
+                    .collect(),
+                true,
+            )
             .await?;
         let shared = self
             .save_shared_indexes(
@@ -1124,7 +963,7 @@ impl Repository {
         scope: DiscardScope,
         selection: Option<DiscardSelection>,
     ) -> Result<Value> {
-        let plan = self.prepare_discard(path, scope, selection).await?;
+        let plan = Box::pin(self.prepare_discard(vec![path], scope, selection)).await?;
         Ok(
             json!({"basis":plan.basis,"scope":scope,"files":display_changes(&plan.record.changes),"index_changes":plan.replacement_index.is_some(),"undo_requires_unchanged_index":plan.record.exact_before.is_some(),"backup_bytes":plan.record.changes.iter().map(|change|change.before.size).sum::<u64>()+plan.record.objects.iter().map(|object|object.size).sum::<u64>()+plan.record.shared.iter().map(|index|index.size).sum::<u64>()+plan.record.lfs.iter().map(|object|object.size).sum::<u64>()}),
         )
@@ -1140,10 +979,33 @@ impl Repository {
         let index_path = self.index_path().await?;
         let transaction = IndexTransaction::begin(&index_path)?;
         let references = self.lock_discard_refs().await?;
-        let plan = self.prepare_discard(path, scope, selection).await?;
+        let plan = Box::pin(self.prepare_discard(vec![path], scope, selection)).await?;
         anyhow::ensure!(
             plan.basis == basis,
             "File, index, HEAD, or restore filters changed; review discard again"
+        );
+        Box::pin(self.publish_plan(plan, transaction, references, index_path)).await
+    }
+
+    pub(crate) async fn discard_batch_preview(&self, paths: Vec<GitPath>) -> Result<Value> {
+        let plan = self
+            .prepare_discard(paths, DiscardScope::AllChanges, None)
+            .await?;
+        Ok(
+            json!({"basis":plan.basis,"files":display_changes(&plan.record.changes),"index_changes":plan.replacement_index.is_some(),"backup_bytes":plan.record.changes.iter().map(|change| change.before.size).sum::<u64>() + plan.record.objects.iter().map(|object| object.size).sum::<u64>() + plan.record.shared.iter().map(|index| index.size).sum::<u64>() + plan.record.lfs.iter().map(|object| object.size).sum::<u64>()}),
+        )
+    }
+
+    pub(crate) async fn discard_batch(&self, paths: Vec<GitPath>, basis: &str) -> Result<Value> {
+        let index_path = self.index_path().await?;
+        let transaction = IndexTransaction::begin(&index_path)?;
+        let references = self.lock_discard_refs().await?;
+        let plan = self
+            .prepare_discard(paths, DiscardScope::AllChanges, None)
+            .await?;
+        anyhow::ensure!(
+            plan.basis == basis,
+            "Files, index, HEAD, or restore filters changed; review discard again"
         );
         self.publish_plan(plan, transaction, references, index_path)
             .await
@@ -1460,8 +1322,13 @@ fn sync_directory(path: &Path) -> Result<()> {
     Ok(())
 }
 fn write_record(directory: &Path, record: &Record) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(record)?;
+    anyhow::ensure!(
+        bytes.len() <= MAX_MANIFEST_BYTES,
+        "Recovery manifest exceeds 1 MiB; select fewer files"
+    );
     let temporary = directory.join(format!("manifest-{}.tmp", uuid::Uuid::new_v4()));
-    work::private_write(&temporary, &serde_json::to_vec_pretty(record)?)?;
+    work::private_write(&temporary, &bytes)?;
     fs::rename(&temporary, directory.join("manifest.json"))?;
     sync_directory(directory)
 }
@@ -1472,10 +1339,10 @@ fn read_record(directory: &Path, id: &str) -> Result<Record> {
     );
     let mut bytes = Vec::new();
     fs::File::open(directory.join("manifest.json"))?
-        .take(1024 * 1024 + 1)
+        .take(MAX_MANIFEST_BYTES as u64 + 1)
         .read_to_end(&mut bytes)?;
     anyhow::ensure!(
-        bytes.len() <= 1024 * 1024,
+        bytes.len() <= MAX_MANIFEST_BYTES,
         "undo manifest exceeds size limit"
     );
     let record: Record = serde_json::from_slice(&bytes)?;
@@ -1484,7 +1351,12 @@ fn read_record(directory: &Path, id: &str) -> Result<Record> {
             && record.id == id
             && matches!(record.hash_length, 40 | 64)
             && !record.changes.is_empty()
-            && record.changes.len() <= 2,
+            && record.changes.len()
+                <= if record.purpose == Purpose::Discard {
+                    8192
+                } else {
+                    2
+                },
         "unsupported undo record"
     );
     anyhow::ensure!(
@@ -1502,8 +1374,12 @@ fn read_record(directory: &Path, id: &str) -> Result<Record> {
     for object in record.lfs.iter().chain(&record.unavailable_lfs) {
         object.validate()?;
     }
+    let mut paths = std::collections::HashSet::new();
     for change in &record.changes {
-        work::checked_path(change.path.clone())?;
+        anyhow::ensure!(
+            paths.insert(work::checked_path(change.path.clone())?),
+            "duplicate path in undo record"
+        );
         anyhow::ensure!(
             !change.skip_working
                 || record.purpose == Purpose::ConflictStage && change.before == change.after
@@ -1524,7 +1400,7 @@ fn read_record(directory: &Path, id: &str) -> Result<Record> {
     Ok(record)
 }
 
-struct RefLock {
+pub(crate) struct RefLock {
     path: PathBuf,
     _file: fs::File,
 }
@@ -1548,6 +1424,58 @@ impl Drop for RefLock {
 }
 fn checksum(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod batch_journal_tests {
+    use super::*;
+
+    fn record() -> Record {
+        let absent = FileState::absent();
+        Record {
+            purpose: Purpose::Discard,
+            unavailable_lfs: vec![],
+            version: 2,
+            id: uuid::Uuid::new_v4().to_string(),
+            repository_id: "test".into(),
+            created_ns: 0,
+            state: "prepared".into(),
+            head: None,
+            branch: None,
+            scope: DiscardScope::AllChanges,
+            changes: vec![Change {
+                skip_working: false,
+                path: GitPath::Text("file".into()),
+                before: absent.clone(),
+                after: absent,
+                before_index: vec![],
+                after_index: vec![],
+            }],
+            hash_length: 40,
+            exact_before: None,
+            exact_after: None,
+            objects: vec![],
+            lfs: vec![],
+            shared: vec![],
+            operation: None,
+        }
+    }
+
+    #[test]
+    fn refuses_oversized_or_duplicate_recovery_records() {
+        let dir =
+            std::env::temp_dir().join(format!("desktop-batch-record-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let mut oversized = record();
+        oversized.operation = Some("x".repeat(MAX_MANIFEST_BYTES));
+        assert!(write_record(&dir, &oversized).is_err());
+        assert!(!dir.join("manifest.json").exists());
+        let mut duplicate = record();
+        duplicate.changes.push(duplicate.changes[0].clone());
+        write_record(&dir, &duplicate).unwrap();
+        assert!(read_record(&dir, &duplicate.id).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 struct AlternateIndex(PathBuf);
@@ -1582,23 +1510,57 @@ fn checkout_permissions(directory: &Path) -> Result<u32> {
     }
 }
 
-fn validate_oid(oid: &str, length: usize) -> Result<()> {
-    anyhow::ensure!(
-        matches!(length, 40 | 64)
-            && oid.len() == length
-            && oid.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "invalid saved object ID"
-    );
-    Ok(())
-}
-fn validate_shared_name(name: &str) -> Result<()> {
-    let hash = name
-        .strip_prefix("sharedindex.")
-        .context("invalid shared-index name")?;
-    validate_oid(hash, hash.len())
+#[cfg(test)]
+mod future_stack_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn discard_preparation_future_stays_bounded() {
+        let root =
+            std::env::temp_dir().join(format!("desktop-discard-stack-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        assert!(
+            std::process::Command::new("git")
+                .arg("init")
+                .arg("-q")
+                .arg(&root)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let repository = Repository::open(&root).await.unwrap();
+        let future = repository.prepare_discard(
+            vec![GitPath::Text("file".into())],
+            DiscardScope::WorkingTree,
+            None,
+        );
+        let size = std::mem::size_of_val(&future);
+        assert!(
+            size <= 64 * 1024,
+            "discard preparation future grew to {size} bytes"
+        );
+        drop(future);
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 pub(crate) fn operation_certificate(directory: &Path) -> Result<String> {
+    // Git's apply backend consumes numbered patches and other files beyond
+    // the small set of progress markers below. Bind the entire tree before
+    // reading those markers and recheck it afterwards. Keep the pre-existing
+    // certificate unchanged when there is no apply operation, so recovery
+    // journals created by older versions remain usable in that common case.
+    let apply_path = directory.join("rebase-apply");
+    let apply = match fs::symlink_metadata(&apply_path) {
+        Ok(metadata) => {
+            anyhow::ensure!(metadata.is_dir(), "Invalid rebase-apply state directory");
+            Some(crate::renderer_worktree::operation_tree_certificate(
+                &apply_path,
+            )?)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
     let mut digest = Sha256::new();
     for name in [
         "MERGE_HEAD",
@@ -1626,6 +1588,14 @@ pub(crate) fn operation_certificate(directory: &Path) -> Result<String> {
         "rebase-apply/applying",
     ] {
         digest.update(name.as_bytes());
+        // The no-follow tree snapshot covers all apply files. Opening these
+        // paths separately would follow links if another process replaced a
+        // marker between snapshots. Preserve the old missing-file hash when
+        // no apply directory is present.
+        if name.starts_with("rebase-apply/") {
+            digest.update([0]);
+            continue;
+        }
         match fs::File::open(directory.join(name)) {
             Ok(file) => {
                 let mut bytes = Vec::new();
@@ -1647,5 +1617,204 @@ pub(crate) fn operation_certificate(directory: &Path) -> Result<String> {
     for name in ["sequencer", "rebase-merge", "rebase-apply"] {
         digest.update([u8::from(directory.join(name).exists())]);
     }
+    if let Some(before) = apply {
+        let after = crate::renderer_worktree::operation_tree_certificate(&apply_path)?;
+        anyhow::ensure!(before == after, "Rebase apply state changed during review");
+        digest.update(b"rebase-apply-tree\0");
+        digest.update(before);
+    } else {
+        anyhow::ensure!(
+            fs::symlink_metadata(&apply_path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
+            "Rebase apply state changed during review"
+        );
+    }
     Ok(format!("{:x}", digest.finalize()))
+}
+
+#[cfg(test)]
+mod operation_certificate_tests {
+    use super::*;
+
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir()
+                .join(format!("desktop-operation-state-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn retains_previous_certificate_without_apply_state() {
+        let root = Fixture::new();
+        assert_eq!(
+            operation_certificate(&root.0).unwrap(),
+            "6846082f1dac78ec4fc6fdedc08a48d00ad23efc7dc0e432f541c027f3b147bd"
+        );
+    }
+
+    #[test]
+    fn binds_apply_patch_and_all_other_tree_entries() {
+        let root = Fixture::new();
+        let apply = root.0.join("rebase-apply");
+        fs::create_dir(&apply).unwrap();
+        fs::write(apply.join("next"), b"1\n").unwrap();
+        fs::write(apply.join("0001"), b"first patch\n").unwrap();
+        let first = operation_certificate(&root.0).unwrap();
+        fs::write(apply.join("0001"), b"other patch\n").unwrap();
+        let changed = operation_certificate(&root.0).unwrap();
+        assert_ne!(first, changed);
+        fs::write(apply.join("author-script"), b"author\n").unwrap();
+        assert_ne!(changed, operation_certificate(&root.0).unwrap());
+        fs::create_dir(apply.join("nested")).unwrap();
+        fs::write(apply.join("nested/message"), b"message\n").unwrap();
+        let nested = operation_certificate(&root.0).unwrap();
+        fs::write(apply.join("nested/message"), b"changed\n").unwrap();
+        assert_ne!(nested, operation_certificate(&root.0).unwrap());
+    }
+
+    #[test]
+    fn refuses_oversized_apply_state() {
+        let root = Fixture::new();
+        let apply = root.0.join("rebase-apply");
+        fs::create_dir(&apply).unwrap();
+        let file = fs::File::create(apply.join("0001")).unwrap();
+        file.set_len(2 * 1024 * 1024 * 1024 + 1).unwrap();
+        assert!(operation_certificate(&root.0).is_err());
+    }
+
+    #[tokio::test]
+    async fn real_apply_rebase_discards_only_after_reviewing_remaining_patches() {
+        let root = Fixture::new();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root.0)
+                .args(args)
+                .env("HOME", &root.0)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap()
+        };
+        let run = |args: &[&str]| {
+            let output = git(args);
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        run(&["init", "-q", "-b", "main"]);
+        run(&["config", "user.name", "Test"]);
+        run(&["config", "user.email", "test@example.invalid"]);
+        fs::write(root.0.join("file"), "base\n").unwrap();
+        run(&["add", "--", "file"]);
+        run(&["-c", "commit.gpgsign=false", "commit", "-qm", "base"]);
+        run(&["switch", "-qc", "topic"]);
+        fs::write(root.0.join("file"), "topic\n").unwrap();
+        run(&["-c", "commit.gpgsign=false", "commit", "-qam", "topic"]);
+        run(&["switch", "-q", "main"]);
+        fs::write(root.0.join("file"), "main\n").unwrap();
+        run(&["-c", "commit.gpgsign=false", "commit", "-qam", "main"]);
+        run(&["switch", "-q", "topic"]);
+        assert!(!git(&["rebase", "--apply", "main"]).status.success());
+
+        fs::write(root.0.join("extra"), "untracked\n").unwrap();
+        let repo = Repository::open(&root.0).await.unwrap();
+        let path = GitPath::Text("extra".into());
+        let preview = repo
+            .discard_preview(path.clone(), DiscardScope::WorkingTree, None)
+            .await
+            .unwrap();
+        let patch = root.0.join(".git/rebase-apply/0001");
+        let original = fs::read(&patch).unwrap();
+        fs::write(&patch, b"changed patch\n").unwrap();
+        assert!(
+            repo.discard(
+                path.clone(),
+                DiscardScope::WorkingTree,
+                None,
+                preview["basis"].as_str().unwrap()
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(root.0.join("extra")).unwrap(),
+            "untracked\n"
+        );
+        fs::write(&patch, original).unwrap();
+        let preview = repo
+            .discard_preview(path.clone(), DiscardScope::WorkingTree, None)
+            .await
+            .unwrap();
+        let result = repo
+            .discard(
+                path,
+                DiscardScope::WorkingTree,
+                None,
+                preview["basis"].as_str().unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(!root.0.join("extra").exists());
+        let id = result["undo_id"].as_str().unwrap();
+        let journal = repo.discard_directory().await.unwrap().join(id);
+        let mut record = read_record(&journal, id).unwrap();
+        let current = record.operation.clone();
+        // A stale legacy certificate must refuse undo without consuming the
+        // saved data. Restoring the current certificate makes it usable again.
+        record.operation =
+            Some("6846082f1dac78ec4fc6fdedc08a48d00ad23efc7dc0e432f541c027f3b147bd".into());
+        write_record(&journal, &record).unwrap();
+        assert!(repo.undo_discard(id).await.is_err());
+        assert!(!root.0.join("extra").exists());
+        assert!(journal.join("0.before").exists());
+        record.operation = current;
+        write_record(&journal, &record).unwrap();
+        repo.undo_discard(id).await.unwrap();
+        assert_eq!(
+            fs::read_to_string(root.0.join("extra")).unwrap(),
+            "untracked\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn binds_non_utf8_names_and_rejects_symlinks() {
+        use std::os::unix::{ffi::OsStringExt, fs::symlink};
+        let root = Fixture::new();
+        let apply = root.0.join("rebase-apply");
+        fs::create_dir(&apply).unwrap();
+        let raw = apply.join(OsString::from_vec(vec![b'p', 0xff]));
+        fs::write(&raw, b"one").unwrap();
+        let first = operation_certificate(&root.0).unwrap();
+        fs::write(raw, b"two").unwrap();
+        assert_ne!(first, operation_certificate(&root.0).unwrap());
+        symlink(root.0.join("outside"), apply.join("patch")).unwrap();
+        assert!(operation_certificate(&root.0).is_err());
+        fs::remove_file(apply.join("patch")).unwrap();
+        fs::remove_dir_all(&apply).unwrap();
+        symlink(&root.0, &apply).unwrap();
+        assert!(operation_certificate(&root.0).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_a_fifo_without_opening_it() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Fixture::new();
+        let apply = root.0.join("rebase-apply");
+        fs::create_dir(&apply).unwrap();
+        let fifo = std::ffi::CString::new(apply.join("patch").as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(operation_certificate(&root.0).is_err());
+    }
 }

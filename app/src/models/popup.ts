@@ -1,3 +1,4 @@
+import type { HostCertificate } from '../lib/host-types'
 import {
   Repository,
   RepositoryWithGitHubRepository,
@@ -34,6 +35,7 @@ export enum PopupType {
   DeleteBranch = 'DeleteBranch',
   DeleteRemoteBranch = 'DeleteRemoteBranch',
   ConfirmDiscardChanges = 'ConfirmDiscardChanges',
+  RecoveryHistory = 'RecoveryHistory',
   Preferences = 'Preferences',
   RepositorySettings = 'RepositorySettings',
   RepositoryAccount = 'RepositoryAccount',
@@ -51,7 +53,6 @@ export enum PopupType {
   RemoveRepository = 'RemoveRepository',
   TermsAndConditions = 'TermsAndConditions',
   PushBranchCommits = 'PushBranchCommits',
-  CLIInstalled = 'CLIInstalled',
   GenericGitAuthentication = 'GenericGitAuthentication',
   ExternalEditorFailed = 'ExternalEditorFailed',
   CopilotAppNotFound = 'CopilotAppNotFound',
@@ -175,6 +176,7 @@ export type PopupDetail =
       diff: ITextDiff
       selection: DiffSelection
     }
+  | { type: PopupType.RecoveryHistory; repository: Repository }
   | { type: PopupType.Preferences; initialSelectedTab?: PreferencesTab }
   | {
       type: PopupType.EditCopilotBYOKProvider
@@ -214,12 +216,12 @@ export type PopupDetail =
     }
   | { type: PopupType.SignIn }
   | { type: PopupType.About }
-  | { type: PopupType.InstallGit; path: string }
+  | { type: PopupType.InstallGit; path: string; repository?: Repository }
   | { type: PopupType.PublishRepository; repository: Repository }
   | { type: PopupType.Acknowledgements }
   | {
       type: PopupType.UntrustedCertificate
-      certificate: Electron.Certificate
+      certificate: HostCertificate
       url: string
     }
   | { type: PopupType.RemoveRepository; repository: Repository }
@@ -230,7 +232,6 @@ export type PopupDetail =
       branch: Branch
       unPushedCommits?: number
     }
-  | { type: PopupType.CLIInstalled }
   | {
       type: PopupType.GenericGitAuthentication
       remoteUrl: string
@@ -269,6 +270,7 @@ export type PopupDetail =
       oversizedFiles: ReadonlyArray<string>
       context: ICommitContext
       repository: Repository
+      reviewBasis?: string
     }
   | {
       type: PopupType.CommitConflictsWarning

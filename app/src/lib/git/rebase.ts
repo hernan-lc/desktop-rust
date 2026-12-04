@@ -1,9 +1,5 @@
-import { ChildProcess } from 'child_process'
-import { GitError } from 'dugite'
-import byline from 'byline'
-
 import { Repository } from '../../models/repository'
-import { RebaseInternalState, RebaseProgressOptions } from '../../models/rebase'
+import { RebaseInternalState } from '../../models/rebase'
 import { IMultiCommitOperationProgress } from '../../models/progress'
 import {
   WorkingDirectoryFileChange,
@@ -12,25 +8,20 @@ import {
 import { ManualConflictResolution } from '../../models/manual-conflict-resolution'
 import { Commit, CommitOneLine } from '../../models/commit'
 
-import { merge } from '../merge'
 import { formatRebaseValue } from '../rebase'
 
-import {
-  git,
-  IGitExecutionOptions,
-  gitRebaseArguments,
-  IGitStringExecutionOptions,
-  IGitStringResult,
-  HookCallbackOptions,
-} from './core'
+import type { HookCallbackOptions } from './core'
 import { stageManualConflictResolution } from './stage'
 import { stageFiles } from './update-index'
 import { getStatus } from './status'
 import { getCommitsBetweenCommits } from './rev-list'
 import { Branch } from '../../models/branch'
-import { join } from 'path'
-import { readFile } from 'fs/promises'
-import { pathExists } from '../path-exists'
+import { backend } from '../../backend/client'
+import {
+  withoutRepositoryGitAccess,
+  withRepositoryGitOperation,
+} from './repository-operation'
+import { OutputLineStream } from '../progress/fetch-stream'
 
 /** The app-specific results from attempting to rebase a repository */
 export enum RebaseResult {
@@ -69,15 +60,6 @@ export enum RebaseResult {
 }
 
 /**
- * Check the `.git/REBASE_HEAD` file exists in a repository to confirm
- * a rebase operation is underway.
- */
-function isRebaseHeadSet(repository: Repository) {
-  const path = join(repository.resolvedGitDir, 'REBASE_HEAD')
-  return pathExists(path)
-}
-
-/**
  * Get the internal state about the rebase being performed on a repository. This
  * information is required to help Desktop display information to the user
  * about the current action as well as the options available.
@@ -88,52 +70,27 @@ function isRebaseHeadSet(repository: Repository) {
 export async function getRebaseInternalState(
   repository: Repository
 ): Promise<RebaseInternalState | null> {
-  const isRebase = await isRebaseHeadSet(repository)
-
-  if (!isRebase) {
+  const state = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () => backend().repositoryRebaseState(repository.path),
+    true
+  )
+  const progress = state?.progress
+  if (
+    progress?.original == null ||
+    progress.branch == null ||
+    progress.onto == null
+  ) {
     return null
   }
-
-  let originalBranchTip: string | null = null
-  let targetBranch: string | null = null
-  let baseBranchTip: string | null = null
-
-  try {
-    originalBranchTip = await readFile(
-      join(repository.resolvedGitDir, 'rebase-merge', 'orig-head'),
-      'utf8'
-    )
-
-    originalBranchTip = originalBranchTip.trim()
-
-    targetBranch = await readFile(
-      join(repository.resolvedGitDir, 'rebase-merge', 'head-name'),
-      'utf8'
-    )
-
-    if (targetBranch.startsWith('refs/heads/')) {
-      targetBranch = targetBranch.substring(11).trim()
-    }
-
-    baseBranchTip = await readFile(
-      join(repository.resolvedGitDir, 'rebase-merge', 'onto'),
-      'utf8'
-    )
-
-    baseBranchTip = baseBranchTip.trim()
-  } catch {}
-
-  if (
-    originalBranchTip != null &&
-    targetBranch != null &&
-    baseBranchTip != null
-  ) {
-    return { originalBranchTip, targetBranch, baseBranchTip }
+  return {
+    originalBranchTip: progress.original.trim(),
+    targetBranch: progress.branch.startsWith('refs/heads/')
+      ? progress.branch.substring(11).trim()
+      : progress.branch,
+    baseBranchTip: progress.onto.trim(),
   }
-
-  // unable to resolve the rebase state of this repository
-
-  return null
 }
 
 /**
@@ -151,110 +108,65 @@ export async function getRebaseSnapshot(repository: Repository): Promise<{
   progress: IMultiCommitOperationProgress
   commits: ReadonlyArray<CommitOneLine>
 } | null> {
-  const rebaseHead = await isRebaseHeadSet(repository)
-  if (!rebaseHead) {
+  const state = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () => backend().repositoryRebaseState(repository.path),
+    true
+  )
+  const progressState = state?.progress
+  if (
+    progressState?.current == null ||
+    progressState.total == null ||
+    progressState.original == null ||
+    progressState.onto == null
+  ) {
     return null
   }
 
-  let next: number = -1
-  let last: number = -1
-  let originalBranchTip: string | null = null
-  let baseBranchTip: string | null = null
-
-  // if the repository is in the middle of a rebase `.git/rebase-merge` will
-  // contain all the patches of commits that are being rebased into
-  // auto-incrementing files, e.g. `0001`, `0002`, `0003`, etc ...
-
-  try {
-    // this contains the patch number that was recently applied to the repository
-    const nextText = await readFile(
-      join(repository.resolvedGitDir, 'rebase-merge', 'msgnum'),
-      'utf8'
+  const next = parseInt(progressState.current, 10)
+  const last = parseInt(progressState.total, 10)
+  if (isNaN(next) || isNaN(last)) {
+    log.warn(
+      `[getCurrentProgress] found invalid rebase progress '${progressState.current}/${progressState.total}'`
     )
-
-    next = parseInt(nextText, 10)
-
-    if (isNaN(next)) {
-      log.warn(
-        `[getCurrentProgress] found '${nextText}' in .git/rebase-merge/msgnum which could not be parsed to a valid number`
-      )
-      next = -1
-    }
-
-    // this contains the total number of patches to be applied to the repository
-    const lastText = await readFile(
-      join(repository.resolvedGitDir, 'rebase-merge', 'end'),
-      'utf8'
-    )
-
-    last = parseInt(lastText, 10)
-
-    if (isNaN(last)) {
-      log.warn(
-        `[getCurrentProgress] found '${lastText}' in .git/rebase-merge/last which could not be parsed to a valid number`
-      )
-      last = -1
-    }
-
-    originalBranchTip = await readFile(
-      join(repository.resolvedGitDir, 'rebase-merge', 'orig-head'),
-      'utf8'
-    )
-
-    originalBranchTip = originalBranchTip.trim()
-
-    baseBranchTip = await readFile(
-      join(repository.resolvedGitDir, 'rebase-merge', 'onto'),
-      'utf8'
-    )
-
-    baseBranchTip = baseBranchTip.trim()
-  } catch {}
-
+    return null
+  }
+  const originalBranchTip = progressState.original.trim()
+  const baseBranchTip = progressState.onto.trim()
   if (
-    next > 0 &&
-    last > 0 &&
-    originalBranchTip !== null &&
-    baseBranchTip !== null
+    next <= 0 ||
+    last <= 0 ||
+    originalBranchTip === '' ||
+    baseBranchTip === ''
   ) {
-    const percentage = next / last
-    const value = formatRebaseValue(percentage)
-
-    const commits = await getCommitsBetweenCommits(
-      repository,
-      baseBranchTip,
-      originalBranchTip
-    )
-
-    if (commits === null || commits.length === 0) {
-      return null
-    }
-
-    // this number starts from 1, but our array of commits starts from 0
-    const nextCommitIndex = next - 1
-
-    const hasValidCommit =
-      commits.length > 0 &&
-      nextCommitIndex >= 0 &&
-      nextCommitIndex < commits.length
-
-    const currentCommitSummary = hasValidCommit
-      ? commits[nextCommitIndex].summary
-      : ''
-
-    return {
-      progress: {
-        kind: 'multiCommitOperation',
-        value,
-        position: next,
-        totalCommitCount: last,
-        currentCommitSummary,
-      },
-      commits,
-    }
+    return null
   }
 
-  return null
+  const commits = await getCommitsBetweenCommits(
+    repository,
+    baseBranchTip,
+    originalBranchTip
+  )
+  if (commits === null || commits.length === 0) {
+    return null
+  }
+
+  const nextCommitIndex = next - 1
+  const currentCommitSummary =
+    nextCommitIndex >= 0 && nextCommitIndex < commits.length
+      ? commits[nextCommitIndex].summary
+      : ''
+  return {
+    progress: {
+      kind: 'multiCommitOperation',
+      value: formatRebaseValue(next / last),
+      position: next,
+      totalCommitCount: last,
+      currentCommitSummary,
+    },
+    commits,
+  }
 }
 
 /**
@@ -263,13 +175,17 @@ export async function getRebaseSnapshot(repository: Repository): Promise<{
  */
 async function readRebaseHead(repository: Repository): Promise<string | null> {
   try {
-    const rebaseHead = join(repository.resolvedGitDir, 'REBASE_HEAD')
-    const rebaseCurrentCommitOutput = await readFile(rebaseHead, 'utf8')
-    return rebaseCurrentCommitOutput.trim()
-  } catch (err) {
+    const state = await withRepositoryGitOperation(
+      repository.path,
+      'read',
+      () => backend().repositoryRebaseState(repository.path),
+      true
+    )
+    return state?.head ?? null
+  } catch (error) {
     log.warn(
-      '[rebase] a problem was encountered reading .git/REBASE_HEAD, so it is unsafe to continue rebasing',
-      err
+      '[rebase] a problem was encountered reading rebase state, so it is unsafe to continue rebasing',
+      error
     )
     return null
   }
@@ -315,33 +231,19 @@ class GitRebaseParser {
   }
 }
 
-function configureOptionsForRebase<T extends IGitExecutionOptions>(
-  options: T,
-  progress?: RebaseProgressOptions
-) {
-  if (progress === undefined) {
-    return options
-  }
-
-  const { commits, progressCallback } = progress
-
-  return merge(options, {
-    processCallback: (process: ChildProcess) => {
-      // If Node.js encounters a synchronous runtime error while spawning
-      // `stderr` will be undefined and the error will be emitted asynchronously
-      if (process.stderr === null) {
-        return
-      }
-      const parser = new GitRebaseParser(commits)
-
-      byline(process.stderr).on('data', (line: string) => {
-        const progress = parser.parse(line)
-
-        if (progress != null) {
-          progressCallback(progress)
-        }
-      })
-    },
+function rebaseProgressStream(
+  commits: ReadonlyArray<CommitOneLine>,
+  callback: (progress: IMultiCommitOperationProgress) => void
+): OutputLineStream {
+  const parser = new GitRebaseParser(commits)
+  return new OutputLineStream((_stream, line) => {
+    const progress = parser.parse(line)
+    if (progress === null) return
+    try {
+      withoutRepositoryGitAccess(() => callback(progress))
+    } catch {
+      // Progress observers cannot terminate a rebase.
+    }
   })
 }
 
@@ -361,76 +263,65 @@ export async function rebase(
   repository: Repository,
   baseBranch: Branch,
   targetBranch: Branch,
-  progressCallback?: (progress: IMultiCommitOperationProgress) => void
+  progressCallback?: (progress: IMultiCommitOperationProgress) => void,
+  expected?: { readonly head: string; readonly branch: string | null }
 ): Promise<RebaseResult> {
-  const baseOptions: IGitStringExecutionOptions = {
-    expectedErrors: new Set([GitError.RebaseConflicts]),
+  if (expected === undefined) {
+    throw new Error('Refresh the current branch before rebasing')
   }
-
-  let options = baseOptions
-
-  if (progressCallback !== undefined) {
-    const commits = await getCommitsBetweenCommits(
-      repository,
-      baseBranch.tip.sha,
-      targetBranch.tip.sha
+  const request = {
+    base_ref: baseBranch.ref,
+    base_head: baseBranch.tip.sha,
+    target_ref: targetBranch.ref,
+    target_head: targetBranch.tip.sha,
+    current_head: expected.head,
+    current_branch: expected.branch,
+  }
+  const replayed =
+    progressCallback === undefined
+      ? null
+      : await getCommitsBetweenCommits(
+          repository,
+          baseBranch.tip.sha,
+          targetBranch.tip.sha
+        )
+  const progressStream =
+    progressCallback === undefined || replayed === null
+      ? undefined
+      : rebaseProgressStream(replayed, progressCallback)
+  let result: 'complete' | 'conflict' | 'up_to_date'
+  try {
+    result = await withRepositoryGitOperation(
+      repository.path,
+      'mutation',
+      () =>
+        backend().startRepositoryRebase(
+          repository.path,
+          request,
+          progressStream === undefined
+            ? undefined
+            : chunk => progressStream.push(chunk)
+        ),
+      true
     )
-
-    if (commits === null) {
-      // BadRevision can be raised here if git rev-list is unable to resolve a
-      // ref to a commit ID, so we need to signal to the caller that this rebase
-      // is not possible to perform
-      log.warn(
-        'Unable to rebase these branches because one or both of the refs do not exist in the repository'
-      )
-      return RebaseResult.Error
-    }
-
-    options = configureOptionsForRebase(baseOptions, {
-      commits,
-      progressCallback,
-    })
+  } finally {
+    progressStream?.finish()
   }
-
-  const result = await git(
-    [
-      ...gitRebaseArguments(),
-      'rebase',
-      '--',
-      baseBranch.name,
-      targetBranch.name,
-    ],
-    repository.path,
-    'rebase',
-    options
-  )
-
-  return parseRebaseResult(result)
+  return result === 'conflict'
+    ? RebaseResult.ConflictsEncountered
+    : result === 'up_to_date'
+      ? RebaseResult.AlreadyUpToDate
+      : RebaseResult.CompletedWithoutError
 }
 
 /** Abandon the current rebase operation */
 export async function abortRebase(repository: Repository) {
-  await git(['rebase', '--abort'], repository.path, 'abortRebase')
-}
-
-function parseRebaseResult(result: IGitStringResult): RebaseResult {
-  if (result.exitCode === 0) {
-    if (result.stdout.trim().match(/^Current branch [^ ]+ is up to date.$/i)) {
-      return RebaseResult.AlreadyUpToDate
-    }
-
-    return RebaseResult.CompletedWithoutError
-  }
-
-  if (result.gitError === GitError.RebaseConflicts) {
-    return RebaseResult.ConflictsEncountered
-  }
-
-  if (result.gitError === GitError.UnresolvedConflicts) {
-    return RebaseResult.OutstandingFilesNotStaged
-  }
-
-  throw new Error(`Unhandled result found: '${JSON.stringify(result)}'`)
+  await withRepositoryGitOperation(
+    repository.path,
+    'mutation',
+    () => backend().abortRepositoryGitOperation(repository.path, 'rebase'),
+    true
+  )
 }
 
 /**
@@ -447,13 +338,31 @@ export async function continueRebase(
   manualResolutions: ReadonlyMap<string, ManualConflictResolution> = new Map(),
   opts?: RebaseInteractiveOptions
 ): Promise<RebaseResult> {
-  const trackedFiles = files.filter(f => {
-    return f.status.kind !== AppFileStatusKind.Untracked
-  })
+  if (opts?.gitEditor !== undefined && opts.gitEditor !== ':') {
+    throw new Error(
+      'Custom rebase editors are not supported by the native backend'
+    )
+  }
+  const initialState = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () => backend().repositoryRebaseState(repository.path),
+    true
+  )
+  if (initialState === null) {
+    return RebaseResult.Aborted
+  }
+  if (initialState.backend !== 'merge') {
+    throw new Error(
+      'Continuing an apply-backend rebase is not supported; use Git to continue or abort it'
+    )
+  }
 
-  // apply conflict resolutions
+  const trackedFiles = files.filter(
+    file => file.status.kind !== AppFileStatusKind.Untracked
+  )
   for (const [path, resolution] of manualResolutions) {
-    const file = files.find(f => f.path === path)
+    const file = files.find(file => file.path === path)
     if (file !== undefined) {
       await stageManualConflictResolution(repository, file, resolution)
     } else {
@@ -462,86 +371,75 @@ export async function continueRebase(
       )
     }
   }
-
-  const otherFiles = trackedFiles.filter(f => !manualResolutions.has(f.path))
-
-  await stageFiles(repository, otherFiles)
+  await stageFiles(
+    repository,
+    trackedFiles.filter(file => !manualResolutions.has(file.path))
+  )
 
   const status = await getStatus(repository, false)
-  if (status == null) {
+  if (status === null) {
     log.warn(
-      `[continueRebase] unable to get status after staging changes, skipping any other steps`
+      '[continueRebase] unable to get status after staging changes, skipping any other steps'
     )
     return RebaseResult.Aborted
   }
-
   const rebaseCurrentCommit = await readRebaseHead(repository)
   if (rebaseCurrentCommit === null) {
     return RebaseResult.Aborted
   }
+  if (initialState.head !== rebaseCurrentCommit) {
+    throw new Error('Rebase changed; refresh before continuing')
+  }
 
   const trackedFilesAfter = status.workingDirectory.files.filter(
-    f => f.status.kind !== AppFileStatusKind.Untracked
+    file => file.status.kind !== AppFileStatusKind.Untracked
   )
-
-  const baseOptions: IGitStringExecutionOptions = {
-    expectedErrors: new Set([
-      GitError.RebaseConflicts,
-      GitError.UnresolvedConflicts,
-    ]),
-    env: {
-      GIT_EDITOR: opts?.gitEditor ?? ':',
-    },
-  }
-
-  let options = baseOptions
-
-  if (opts?.progressCallback) {
-    const snapshot = await getRebaseSnapshot(repository)
-
-    if (snapshot === null) {
-      log.warn(
-        `[continueRebase] unable to get rebase status, skipping any other steps`
-      )
-      return RebaseResult.Aborted
-    }
-
-    options = configureOptionsForRebase(baseOptions, {
-      commits: snapshot.commits,
-      progressCallback: opts.progressCallback,
-    })
-  }
-
-  options = {
-    ...options,
-    onTerminalOutputAvailable: opts?.onTerminalOutputAvailable,
-    onHookFailure: opts?.onHookFailure,
-    onHookProgress: opts?.onHookProgress,
-  }
-
-  if (trackedFilesAfter.length === 0) {
-    log.warn(
-      `[rebase] no tracked changes to commit for ${rebaseCurrentCommit}, continuing rebase but skipping this commit`
-    )
-
-    const result = await git(
-      ['rebase', '--skip', ...(opts?.noVerify ? ['--no-verify'] : [])],
+  const before = opts?.progressCallback
+    ? await getRebaseSnapshot(repository)
+    : null
+  const progressStream =
+    opts?.progressCallback === undefined || before === null
+      ? undefined
+      : rebaseProgressStream(before.commits, opts.progressCallback)
+  let result: 'complete' | 'conflict'
+  try {
+    result = await withRepositoryGitOperation(
       repository.path,
-      'continueRebaseSkipCurrentCommit',
-      options
+      'mutation',
+      () =>
+        backend().continueRepositoryRebase(
+          repository.path,
+          initialState.head,
+          trackedFilesAfter.length === 0,
+          opts?.noVerify === true,
+          progressStream === undefined
+            ? undefined
+            : chunk => progressStream.push(chunk)
+        ),
+      true
     )
-
-    return parseRebaseResult(result)
+  } catch (error) {
+    if (error instanceof Error) {
+      if (error.message === 'Resolve and stage conflicts before continuing') {
+        return RebaseResult.OutstandingFilesNotStaged
+      }
+      if (
+        error.message.startsWith('Unable to continue rebase') &&
+        trackedFilesAfter.some(
+          changed => !files.some(listed => listed.path === changed.path)
+        )
+      ) {
+        return RebaseResult.OutstandingFilesNotStaged
+      }
+    }
+    throw error
+  } finally {
+    progressStream?.finish()
   }
 
-  const result = await git(
-    ['rebase', '--continue', ...(opts?.noVerify ? ['--no-verify'] : [])],
-    repository.path,
-    'continueRebase',
-    options
-  )
-
-  return parseRebaseResult(result)
+  return result === 'complete'
+    ? RebaseResult.CompletedWithoutError
+    : RebaseResult.ConflictsEncountered
 }
 
 export type RebaseInteractiveOptions = {
@@ -575,59 +473,61 @@ export type RebaseInteractiveOptions = {
  */
 export async function rebaseInteractive(
   repository: Repository,
-  pathOfGeneratedTodo: string,
+  todo: string,
   lastRetainedCommitRef: string | null,
-  opts?: RebaseInteractiveOptions
+  expectedHead: string,
+  opts?: RebaseInteractiveOptions & { readonly commitMessage?: string }
 ): Promise<RebaseResult> {
-  const baseOptions: IGitStringExecutionOptions = {
-    expectedErrors: new Set([GitError.RebaseConflicts]),
-    env: {
-      GIT_SEQUENCE_EDITOR: undefined,
-      GIT_EDITOR: opts?.gitEditor ?? ':',
-    },
+  const { progressCallback, commits } = opts ?? {}
+  if (progressCallback && !commits) {
+    log.warn(`Unable to interactively rebase if no commits`)
+    return RebaseResult.Error
   }
 
-  let options = baseOptions
+  const progressStream =
+    progressCallback === undefined || commits === undefined
+      ? undefined
+      : rebaseProgressStream(commits, progressCallback)
+  let result: Awaited<
+    ReturnType<ReturnType<typeof backend>['repositoryRebaseInteractive']>
+  >
+  try {
+    result = await withRepositoryGitOperation(
+      repository.path,
+      'mutation',
+      () =>
+        backend().repositoryRebaseInteractive(
+          repository.path,
+          {
+            todo,
+            retained_commit: lastRetainedCommitRef,
+            expected_head: expectedHead,
+            no_verify: opts?.noVerify === true,
+            commit_message: opts?.commitMessage ?? null,
+          },
+          progressStream === undefined
+            ? undefined
+            : chunk => progressStream.push(chunk)
+        ),
+      true
+    )
+  } finally {
+    progressStream?.finish()
+  }
 
-  const { progressCallback, commits } = opts ?? {}
-
-  if (progressCallback) {
-    if (!commits) {
-      log.warn(`Unable to interactively rebase if no commits`)
-      return RebaseResult.Error
-    }
-
-    options = configureOptionsForRebase(baseOptions, {
-      commits,
-      progressCallback,
+  // Terminal output remains bounded rather than streaming. Replay it in order
+  // so observers retain the same events.
+  if (opts?.onTerminalOutputAvailable !== undefined) {
+    opts.onTerminalOutputAvailable(callback => {
+      if (result.stdout.length > 0) callback(result.stdout)
+      if (result.stderr.length > 0) callback(result.stderr)
+      return { unsubscribe: () => {} }
     })
   }
-
-  options = {
-    ...options,
-    onHookProgress: opts?.onHookProgress,
-    onHookFailure: opts?.onHookFailure,
-    onTerminalOutputAvailable: opts?.onTerminalOutputAvailable,
-  }
-
-  /* If the commit is the first commit in the branch, we cannot reference it
-  using the sha thus if lastRetainedCommitRef is null (we couldn't define it),
-  we must use the --root flag */
-  const ref = lastRetainedCommitRef == null ? '--root' : lastRetainedCommitRef
-  const result = await git(
-    [
-      '-c',
-      // This replaces interactive todo with contents of file at pathOfGeneratedTodo
-      `sequence.editor=cat "${pathOfGeneratedTodo}" >`,
-      'rebase',
-      ...(opts?.noVerify ? ['--no-verify'] : []),
-      '-i',
-      ref,
-    ],
-    repository.path,
-    opts?.action ?? 'Interactive rebase',
-    options
+  if (result.outcome === 'complete') return RebaseResult.CompletedWithoutError
+  if (result.outcome === 'up_to_date') return RebaseResult.AlreadyUpToDate
+  if (result.outcome === 'conflict') return RebaseResult.ConflictsEncountered
+  throw new Error(
+    `Interactive rebase failed: ${result.stderr || result.stdout || 'unknown Git failure'}`
   )
-
-  return parseRebaseResult(result)
 }

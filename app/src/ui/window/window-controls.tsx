@@ -1,6 +1,7 @@
+import type { HostIpcEvent } from '../../lib/host-types'
 import * as React from 'react'
 import { WindowState } from '../../lib/window-state'
-import classNames from 'classnames'
+import { classNames } from '../../lib/classnames'
 import {
   closeWindow,
   getCurrentWindowState,
@@ -30,7 +31,7 @@ interface IWindowControlState {
  * Note that the component only supports the Windows platform at the moment
  * and will render nothing when used on other platforms.
  *
- * Uses the electron remote module to perform window state actions on the
+ * Uses the host IPC bridge to perform window state actions on the
  * current window. Relies on the custom ipc channel 'window-state-changed' to
  * be configured in the main process. The channel should emit an event at least
  * every time there's a change in the window state but _may_ send duplicate
@@ -82,7 +83,7 @@ export class WindowControls extends React.Component<{}, IWindowControlState> {
   }
 
   private onWindowStateChanged = (
-    _: Electron.IpcRendererEvent,
+    _: HostIpcEvent,
     windowState: WindowState
   ) => {
     this.setState({ windowState })

@@ -1,4 +1,16 @@
-import { stripVTControlCharacters } from 'util'
+const vtControlCharacters = new RegExp(
+  '(?:\\u001B\\][\\s\\S]*?(?:\\u0007|\\u001B\\u005C|\\u009C))' +
+    '|[\\u001B\\u009B][[\\]()#;?]*' +
+    '(?:\\d{1,4}(?:[;:]\\d{0,4})*)?' +
+    '[\\dA-PR-TZcf-nq-uy=><~]',
+  'g'
+)
+
+function stripVTControlCharacters(text: string): string {
+  return text.includes('\u001b') || text.includes('\u009b')
+    ? text.replace(vtControlCharacters, '')
+    : text
+}
 
 /**
  * Identifies a particular subset of progress events from Git by
@@ -291,19 +303,19 @@ export function parse(line: string): IGitProgressInfo | null {
   }
 
   let value: number
-  let total: number | undefined = undefined
-  let percent: number | undefined = undefined
+  let total: number | undefined
+  let percent: number | undefined
 
   if (valueOnlyRe.test(progressParts[0])) {
     value = parseInt(progressParts[0], 10)
 
-    if (isNaN(value)) {
+    if (Number.isNaN(value)) {
       return null
     }
   } else {
     const percentMatch = percentRe.exec(progressParts[0])
 
-    if (!percentMatch || percentMatch.length !== 4) {
+    if (percentMatch?.length !== 4) {
       return null
     }
 
@@ -311,7 +323,7 @@ export function parse(line: string): IGitProgressInfo | null {
     value = parseInt(percentMatch[2], 10)
     total = parseInt(percentMatch[3], 10)
 
-    if (isNaN(percent) || isNaN(value) || isNaN(total)) {
+    if (Number.isNaN(percent) || Number.isNaN(value) || Number.isNaN(total)) {
       return null
     }
   }

@@ -1,11 +1,11 @@
-import { readFile, stat } from 'fs/promises'
-import { extname } from 'path'
+import { gitPathExtension } from './path-basename'
 
 import { Repository } from '../models/repository'
 import { Commit } from '../models/commit'
 import { getMergeBase } from './git/merge'
 import { getCommits } from './git/log'
-import { resolveWithin } from './path'
+import { backend, BackendError } from '../backend/client'
+import { withRepositoryGitOperation } from './git/repository-operation'
 
 /** A single conflict hunk extracted from a file with conflict markers */
 export interface IConflictHunk {
@@ -25,6 +25,8 @@ export interface IConflictHunk {
 export interface IFileConflictContext {
   /** Repository-relative file path */
   readonly path: string
+  /** Local-only certificate identifying the conflict used for the suggestion. */
+  readonly conflictBasis?: string
   /** All conflict hunks in the file (empty if skipped or delete-vs-modify) */
   readonly hunks: ReadonlyArray<IConflictHunk>
   /** If the file was skipped, the reason why (shown in prompt so Copilot knows) */
@@ -374,92 +376,137 @@ export async function buildConflictContext(
     readonly deletedSide?: 'ours' | 'theirs'
   }>
 ): Promise<ICopilotConflictContext> {
-  const results = await Promise.all(
-    files.map(async (file): Promise<IFileConflictContext> => {
-      // Delete-vs-modify conflicts have no text markers on disk. Include
-      // them in the context with metadata so the model can recommend
-      // keep or delete — no file content is needed.
-      if (file.deletedSide !== undefined) {
-        return {
-          path: file.path,
-          hunks: [],
-          deleteConflict: { deletedSide: file.deletedSide },
-        }
-      }
+  // Each conflict requires several Rust requests. Keep the transport queue
+  // bounded even when a merge contains hundreds of files.
+  const results: IFileConflictContext[] = []
+  for (let offset = 0; offset < files.length; offset += 4) {
+    const batch = await Promise.all(
+      files
+        .slice(offset, offset + 4)
+        .map(async (file): Promise<IFileConflictContext> => {
+          let conflictBasis: string | undefined
+          let nativeContent: string | undefined
+          try {
+            const capture = async () => {
+              const limit =
+                file.deletedSide === undefined
+                  ? MAX_CONFLICT_FILE_READ_SIZE
+                  : null
+              const before = await backend().repositoryCopilotConflictBasis(
+                workingDirectory,
+                file.path,
+                limit,
+                file.deletedSide !== undefined
+              )
+              if (file.deletedSide === undefined) {
+                if (!before.ours || !before.theirs)
+                  throw new Error('Conflict sides changed')
+              } else if (
+                before.ours !== (file.deletedSide !== 'ours') ||
+                before.theirs !== (file.deletedSide !== 'theirs')
+              ) {
+                throw new Error('Conflict sides changed')
+              }
+              let bytes: Uint8Array | null = null
+              if (file.deletedSide === undefined) {
+                if (before.sha256 === null)
+                  throw new Error('Conflict file changed')
+                bytes = await backend().repositoryReadSnapshot(
+                  workingDirectory,
+                  'renderer_working_file',
+                  { path: file.path, max_bytes: MAX_CONFLICT_FILE_READ_SIZE },
+                  before.sha256
+                )
+                if (
+                  bytes === null ||
+                  bytes.byteLength > MAX_CONFLICT_FILE_READ_SIZE ||
+                  before.size !== bytes.byteLength
+                )
+                  throw new Error('Conflict file changed')
+              }
+              const after = await backend().repositoryCopilotConflictBasis(
+                workingDirectory,
+                file.path,
+                limit,
+                file.deletedSide !== undefined
+              )
+              if (before.basis !== after.basis)
+                throw new Error('Conflict changed while reading')
+              return { basis: before.basis, bytes }
+            }
+            const captured = await withRepositoryGitOperation(
+              workingDirectory,
+              'read',
+              capture,
+              true
+            )
+            conflictBasis = captured.basis
+            if (captured.bytes !== null)
+              nativeContent = new TextDecoder('utf-8', {
+                ignoreBOM: true,
+                fatal: true,
+              }).decode(captured.bytes)
+          } catch (error) {
+            return {
+              path: file.path,
+              hunks: [],
+              skippedReason:
+                error instanceof BackendError && error.code === 'file_too_large'
+                  ? 'File too large to resolve automatically'
+                  : 'Conflict changed or could not be read',
+            }
+          }
+          // Delete-vs-modify conflicts have no text markers on disk. Include
+          // them in the context with metadata so the model can recommend
+          // keep or delete — no file content is needed.
+          if (file.deletedSide !== undefined) {
+            return {
+              path: file.path,
+              hunks: [],
+              ...(conflictBasis === undefined ? {} : { conflictBasis }),
+              deleteConflict: { deletedSide: file.deletedSide },
+            }
+          }
 
-      // Guard against path traversal and symlink escapes (cross-platform)
-      let absolutePath: string | null
-      try {
-        absolutePath = await resolveWithin(workingDirectory, file.path)
-      } catch {
-        return {
-          path: file.path,
-          hunks: [],
-          skippedReason: 'File path could not be resolved safely',
-        }
-      }
-      if (absolutePath === null) {
-        return {
-          path: file.path,
-          hunks: [],
-          skippedReason: 'File path is outside the repository',
-        }
-      }
+          if (nativeContent === undefined) {
+            return {
+              path: file.path,
+              hunks: [],
+              skippedReason: 'Conflict changed or could not be read',
+            }
+          }
+          const content = nativeContent
 
-      // Guard against reading pathologically large files into memory. This is
-      // a memory-safety bound only — resolvability is decided from the conflict
-      // hunks below, not the whole-file size.
-      try {
-        const fileStat = await stat(absolutePath)
-        if (fileStat.size > MAX_CONFLICT_FILE_READ_SIZE) {
+          const hunks = extractConflictHunks(content)
+          if (hunks.length === 0) {
+            return {
+              path: file.path,
+              hunks: [],
+              skippedReason: 'No conflict markers found',
+            }
+          }
+
+          // Gate on the size of the conflict content we'd actually send to the
+          // model, not the whole-file size.
+          const hunkSkipReason = getHunkSkipReason(hunks)
+          if (hunkSkipReason !== null) {
+            return {
+              path: file.path,
+              hunks: [],
+              skippedReason: hunkSkipReason,
+            }
+          }
+
           return {
             path: file.path,
-            hunks: [],
-            skippedReason: 'File too large to resolve automatically',
+            hunks,
+            rawContent: content,
+            ...(conflictBasis === undefined ? {} : { conflictBasis }),
           }
-        }
-      } catch {
-        return {
-          path: file.path,
-          hunks: [],
-          skippedReason: 'File could not be read',
-        }
-      }
-
-      let content: string
-      try {
-        content = await readFile(absolutePath, 'utf8')
-      } catch {
-        return {
-          path: file.path,
-          hunks: [],
-          skippedReason: 'File could not be read',
-        }
-      }
-
-      const hunks = extractConflictHunks(content)
-      if (hunks.length === 0) {
-        return {
-          path: file.path,
-          hunks: [],
-          skippedReason: 'No conflict markers found',
-        }
-      }
-
-      // Gate on the size of the conflict content we'd actually send to the
-      // model, not the whole-file size.
-      const hunkSkipReason = getHunkSkipReason(hunks)
-      if (hunkSkipReason !== null) {
-        return {
-          path: file.path,
-          hunks: [],
-          skippedReason: hunkSkipReason,
-        }
-      }
-
-      return { path: file.path, hunks, rawContent: content }
-    })
-  )
+        })
+    )
+    results.push(...batch)
+  }
 
   return {
     ourLabel,
@@ -619,7 +666,7 @@ function truncateBody(body: string): string {
 
 /** Extract a language identifier from a file path for use in code fences. */
 function getLangFromPath(filePath: string): string {
-  const ext = extname(filePath)
+  const ext = gitPathExtension(filePath)
   const lang = ext.startsWith('.') ? ext.slice(1) : ''
   // Only allow safe alphanumeric language tags
   return /^[a-zA-Z0-9]+$/.test(lang) ? lang : ''

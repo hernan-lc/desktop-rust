@@ -142,6 +142,10 @@ enum PublishAction {
 enum Action {
     #[command(name = "__credential-helper", hide = true)]
     CredentialHelper { operation: String },
+    #[command(name = "__printenvz", hide = true)]
+    Printenvz,
+    #[command(name = "__askpass", hide = true)]
+    Askpass { prompt: Option<String> },
     /// Open a file or repository in the selected editor, preserving the terminal.
     Editor {
         path: Option<PathBuf>,
@@ -700,11 +704,35 @@ fn git_path(path: PathBuf) -> GitPath {
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<std::process::ExitCode> {
+fn main() -> Result<std::process::ExitCode> {
+    // Repository recovery operations compose several asynchronous Git workflows.
+    // Reserve enough worker stack for their nested polling and cancellation paths.
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()?
+        .block_on(async_main())
+}
+
+async fn async_main() -> Result<std::process::ExitCode> {
     let cli = Cli::parse();
     if let Action::CredentialHelper { operation } = &cli.command {
         desktop_core::git_credential_helper(operation).await?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+    if let Action::Askpass { prompt } = &cli.command {
+        // ssh treats a nonzero exit as a cancelled prompt; the helper never
+        // prints diagnostic detail that could echo prompt contents.
+        let Some(prompt) = prompt else {
+            return Ok(std::process::ExitCode::FAILURE);
+        };
+        return match desktop_core::askpass::helper(prompt).await {
+            Ok(()) => Ok(std::process::ExitCode::SUCCESS),
+            Err(_) => Ok(std::process::ExitCode::FAILURE),
+        };
+    }
+    if matches!(cli.command, Action::Printenvz) {
+        desktop_core::printenvz::print_environment()?;
         return Ok(std::process::ExitCode::SUCCESS);
     }
     // Passthrough keeps the executable/TTY/signal contract; serve owns its lifecycle.
@@ -801,7 +829,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         repository_scope.record_id = Some(record.id);
     }
     match cli.command {
-        Action::CredentialHelper { .. } => unreachable!("private helper handled before repository startup"),
+        Action::CredentialHelper { .. } | Action::Printenvz | Action::Askpass { .. } => unreachable!("private helper handled before repository startup"),
         Action::Editor {path,list} => {
             let configuration = registry(cli.config)?.preferences().read()?.external_editor;
             if list {
@@ -984,7 +1012,7 @@ async fn run(mut cli: Cli) -> Result<()> {
         },
         Action::BranchPolicy => run_operation(&cli.repo, &repository_scope,Operation::BranchPolicy,true).await,
         Action::BranchNameRules { name } => run_operation(&cli.repo, &repository_scope,Operation::BranchNameRules { name },true).await,
-        Action::Conflict { path } => run_operation(&cli.repo, &repository_scope,Operation::ConflictDetail{path:git_path(path)},true).await,
+        Action::Conflict { path } => run_operation(&cli.repo, &repository_scope,Operation::ConflictDetail{path:git_path(path),max_working_bytes:None,certificate_only:false},true).await,
         Action::ResolveConflict { path,choice,basis } => run_operation(&cli.repo, &repository_scope,serde_json::from_value(serde_json::json!({"method":"resolve_conflict","path":git_path(path),"choice":choice,"basis":basis}))?,true).await,
         Action::Merge { branch } => run_operation(&cli.repo, &repository_scope, Operation::Merge { branch }, true).await,
         Action::Rebase { branch } => run_operation(&cli.repo, &repository_scope, Operation::Rebase { branch }, true).await,
@@ -1077,7 +1105,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                 },
                 _=>unreachable!("validated strategy"),
             };
-            run_operation(&cli.repo, &repository_scope,Operation::DeleteBranch {name,to_checkout,force,strategy,basis,replace_stash,restore_index,upstream},true).await
+            run_operation(&cli.repo, &repository_scope,Operation::DeleteBranch {name,to_checkout,ref_only:false,force,strategy,basis,replace_stash,restore_index,upstream},true).await
         },
         Action::RemoteDeletionTargets => run_operation(&cli.repo, &repository_scope,Operation::RemoteDeletionTargets,true).await,
         Action::DeleteRemoteBranch {remote,branch,preview,basis,expected,fetch_backup} => {

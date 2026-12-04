@@ -4,12 +4,18 @@ import {
   IAssistedCommitPushObserver,
 } from '../assisted-commit/types'
 import {
+  type IRepositoryGitScope,
   withRepositoryGitSpawnFence,
   verifyRepositoryGitSpawnFence,
 } from '../git/repository-operation'
 import { AssistedCommitCoordinator } from '../assisted-commit/coordinator'
-import * as Path from 'path'
-import { writeFile } from 'fs/promises'
+import {
+  isHostPathAbsolute,
+  joinRepositoryFilePath,
+  joinUserHostPath,
+  platformPathBasename,
+  resolveHostPath,
+} from '../path-basename'
 import {
   AccountsStore,
   CloningRepositoriesStore,
@@ -25,26 +31,46 @@ import {
 } from '.'
 import type {
   CopilotFeature,
-  CopilotModelSelections,
   CopilotModelSelectionsByAccount,
-  CopilotModelsByAccount,
-  CopilotQuotaSnapshots,
-  CopilotQuotaSnapshotsByAccount,
 } from './copilot-store'
+import { CopilotQuotaProjection } from './copilot-quota-projection'
+import { CopilotModelsProjection } from './copilot-models-projection'
+import { CopilotSelectionsState } from './copilot-selections-state'
+import { CopilotByokState } from './copilot-byok-state'
+import { ResizableWidthsState } from './resizable-widths-state'
+import { createPersistedBooleanSetting } from './persisted-boolean-setting'
+import {
+  getDeletedSideFromStatus,
+  getInitialAction,
+  getRepositoryAssociation,
+  isLocalChangesOverwrittenError,
+  userIsStartingMultiCommitOperation,
+} from './app-store-utils'
 import {
   CommitMessageGenerationCancelledError,
   getCopilotAccountCacheKey,
-  migrateCopilotModelSelectionsToAccounts,
+  getCopilotGHHost,
+  getCleanedEnforcedRuleDescriptions,
 } from './copilot-store'
 import {
-  IBYOKProvider,
-  loadBYOKProviders,
-  saveBYOKProviders,
-  setBYOKSecret,
-  deleteBYOKSecret,
-  getBYOKSecret,
-  parseModelKey,
-} from '../copilot/byok'
+  backend,
+  BackendError,
+  type ICustomEditorCommand,
+  type IRemoteBranchDeletionReview,
+  type IRemoteBranchDeletionResult,
+} from '../../backend/client'
+import { RepositorySelectionQueue } from '../../backend/repository-selection'
+import { batchIndexPaths } from '../git/checkout-index'
+import {
+  discardBatchWithoutDialog,
+  discardReviewedSelection,
+} from '../git/reviewed-discard'
+import { reviewSelectedCommit } from '../git/selected-commit-review'
+import {
+  getReviewedCopilotLines,
+  getWholeFileCopilotSelection,
+} from '../copilot/commit-selection'
+import { IBYOKProvider, getBYOKSecret, parseModelKey } from '../copilot/byok'
 import { getConflictResolutionModelDisplay } from '../copilot/conflict-resolution-model'
 import type {
   CopilotModelRequest,
@@ -111,7 +137,6 @@ import {
   WorkingDirectoryStatus,
   AppFileStatusKind,
   isConflictedFileStatus,
-  GitStatusEntry,
 } from '../../models/status'
 import { TipState, tipEquals, IValidBranch } from '../../models/tip'
 import {
@@ -144,7 +169,6 @@ import {
 } from '../../models/progress'
 import { Popup, PopupType } from '../../models/popup'
 import { themeChangeMonitor } from '../../ui/lib/theme-change-monitor'
-import { getAppPath } from '../../ui/lib/app-proxy'
 import {
   ApplicableTheme,
   ApplicationTheme,
@@ -199,16 +223,10 @@ import {
   isMergeConflictState,
   IMultiCommitOperationState,
   ConflictState,
-  IConstrainedValue,
   ICompareState,
   CommitOptions,
 } from '../app-state'
-import {
-  findEditorOrDefault,
-  getAvailableEditors,
-  launchCustomExternalEditor,
-  launchExternalEditor,
-} from '../editors'
+import { findEditorOrDefault, getAvailableEditors } from '../editors'
 import { assertNever, fatalError, forceUnwrap } from '../fatal-error'
 
 import { formatCommitMessage } from '../format-commit-message'
@@ -246,7 +264,6 @@ import {
   MergeResult,
   getBranchesDifferingFromUpstream,
   deleteLocalBranch,
-  deleteRemoteBranch,
   fastForwardBranches,
   GitResetMode,
   reset,
@@ -270,10 +287,7 @@ import {
   getBranchMergeBaseChangedFiles,
   getBranchMergeBaseDiff,
   checkoutCommit,
-  getRemoteURL,
-  getGlobalConfigPath,
   getFilesDiffText,
-  git,
 } from '../git'
 import {
   installGlobalLFSFilters,
@@ -281,6 +295,7 @@ import {
   isUsingLFS,
 } from '../git/lfs'
 import { inferLastPushForRepository } from '../infer-last-push-for-repository'
+import { suppressUnsafePushRetry } from '../git/push'
 import { updateMenuState } from '../menu-update'
 import { merge } from '../merge'
 import {
@@ -301,7 +316,6 @@ import {
   Default as DefaultShell,
   findShellOrDefault,
   launchCustomShell,
-  launchShell,
   parse as parseShell,
   Shell,
 } from '../shells'
@@ -357,7 +371,6 @@ import {
   getLastDesktopStashEntryForBranch,
   popStashEntry,
   dropDesktopStashEntry,
-  moveStashEntry,
 } from '../git/stash'
 import {
   UncommittedChangesStrategy,
@@ -395,12 +408,7 @@ import { WorkflowPreferences } from '../../models/workflow-preferences'
 import { RepositoryIndicatorUpdater } from './helpers/repository-indicator-updater'
 import { isAttributableEmailFor } from '../email'
 import { TrashNameLabel } from '../../ui/lib/context-menu'
-import { GitError as DugiteError } from 'dugite'
-import {
-  ErrorWithMetadata,
-  CheckoutError,
-  DiscardChangesError,
-} from '../error-with-metadata'
+import { ErrorWithMetadata, CheckoutError } from '../error-with-metadata'
 import {
   ShowSideBySideDiffDefault,
   getShowSideBySideDiff,
@@ -427,7 +435,6 @@ import {
 import { reorder } from '../git/reorder'
 import { UseWindowsOpenSSHKey } from '../ssh/ssh'
 import { isConflictsFlow } from '../multi-commit-operation'
-import { clamp } from '../clamp'
 import { EndpointToken } from '../endpoint-token'
 import { IRefCheck } from '../ci-checks/ci-checks'
 import {
@@ -449,11 +456,12 @@ import {
   setUseExternalCredentialHelper,
   useExternalCredentialHelper,
   useExternalCredentialHelperDefault,
-} from '../trampoline/use-external-credential-helper'
+} from '../use-external-credential-helper'
 import { IOAuthAction } from '../parse-app-url'
 import {
   ICustomIntegration,
   migratedCustomIntegration,
+  parseCustomIntegrationArgumentsForRuntime,
 } from '../custom-integration'
 import { updateStore } from '../../ui/lib/update-store'
 import { startTimer } from '../../ui/lib/timing'
@@ -461,6 +469,7 @@ import { BypassReasonType } from '../../ui/secret-scanning/bypass-push-protectio
 import {
   selectReferencedContext,
   fallbackReferencedContext,
+  verifyCopilotConflictBases,
   IConflictResolutionProgress,
   ICopilotResolutionSummary,
   IFileResolution,
@@ -484,7 +493,6 @@ import {
   WorktreeEntry,
 } from '../../models/worktree'
 import { shouldShowWorktreeDropdown } from '../worktree-dropdown'
-import type { Model } from '../copilot/types'
 
 const LastSelectedRepositoryIDKey = 'last-selected-repository-id'
 
@@ -501,27 +509,6 @@ const RecentRepositoriesKey = 'recently-selected-repositories'
  *  in the repository switcher dropdown
  */
 const RecentRepositoriesLength = 3
-
-const defaultSidebarWidth: number = 250
-const sidebarWidthConfigKey: string = 'sidebar-width'
-
-const defaultCommitSummaryWidth: number = 250
-const commitSummaryWidthConfigKey: string = 'commit-summary-width'
-
-const defaultStashedFilesWidth: number = 250
-const stashedFilesWidthConfigKey: string = 'stashed-files-width'
-
-const defaultPullRequestFileListWidth: number = 250
-const pullRequestFileListConfigKey: string = 'pull-request-files-width'
-
-const defaultBranchDropdownWidth: number = 230
-const branchDropdownWidthConfigKey: string = 'branch-dropdown-width'
-
-const defaultWorktreeDropdownWidth: number = 230
-const worktreeDropdownWidthConfigKey: string = 'worktree-dropdown-width'
-
-const defaultPushPullButtonWidth: number = 230
-const pushPullButtonWidthConfigKey: string = 'push-pull-button-width'
 
 const askToMoveToApplicationsFolderDefault: boolean = true
 const confirmRepoRemovalDefault: boolean = true
@@ -625,13 +612,24 @@ export const showChangesFilterKey = 'show-changes-filter'
 
 // TODO: to be removed after the migration period. Now Copilot models are stored
 // per account, not globally.
-const selectedCopilotModelsKey = 'selected-copilot-models'
-const selectedCopilotModelsByAccountKey = 'selected-copilot-models-by-account'
 export const showChangesFilterDefault = true
 
 export class AppStore extends TypedBaseStore<IAppState> {
+  private repositorySelectionRevision = 0
+  private requestedRepositorySelection:
+    | Repository
+    | CloningRepository
+    | null
+    | undefined
+  private readonly browserRepositorySelection = new RepositorySelectionQueue(
+    path => backend().selectBrowserRepositoryAtPath(path)
+  )
   private readonly gitStoreCache: GitStoreCache
   private readonly assistedCommits: AssistedCommitCoordinator
+  private copilotQuotaProjection!: CopilotQuotaProjection
+  private copilotModelsProjection!: CopilotModelsProjection
+  private copilotSelections!: CopilotSelectionsState
+  private copilotByok!: CopilotByokState
 
   private accounts: ReadonlyArray<Account> = new Array<Account>()
   private repositories: ReadonlyArray<Repository> = new Array<Repository>()
@@ -679,13 +677,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
    */
   private appIsFocused: boolean = false
 
-  private sidebarWidth = constrain(defaultSidebarWidth)
-  private commitSummaryWidth = constrain(defaultCommitSummaryWidth)
-  private stashedFilesWidth = constrain(defaultStashedFilesWidth)
-  private pullRequestFileListWidth = constrain(defaultPullRequestFileListWidth)
-  private branchDropdownWidth = constrain(defaultBranchDropdownWidth)
-  private worktreeDropdownWidth = constrain(defaultWorktreeDropdownWidth)
-  private pushPullButtonWidth = constrain(defaultPushPullButtonWidth)
+  private readonly resizableWidths: ResizableWidthsState
+
+  private readonly persistBooleanSetting = createPersistedBooleanSetting(() =>
+    this.emitUpdate()
+  )
 
   private windowState: WindowState | null = null
   private windowZoomFactor: number = 1
@@ -824,13 +820,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private showChangesFilter: boolean = false
 
-  private selectedCopilotModelsByAccount: CopilotModelSelectionsByAccount =
-    new Map()
-  private copilotModelsByAccount: CopilotModelsByAccount = new Map()
-  private copilotQuotaSnapshotsByAccount: CopilotQuotaSnapshotsByAccount =
-    new Map()
-  private byokProviders: ReadonlyArray<IBYOKProvider> = []
-
   public constructor(
     private readonly gitHubUserStore: GitHubUserStore,
     private readonly cloningRepositoriesStore: CloningRepositoriesStore,
@@ -846,6 +835,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
     private readonly copilotStore: CopilotStore
   ) {
     super()
+    this.resizableWidths = new ResizableWidthsState(
+      () => window.innerWidth,
+      () => this.isWorktreeDropdownVisible(),
+      () => this.currentOnboardingTutorialStep !== TutorialStep.NotApplicable
+    )
     this.assistedCommits = new AssistedCommitCoordinator(
       this.repositoryStateCache,
       this.accountsStore,
@@ -854,35 +848,41 @@ export class AppStore extends TypedBaseStore<IAppState> {
       {
         getCurrent: repository => this.gitStoreCache.get(repository).repository,
         push: (repository, branch, remote, options, observer) =>
-          this.withRefreshedGitHubRepository(repository, refreshed => {
-            if (
-              refreshed.id !== repository.id ||
-              refreshed.path !== repository.path
-            ) {
-              throw new Error(
-                'Repository identity changed while preparing push'
+          this.withRefreshedGitHubRepository(
+            repository,
+            refreshed => {
+              if (
+                refreshed.id !== repository.id ||
+                refreshed.path !== repository.path
+              ) {
+                throw new Error(
+                  'Repository identity changed while preparing push'
+                )
+              }
+              return this.performPushBranch(
+                refreshed,
+                branch,
+                remote,
+                options,
+                observer
               )
-            }
-            return this.performPushBranch(
-              refreshed,
-              branch,
-              remote,
-              options,
-              observer
-            )
-          }),
+            },
+            options.scope
+          ),
         recordPush: repository =>
           this.statsStore.recordPush(
             getAccountForRepository(this.accounts, repository)
           ),
-        refresh: (repository, clearPartialState) =>
+        refresh: (repository, clearPartialState, scope) =>
           this.refreshAssistedCommitRepositoryCore(
             repository,
-            clearPartialState
+            clearPartialState,
+            scope
           ),
-        refreshAll: repository => this._refreshRepository(repository),
-        loadHistory: repository =>
-          this._loadChangedFilesForCurrentSelection(repository),
+        refreshAll: (repository, scope) =>
+          this._refreshRepository(repository, scope),
+        loadHistory: (repository, scope) =>
+          this._loadChangedFilesForCurrentSelection(repository, scope),
         recordCommit: (
           repository,
           initialState,
@@ -902,8 +902,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
       },
       () => ({
         accounts: this.accounts,
-        providers: this.byokProviders,
-        models: this.selectedCopilotModelsByAccount,
+        providers: this.copilotByok.all,
+        models: this.copilotSelections.byAccount,
         selectedRepository: this.selectedRepository,
         hideWhitespace: this.hideWhitespaceInChangesDiff,
       }),
@@ -1162,10 +1162,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
         accounts.some(account => this.accountsStore.isRefreshable(account))
       )
       this.assistedCommits.context.abortUnauthorized()
-      this.syncCopilotModelsFromCache()
-      this.syncCopilotQuotaSnapshotsFromCache()
-      this.updateCopilotModelsForCurrentAccount()
-      this.updateCopilotQuotaSnapshotsForCurrentAccount()
+      this.copilotModelsProjection.syncFromCache()
+      this.copilotQuotaProjection.syncFromCache()
+      this.copilotModelsProjection.updateForCurrentAccount()
+      this.copilotQuotaProjection.updateForCurrentAccount()
       const endpointTokens = accounts.map<EndpointToken>(
         ({ endpoint, token }) => ({ endpoint, token })
       )
@@ -1214,9 +1214,32 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // UpdateState in the AppState so we need to emit whenever it updates.
     updateStore.onDidChange(() => this.emitUpdate())
 
+    this.copilotQuotaProjection = new CopilotQuotaProjection(
+      this.copilotStore,
+      () => this.getCopilotSettingsAccounts(),
+      () => this.emitUpdate()
+    )
+    this.copilotModelsProjection = new CopilotModelsProjection(
+      this.copilotStore,
+      () => this.getCopilotSettingsAccounts(),
+      () => this.emitUpdate(),
+      () => this.copilotSelections.scrubMissing()
+    )
+    this.copilotByok = new CopilotByokState(
+      id => this.assistedCommits.context.invalidateProvider(id),
+      () => this.copilotSelections.scrubMissing(),
+      () => this.emitUpdate()
+    )
+    this.copilotSelections = new CopilotSelectionsState(
+      () => this.accounts,
+      () => this.copilotModelsProjection.byAccount,
+      () => this.copilotByok.all,
+      () => this.emitUpdate()
+    )
+
     this.copilotStore.onDidUpdate(() => {
-      this.syncCopilotModelsFromCache()
-      this.syncCopilotQuotaSnapshotsFromCache()
+      this.copilotModelsProjection.syncFromCache()
+      this.copilotQuotaProjection.syncFromCache()
       this.emitUpdate()
     })
   }
@@ -1232,84 +1255,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
     )
   }
 
-  private syncCopilotModelsFromCache(): void {
-    const accounts = this.getCopilotSettingsAccounts()
-    const copilotModelsByAccount = new Map<
-      string,
-      ReadonlyArray<Model> | null
-    >()
-
-    for (const account of accounts) {
-      copilotModelsByAccount.set(
-        getCopilotAccountCacheKey(account),
-        this.copilotStore.getCachedModelList(account)
-      )
-    }
-
-    this.copilotModelsByAccount = copilotModelsByAccount
-  }
-
-  private syncCopilotQuotaSnapshotsFromCache(): void {
-    const accounts = this.getCopilotSettingsAccounts()
-    const copilotQuotaSnapshotsByAccount = new Map<
-      string,
-      CopilotQuotaSnapshots | null
-    >()
-
-    for (const account of accounts) {
-      copilotQuotaSnapshotsByAccount.set(
-        getCopilotAccountCacheKey(account),
-        this.copilotStore.getCachedQuotaSnapshots(account)
-      )
-    }
-
-    this.copilotQuotaSnapshotsByAccount = copilotQuotaSnapshotsByAccount
-  }
-
-  private updateCopilotModelsForCurrentAccount(): void {
-    const accounts = this.getCopilotSettingsAccounts()
-
-    if (
-      accounts.length === 0 ||
-      accounts.every(
-        account => this.copilotStore.getCachedModelList(account) !== null
-      )
-    ) {
-      return
-    }
-
-    this.fetchCopilotModelsForCurrentAccounts().catch(e => {
-      log.warn(
-        'AppStore: Failed to fetch Copilot models after account update',
-        e
-      )
-    })
-  }
-
-  private updateCopilotQuotaSnapshotsForCurrentAccount(): void {
-    const accounts = this.getCopilotSettingsAccounts()
-
-    if (
-      accounts.length === 0 ||
-      accounts.every(
-        account => this.copilotStore.getCachedQuotaSnapshots(account) !== null
-      )
-    ) {
-      return
-    }
-
-    this.fetchCopilotQuotaSnapshotsForCurrentAccounts().catch(e => {
-      log.warn(
-        'AppStore: Failed to fetch Copilot quota snapshots after account update',
-        e
-      )
-    })
-  }
-
-  /** Load the emoji from disk. */
+  /** Load the emoji from the bundled database. */
   public async loadEmoji() {
-    const rootDir = await getAppPath()
-    readEmoji(rootDir)
+    readEmoji()
       .then(emoji => {
         this.emoji = emoji
         this.emitUpdate()
@@ -1426,13 +1374,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
       showWelcomeFlow: this.showWelcomeFlow,
       focusCommitMessage: this.focusCommitMessage,
       emoji: this.emoji,
-      sidebarWidth: this.sidebarWidth,
-      branchDropdownWidth: this.branchDropdownWidth,
-      worktreeDropdownWidth: this.worktreeDropdownWidth,
-      pushPullButtonWidth: this.pushPullButtonWidth,
-      commitSummaryWidth: this.commitSummaryWidth,
-      stashedFilesWidth: this.stashedFilesWidth,
-      pullRequestFilesListWidth: this.pullRequestFileListWidth,
+      sidebarWidth: this.resizableWidths.sidebar,
+      branchDropdownWidth: this.resizableWidths.branchDropdown,
+      worktreeDropdownWidth: this.resizableWidths.worktreeDropdown,
+      pushPullButtonWidth: this.resizableWidths.pushPullButton,
+      commitSummaryWidth: this.resizableWidths.commitSummary,
+      stashedFilesWidth: this.resizableWidths.stashedFiles,
+      pullRequestFilesListWidth: this.resizableWidths.pullRequestFileList,
       appMenuState: this.appMenu ? this.appMenu.openMenus : [],
       highlightAccessKeys: this.highlightAccessKeys,
       isUpdateAvailableBannerVisible: this.isUpdateAvailableBannerVisible,
@@ -1506,10 +1454,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
       alwaysUseCopilotForConflictResolution:
         this.alwaysUseCopilotForConflictResolution,
       showChangesFilter: this.showChangesFilter,
-      selectedCopilotModelsByAccount: this.selectedCopilotModelsByAccount,
-      copilotModelsByAccount: this.copilotModelsByAccount,
-      copilotQuotaSnapshotsByAccount: this.copilotQuotaSnapshotsByAccount,
-      byokProviders: this.byokProviders,
+      selectedCopilotModelsByAccount: this.copilotSelections.byAccount,
+      copilotModelsByAccount: this.copilotModelsProjection.byAccount,
+      copilotQuotaSnapshotsByAccount: this.copilotQuotaProjection.byAccount,
+      byokProviders: this.copilotByok.all,
     }
   }
 
@@ -1870,7 +1818,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async updateOrSelectFirstCommit(
     repository: Repository,
-    commitSHAs: ReadonlyArray<string>
+    commitSHAs: ReadonlyArray<string>,
+    scope?: IRepositoryGitScope
   ) {
     const state = this.repositoryStateCache.get(repository)
     let selectedSHA =
@@ -1890,24 +1839,35 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     if (selectedSHA === null && commitSHAs.length > 0) {
       this._changeCommitSelection(repository, [commitSHAs[0]], true)
-      await this.assistedCommits.readers.loadHistory(repository)
+      await this.assistedCommits.readers.loadHistory(repository, scope)
     }
-    await this.assistedCommits.readers.resumeHistory(repository)
+    await this.assistedCommits.readers.resumeHistory(
+      repository,
+      undefined,
+      scope
+    )
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _initializeCompare(
     repository: Repository,
-    initialAction?: CompareAction
+    initialAction?: CompareAction,
+    scope?: IRepositoryGitScope
   ) {
-    return withRepositoryGitOperation(repository.path, 'read', () =>
-      this.initializeCompareReadCore(repository, initialAction)
+    return withRepositoryGitOperation(
+      repository.path,
+      'read',
+      () => this.initializeCompareReadCore(repository, initialAction, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async initializeCompareReadCore(
     repository: Repository,
-    initialAction?: CompareAction
+    initialAction?: CompareAction,
+    scope?: IRepositoryGitScope
   ) {
     const state = this.repositoryStateCache.get(repository)
 
@@ -1942,22 +1902,29 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const cachedState = compareState.formState
     const action =
       initialAction != null ? initialAction : getInitialAction(cachedState)
-    await this._executeCompare(repository, action)
+    await this._executeCompare(repository, action, scope)
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _executeCompare(
     repository: Repository,
-    action: CompareAction
+    action: CompareAction,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    return withRepositoryGitOperation(repository.path, 'read', () =>
-      this.executeCompareReadCore(repository, action)
+    return withRepositoryGitOperation(
+      repository.path,
+      'read',
+      () => this.executeCompareReadCore(repository, action, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async executeCompareReadCore(
     repository: Repository,
-    action: CompareAction
+    action: CompareAction,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     const gitStore = this.gitStoreCache.get(repository)
     const kind = action.kind
@@ -1993,7 +1960,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       }
 
       // load initial group of commits for current branch
-      const commits = await gitStore.loadCommitBatch('HEAD', 0)
+      const commits = await gitStore.loadCommitBatch('HEAD', 0, scope)
 
       if (commits === null) {
         return
@@ -2010,13 +1977,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
         filterText: '',
         showBranchList: false,
       }))
-      await this.updateOrSelectFirstCommit(repository, commits)
+      await this.updateOrSelectFirstCommit(repository, commits, scope)
 
       return this.emitUpdate()
     }
 
     if (action.kind === HistoryTabMode.Compare) {
-      return this.updateCompareToBranch(repository, action)
+      return this.updateCompareToBranch(repository, action, scope)
     }
 
     return assertNever(action, `Unknown action: ${kind}`)
@@ -2024,14 +1991,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async updateCompareToBranch(
     repository: Repository,
-    action: ICompareToBranch
+    action: ICompareToBranch,
+    scope?: IRepositoryGitScope
   ) {
     const gitStore = this.gitStoreCache.get(repository)
 
     const comparisonBranch = action.branch
     const compare = await gitStore.getCompareCommits(
       comparisonBranch,
-      action.comparisonMode
+      action.comparisonMode,
+      scope
     )
 
     this.statsStore.increment('branchComparisons')
@@ -2078,7 +2047,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     this.emitUpdate()
 
-    await this.updateOrSelectFirstCommit(repository, commitSHAs)
+    await this.updateOrSelectFirstCommit(repository, commitSHAs, scope)
 
     if (this.currentMergeTreePromise != null) {
       return this.currentMergeTreePromise
@@ -2187,15 +2156,22 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _loadChangedFilesForCurrentSelection(
-    repository: Repository
+    repository: Repository,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    return withRepositoryGitOperation(repository.path, 'read', () =>
-      this.loadChangedFilesForCurrentSelectionReadCore(repository)
+    return withRepositoryGitOperation(
+      repository.path,
+      'read',
+      () => this.loadChangedFilesForCurrentSelectionReadCore(repository, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async loadChangedFilesForCurrentSelectionReadCore(
-    repository: Repository
+    repository: Repository,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     const state = this.repositoryStateCache.get(repository)
     const { commitSelection } = state
@@ -2205,13 +2181,18 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
 
     const gitStore = this.gitStoreCache.get(repository)
-    const changesetData = await gitStore.performFailableOperation(() =>
-      currentSHAs.length > 1
-        ? getCommitRangeChangedFiles(
-            repository,
-            this.orderShasByHistory(repository, currentSHAs)
-          )
-        : getChangedFiles(repository, currentSHAs[0])
+    const changesetData = await gitStore.performFailableOperation(
+      () =>
+        currentSHAs.length > 1
+          ? getCommitRangeChangedFiles(
+              repository,
+              this.orderShasByHistory(repository, currentSHAs),
+              false,
+              scope
+            )
+          : getChangedFiles(repository, currentSHAs[0], scope),
+      undefined,
+      scope
     )
     if (!changesetData) {
       return
@@ -2237,7 +2218,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         ? changesetData.files[0]
         : commitSelection.file
 
-    verifyRepositoryGitSpawnFence()
+    await verifyRepositoryGitSpawnFence(scope)
     this.repositoryStateCache.updateCommitSelection(repository, () => ({
       file: firstFileOrDefault,
       changesetData,
@@ -2247,7 +2228,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.emitUpdate()
 
     if (firstFileOrDefault !== null) {
-      await this._changeFileSelection(repository, firstFileOrDefault)
+      await this._changeFileSelection(repository, firstFileOrDefault, scope)
     }
   }
 
@@ -2260,18 +2241,25 @@ export class AppStore extends TypedBaseStore<IAppState> {
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _changeFileSelection(
     repository: Repository,
-    file: CommittedFileChange
+    file: CommittedFileChange,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    return withRepositoryGitOperation(repository.path, 'read', () =>
-      this.changeFileSelectionReadCore(repository, file)
+    return withRepositoryGitOperation(
+      repository.path,
+      'read',
+      () => this.changeFileSelectionReadCore(repository, file, scope),
+      false,
+      undefined,
+      scope
     )
   }
 
   private async changeFileSelectionReadCore(
     repository: Repository,
-    file: CommittedFileChange
+    file: CommittedFileChange,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    verifyRepositoryGitSpawnFence()
+    await verifyRepositoryGitSpawnFence(scope)
     this.repositoryStateCache.updateCommitSelection(repository, () => ({
       file,
       diff: null,
@@ -2327,7 +2315,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       return
     }
 
-    verifyRepositoryGitSpawnFence()
+    await verifyRepositoryGitSpawnFence(scope)
     this.repositoryStateCache.updateCommitSelection(repository, () => ({
       diff,
     }))
@@ -2339,6 +2327,21 @@ export class AppStore extends TypedBaseStore<IAppState> {
   public async _selectRepository(
     repository: Repository | CloningRepository | null
   ): Promise<Repository | null> {
+    const selectionRevision = ++this.repositorySelectionRevision
+    this.requestedRepositorySelection = repository
+    if (typeof window !== 'undefined') {
+      try {
+        const current = await this.browserRepositorySelection.select(
+          repository instanceof Repository ? repository.path : null
+        )
+        if (!current) return null
+      } catch (error) {
+        if (selectionRevision === this.repositorySelectionRevision)
+          this.requestedRepositorySelection = this.selectedRepository
+        this.emitError(error)
+        return null
+      }
+    }
     const previouslySelectedRepository = this.selectedRepository
     if (
       !(previouslySelectedRepository instanceof Repository) ||
@@ -2400,7 +2403,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // This is now purely for metrics collection for `commitsToRepositoryWithBranchProtections`
     // Understanding how many users actually contribute to repos with branch protections gives us
     // insight into who our users are and what kinds of work they do
-    this.updateBranchProtectionsFromAPI(repository)
+    this.updateBranchProtectionsFromAPI(repository).catch(error =>
+      log.warn('Could not update branch protections', error)
+    )
 
     this.notificationsStore.selectRepository(repository)
 
@@ -2445,7 +2450,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
     repository: Repository,
     previouslySelectedRepository: Repository | CloningRepository | null
   ): Promise<Repository | null> {
-    this._refreshRepository(repository)
+    // Background refresh: a failure (for example, the repository was removed)
+    // is reported here instead of becoming an unhandled rejection.
+    this._refreshRepository(repository).catch(error =>
+      log.warn('Background refresh after selection failed', error)
+    )
 
     if (isRepositoryWithGitHubRepository(repository)) {
       // Load issues from the upstream or fork depending
@@ -2706,27 +2715,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     this.updateRepositorySelectionAfterRepositoriesChanged()
 
-    this.sidebarWidth = constrain(
-      getNumber(sidebarWidthConfigKey, defaultSidebarWidth)
-    )
-    this.commitSummaryWidth = constrain(
-      getNumber(commitSummaryWidthConfigKey, defaultCommitSummaryWidth)
-    )
-    this.stashedFilesWidth = constrain(
-      getNumber(stashedFilesWidthConfigKey, defaultStashedFilesWidth)
-    )
-    this.pullRequestFileListWidth = constrain(
-      getNumber(pullRequestFileListConfigKey, defaultPullRequestFileListWidth)
-    )
-    this.branchDropdownWidth = constrain(
-      getNumber(branchDropdownWidthConfigKey, defaultBranchDropdownWidth)
-    )
-    this.worktreeDropdownWidth = constrain(
-      getNumber(worktreeDropdownWidthConfigKey, defaultWorktreeDropdownWidth)
-    )
-    this.pushPullButtonWidth = constrain(
-      getNumber(pushPullButtonWidthConfigKey, defaultPushPullButtonWidth)
-    )
+    this.resizableWidths.loadPersistedWidths()
 
     this.updateResizableConstraints()
     // TODO: Initiliaze here for now... maybe move to dialog mounting
@@ -2925,10 +2914,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
       showChangesFilterDefault
     )
 
-    this.selectedCopilotModelsByAccount =
-      this.loadCopilotModelSelectionsByAccount()
-    this.migrateCopilotModelSelections()
-    this.byokProviders = loadBYOKProviders()
+    this.copilotSelections.initialize()
+    this.copilotByok.initialize()
 
     this.emitUpdateNow()
 
@@ -2965,92 +2952,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * dimensions change.
    */
   private updateResizableConstraints() {
-    const showWorktreeDropdown = this.isWorktreeDropdownVisible()
-
-    // The combined width of the toolbar buttons (worktree, branch, push/pull).
-    // Since the repository list toolbar button width is tied to the width of
-    // the sidebar we can't let it push these buttons off screen.
-    const toolbarButtonsMinWidth =
-      defaultPushPullButtonWidth +
-      defaultBranchDropdownWidth +
-      (showWorktreeDropdown ? defaultWorktreeDropdownWidth : 0)
-    const numButtons = 2 + (showWorktreeDropdown ? 1 : 0)
-
-    // Start with all the available width
-    let available = window.innerWidth
-
-    // // The tutorial currently has a fixed-width sidebar which we have to account
-    // // for so it makes sense to limit the width of the file list in order to
-    // // give the tutorial enough space to show its content.
-    const tutorialMinWidth =
-      this.currentOnboardingTutorialStep === TutorialStep.NotApplicable
-        ? 0
-        : 650
-
-    // Working our way from left to right (i.e. giving priority to the leftmost
-    // pane when we need to constrain the width)
-    //
-    // 220 was determined as the minimum value since it is the smallest width
-    // that will still fit the placeholder text in the branch selector textbox
-    // of the history tab
-    const maxSidebarWidth =
-      available - Math.max(toolbarButtonsMinWidth, tutorialMinWidth)
-    this.sidebarWidth = constrain(this.sidebarWidth, 220, maxSidebarWidth)
-
-    // Now calculate the width we have left to distribute for the other panes
-    available -= clamp(this.sidebarWidth)
-
-    // This is a pretty silly width for a diff but it will fit ~9 chars per line
-    // in unified mode after subtracting the width of the unified gutter and ~4
-    // chars per side in split diff mode. No one would want to use it this way
-    // but it doesn't break the layout and it allows users to temporarily
-    // maximize the width of the file list to see long path names.
-    const diffPaneMinWidth = 150
-    const filesMax = available - diffPaneMinWidth
-
-    this.commitSummaryWidth = constrain(this.commitSummaryWidth, 100, filesMax)
-    this.stashedFilesWidth = constrain(this.stashedFilesWidth, 100, filesMax)
-
-    // Allocate worktree first (highest priority), then branch, then
-    // push-pull. The foldouts are laid out in this order, so the width
-    // constraints should follow the same order. Each subsequent allocation
-    // uses the clamped value of the previous to prevent the total from
-    // exceeding the available space.
-    const worktreeDropdownMax =
-      available - defaultBranchDropdownWidth - defaultPushPullButtonWidth
-    this.worktreeDropdownWidth = constrain(
-      this.worktreeDropdownWidth,
-      Math.min(available / numButtons - 10, 170),
-      worktreeDropdownMax
-    )
-
-    const branchDropdownMax =
-      available -
-      (showWorktreeDropdown ? clamp(this.worktreeDropdownWidth) : 0) -
-      defaultPushPullButtonWidth
-    const minimumBranchDropdownWidth =
-      defaultBranchDropdownWidth > available / numButtons
-        ? available / numButtons - 10
-        : defaultBranchDropdownWidth
-    this.branchDropdownWidth = constrain(
-      this.branchDropdownWidth,
-      minimumBranchDropdownWidth,
-      branchDropdownMax
-    )
-
-    const pushPullButtonMaxWidth =
-      available -
-      clamp(this.branchDropdownWidth) -
-      (showWorktreeDropdown ? clamp(this.worktreeDropdownWidth) : 0)
-    const minimumPushPullToolBarWidth =
-      defaultPushPullButtonWidth > available / numButtons
-        ? available / numButtons
-        : defaultPushPullButtonWidth
-    this.pushPullButtonWidth = constrain(
-      this.pushPullButtonWidth,
-      minimumPushPullToolBarWidth,
-      pushPullButtonMaxWidth
-    )
+    this.resizableWidths.updateConstraints()
   }
 
   /**
@@ -3058,34 +2960,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * whenever the window dimensions change.
    */
   private updatePullRequestResizableConstraints() {
-    // TODO: Get width of PR dialog -> determine if we will have default width
-    // for pr dialog. The goal is for it expand to fill some percent of
-    // available window so it will change on window resize. We may have some max
-    // value and min value of where to derive a default is we cannot obtain the
-    // width for some reason (like initialization nad no pr dialog is open)
-    // Thoughts -> ß
-    // 1. Use dialog id to grab dialog if exists, else use default
-    // 2. Pass dialog width up when and call this contrainst on dialog mounting
-    //    to initialize and subscribe to window resize inside dialog to be able
-    //    to pass up dialog width on window resize.
-
-    // Get the width of the dialog
-    const available = 850
-    const dialogPadding = 20
-
-    // This is a pretty silly width for a diff but it will fit ~9 chars per line
-    // in unified mode after subtracting the width of the unified gutter and ~4
-    // chars per side in split diff mode. No one would want to use it this way
-    // but it doesn't break the layout and it allows users to temporarily
-    // maximize the width of the file list to see long path names.
-    const diffPaneMinWidth = 150
-    const filesListMax = available - dialogPadding - diffPaneMinWidth
-
-    this.pullRequestFileListWidth = constrain(
-      this.pullRequestFileListWidth,
-      100,
-      filesListMax
-    )
+    this.resizableWidths.updatePullRequestConstraints()
   }
 
   private updateSelectedExternalEditor(
@@ -3202,6 +3077,23 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private updateRepositorySelectionAfterRepositoriesChanged() {
     const selectedRepository = this.selectedRepository
+    const requested = this.requestedRepositorySelection
+    if (
+      requested !== undefined &&
+      (requested?.constructor !== selectedRepository?.constructor ||
+        requested?.id !== selectedRepository?.id ||
+        (requested instanceof Repository &&
+          selectedRepository instanceof Repository &&
+          requested.path !== selectedRepository.path))
+    )
+      return
+    // A move updates the saved path before it is safe to follow that path.
+    // Let moveCurrentWorktree reconcile it after checking newer user choices.
+    if (
+      selectedRepository instanceof Repository &&
+      this.movingWorktrees.has(getRepositoryStateKey(selectedRepository))
+    )
+      return
     let newSelectedRepository: Repository | CloningRepository | null =
       this.selectedRepository
     if (selectedRepository) {
@@ -3234,7 +3126,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
       (selectedRepository && !newSelectedRepository) ||
       (!selectedRepository && newSelectedRepository)
     if (repositoryChanged) {
-      this._selectRepository(newSelectedRepository)
+      // Not awaited here, so a failed re-selection must be handled locally.
+      this._selectRepository(newSelectedRepository).catch(error =>
+        log.warn('Could not reselect the repository', error)
+      )
       this.emitUpdate()
     }
   }
@@ -3243,7 +3138,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
   public async _loadStatus(
     repository: Repository,
     clearPartialState: boolean = false,
-    propagateErrors: boolean = false
+    propagateErrors: boolean = false,
+    scope?: IRepositoryGitScope
   ): Promise<IStatusResult | null> {
     return this.assistedCommits.readers.loadStatus(
       repository,
@@ -3252,14 +3148,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
       async () => {
         const status = await this.gitStoreCache
           .get(repository)
-          .loadStatus({ propagateErrors })
+          .loadStatus({ propagateErrors, scope })
         this.updateSidebarIndicator(repository, status)
         if (status === null) {
           this.emitUpdate()
         }
         return status
       },
-      status => this.publishRepositoryStatus(repository, status)
+      status => this.publishRepositoryStatus(repository, status),
+      false,
+      scope
     )
   }
 
@@ -3893,9 +3791,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async refreshAssistedCommitRepositoryCore(
     repository: Repository,
-    clearPartialState: boolean
+    clearPartialState: boolean,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
-    const status = await this._loadStatus(repository, clearPartialState, true)
+    const status = await this._loadStatus(
+      repository,
+      clearPartialState,
+      true,
+      scope
+    )
     if (status === null) {
       throw new Error('Could not refresh the repository after assisted commits')
     }
@@ -3907,8 +3811,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
     await this.refreshChangesSection(repository, {
       includingStatus: false,
       clearPartialState: false,
+      scope,
     })
-    await this._refreshRepository(repository)
+    await this._refreshRepository(repository, scope)
     if (clearPartialState) {
       this.repositoryStateCache.updateChangesState(repository, changes => ({
         workingDirectory: changes.workingDirectory.withIncludeAllFiles(false),
@@ -3956,19 +3861,97 @@ export class AppStore extends TypedBaseStore<IAppState> {
     })
 
     const gitStore = this.gitStoreCache.get(repository)
-
-    return this.withIsCommitting(repository, selectedFiles, async () => {
-      const result = await gitStore.performFailableOperation(
-        async () => {
+    let selectedReview:
+      | Awaited<ReturnType<typeof reviewSelectedCommit>>
+      | undefined
+    if (
+      selectedFiles.length > 0 ||
+      context.amend === true ||
+      state.allowEmptyCommit
+    ) {
+      const reviewed = await gitStore.performFailableOperation(
+        async operationScope => {
           const certifiedPartialDiffs =
             await this.assistedCommits.selections.verifyManual(
               repository,
-              selectedFiles
+              selectedFiles,
+              operationScope
+            )
+          const restored = selectedFiles
+            .map(file =>
+              this.assistedCommits.selections.getRestored(file.selection)
+            )
+            .filter(value => value !== undefined)
+          const head = restored[0]?.head
+          if (
+            head !== undefined &&
+            restored.some(
+              value =>
+                value.head.ref !== head.ref || value.head.sha !== head.sha
+            )
+          ) {
+            throw new Error(
+              'Restored selections belong to different repository states. Review and reselect the changes.'
+            )
+          }
+          const amendHead =
+            context.amend === true ? state.commitToAmend?.sha : undefined
+          if (context.amend === true && amendHead === undefined) {
+            throw new Error(
+              'The commit to amend is no longer available. Refresh and try again.'
+            )
+          }
+          const review = await reviewSelectedCommit(
+            repository,
+            selectedFiles,
+            file =>
+              certifiedPartialDiffs.get(file.id) ??
+              this.assistedCommits.selections.getBasis(file.selection)
+                ?.displayedDiff ??
+              this.assistedCommits.selections.getRestored(file.selection)
+                ?.displayedDiff,
+            amendHead,
+            head,
+            state.allowEmptyCommit
+          )
+          const oversized = review.review.large_files
+            .filter(file => !file.tracked_by_lfs)
+            .map(file => file.display_path)
+          if (
+            oversized.length > 0 &&
+            context.allowedLargeFileReviewBasis !== review.basis
+          ) {
+            await this._showPopup({
+              type: PopupType.OversizedFiles,
+              oversizedFiles: oversized,
+              context,
+              repository,
+              reviewBasis: review.basis,
+            })
+            return undefined
+          }
+          return review
+        },
+        { gitContext: { kind: 'commit' }, repository }
+      )
+      if (reviewed === undefined) return false
+      selectedReview = reviewed
+    }
+
+    return this.withIsCommitting(repository, selectedFiles, async () => {
+      const result = await gitStore.performFailableOperation(
+        async operationScope => {
+          const certifiedPartialDiffs =
+            await this.assistedCommits.selections.verifyManual(
+              repository,
+              selectedFiles,
+              operationScope
             )
           const message = await formatCommitMessage(repository, context)
           let aborted = false
           return createCommit(repository, message, selectedFiles, {
             certifiedPartialDiffs,
+            selectedReview,
             amend: context.amend,
             onHookProgress: this.onHookProgress(repository),
             onHookFailure: this.onHookFailure(() => (aborted = true)),
@@ -3981,6 +3964,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
             noVerify: state.skipCommitHooks,
             signOff: state.signOffCommits,
             allowEmpty: state.allowEmptyCommit,
+            allowLargeFiles:
+              selectedReview !== undefined &&
+              context.allowedLargeFileReviewBasis === selectedReview.basis,
           }).catch(err => (aborted ? undefined : Promise.reject(err)))
         },
         { gitContext: { kind: 'commit' }, repository }
@@ -4036,7 +4022,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
         // The commit failed, but we should still refresh to ensure we
         // accurately reflect the repository state post failure. See
         // https://github.com/desktop/desktop/issues/21229
-        this._refreshRepository(repository)
+        this._refreshRepository(repository).catch(error =>
+          log.warn('Background refresh after a failed commit failed', error)
+        )
       }
 
       return result !== undefined
@@ -4343,13 +4331,21 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
-  public async _refreshRepository(repository: Repository): Promise<void> {
-    return this.assistedCommits.readers.refresh(repository, () =>
-      this.refreshRepositoryCore(repository)
+  public async _refreshRepository(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
+    return this.assistedCommits.readers.refresh(
+      repository,
+      () => this.refreshRepositoryCore(repository, scope),
+      scope
     )
   }
 
-  private async refreshRepositoryCore(repository: Repository): Promise<void> {
+  private async refreshRepositoryCore(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     if (repository.missing) {
       return
     }
@@ -4367,7 +4363,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         ) {
           await this._selectRepository(recoveredWorktree)
         } else {
-          await this._refreshRepository(recoveredWorktree)
+          await this._refreshRepository(recoveredWorktree, scope)
         }
 
         return
@@ -4395,7 +4391,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // if we cannot get a valid status it's a good indicator that the repository
     // is in a bad state - let's mark it as missing here and give up on the
     // further work
-    const status = await this._loadStatus(repository)
+    const status = await this._loadStatus(repository, false, false, scope)
 
     if (status === null) {
       await this._updateRepositoryMissing(repository, true)
@@ -4403,32 +4399,33 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
 
     // loadBranches needs the default remote to determine the default branch
-    await gitStore.loadRemotes()
-    await gitStore.loadBranches()
+    await gitStore.loadRemotes(scope)
+    await gitStore.loadBranches(scope)
 
     const section = state.selectedSection
     let refreshSectionPromise: Promise<void>
 
     if (section === RepositorySectionTab.History) {
-      refreshSectionPromise = this.refreshHistorySection(repository)
+      refreshSectionPromise = this.refreshHistorySection(repository, scope)
     } else if (section === RepositorySectionTab.Changes) {
       refreshSectionPromise = this.refreshChangesSection(repository, {
         includingStatus: false,
         clearPartialState: false,
+        scope,
       })
     } else {
       return assertNever(section, `Unknown section: ${section}`)
     }
 
     await Promise.all([
-      gitStore.updateLastFetched(),
-      gitStore.loadStashEntries(),
-      this._refreshAuthor(repository),
-      this._refreshWorktrees(repository),
+      gitStore.updateLastFetched(scope),
+      gitStore.loadStashEntries(scope),
+      this._refreshAuthor(repository, scope),
+      this._refreshWorktrees(repository, scope),
       refreshSectionPromise,
     ])
 
-    await gitStore.refreshTags()
+    await gitStore.refreshTags(scope)
 
     // this promise is fire-and-forget, so no need to await it
     this.updateStashEntryCountMetric(
@@ -4443,7 +4440,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       this.updateMenuItemLabels(latestState)
     }
 
-    await this._initializeCompare(repository)
+    await this._initializeCompare(repository, undefined, scope)
 
     await this.updateCurrentTutorialStep(repository)
   }
@@ -4659,10 +4656,16 @@ export class AppStore extends TypedBaseStore<IAppState> {
     options: {
       includingStatus: boolean
       clearPartialState: boolean
+      scope?: IRepositoryGitScope
     }
   ): Promise<void> {
     if (options.includingStatus) {
-      await this._loadStatus(repository, options.clearPartialState)
+      await this._loadStatus(
+        repository,
+        options.clearPartialState,
+        undefined,
+        options.scope
+      )
     }
 
     const gitStore = this.gitStoreCache.get(repository)
@@ -4670,9 +4673,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     if (state.branchesState.tip.kind === TipState.Valid) {
       const currentBranch = state.branchesState.tip.branch
-      await gitStore.loadLocalCommits(currentBranch)
+      await gitStore.loadLocalCommits(currentBranch, undefined, options.scope)
     } else if (state.branchesState.tip.kind === TipState.Unborn) {
-      await gitStore.loadLocalCommits(null)
+      await gitStore.loadLocalCommits(null, undefined, options.scope)
     }
   }
 
@@ -4681,26 +4684,35 @@ export class AppStore extends TypedBaseStore<IAppState> {
    *
    * This will be called automatically when appropriate.
    */
-  private async refreshHistorySection(repository: Repository): Promise<void> {
+  private async refreshHistorySection(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const gitStore = this.gitStoreCache.get(repository)
     const state = this.repositoryStateCache.get(repository)
     const tip = state.branchesState.tip
 
     if (tip.kind === TipState.Valid) {
-      await gitStore.loadLocalCommits(tip.branch)
+      await gitStore.loadLocalCommits(tip.branch, undefined, scope)
     }
 
     return this.updateOrSelectFirstCommit(
       repository,
-      state.compareState.commitSHAs
+      state.compareState.commitSHAs,
+      scope
     )
   }
 
-  public async _refreshAuthor(repository: Repository): Promise<void> {
+  public async _refreshAuthor(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     const gitStore = this.gitStoreCache.get(repository)
     const commitAuthor =
-      (await gitStore.performFailableOperation(() =>
-        getAuthorIdentity(repository)
+      (await gitStore.performFailableOperation(
+        () => getAuthorIdentity(repository),
+        undefined,
+        scope
       )) || null
 
     this.repositoryStateCache.update(repository, () => ({
@@ -4709,9 +4721,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.emitUpdate()
   }
 
-  private async _refreshWorktrees(repository: Repository): Promise<void> {
+  private async _refreshWorktrees(
+    repository: Repository,
+    scope?: IRepositoryGitScope
+  ): Promise<void> {
     try {
-      const worktrees = await listWorktrees(repository)
+      const worktrees = await listWorktrees(repository, scope)
       this.repositoryStateCache.update(repository, () => ({ worktrees }))
       this.statsStore.recordWorktreeCount(worktrees.length)
 
@@ -5046,7 +5061,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const { changesState, branchesState } = repositoryState
     const { currentBranchProtected, stashEntry } = changesState
     const { tip } = branchesState
-    const hasChanges = changesState.workingDirectory.files.length > 0
+    let hasChanges = changesState.workingDirectory.files.length > 0
 
     // No point in checking out the currently checked out branch.
     if (tip.kind === TipState.Valid && tip.branch.name === branch.name) {
@@ -5074,6 +5089,23 @@ export class AppStore extends TypedBaseStore<IAppState> {
       return this._switchWorktree(repository, wt)
     }
 
+    const review = await backend().reviewBranchCheckout(
+      repository.path,
+      branch.ref,
+      branch.tip.sha
+    )
+    if (review !== null) {
+      if (
+        tip.kind === TipState.Valid &&
+        (review.sourceBranch !== tip.branch.name ||
+          review.sourceHead !== tip.branch.tip.sha)
+      ) {
+        throw new Error(
+          'The current branch changed; refresh the repository before switching'
+        )
+      }
+      hasChanges = review.dirty
+    }
     let strategy = explicitStrategy ?? this.uncommittedChangesStrategy
 
     // The user hasn't been presented with an explicit choice
@@ -5081,12 +5113,28 @@ export class AppStore extends TypedBaseStore<IAppState> {
       // Even if the user has chosen to "always stash on current branch" in
       // preferences we still want to let them know changes might be lost
       if (strategy === UncommittedChangesStrategy.StashOnCurrentBranch) {
-        if (hasChanges && stashEntry !== null) {
+        if (
+          hasChanges &&
+          (review !== null ? review.sourceStash !== null : stashEntry !== null)
+        ) {
           const type = PopupType.ConfirmOverwriteStash
           this._showPopup({ type, repository, branchToCheckout: branch })
           return repository
         }
       }
+    }
+
+    // An explicit choice may have been made before a different stash appeared.
+    // Refresh and require a new choice if it was not the one the UI showed.
+    if (
+      review !== null &&
+      explicitStrategy === UncommittedChangesStrategy.StashOnCurrentBranch &&
+      hasChanges &&
+      review.sourceStash !== null &&
+      review.sourceStash !== stashEntry?.stashSha
+    ) {
+      await this._refreshRepository(repository)
+      throw new Error('Saved changes changed; review the branch switch again')
     }
 
     // Always move changes to new branch if we're on a detached head, unborn
@@ -5107,7 +5155,27 @@ export class AppStore extends TypedBaseStore<IAppState> {
       // We always want to end with refreshing the repository regardless of
       // whether the checkout succeeded or not in order to present the most
       // up-to-date information to the user.
-      return this.checkoutImplementation(repository, branch, strategy)
+      if (review !== null)
+        this.updateCheckoutProgress(repository, {
+          kind: 'checkout',
+          title: `Checking out branch ${branch.name}`,
+          description: 'Switching branches',
+          value: 0,
+          target: branch.name,
+        })
+      const checkout =
+        review === null
+          ? this.checkoutImplementation(repository, branch, strategy)
+          : backend().checkoutReviewedBranch(
+              repository.path,
+              branch.ref,
+              review.basis,
+              strategy,
+              strategy === UncommittedChangesStrategy.StashOnCurrentBranch &&
+                explicitStrategy !== undefined &&
+                review.sourceStash !== null
+            )
+      return checkout
         .then(() => this.onSuccessfulCheckout(repository, branch))
         .catch(async e => {
           this.emitError(new CheckoutError(e, repository, branch))
@@ -5371,14 +5439,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * @returns repository model (hopefully with fresh `gitHubRepository` info)
    */
   private async repositoryWithRefreshedGitHubRepository(
-    repository: Repository
+    repository: Repository,
+    scope?: IRepositoryGitScope
   ): Promise<Repository> {
     const repoStore = this.repositoriesStore
     repository =
       (await repoStore.getAll()).find(r => r.id === repository.id) ?? repository
     const gitStore = this.gitStoreCache.get(repository)
     if (gitStore.defaultRemote === null) {
-      await gitStore.loadRemotes()
+      await gitStore.loadRemotes(scope)
     }
     const remote = gitStore.defaultRemote
     const parsed = remote === null ? null : parseRemote(remote.url)
@@ -5475,9 +5544,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** Clear the GitHub association, keeping the repository's in-memory state. */
   private async clearGitHubRepository(repository: Repository) {
-    const updated = await this.repositoriesStore.clearGitHubRepository(
-      repository
-    )
+    const updated =
+      await this.repositoriesStore.clearGitHubRepository(repository)
     this.adoptRepository(updated)
     return updated
   }
@@ -5685,15 +5753,64 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const gitStore = this.gitStoreCache.get(repository)
     await gitStore.performFailableOperation(async () => {
       await renameBranch(repository, branch, newName)
-
-      const stashEntry = gitStore.desktopStashEntries.get(branch.name)
-
-      if (stashEntry) {
-        await moveStashEntry(repository, stashEntry, newName)
-      }
     })
 
     return this._refreshRepository(repository)
+  }
+
+  /** This shouldn't be called directly. See `Dispatcher`. */
+  public async _previewRemoteBranchDeletion(
+    repository: Repository,
+    branch: Branch
+  ): Promise<IRemoteBranchDeletionReview> {
+    if (branch.type === BranchType.Remote) {
+      if (branch.remoteName === null)
+        throw new Error('Cannot determine the remote for this branch')
+      return backend().previewRemoteBranchDeletion(
+        repository.path,
+        branch.remoteName,
+        branch.nameWithoutRemote
+      )
+    }
+    if (
+      branch.upstreamRemoteName === null ||
+      branch.upstreamWithoutRemote === null
+    )
+      throw new Error('This branch has no remote upstream')
+    const target = this.getBranchToCheckoutAfterDelete(branch, repository)
+    return backend().previewCombinedBranchDeletion(
+      repository.path,
+      branch.name,
+      branch.tip.sha,
+      target?.name ?? null,
+      branch.upstreamRemoteName,
+      branch.upstreamWithoutRemote
+    )
+  }
+
+  /** This shouldn't be called directly. See `Dispatcher`. */
+  public async _deleteReviewedRemoteBranch(
+    repository: Repository,
+    review: IRemoteBranchDeletionReview
+  ): Promise<IRemoteBranchDeletionResult> {
+    let receipt: IRemoteBranchDeletionResult
+    try {
+      receipt = await this.withAssistedCommitMutationResources(repository, () =>
+        backend().applyRemoteBranchDeletion(repository.path, review)
+      )
+    } catch (error) {
+      // A combined operation can switch or delete the local branch before a
+      // later remote push fails. Refresh without masking the original error.
+      await this._refreshRepository(repository).catch(refreshError =>
+        log.warn(
+          'Could not refresh after partial branch deletion',
+          refreshError
+        )
+      )
+      throw error
+    }
+    await this._refreshRepository(repository)
+    return receipt
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
@@ -5717,41 +5834,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
     includeUpstream?: boolean,
     toCheckout?: Branch | null
   ): Promise<void> {
+    if (branch.type === BranchType.Remote || includeUpstream === true) {
+      throw new Error(
+        'Review each push destination before deleting a remote branch'
+      )
+    }
     return this.withRefreshedGitHubRepository(repository, async repository => {
       const gitStore = this.gitStoreCache.get(repository)
-
-      // If solely a remote branch, there is no need to checkout a branch.
-      if (branch.type === BranchType.Remote) {
-        const { remoteName, tip, nameWithoutRemote } = branch
-        if (remoteName === null) {
-          // This is based on the branches ref. It should not be null for a
-          // remote branch
-          throw new Error(
-            `Could not determine remote name from: ${branch.ref}.`
-          )
-        }
-
-        const remote =
-          gitStore.remotes.find(r => r.name === remoteName) ??
-          (await getRemoteURL(repository, remoteName)
-            .then(url => (url ? { name: remoteName, url } : undefined))
-            .catch(e => log.debug(`Could not get remote URL`, e)))
-
-        if (remote === undefined) {
-          throw new Error(`Could not determine remote url from: ${branch.ref}.`)
-        }
-
-        await gitStore.performFailableOperation(() =>
-          deleteRemoteBranch(repository, remote, nameWithoutRemote)
-        )
-
-        // We log the remote branch's sha so that the user can recover it.
-        log.info(
-          `Deleted branch ${branch.upstreamWithoutRemote} (was ${tip.sha})`
-        )
-
-        return this._refreshRepository(repository)
-      }
 
       // If a local branch, user may have the branch to delete checked out and
       // we need to switch to a different branch (default or recent).
@@ -5785,29 +5874,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
     branch: Branch,
     includeUpstream?: boolean
   ): Promise<void> {
-    await deleteLocalBranch(repository, branch.name)
-
-    if (
-      includeUpstream === true &&
-      branch.upstreamRemoteName !== null &&
-      branch.upstreamWithoutRemote !== null
-    ) {
-      const gitStore = this.gitStoreCache.get(repository)
-      const remoteName = branch.upstreamRemoteName
-
-      const remote =
-        gitStore.remotes.find(r => r.name === remoteName) ??
-        (await getRemoteURL(repository, remoteName)
-          .then(url => (url ? { name: remoteName, url } : undefined))
-          .catch(e => log.debug(`Could not get remote URL`, e)))
-
-      if (!remote) {
-        throw new Error(`Could not determine remote url from: ${branch.ref}.`)
-      }
-
-      await deleteRemoteBranch(repository, remote, branch.upstreamWithoutRemote)
+    if (includeUpstream === true) {
+      throw new Error(
+        'Review each push destination before deleting a remote branch'
+      )
     }
-    return
+    await deleteLocalBranch(repository, branch.name, branch.tip.sha)
   }
 
   private getBranchToCheckoutAfterDelete(
@@ -5916,6 +5988,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         type: RetryActionType.Push,
         repository,
       }
+      const pushErrorMetadata: { retryAction?: RetryAction } = { retryAction }
 
       // This is most likely not necessary and is only here out of
       // an abundance of caution. We're introducing support for
@@ -5956,23 +6029,22 @@ export class AppStore extends TypedBaseStore<IAppState> {
       }
 
       const gitStore = this.gitStoreCache.get(repository)
-      await gitStore.performFailableOperation(
-        async () => {
-          const outcome = await this.performPushBranch(
-            repository,
-            branch,
-            safeRemote,
-            options
-          )
-          if (outcome.kind === 'error') {
-            throw outcome.error
-          }
-          if (outcome.kind === 'pushed' && outcome.refreshError !== undefined) {
-            throw outcome.refreshError
-          }
-        },
-        { retryAction }
-      )
+      await gitStore.performFailableOperation(async () => {
+        const outcome = await this.performPushBranch(
+          repository,
+          branch,
+          safeRemote,
+          options
+        )
+        if (outcome.kind === 'error') {
+          suppressUnsafePushRetry(pushErrorMetadata, outcome.error, false)
+          throw outcome.error
+        }
+        if (outcome.kind === 'pushed' && outcome.refreshError !== undefined) {
+          suppressUnsafePushRetry(pushErrorMetadata, outcome.refreshError, true)
+          throw outcome.refreshError
+        }
+      }, pushErrorMetadata)
 
       this.updatePushPullFetchProgress(repository, null)
 
@@ -6099,7 +6171,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         if (options?.assistedCommit === undefined) {
           gitStore.clearTagsToPush()
         }
-        await assistedObserver?.completePublication?.()
+        await assistedObserver?.completePublication?.(options?.scope)
         await gitStore.fetchRemotes(
           [remote],
           false,
@@ -6111,7 +6183,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
               })
             )
           },
-          options?.assistedCommit === undefined
+          options?.assistedCommit === undefined,
+          options?.scope
         )
         const title = __DARWIN__
           ? 'Refreshing Repository'
@@ -6126,7 +6199,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
         )
         await this.fastForwardBranches(
           repository,
-          options?.assistedCommit !== undefined
+          options?.assistedCommit !== undefined,
+          options?.scope
         )
         observe(() =>
           this.updatePushPullFetchProgress(repository, {
@@ -6143,7 +6217,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
       } else {
         await withRepositoryGitSpawnFence(
           assistedObserver.verifyFollowUpOwner,
-          refresh
+          refresh,
+          options?.scope
         )
       }
     } catch (error) {
@@ -6431,14 +6506,21 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async fastForwardBranches(
     repository: Repository,
-    assistedCommit: boolean = false
+    assistedCommit: boolean = false,
+    scope?: IRepositoryGitScope
   ) {
     try {
       const eligibleBranches = await getBranchesDifferingFromUpstream(
-        repository
+        repository,
+        scope
       )
 
-      await fastForwardBranches(repository, eligibleBranches, !assistedCommit)
+      await fastForwardBranches(
+        repository,
+        eligibleBranches,
+        !assistedCommit,
+        scope
+      )
     } catch (e) {
       log.error('Branch fast-forwarding failed', e)
       if (assistedCommit) {
@@ -6622,15 +6704,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
   public async _discardChanges(
     repository: Repository,
     files: ReadonlyArray<WorkingDirectoryFileChange>,
-    moveToTrash: boolean = true
+    reviewBasis?: string
   ) {
     this.assistedCommits.state.assertAvailable(repository)
     const paths = [
       ...new Set(
         files.flatMap(file => [
-          Path.resolve(repository.path, file.path),
+          joinRepositoryFilePath(repository.path, file.path),
           ...(file.status.kind === AppFileStatusKind.Renamed
-            ? [Path.resolve(repository.path, file.status.oldPath)]
+            ? [joinRepositoryFilePath(repository.path, file.status.oldPath)]
             : []),
         ])
       ),
@@ -6638,7 +6720,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const guard = (index: number): Promise<void> =>
       index === paths.length
         ? withRepositoryGitOperation(repository.path, 'mutation', () =>
-            this.discardChangesCore(repository, files, moveToTrash)
+            this.discardChangesCore(repository, files, reviewBasis)
           )
         : this.assistedCommits.state.withDestruction(paths[index], () =>
             guard(index + 1)
@@ -6649,28 +6731,23 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private async discardChangesCore(
     repository: Repository,
     files: ReadonlyArray<WorkingDirectoryFileChange>,
-    moveToTrash: boolean = true
+    reviewBasis?: string
   ) {
-    const gitStore = this.gitStoreCache.get(repository)
-
-    const { askForConfirmationOnDiscardChangesPermanently } = this.getState()
-
     try {
-      await gitStore.discardChanges(
-        files,
-        moveToTrash,
-        askForConfirmationOnDiscardChangesPermanently
-      )
+      const paths = files.map(file => file.path)
+      const undoId =
+        reviewBasis === undefined
+          ? await discardBatchWithoutDialog(repository, paths)
+          : await backend().repositoryDiscardBatch(
+              repository.path,
+              paths,
+              reviewBasis
+            )
+      this.showDiscardUndoBanner(repository, undoId)
+      await this._refreshRepository(repository)
     } catch (error) {
-      if (!(error instanceof DiscardChangesError)) {
-        log.error('Failed discarding changes', error)
-      }
-
       this.emitError(error)
-      return
     }
-
-    return this._refreshRepository(repository)
   }
 
   public async _discardChangesFromSelection(
@@ -6681,7 +6758,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   ) {
     this.assistedCommits.state.assertAvailable(repository)
     return this.assistedCommits.state.withDestruction(
-      Path.resolve(repository.path, filePath),
+      joinRepositoryFilePath(repository.path, filePath),
       () =>
         withRepositoryGitOperation(repository.path, 'mutation', () =>
           this.discardChangesFromSelectionCore(
@@ -6700,10 +6777,113 @@ export class AppStore extends TypedBaseStore<IAppState> {
     diff: ITextDiff,
     selection: DiffSelection
   ) {
-    const gitStore = this.gitStoreCache.get(repository)
-    await gitStore.discardChangesFromSelection(filePath, diff, selection)
+    try {
+      const undoId = await discardReviewedSelection(
+        repository,
+        filePath,
+        diff,
+        selection
+      )
+      if (undoId !== null) {
+        this.showDiscardUndoBanner(repository, undoId)
+      }
+      await this._refreshRepository(repository)
+    } catch (error) {
+      this.emitError(error)
+    }
+  }
 
-    return this._refreshRepository(repository)
+  private showDiscardUndoBanner(repository: Repository, undoId: string): void {
+    const onUndo = () => {
+      void this._undoRepositoryDiscard(repository, undoId).catch(error => {
+        this.emitError(error)
+        this._setBanner({ type: BannerType.DiscardedSelection, undoId, onUndo })
+      })
+    }
+    this._setBanner({ type: BannerType.DiscardedSelection, undoId, onUndo })
+  }
+
+  public async _undoRepositoryDiscard(
+    repository: Repository,
+    undoId: string
+  ): Promise<void> {
+    this.assistedCommits.state.assertAvailable(repository)
+    await this.assistedCommits.state.withDestruction(repository.path, () =>
+      withRepositoryGitOperation(repository.path, 'mutation', async () => {
+        this.assistedCommits.state.assertAvailable(repository)
+        await backend().undoRepositoryDiscard(repository.path, undoId)
+      })
+    )
+    try {
+      await this._refreshRepository(repository)
+    } catch (error) {
+      this.emitError(error)
+    }
+  }
+
+  /** This shouldn't be called directly. See 'Dispatcher'. */
+  public async _recoverPublishedCommitCheckpoint(
+    repository: Repository,
+    id: string
+  ): Promise<void> {
+    this.assistedCommits.state.assertAvailable(repository)
+    await this.assistedCommits.state.withDestruction(repository.path, () =>
+      withRepositoryGitOperation(repository.path, 'mutation', async () => {
+        this.assistedCommits.state.assertAvailable(repository)
+        await backend().recoverPublishedCommitCheckpoint(repository.path, id)
+      })
+    )
+    try {
+      await this._refreshRepository(repository)
+    } catch (error) {
+      this.emitError(error)
+    }
+  }
+
+  /** This shouldn't be called directly. See 'Dispatcher'. */
+  public async _closeUnchangedCommitCheckpoint(
+    repository: Repository,
+    id: string
+  ): Promise<void> {
+    this.assistedCommits.state.assertAvailable(repository)
+    await this.assistedCommits.state.withDestruction(repository.path, () =>
+      withRepositoryGitOperation(repository.path, 'mutation', async () => {
+        this.assistedCommits.state.assertAvailable(repository)
+        await backend().closeUnchangedCommitCheckpoint(repository.path, id)
+      })
+    )
+  }
+
+  public async _forgetPreparedCommitCheckpoint(
+    repository: Repository,
+    id: string
+  ): Promise<void> {
+    this.assistedCommits.state.assertAvailable(repository)
+    await this.assistedCommits.state.withDestruction(repository.path, () =>
+      withRepositoryGitOperation(repository.path, 'mutation', async () => {
+        this.assistedCommits.state.assertAvailable(repository)
+        await backend().forgetCommitCheckpoint(repository.path, id)
+      })
+    )
+  }
+
+  public async _forgetRepositoryDiscard(
+    repository: Repository,
+    undoId: string
+  ): Promise<void> {
+    this.assistedCommits.state.assertAvailable(repository)
+    await this.assistedCommits.state.withDestruction(repository.path, () =>
+      withRepositoryGitOperation(repository.path, 'mutation', async () => {
+        this.assistedCommits.state.assertAvailable(repository)
+        await backend().forgetRepositoryDiscard(repository.path, undoId)
+      })
+    )
+    if (
+      this.currentBanner?.type === BannerType.DiscardedSelection &&
+      this.currentBanner.undoId === undoId
+    ) {
+      this._clearBanner(BannerType.DiscardedSelection)
+    }
   }
 
   public async _startAmendingRepository(
@@ -6882,8 +7062,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
       RepositorySectionTab.Changes
     )
 
+    const tip = gitStore.tip
+    const expected =
+      tip.kind === TipState.Valid
+        ? { head: tip.branch.tip.sha, branch: tip.branch.ref, undo: false }
+        : tip.kind === TipState.Detached
+          ? { head: tip.currentSha, branch: null, undo: false }
+          : undefined
     await gitStore.performFailableOperation(() =>
-      reset(repository, GitResetMode.Mixed, commit.sha)
+      reset(repository, GitResetMode.Mixed, commit.sha, expected)
     )
 
     // this.statsStore.recordCommitUndone(isWorkingDirectoryClean)
@@ -7046,39 +7233,28 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setSidebarWidth(width: number): Promise<void> {
-    this.sidebarWidth = { ...this.sidebarWidth, value: width }
-    setNumber(sidebarWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('sidebar', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetSidebarWidth(): Promise<void> {
-    this.sidebarWidth = { ...this.sidebarWidth, value: defaultSidebarWidth }
-    localStorage.removeItem(sidebarWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('sidebar')
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _setBranchDropdownWidth(width: number): Promise<void> {
-    this.branchDropdownWidth = { ...this.branchDropdownWidth, value: width }
-    setNumber(branchDropdownWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('branchDropdown', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetBranchDropdownWidth(): Promise<void> {
-    this.branchDropdownWidth = {
-      ...this.branchDropdownWidth,
-      value: defaultBranchDropdownWidth,
-    }
-    localStorage.removeItem(branchDropdownWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('branchDropdown')
     this.emitUpdate()
 
     return Promise.resolve()
@@ -7114,7 +7290,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         const canonicalPath = await canonicalMutationPath(path)
         await addWorktree(repository, canonicalPath, options)
         const worktree = (await listWorktrees(repository)).find(
-          worktree => worktree.path === Path.normalize(canonicalPath)
+          worktree => worktree.path === canonicalPath
         )
         if (worktree === undefined) {
           throw new Error('Failed to find the newly created worktree')
@@ -7157,6 +7333,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
     repository: Repository,
     worktree: WorktreeEntry
   ): Promise<Repository> {
+    const selectionRevision = ++this.repositorySelectionRevision
+    this.requestedRepositorySelection = this.selectedRepository
     const type = await getRepositoryType(worktree.path).catch(e => {
       log.error('Could not determine repository type', e)
       return { kind: 'missing' } as RepositoryType
@@ -7184,13 +7362,21 @@ export class AppStore extends TypedBaseStore<IAppState> {
         ? await this.findMainWorktreePath(worktree.path)
         : undefined
 
-    const result = await this.repositoriesStore.switchWorktree(
-      repository,
-      worktree.path,
-      missing,
-      gitDir,
-      mainWorktreePath
-    )
+    const key = getRepositoryStateKey(repository)
+    const ownsSuppression = !this.movingWorktrees.has(key)
+    if (ownsSuppression) this.movingWorktrees.add(key)
+    let result: Awaited<ReturnType<RepositoriesStore['switchWorktree']>>
+    try {
+      result = await this.repositoriesStore.switchWorktree(
+        repository,
+        worktree.path,
+        missing,
+        gitDir,
+        mainWorktreePath
+      )
+    } finally {
+      if (ownsSuppression) this.movingWorktrees.delete(key)
+    }
 
     // A store kept from when this worktree was last selected may predate an
     // account change, so it's adopted before seeding the current data.
@@ -7201,7 +7387,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
       worktree
     )
 
-    await this._selectRepository(result.repository)
+    if (this.repositorySelectionRevision === selectionRevision)
+      await this._selectRepository(result.repository)
 
     this.statsStore.increment('worktreeSwitchCount')
 
@@ -7262,7 +7449,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         await this._refreshWorktrees(repository)
 
         if (options.checkout === undefined) {
-          const name = Path.basename(worktreePath)
+          const name = platformPathBasename(worktreePath)
           this.emitError(
             new Error(
               `The worktree ${name} is available again and was left in place.`
@@ -7297,6 +7484,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
     try {
       await removeWorktree(repository.path, worktreePath, options.force)
     } catch (e) {
+      if (
+        e instanceof BackendError &&
+        (e.code === 'worktree_outcome_uncertain' ||
+          e.code === 'worktree_review_failed')
+      ) {
+        this.emitError(e)
+        return
+      }
       this._closePopup(PopupType.DeleteWorktree)
       this._closePopup(PopupType.DeleteWorktreeFailed)
       this._showPopup({
@@ -7338,6 +7533,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
     assertRepositoryGitAvailable(worktreePath)
     const isCurrentWorktree = repository.path === worktreePath
     const key = getRepositoryStateKey(repository)
+    const selectionRevision = this.repositorySelectionRevision
+    const savedWorktree = this.repositories.find(
+      candidate => candidate.path === worktreePath
+    )
+    const savedKey =
+      savedWorktree === undefined
+        ? undefined
+        : getRepositoryStateKey(savedWorktree)
     if (
       isCurrentWorktree &&
       (this.isRepositoryBusy(repository) || this.movingWorktrees.has(key))
@@ -7349,6 +7552,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     if (isCurrentWorktree) {
       this.movingWorktrees.add(key)
     }
+    if (savedKey !== undefined) this.movingWorktrees.add(savedKey)
     try {
       return await this.assistedCommits.state.withDestruction(
         worktreePath,
@@ -7365,6 +7569,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
       if (isCurrentWorktree) {
         this.movingWorktrees.delete(key)
       }
+      if (savedKey !== undefined) this.movingWorktrees.delete(savedKey)
+      if (this.repositorySelectionRevision === selectionRevision)
+        this.updateRepositorySelectionAfterRepositoriesChanged()
     }
   }
 
@@ -7374,7 +7581,60 @@ export class AppStore extends TypedBaseStore<IAppState> {
     newPath: string
   ): Promise<void> {
     if (repository.path !== worktreePath) {
+      const saved = this.repositories.find(
+        candidate => candidate.path === worktreePath
+      )
+      if (
+        saved !== undefined &&
+        this.repositories.some(
+          candidate => candidate.path === newPath && candidate.id !== saved.id
+        )
+      ) {
+        throw new Error(
+          'The destination is already saved as another repository. Remove that saved entry before moving the worktree.'
+        )
+      }
       await moveWorktree(repository, worktreePath, newPath)
+      if (saved !== undefined) {
+        const current = this.repositories.find(
+          candidate => candidate.id === saved.id
+        )
+        if (current !== undefined && current.path !== worktreePath) {
+          throw new Error(
+            'The worktree moved, but its saved repository changed. Inspect the new location before retrying.'
+          )
+        }
+        if (current !== undefined) {
+          const selectionRevision = this.repositorySelectionRevision
+          let result: Awaited<ReturnType<RepositoriesStore['switchWorktree']>>
+          try {
+            result = await this.repositoriesStore.switchWorktree(
+              current,
+              newPath
+            )
+          } catch (error) {
+            throw new Error(
+              'The worktree moved, but its saved repository could not be updated. Inspect the new location before retrying.',
+              { cause: error }
+            )
+          }
+          if (result.existingRepository)
+            throw new Error(
+              'The worktree moved, but the destination has another saved repository. Inspect both entries before retrying.'
+            )
+          this.repositoryStateCache.transferState(current, result.repository)
+          this.gitStoreCache.transfer(current, result.repository)
+          this.adoptRepository(result.repository)
+          if (
+            this.repositorySelectionRevision === selectionRevision &&
+            this.selectedRepository instanceof Repository &&
+            this.selectedRepository.id === current.id &&
+            this.selectedRepository.path === current.path
+          ) {
+            await this._selectRepository(result.repository)
+          }
+        }
+      }
       await this._refreshWorktrees(repository)
       return
     }
@@ -7387,15 +7647,21 @@ export class AppStore extends TypedBaseStore<IAppState> {
     worktreePath: string,
     newPath: string
   ): Promise<void> {
+    const selectionRevision = this.repositorySelectionRevision
     await moveWorktree(repository, worktreePath, newPath)
 
     // The worktree being renamed is the currently selected one, so switch to
     // its new path so that the subsequent refresh (and any further git calls)
     // operate on the renamed directory rather than the now non-existing one.
-    const result = await this.repositoriesStore.switchWorktree(
-      repository,
-      newPath
-    )
+    let result: Awaited<ReturnType<RepositoriesStore['switchWorktree']>>
+    try {
+      result = await this.repositoriesStore.switchWorktree(repository, newPath)
+    } catch (error) {
+      throw new Error(
+        'The worktree moved, but its saved repository could not be updated. Inspect the new location before retrying.',
+        { cause: error }
+      )
+    }
 
     // Renaming changes the repository's path, which is part of the key used
     // by the state and GitStore caches. Carry the existing state over to the
@@ -7405,71 +7671,54 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.gitStoreCache.transfer(repository, result.repository)
     this.adoptRepository(result.repository)
 
-    await this._selectRepository(result.repository)
+    if (
+      this.repositorySelectionRevision === selectionRevision &&
+      this.selectedRepository instanceof Repository &&
+      this.selectedRepository.id === repository.id &&
+      this.selectedRepository.path === repository.path
+    ) {
+      await this._selectRepository(result.repository)
+    }
     await this._refreshWorktrees(result.repository)
   }
 
   public _setWorktreeDropdownWidth(width: number): Promise<void> {
-    this.worktreeDropdownWidth = {
-      ...this.worktreeDropdownWidth,
-      value: width,
-    }
-    setNumber(worktreeDropdownWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('worktreeDropdown', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetWorktreeDropdownWidth(): Promise<void> {
-    this.worktreeDropdownWidth = {
-      ...this.worktreeDropdownWidth,
-      value: defaultWorktreeDropdownWidth,
-    }
-    localStorage.removeItem(worktreeDropdownWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('worktreeDropdown')
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _setPushPullButtonWidth(width: number): Promise<void> {
-    this.pushPullButtonWidth = { ...this.pushPullButtonWidth, value: width }
-    setNumber(pushPullButtonWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('pushPullButton', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetPushPullButtonWidth(): Promise<void> {
-    this.pushPullButtonWidth = {
-      ...this.pushPullButtonWidth,
-      value: defaultPushPullButtonWidth,
-    }
-    localStorage.removeItem(pushPullButtonWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('pushPullButton')
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _setCommitSummaryWidth(width: number): Promise<void> {
-    this.commitSummaryWidth = { ...this.commitSummaryWidth, value: width }
-    setNumber(commitSummaryWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('commitSummary', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetCommitSummaryWidth(): Promise<void> {
-    this.commitSummaryWidth = {
-      ...this.commitSummaryWidth,
-      value: defaultCommitSummaryWidth,
-    }
-    localStorage.removeItem(commitSummaryWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('commitSummary')
     this.emitUpdate()
 
     return Promise.resolve()
@@ -7594,32 +7843,190 @@ export class AppStore extends TypedBaseStore<IAppState> {
         const commitToAmend =
           this.repositoryStateCache.get(repository)?.commitToAmend?.sha ??
           undefined
-        const diff = await getFilesDiffText(
-          repository,
-          filesSelected,
-          commitToAmend ? `${commitToAmend}^` : undefined
+        const sdkEnabled = enableCopilotSdkCommitMessageGeneration(account)
+        const partialFiles = filesSelected.filter(
+          file =>
+            file.selection.getSelectionType() === DiffSelectionType.Partial
         )
-        if (!diff) {
-          return false
+        const partialBases = partialFiles.map(
+          file =>
+            this.assistedCommits.selections.getBasis(file.selection)
+              ?.displayedDiff ??
+            this.assistedCommits.selections.getRestored(file.selection)
+              ?.displayedDiff
+        )
+        const selection = getWholeFileCopilotSelection(
+          filesSelected.filter(
+            file =>
+              file.selection.getSelectionType() !== DiffSelectionType.Partial
+          )
+        )
+        const useNative =
+          sdkEnabled &&
+          selection !== null &&
+          partialFiles.every(
+            (file, index) =>
+              file.status.kind !== AppFileStatusKind.Conflicted &&
+              file.status.submoduleStatus === undefined &&
+              partialBases[index] !== undefined
+          )
+        const request = sdkEnabled
+          ? await this.resolveCopilotModelRequest(
+              this.copilotSelections.getSelected(account)[
+                'commit-message-generation'
+              ] ?? null
+            )
+          : null
+        const rules =
+          this.repositoryStateCache
+            .get(repository)
+            ?.changesState.currentRepoRulesInfo?.commitMessagePatterns.getRules() ??
+          []
+
+        let response: { readonly title: string; readonly description: string }
+        if (useNative && selection !== null) {
+          if (
+            selection.paths.length === 0 &&
+            selection.removePaths.length === 0 &&
+            partialFiles.length === 0 &&
+            !commitToAmend
+          ) {
+            return false
+          }
+          const restored = filesSelected
+            .filter(
+              file =>
+                file.selection.getSelectionType() !== DiffSelectionType.None
+            )
+            .map(file =>
+              this.assistedCommits.selections.getRestored(file.selection)
+            )
+            .filter(value => value !== undefined)
+          const expectedHead = restored[0]?.head
+          if (expectedHead !== undefined) {
+            if (
+              restored.some(
+                value =>
+                  value.head.ref !== expectedHead.ref ||
+                  value.head.sha !== expectedHead.sha
+              )
+            ) {
+              throw new Error(
+                'Restored selections belong to different repository states. Review and reselect the changes.'
+              )
+            }
+          }
+          const model =
+            request?.kind === 'byok'
+              ? {
+                  modelId: request.modelId,
+                  reasoningEffort: request.reasoningEffort,
+                }
+              : await this.copilotStore.resolveCommitMessageModel(
+                  account,
+                  request,
+                  signal
+                )
+          const partialSelections = []
+          for (const [index, file] of partialFiles.entries()) {
+            const displayed = partialBases[index]
+            if (displayed === undefined) {
+              throw new Error(
+                'The selected diff is no longer available. Review and reselect its lines.'
+              )
+            }
+            const preview = await backend().copilotCommitDiffForRepository(
+              repository.path,
+              file.path,
+              { signal },
+              file.status.kind === AppFileStatusKind.Renamed
+                ? file.status.oldPath
+                : undefined
+            )
+            partialSelections.push({
+              path: file.path,
+              ...(file.status.kind === AppFileStatusKind.Renamed
+                ? { original_path: file.status.oldPath }
+                : {}),
+              basis: preview.basis,
+              lines: getReviewedCopilotLines(file, displayed, preview),
+            })
+          }
+          if (expectedHead !== undefined) {
+            await this.assistedCommits.selections.verifyRestored(
+              repository,
+              filesSelected
+            )
+          }
+          const result = await backend().copilotGenerateForRepository(
+            repository.path,
+            {
+              source: 'working_tree',
+              paths: selection.paths,
+              remove_paths: selection.removePaths,
+              partial_selections: partialSelections,
+              amend_head: commitToAmend,
+              ...(expectedHead === undefined
+                ? {}
+                : { expected_head: expectedHead }),
+              rule_descriptions: getCleanedEnforcedRuleDescriptions(rules),
+              account: {
+                host: getCopilotGHHost(account) ?? 'github.com',
+                login: account.login,
+                id: account.id,
+              },
+              model: model.modelId,
+              reasoning_effort: model.reasoningEffort,
+              ...(request?.kind === 'byok'
+                ? {
+                    timeout_ms:
+                      request.timeoutMs === undefined
+                        ? undefined
+                        : Math.ceil(request.timeoutMs),
+                    provider: {
+                      type: request.provider.type ?? 'openai',
+                      baseUrl: request.provider.baseUrl,
+                      wireApi: request.provider.wireApi,
+                      apiKey: request.provider.apiKey,
+                      bearerToken: request.provider.bearerToken,
+                      ...(request.provider.azure?.apiVersion === undefined
+                        ? {}
+                        : {
+                            azure: {
+                              apiVersion: request.provider.azure.apiVersion,
+                            },
+                          }),
+                    },
+                  }
+                : {}),
+            },
+            { signal }
+          )
+          response = { title: result.summary, description: result.description }
+        } else {
+          const diff = await getFilesDiffText(
+            repository,
+            filesSelected,
+            commitToAmend ? `${commitToAmend}^` : undefined
+          )
+          if (!diff) {
+            return false
+          }
+          response = sdkEnabled
+            ? await this.copilotStore.generateCommitMessage(
+                account,
+                diff,
+                repository.path,
+                request,
+                rules,
+                signal
+              )
+            : await API.fromAccount(account).getDiffChangesCommitMessage(diff)
         }
 
-        const response = enableCopilotSdkCommitMessageGeneration(account)
-          ? await this.copilotStore.generateCommitMessage(
-              account,
-              diff,
-              repository.path,
-              await this.resolveCopilotModelRequest(
-                this.getSelectedCopilotModels(account)[
-                  'commit-message-generation'
-                ] ?? null
-              ),
-              this.repositoryStateCache
-                .get(repository)
-                ?.changesState.currentRepoRulesInfo?.commitMessagePatterns.getRules() ??
-                [],
-              signal
-            )
-          : await API.fromAccount(account).getDiffChangesCommitMessage(diff)
+        if (signal.aborted) {
+          return false
+        }
 
         this._setCommitMessage(repository, {
           summary: response.title,
@@ -7630,7 +8037,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
         this.statsStore.increment('generateCommitMessageCount')
       } catch (e) {
-        if (e instanceof CommitMessageGenerationCancelledError) {
+        if (
+          signal.aborted ||
+          e instanceof CommitMessageGenerationCancelledError
+        ) {
           return false
         }
 
@@ -7794,7 +8204,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
       )
       failureStage = 'resolve-model'
       const modelRequest = await this.resolveCopilotModelRequest(
-        this.getSelectedCopilotModels(account)['conflict-resolution'] ?? null
+        this.copilotSelections.getSelected(account)['conflict-resolution'] ??
+          null
       )
       try {
         const result = await this.copilotStore.resolveConflicts(
@@ -8005,9 +8416,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
 
     try {
-      const allPRs = await this.pullRequestCoordinator.getAllPullRequests(
-        repository
-      )
+      const allPRs =
+        await this.pullRequestCoordinator.getAllPullRequests(repository)
       for (const pr of findPullRequestsByNumbers(lookups, allPRs)) {
         byNumber.set(pr.pullRequestNumber, {
           number: pr.pullRequestNumber,
@@ -8170,12 +8580,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // clicks "Stop" (see _abortCopilotConflictResolution).
     const abortController = new AbortController()
     const copilotModels =
-      this.copilotModelsByAccount.get(getCopilotAccountCacheKey(account)) ??
-      null
+      this.copilotModelsProjection.byAccount.get(
+        getCopilotAccountCacheKey(account)
+      ) ?? null
     const copilotResolutionModel = getConflictResolutionModelDisplay(
-      this.getSelectedCopilotModels(account)['conflict-resolution'] ?? null,
+      this.copilotSelections.getSelected(account)['conflict-resolution'] ??
+        null,
       copilotModels,
-      this.byokProviders
+      this.copilotByok.all
     )
     this.repositoryStateCache.updateMultiCommitOperationState(
       repository,
@@ -8424,8 +8836,29 @@ export class AppStore extends TypedBaseStore<IAppState> {
   ): Promise<void> {
     return this.withAssistedCommitMutationResources(repository, async () => {
       this.assistedCommits.state.assertAvailable(repository)
-      return withRepositoryGitOperation(repository.path, 'mutation', () =>
-        this.applyCopilotConflictResolutionsCore(repository)
+      return withRepositoryGitOperation(
+        repository.path,
+        'mutation',
+        async () => {
+          const original =
+            this.repositoryStateCache.get(repository).multiCommitOperationState
+              ?.copilotResolutions
+          try {
+            await this.applyCopilotConflictResolutionsCore(repository)
+          } finally {
+            const current =
+              this.repositoryStateCache.get(
+                repository
+              ).multiCommitOperationState
+            if (original != null && current?.copilotResolutions === original) {
+              this.repositoryStateCache.updateMultiCommitOperationState(
+                repository,
+                () => ({ copilotResolutions: null })
+              )
+              this.emitUpdate()
+            }
+          }
+        }
       )
     })
   }
@@ -8454,6 +8887,23 @@ export class AppStore extends TypedBaseStore<IAppState> {
     if (manualResolutions.size > 0) {
       this.statsStore.increment('copilotConflictResolutionWithOverridesCount')
     }
+
+    // A native certificate is captured from the conflict used for generation.
+    // Recheck every automatic suggestion before starting the native write path;
+    // this does not replace an atomic native publication.
+    await verifyCopilotConflictBases(
+      copilotResolutions,
+      new Set(manualResolutions.keys()),
+      async resolution =>
+        (
+          await backend().repositoryCopilotConflictBasis(
+            repository.path,
+            resolution.path,
+            resolution.deleteConflictAction === undefined ? 10_485_760 : null,
+            resolution.deleteConflictAction !== undefined
+          )
+        ).basis
+    )
 
     const pathsToStage: string[] = []
 
@@ -8484,8 +8934,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
               ? ManualConflictResolution.theirs
               : ManualConflictResolution.ours
             : deletedSide === 'ours'
-            ? ManualConflictResolution.ours
-            : ManualConflictResolution.theirs
+              ? ManualConflictResolution.ours
+              : ManualConflictResolution.theirs
         this._updateManualConflictResolution(
           repository,
           resolution.path,
@@ -8519,15 +8969,35 @@ export class AppStore extends TypedBaseStore<IAppState> {
         continue
       }
 
-      await writeFile(absolutePath, resolution.resolvedContent, 'utf8')
+      await withRepositoryGitOperation(
+        repository.path,
+        'mutation',
+        () =>
+          backend().repositoryWriteWorkingFile(
+            repository.path,
+            resolution.path,
+            resolution.resolvedContent
+          ),
+        true
+      )
       pathsToStage.push(resolution.path)
     }
 
     if (pathsToStage.length > 0) {
-      await git(
-        ['--literal-pathspecs', 'add', '--', ...pathsToStage],
+      const batches = batchIndexPaths(pathsToStage)
+      await withRepositoryGitOperation(
         repository.path,
-        'copilotConflictResolution'
+        'mutation',
+        async () => {
+          for (const selected of batches) {
+            await backend().repositoryUpdateIndex(
+              repository.path,
+              selected,
+              false
+            )
+          }
+        },
+        true
       )
     }
   }
@@ -8716,8 +9186,22 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const progressCallback =
       this.getMultiCommitOperationProgressCallBack(repository)
     const gitStore = this.gitStoreCache.get(repository)
+    const tip = gitStore.tip
+    const expected =
+      tip.kind === TipState.Valid
+        ? { head: tip.branch.tip.sha, branch: tip.branch.ref }
+        : tip.kind === TipState.Detached
+          ? { head: tip.currentSha, branch: null }
+          : undefined
     const result = await gitStore.performFailableOperation(
-      () => rebase(repository, baseBranch, targetBranch, progressCallback),
+      () =>
+        rebase(
+          repository,
+          baseBranch,
+          targetBranch,
+          progressCallback,
+          expected
+        ),
       {
         retryAction: {
           type: RetryActionType.Rebase,
@@ -8808,37 +9292,21 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private async abortSquashMergeCore(repository: Repository): Promise<void> {
     const gitStore = this.gitStoreCache.get(repository)
     const {
-      branchesState,
-      changesState: { workingDirectory },
+      branchesState: { tip },
     } = this.repositoryStateCache.get(repository)
 
-    const commitResult = await this._finishConflictedMerge(
-      repository,
-      workingDirectory,
-      new Map<string, ManualConflictResolution>()
-    )
-
-    // By committing, we clear out the SQUASH_MSG (and anything else git would
-    // choose to store for the --squash merge operation)
-    if (commitResult === undefined) {
-      log.error(
-        `[_abortSquashMerge] - Could not abort squash merge - commiting squash msg failed`
-      )
-      return
-    }
-
-    // Since we have not reloaded the status, this tip is the tip before the
-    // squash commit above.
-    const { tip } = branchesState
     if (tip.kind !== TipState.Valid) {
       log.error(
-        `[_abortSquashMerge] - Could not abort squash merge - tip was invalid`
+        'Could not abort squash merge: the current branch is unavailable'
       )
       return
     }
-
     await gitStore.performFailableOperation(() =>
-      reset(repository, GitResetMode.Hard, tip.branch.tip.sha)
+      backend().abortRepositorySquashMerge(
+        repository.path,
+        tip.branch.tip.sha,
+        tip.branch.ref
+      )
     )
   }
 
@@ -8919,18 +9387,46 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
-  public async _openShell(path: string) {
+  public async _openShell(path: string, requestedRepository?: Repository) {
     this.statsStore.increment('openShellCount')
     const { useCustomShell, customShell } = this.getState()
+    const repository = requestedRepository ?? this.selectedRepository
 
     try {
       if (useCustomShell && customShell) {
-        await launchCustomShell(customShell, path, error =>
-          this._pushError(error)
-        )
+        if (__LINUX__) {
+          throw new Error(
+            'Custom terminals are not supported by the native backend. Select an available terminal in Options.'
+          )
+        }
+        if (
+          !(repository instanceof Repository) ||
+          !isHostPathAbsolute(path) ||
+          !isHostPathAbsolute(repository.path)
+        ) {
+          throw new Error('Select a repository before opening a terminal.')
+        }
+        await launchCustomShell(customShell, repository.path, path)
       } else {
         const match = await findShellOrDefault(this.selectedShell)
-        await launchShell(match, path, error => this._pushError(error))
+        if (__LINUX__ || __DARWIN__ || __WIN32__) {
+          if (
+            !(repository instanceof Repository) ||
+            !isHostPathAbsolute(path) ||
+            !isHostPathAbsolute(repository.path)
+          ) {
+            throw new Error('Select a repository before opening a terminal.')
+          }
+          await backend().openRepositoryTerminal(
+            repository.path,
+            match.shell,
+            path
+          )
+        } else {
+          throw new Error(
+            `Platform not currently supported for launching shells: ${process.platform}`
+          )
+        }
       }
     } catch (error) {
       this.emitError(error)
@@ -8943,36 +9439,92 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public async _editGlobalGitConfig() {
-    await getGlobalConfigPath()
-      .then(p => this._openInExternalEditor(p))
-      .catch(e => log.error('Could not open global Git config for editing', e))
+    try {
+      const { selectedExternalEditor, useCustomEditor, customEditor } =
+        this.getState()
+      if (useCustomEditor && customEditor) {
+        await backend().openCustomGlobalGitConfigEditor(
+          await this.nativeCustomEditorCommand(customEditor)
+        )
+        return
+      }
+      const match = await findEditorOrDefault(selectedExternalEditor)
+      if (match === null) {
+        throw new ExternalEditorError(
+          'No suitable editors are installed for GitHub Desktop to launch.',
+          { suggestDefaultEditor: true }
+        )
+      }
+      await backend().openGlobalGitConfigEditor(match.editor)
+    } catch (error) {
+      this.emitError(error)
+    }
   }
 
   /** Open a path to a repository or file using the user's configured editor */
   public async _openInExternalEditor(fullPath: string): Promise<void> {
-    const { selectedExternalEditor, useCustomEditor, customEditor } =
-      this.getState()
-
     try {
-      if (useCustomEditor && customEditor) {
-        await launchCustomExternalEditor(fullPath, customEditor)
-      } else {
-        const match = await findEditorOrDefault(selectedExternalEditor)
-        if (match === null) {
-          this.emitError(
-            new ExternalEditorError(
-              `No suitable editors installed for GitHub Desktop to launch. Install ${suggestedExternalEditor.name} for your platform and restart GitHub Desktop to try again.`,
-              { suggestDefaultEditor: true }
-            )
-          )
-          return
-        }
-
-        await launchExternalEditor(fullPath, match)
-      }
+      await this.openEditorTargetInExternalEditor(
+        this.nativeEditorTarget(fullPath)
+      )
     } catch (error) {
       this.emitError(error)
     }
+  }
+
+  /**
+   * Open a repository-relative file using the user's configured editor.
+   *
+   * The Rust host resolves and confines the target. Unlike the legacy
+   * full-path entry point, this never composes host filesystem paths in the
+   * renderer.
+   */
+  public async _openRepositoryFileInExternalEditor(
+    repository: Repository,
+    path: string
+  ): Promise<void> {
+    try {
+      await this.openEditorTargetInExternalEditor({
+        repositoryPath: repository.path,
+        path,
+      })
+    } catch (error) {
+      this.emitError(error)
+    }
+  }
+
+  private async openEditorTargetInExternalEditor(target: {
+    readonly repositoryPath: string
+    readonly path: string | null
+  }): Promise<void> {
+    const { selectedExternalEditor, useCustomEditor, customEditor } =
+      this.getState()
+
+    if (useCustomEditor && customEditor) {
+      await this.openInNativeCustomEditorTarget(
+        target.repositoryPath,
+        target.path,
+        customEditor
+      )
+      return
+    }
+
+    const match = await findEditorOrDefault(selectedExternalEditor)
+    if (match === null) {
+      this.emitError(
+        new ExternalEditorError(
+          `No suitable editors installed for GitHub Desktop to launch. Install ${suggestedExternalEditor.name} for your platform and restart GitHub Desktop to try again.`,
+          { suggestDefaultEditor: true }
+        )
+      )
+      return
+    }
+
+    await this.openInNativeEditorTarget(
+      target.repositoryPath,
+      target.path,
+      match.editor
+    )
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
@@ -8986,7 +9538,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       const appPath =
         this.copilotAppPath !== null
           ? this.copilotAppPath
-          : (await findCopilotApp()) ?? undefined
+          : ((await findCopilotApp()) ?? undefined)
       if (appPath === undefined) {
         throw new CopilotAppError(
           'not-found',
@@ -9026,7 +9578,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   ): Promise<void> {
     try {
       if (customEditor && customEditor.path) {
-        await launchCustomExternalEditor(fullPath, customEditor)
+        await this.openInNativeCustomEditor(fullPath, customEditor)
         return
       }
 
@@ -9045,10 +9597,91 @@ export class AppStore extends TypedBaseStore<IAppState> {
         return
       }
 
-      await launchExternalEditor(fullPath, match)
+      await this.openInNativeEditor(fullPath, match.editor)
     } catch (error) {
       this.emitError(error)
     }
+  }
+
+  private async openInNativeEditor(
+    fullPath: string,
+    name: string
+  ): Promise<void> {
+    const { repositoryPath, path } = this.nativeEditorTarget(fullPath)
+    await this.openInNativeEditorTarget(repositoryPath, path, name)
+  }
+
+  private async openInNativeEditorTarget(
+    repositoryPath: string,
+    path: string | null,
+    name: string
+  ): Promise<void> {
+    await backend().openNamedRepositoryEditor(repositoryPath, path, name)
+  }
+
+  private nativeEditorTarget(fullPath: string): {
+    repositoryPath: string
+    path: string | null
+  } {
+    const repository = this.selectedRepository
+    if (
+      !(repository instanceof Repository) ||
+      !isHostPathAbsolute(fullPath) ||
+      !isHostPathAbsolute(repository.path)
+    ) {
+      throw new Error('Select a repository before opening a file in an editor.')
+    }
+    const separator = __WIN32__ ? String.fromCharCode(92) : '/'
+    const resolvedRepositoryRoot = resolveHostPath(
+      process.cwd(),
+      repository.path
+    )
+    const resolvedTarget = resolveHostPath(process.cwd(), fullPath)
+    const normalizeForComparison = (value: string) =>
+      __WIN32__ ? value.toLowerCase() : value
+    const repositoryRoot = normalizeForComparison(resolvedRepositoryRoot)
+    const target = normalizeForComparison(resolvedTarget)
+    const rootPrefix = repositoryRoot.endsWith(separator)
+      ? repositoryRoot
+      : `${repositoryRoot}${separator}`
+    if (target !== repositoryRoot && !target.startsWith(rootPrefix)) {
+      throw new Error(
+        'The native editor can only open files within the selected repository.'
+      )
+    }
+    const relative =
+      target === repositoryRoot ? null : resolvedTarget.slice(rootPrefix.length)
+    return { repositoryPath: repository.path, path: relative }
+  }
+
+  private async nativeCustomEditorCommand(
+    editor: ICustomIntegration
+  ): Promise<ICustomEditorCommand> {
+    return {
+      program: editor.path,
+      args: await parseCustomIntegrationArgumentsForRuntime(editor.arguments),
+      macosApp: __DARWIN__ && editor.bundleID !== undefined,
+    }
+  }
+
+  private async openInNativeCustomEditor(
+    fullPath: string,
+    editor: ICustomIntegration
+  ): Promise<void> {
+    const { repositoryPath, path } = this.nativeEditorTarget(fullPath)
+    await this.openInNativeCustomEditorTarget(repositoryPath, path, editor)
+  }
+
+  private async openInNativeCustomEditorTarget(
+    repositoryPath: string,
+    path: string | null,
+    editor: ICustomIntegration
+  ): Promise<void> {
+    await backend().openCustomRepositoryEditor(
+      repositoryPath,
+      path,
+      await this.nativeCustomEditorCommand(editor)
+    )
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
@@ -9091,112 +9724,99 @@ export class AppStore extends TypedBaseStore<IAppState> {
   public _setAskToMoveToApplicationsFolderSetting(
     value: boolean
   ): Promise<void> {
-    this.askToMoveToApplicationsFolderSetting = value
-
-    setBoolean(askToMoveToApplicationsFolderKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      askToMoveToApplicationsFolderKey,
+      value,
+      next => (this.askToMoveToApplicationsFolderSetting = next)
+    )
   }
 
   public _setConfirmRepositoryRemovalSetting(
     confirmRepoRemoval: boolean
   ): Promise<void> {
-    this.askForConfirmationOnRepositoryRemoval = confirmRepoRemoval
-    setBoolean(confirmRepoRemovalKey, confirmRepoRemoval)
-
-    this.updateMenuLabelsForSelectedRepository()
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmRepoRemovalKey,
+      confirmRepoRemoval,
+      next => (this.askForConfirmationOnRepositoryRemoval = next),
+      () => this.updateMenuLabelsForSelectedRepository()
+    )
   }
 
   public _setConfirmDiscardChangesSetting(value: boolean): Promise<void> {
-    this.confirmDiscardChanges = value
-
-    setBoolean(confirmDiscardChangesKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmDiscardChangesKey,
+      value,
+      next => (this.confirmDiscardChanges = next)
+    )
   }
 
   public _setConfirmDiscardChangesPermanentlySetting(
     value: boolean
   ): Promise<void> {
-    this.confirmDiscardChangesPermanently = value
-
-    setBoolean(confirmDiscardChangesPermanentlyKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmDiscardChangesPermanentlyKey,
+      value,
+      next => (this.confirmDiscardChangesPermanently = next)
+    )
   }
 
   public _setConfirmDiscardStashSetting(value: boolean): Promise<void> {
-    this.confirmDiscardStash = value
-
-    setBoolean(confirmDiscardStashKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmDiscardStashKey,
+      value,
+      next => (this.confirmDiscardStash = next)
+    )
   }
 
   public _setConfirmCheckoutCommitSetting(value: boolean): Promise<void> {
-    this.confirmCheckoutCommit = value
-
-    setBoolean(confirmCheckoutCommitKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmCheckoutCommitKey,
+      value,
+      next => (this.confirmCheckoutCommit = next)
+    )
   }
 
   public _setConfirmForcePushSetting(value: boolean): Promise<void> {
-    this.askForConfirmationOnForcePush = value
-    setBoolean(confirmForcePushKey, value)
-
-    this.updateMenuLabelsForSelectedRepository()
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmForcePushKey,
+      value,
+      next => (this.askForConfirmationOnForcePush = next),
+      () => this.updateMenuLabelsForSelectedRepository()
+    )
   }
 
   public _setConfirmUndoCommitSetting(value: boolean): Promise<void> {
-    this.confirmUndoCommit = value
-    setBoolean(confirmUndoCommitKey, value)
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmUndoCommitKey,
+      value,
+      next => (this.confirmUndoCommit = next)
+    )
   }
 
   public _setConfirmCommitFilteredChanges(value: boolean): Promise<void> {
-    this.confirmCommitFilteredChanges = value
-    setBoolean(confirmCommitFilteredChangesKey, value)
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmCommitFilteredChangesKey,
+      value,
+      next => (this.confirmCommitFilteredChanges = next)
+    )
   }
 
   public _setConfirmCommitMessageOverrideSetting(
     value: boolean
   ): Promise<void> {
-    this.confirmCommitMessageOverride = value
-    setBoolean(confirmCommitMessageOverrideKey, value)
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmCommitMessageOverrideKey,
+      value,
+      next => (this.confirmCommitMessageOverride = next)
+    )
   }
 
   public _setConfirmWorktreeRemovalSetting(value: boolean): Promise<void> {
-    this.confirmWorktreeRemoval = value
-    setBoolean(confirmWorktreeRemovalKey, value)
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmWorktreeRemovalKey,
+      value,
+      next => (this.confirmWorktreeRemoval = next)
+    )
   }
 
   public _setUncommittedChangesStrategySetting(
@@ -9823,19 +10443,19 @@ export class AppStore extends TypedBaseStore<IAppState> {
           clonedAssignment !== undefined
             ? clonedAssignment
             : remote === null
-            ? null
-            : await chooseAccountForRemoteRepository(
-                accounts,
-                remote.url,
-                validatedPath,
-                (repository, candidates) =>
-                  this._chooseRepositoryAccount(repository, candidates)
-              ).catch(e => {
-                // Add the repository unassigned rather than leaving it
-                // half-added.
-                this.emitError(e)
-                return null
-              })
+              ? null
+              : await chooseAccountForRemoteRepository(
+                  accounts,
+                  remote.url,
+                  validatedPath,
+                  (repository, candidates) =>
+                    this._chooseRepositoryAccount(repository, candidates)
+                ).catch(e => {
+                  // Add the repository unassigned rather than leaving it
+                  // half-added.
+                  this.emitError(e)
+                  return null
+                })
         let refreshedRepo = addedRepo
         if (assignment != null) {
           const gitHubRepository = isAccessibleRepository(assignment)
@@ -10068,7 +10688,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private async withRefreshedGitHubRepository<T>(
     repository: Repository,
-    fn: (repository: Repository) => Promise<T>
+    fn: (repository: Repository) => Promise<T>,
+    scope?: IRepositoryGitScope
   ): Promise<T> {
     let updatedRepository = repository
     const account: Account | null = getAccountForRepository(
@@ -10082,7 +10703,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // authenticating user.
     if (!account) {
       updatedRepository = await this.repositoryWithRefreshedGitHubRepository(
-        repository
+        repository,
+        scope
       )
     }
 
@@ -10122,12 +10744,32 @@ export class AppStore extends TypedBaseStore<IAppState> {
     return this.withRefreshedGitHubRepository(repository, async repository => {
       const gitStore = this.gitStoreCache.get(repository)
 
-      await gitStore.revertCommit(repository, commit, progress => {
-        this.updateRevertProgress(repository, progress)
-      })
+      let failed = false
+      let failure: unknown
+      try {
+        await gitStore.revertCommit(repository, commit, progress => {
+          this.updateRevertProgress(repository, progress)
+        })
+      } catch (error) {
+        failed = true
+        failure = error
+      }
 
-      this.updateRevertProgress(repository, null)
-      await this._refreshRepository(repository)
+      try {
+        try {
+          this.updateRevertProgress(repository, null)
+        } finally {
+          await this._refreshRepository(repository)
+        }
+      } catch (error) {
+        if (!failed) {
+          throw error
+        }
+        log.error('Failed to clean up after reverting a commit', error)
+      }
+      if (failed) {
+        throw failure
+      }
     })
   }
 
@@ -10311,7 +10953,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
     })
 
     this.updateCurrentPullRequest(repository)
-    this.gitStoreCache.get(repository).pruneForkedRemotes(openPullRequests)
+    // Background cleanup: a failure is reported, not left unhandled.
+    this.gitStoreCache
+      .get(repository)
+      .pruneForkedRemotes(openPullRequests)
+      .catch(error => log.warn('Could not prune forked remotes', error))
 
     const selectedState = this.getSelectedState()
 
@@ -10797,21 +11443,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public _setStashedFilesWidth(width: number): Promise<void> {
-    this.stashedFilesWidth = { ...this.stashedFilesWidth, value: width }
-    setNumber(stashedFilesWidthConfigKey, width)
-    this.updateResizableConstraints()
+    this.resizableWidths.setWidth('stashedFiles', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetStashedFilesWidth(): Promise<void> {
-    this.stashedFilesWidth = {
-      ...this.stashedFilesWidth,
-      value: defaultStashedFilesWidth,
-    }
-    localStorage.removeItem(stashedFilesWidthConfigKey)
-    this.updateResizableConstraints()
+    this.resizableWidths.resetWidth('stashedFiles')
     this.emitUpdate()
 
     return Promise.resolve()
@@ -10913,7 +11552,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       await this.statsStore.recordTutorialStarted()
 
       const name = 'desktop-tutorial'
-      const path = Path.resolve(await getDefaultDir(), name)
+      const path = joinUserHostPath(await getDefaultDir(), name)
 
       const apiRepository = await createTutorialRepository(
         account,
@@ -11065,8 +11704,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const progressCallback =
       this.getMultiCommitOperationProgressCallBack(repository)
     const gitStore = this.gitStoreCache.get(repository)
+    const tip = gitStore.tip
+    const expected =
+      tip.kind === TipState.Valid
+        ? { head: tip.branch.tip.sha, branch: tip.branch.ref }
+        : tip.kind === TipState.Detached
+          ? { head: tip.currentSha, branch: null }
+          : undefined
     const result = await gitStore.performFailableOperation(() =>
-      cherryPick(repository, orderedCommits, progressCallback)
+      cherryPick(repository, orderedCommits, progressCallback, expected)
     )
 
     return result || CherryPickResult.Error
@@ -11508,13 +12154,25 @@ export class AppStore extends TypedBaseStore<IAppState> {
       operationDetail.kind === MultiCommitOperationKind.CherryPick &&
       operationDetail.branchCreated
     ) {
-      this._deleteBranch(
-        repository,
-        tip.branch,
-        false,
-        operationDetail.sourceBranch
+      const gitStore = this.gitStoreCache.get(repository)
+      const result = await gitStore.performFailableOperation(async () => {
+        const target =
+          operationDetail.sourceBranch ??
+          this.getBranchToCheckoutAfterDelete(tip.branch, repository)
+        if (target === null)
+          throw new Error('No branch is available to check out before undo')
+        await checkoutBranch(repository, target, gitStore.currentRemote)
+        await this.deleteLocalBranchAndUpstreamBranch(
+          repository,
+          tip.branch,
+          false
+        )
+        return true
+      })
+      await this._refreshRepository(repository).catch(error =>
+        log.warn('Could not refresh after undoing branch creation', error)
       )
-      return true
+      return result === true
     }
 
     const gitStore = this.gitStoreCache.get(repository)
@@ -12141,24 +12799,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setPullRequestFileListWidth(width: number): Promise<void> {
-    this.pullRequestFileListWidth = {
-      ...this.pullRequestFileListWidth,
-      value: width,
-    }
-    setNumber(pullRequestFileListConfigKey, width)
-    this.updatePullRequestResizableConstraints()
+    this.resizableWidths.setWidth('pullRequestFileList', width)
     this.emitUpdate()
 
     return Promise.resolve()
   }
 
   public _resetPullRequestFileListWidth(): Promise<void> {
-    this.pullRequestFileListWidth = {
-      ...this.pullRequestFileListWidth,
-      value: defaultPullRequestFileListWidth,
-    }
-    localStorage.removeItem(pullRequestFileListConfigKey)
-    this.updatePullRequestResizableConstraints()
+    this.resizableWidths.resetWidth('pullRequestFileList')
     this.emitUpdate()
 
     return Promise.resolve()
@@ -12281,116 +12929,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
     feature: CopilotFeature,
     model: string | null
   ) {
-    const accountKey = getCopilotAccountCacheKey(account)
-    const currentSelections =
-      this.selectedCopilotModelsByAccount.get(accountKey) ?? {}
-    const current = currentSelections[feature] ?? null
-    if (model !== current) {
-      const updatedSelections = { ...currentSelections }
-      if (model === null) {
-        delete updatedSelections[feature]
-      } else {
-        updatedSelections[feature] = model
-      }
-
-      const updatedByAccount = new Map(this.selectedCopilotModelsByAccount)
-      if (Object.keys(updatedSelections).length === 0) {
-        updatedByAccount.delete(accountKey)
-      } else {
-        updatedByAccount.set(accountKey, updatedSelections)
-      }
-      this.selectedCopilotModelsByAccount = updatedByAccount
-      this.saveCopilotModelSelectionsByAccount()
-      this.emitUpdate()
-    }
-  }
-
-  private loadLegacyCopilotModelSelections(): CopilotModelSelections {
-    const raw = localStorage.getItem(selectedCopilotModelsKey)
-    if (raw !== null) {
-      try {
-        const parsed: unknown = JSON.parse(raw)
-        if (typeof parsed === 'object' && parsed !== null) {
-          return parsed as CopilotModelSelections
-        }
-      } catch {
-        // fall through to migration
-      }
-    }
-
-    return {}
-  }
-
-  private loadCopilotModelSelectionsByAccount(): CopilotModelSelectionsByAccount {
-    const raw = localStorage.getItem(selectedCopilotModelsByAccountKey)
-    if (raw === null) {
-      return new Map()
-    }
-
-    try {
-      const parsed: unknown = JSON.parse(raw)
-      if (typeof parsed === 'object' && parsed !== null) {
-        return new Map(Object.entries(parsed))
-      }
-    } catch {
-      // Ignore invalid persisted selections.
-    }
-
-    return new Map()
-  }
-
-  private saveCopilotModelSelectionsByAccount(): void {
-    if (this.selectedCopilotModelsByAccount.size === 0) {
-      localStorage.removeItem(selectedCopilotModelsByAccountKey)
-      return
-    }
-
-    localStorage.setItem(
-      selectedCopilotModelsByAccountKey,
-      JSON.stringify(Object.fromEntries(this.selectedCopilotModelsByAccount))
-    )
-  }
-
-  // TODO: to be removed after the migration period. Now Copilot models are stored
-  // per account, not globally.
-  private migrateCopilotModelSelections(): void {
-    const legacySelections = this.loadLegacyCopilotModelSelections()
-    if (Object.keys(legacySelections).length > 0) {
-      this.selectedCopilotModelsByAccount =
-        migrateCopilotModelSelectionsToAccounts(
-          legacySelections,
-          this.selectedCopilotModelsByAccount,
-          this.accounts
-        )
-      this.saveCopilotModelSelectionsByAccount()
-    }
-
-    localStorage.removeItem(selectedCopilotModelsKey)
-  }
-
-  private getSelectedCopilotModels(account: Account): CopilotModelSelections {
-    return (
-      this.selectedCopilotModelsByAccount.get(
-        getCopilotAccountCacheKey(account)
-      ) ?? {}
-    )
+    this.copilotSelections.setSelectedModel(account, feature, model)
   }
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public _setSelectedCopilotModelsByAccount(
     modelsByAccount: CopilotModelSelectionsByAccount
   ) {
-    this.selectedCopilotModelsByAccount = new Map(
-      [...modelsByAccount].map(([key, models]) => [key, { ...models }])
-    )
-    // The Preferences dialog keeps its own copy of the selections in
-    // component state. If the user deletes/edits a BYOK provider through
-    // the popup stack while the dialog is open, that local copy can still
-    // reference a model that no longer exists; scrub on save so we never
-    // resurrect a stale selection.
-    this.scrubMissingCopilotModelSelections()
-    this.saveCopilotModelSelectionsByAccount()
-    this.emitUpdate()
+    this.copilotSelections.setAll(modelsByAccount)
   }
 
   private async resolveCopilotModelRequest(
@@ -12408,7 +12954,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       }
     }
 
-    const provider = this.byokProviders.find(p => p.id === key.providerId)
+    const provider = this.copilotByok.all.find(p => p.id === key.providerId)
     const model = provider?.models.find(m => m.id === key.modelId)
     if (provider === undefined || model === undefined) {
       // Selection points at a deleted provider/model; fall back to default.
@@ -12471,16 +13017,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     provider: IBYOKProvider,
     secret: string | null
   ): Promise<void> {
-    // Write the secret first so a keychain failure doesn't leave a provider
-    // in localStorage without its credentials.
-    if (secret !== null && secret.length > 0) {
-      await setBYOKSecret(provider.id, secret)
-    }
-
-    this.byokProviders = [...this.byokProviders, provider]
-    saveBYOKProviders(this.byokProviders)
-
-    this.emitUpdate()
+    return this.copilotByok.addProvider(provider, secret)
   }
 
   /**
@@ -12493,51 +13030,12 @@ export class AppStore extends TypedBaseStore<IAppState> {
     provider: IBYOKProvider,
     secret: string | null | undefined
   ): Promise<void> {
-    const idx = this.byokProviders.findIndex(p => p.id === provider.id)
-    if (idx === -1) {
-      // Treat as add to keep the call idempotent from the UI's perspective.
-      return this._addCopilotBYOKProvider(provider, secret ?? null)
-    }
-    this.assistedCommits.context.invalidateProvider(provider.id)
-
-    // Apply the keychain change first; if it throws, the persisted provider
-    // and its in-memory copy stay consistent with the existing secret.
-    if (secret === null) {
-      await deleteBYOKSecret(provider.id)
-    } else if (secret !== undefined && secret.length > 0) {
-      await setBYOKSecret(provider.id, secret)
-    }
-
-    const updated = [...this.byokProviders]
-    updated[idx] = provider
-    this.byokProviders = updated
-    saveBYOKProviders(this.byokProviders)
-
-    // If the user removed the model that was selected for any feature, fall
-    // back to the default for that feature.
-    this.scrubMissingCopilotModelSelections()
-
-    this.emitUpdate()
+    return this.copilotByok.updateProvider(provider, secret)
   }
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public async _deleteCopilotBYOKProvider(id: string): Promise<void> {
-    if (!this.byokProviders.some(p => p.id === id)) {
-      return
-    }
-    this.assistedCommits.context.invalidateProvider(id)
-
-    // Purge the secret first; on failure we keep the provider visible so the
-    // user can retry rather than ending up with an orphaned keychain entry
-    // and no UI to manage it.
-    await deleteBYOKSecret(id)
-
-    this.byokProviders = this.byokProviders.filter(p => p.id !== id)
-    saveBYOKProviders(this.byokProviders)
-
-    this.scrubMissingCopilotModelSelections()
-
-    this.emitUpdate()
+    return this.copilotByok.deleteProvider(id)
   }
 
   /**
@@ -12548,122 +13046,15 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * been fetched at least once); while still loading we leave them alone
    * so a transient empty list doesn't downgrade valid selections.
    */
-  private scrubMissingCopilotModelSelections(): void {
-    const selectionsByAccount = new Map<string, CopilotModelSelections>()
-
-    for (const [accountKey, selections] of this
-      .selectedCopilotModelsByAccount) {
-      const updated = this.scrubCopilotModelSelections(
-        selections,
-        this.copilotModelsByAccount.get(accountKey)
-      )
-      if (Object.keys(updated).length > 0) {
-        selectionsByAccount.set(accountKey, updated)
-      }
-    }
-
-    if (
-      selectionsByAccount.size !== this.selectedCopilotModelsByAccount.size ||
-      [...selectionsByAccount].some(
-        ([key, selections]) =>
-          selections !== this.selectedCopilotModelsByAccount.get(key)
-      )
-    ) {
-      this.selectedCopilotModelsByAccount = selectionsByAccount
-      this.saveCopilotModelSelectionsByAccount()
-    }
-  }
-
-  private scrubCopilotModelSelections(
-    selections: CopilotModelSelections,
-    copilotModels?: ReadonlyArray<Model> | null
-  ): CopilotModelSelections {
-    const updated: CopilotModelSelections = {}
-
-    for (const [feature, raw] of Object.entries(selections)) {
-      if (raw === undefined) {
-        continue
-      }
-      const key = parseModelKey(raw)
-      if (key.kind === 'byok') {
-        const provider = this.byokProviders.find(p => p.id === key.providerId)
-        if (
-          provider === undefined ||
-          !provider.models.some(m => m.id === key.modelId)
-        ) {
-          continue
-        }
-      } else if (
-        key.kind === 'copilot' &&
-        key.modelId !== '' &&
-        copilotModels !== undefined &&
-        copilotModels !== null &&
-        !copilotModels.some(m => m.id === key.modelId)
-      ) {
-        continue
-      }
-      updated[feature as CopilotFeature] = raw
-    }
-
-    return Object.keys(updated).length === Object.keys(selections).length
-      ? selections
-      : updated
-  }
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public async _fetchCopilotModels(): Promise<void> {
-    return this.fetchCopilotModelsForCurrentAccounts()
+    return this.copilotModelsProjection.fetchForCurrentAccounts()
   }
 
   /** This shouldn't be called directly. See 'Dispatcher'. */
   public async _fetchCopilotQuotaSnapshots(): Promise<void> {
-    return this.fetchCopilotQuotaSnapshotsForCurrentAccounts()
-  }
-
-  private async fetchCopilotModelsForCurrentAccounts(): Promise<void> {
-    const accounts = this.getCopilotSettingsAccounts()
-    if (accounts.length === 0) {
-      this.copilotModelsByAccount = new Map()
-      this.emitUpdate()
-      return
-    }
-
-    const copilotModelsByAccount = new Map(this.copilotModelsByAccount)
-
-    for (const account of accounts) {
-      const models = await this.copilotStore.listModels(account)
-      const key = getCopilotAccountCacheKey(account)
-      copilotModelsByAccount.set(key, models === null ? null : [...models])
-    }
-
-    this.copilotModelsByAccount = copilotModelsByAccount
-    if ([...copilotModelsByAccount.values()].some(models => models !== null)) {
-      this.scrubMissingCopilotModelSelections()
-    }
-    this.emitUpdate()
-  }
-
-  private async fetchCopilotQuotaSnapshotsForCurrentAccounts(): Promise<void> {
-    const accounts = this.getCopilotSettingsAccounts()
-    if (accounts.length === 0) {
-      this.copilotQuotaSnapshotsByAccount = new Map()
-      this.emitUpdate()
-      return
-    }
-
-    const copilotQuotaSnapshotsByAccount = new Map(
-      this.copilotQuotaSnapshotsByAccount
-    )
-
-    for (const account of accounts) {
-      copilotQuotaSnapshotsByAccount.set(
-        getCopilotAccountCacheKey(account),
-        await this.copilotStore.getQuotaSnapshots(account)
-      )
-    }
-
-    this.copilotQuotaSnapshotsByAccount = copilotQuotaSnapshotsByAccount
-    this.emitUpdate()
+    return this.copilotQuotaProjection.fetchForCurrentAccounts()
   }
 
   public _setPreferAbsoluteDates(value: boolean) {
@@ -12766,114 +13157,4 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.updateMenuLabelsForSelectedRepository()
     this.emitUpdate()
   }
-}
-
-/**
- * Map the cached state of the compare view to an action
- * to perform which is then used to compute the compare
- * view contents.
- */
-function getInitialAction(
-  cachedState: IDisplayHistory | ICompareBranch
-): CompareAction {
-  if (cachedState.kind === HistoryTabMode.History) {
-    return {
-      kind: HistoryTabMode.History,
-    }
-  }
-
-  const { comparisonMode, comparisonBranch } = cachedState
-
-  return {
-    kind: HistoryTabMode.Compare,
-    comparisonMode,
-    branch: comparisonBranch,
-  }
-}
-
-function userIsStartingMultiCommitOperation(
-  currentPopup: Popup | null,
-  state: IMultiCommitOperationState | null
-) {
-  if (currentPopup === null || state === null) {
-    return false
-  }
-
-  if (currentPopup.type !== PopupType.MultiCommitOperation) {
-    return false
-  }
-
-  if (
-    state.step.kind === MultiCommitOperationStepKind.ChooseBranch ||
-    state.step.kind === MultiCommitOperationStepKind.WarnForcePush ||
-    state.step.kind === MultiCommitOperationStepKind.ShowProgress
-  ) {
-    return true
-  }
-
-  return false
-}
-
-function isLocalChangesOverwrittenError(error: Error): boolean {
-  if (error instanceof ErrorWithMetadata) {
-    return isLocalChangesOverwrittenError(error.underlyingError)
-  }
-
-  return (
-    error instanceof GitError &&
-    error.result.gitError === DugiteError.LocalChangesOverwritten
-  )
-}
-
-function constrain(
-  value: IConstrainedValue | number,
-  min = -Infinity,
-  max = Infinity
-): IConstrainedValue {
-  // Match CSS's behavior where min-width takes precedence over max-width
-  // See https://stackoverflow.com/a/16063871
-  const constrainedMax = max < min ? min : max
-  return {
-    value: typeof value === 'number' ? value : value.value,
-    min,
-    max: constrainedMax,
-  }
-}
-
-/**
- * For a conflicted file, determine which side deleted the file (if any).
- * Returns `'ours'` or `'theirs'` for delete-vs-modify conflicts, or
- * `undefined` for other conflict types.
- */
-function getDeletedSideFromStatus(
-  file: WorkingDirectoryFileChange
-): 'ours' | 'theirs' | undefined {
-  if (!isConflictedFileStatus(file.status)) {
-    return undefined
-  }
-  const { entry } = file.status
-  if (
-    entry.us === GitStatusEntry.Deleted &&
-    entry.them !== GitStatusEntry.Deleted
-  ) {
-    return 'ours'
-  }
-  if (
-    entry.them === GitStatusEntry.Deleted &&
-    entry.us !== GitStatusEntry.Deleted
-  ) {
-    return 'theirs'
-  }
-  return undefined
-}
-
-/**
- * Identifies the account and GitHub repository whose data the repository's
- * network operations load.
- */
-function getRepositoryAssociation(repository: Repository) {
-  return JSON.stringify([
-    repository.login?.toLowerCase() ?? null,
-    repository.gitHubRepository?.dbID ?? null,
-  ])
 }

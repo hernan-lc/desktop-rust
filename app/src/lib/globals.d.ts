@@ -23,14 +23,12 @@ declare const __LINUX__: boolean
 /**
  * The product name of the app, this is intended to be a compile-time
  * replacement for app.getName
- * (https://www.electronjs.org/docs/latest/api/app#appgetname)
  */
 declare const __APP_NAME__: string
 
 /**
  * The current version of the app, this is intended to be a compile-time
  * replacement for app.getVersion
- * (https://www.electronjs.org/docs/latest/api/app#appgetname)
  */
 declare const __APP_VERSION__: string
 
@@ -133,8 +131,6 @@ interface IDesktopLogger {
 }
 
 declare const log: IDesktopLogger
-// these changes should be pushed into the Electron declarations
-
 declare namespace NodeJS {
   interface Process extends EventEmitter {
     on(
@@ -147,17 +143,11 @@ declare namespace NodeJS {
       context?: { [key: string]: string }
     ): this
     removeListener(event: 'exit', listener: (code: number) => void): this
-  }
-}
-
-declare namespace Electron {
-  type AppleActionOnDoubleClickPref = 'Maximize' | 'Minimize' | 'None'
-
-  interface SystemPreferences {
-    getUserDefault(
-      key: 'AppleActionOnDoubleClick',
-      type: 'string'
-    ): AppleActionOnDoubleClickPref
+    on(event: string | symbol, listener: (...args: any[]) => void): this
+    removeListener(
+      event: string | symbol,
+      listener: (...args: any[]) => void
+    ): this
   }
 }
 
@@ -167,11 +157,6 @@ interface Window {
   HTMLElement: typeof HTMLElement
 }
 
-interface HTMLDialogElement {
-  showModal: () => void
-  close: (returnValue?: string | undefined) => void
-  open: boolean
-}
 /**
  * Obtain the number of elements of a tuple type
  *

@@ -1,8 +1,9 @@
+import '../lib/install-immediate'
+import '../web/install-random-uuid'
 import '../lib/logging/renderer/install'
 
 import * as React from 'react'
 import * as ReactDOM from 'react-dom'
-import * as Path from 'path'
 import { App } from './app'
 import { API } from '../lib/api'
 import { installAuthenticatedImageTokenHandler } from '../lib/authenticated-image-token-handler'
@@ -22,7 +23,6 @@ import {
   refusedWorkflowUpdate,
   samlReauthRequired,
   insufficientGitHubRepoPermissions,
-  discardChangesHandler,
   secretScanningPushProtectionErrorHandler,
 } from './dispatcher'
 import {
@@ -45,14 +45,10 @@ import {
   RepositoriesDatabase,
   PullRequestDatabase,
 } from '../lib/databases'
-import { shellNeedsPatching, updateEnvironmentForProcess } from '../lib/shell'
 import { installDevGlobals } from './install-globals'
 import { reportUncaughtException, sendErrorReport } from './main-process-proxy'
 import { getOS } from '../lib/get-os'
-import {
-  enableSourceMaps,
-  withSourceMappedStack,
-} from '../lib/source-map-support'
+import { normalizeError } from '../lib/normalize-error'
 import { UiActivityMonitor } from './lib/ui-activity-monitor'
 import { RepositoryStateCache } from '../lib/stores/repository-state-cache'
 import { ApiRepositoriesStore } from '../lib/stores/api-repositories-store'
@@ -66,18 +62,14 @@ import {
   ApplicationTheme,
   supportsSystemThemeChanges,
 } from './lib/application-theme'
-import { trampolineUIHelper } from '../lib/trampoline/trampoline-ui-helper'
 import { AliveStore } from '../lib/stores/alive-store'
 import { NotificationsStore } from '../lib/stores/notifications-store'
 import * as ipcRenderer from '../lib/ipc-renderer'
 import { migrateRendererGUID } from '../lib/get-renderer-guid'
 import { initializeRendererNotificationHandler } from '../lib/notifications/notification-handler'
+import { installAskpassHandler } from '../lib/ssh/askpass-handler'
 import { Grid } from 'react-virtualized'
 import { NotificationsDebugStore } from '../lib/stores/notifications-debug-store'
-import { trampolineServer } from '../lib/trampoline/trampoline-server'
-import { TrampolineCommandIdentifier } from '../lib/trampoline/trampoline-command'
-import { createAskpassTrampolineHandler } from '../lib/trampoline/trampoline-askpass-handler'
-import { createCredentialHelperTrampolineHandler } from '../lib/trampoline/trampoline-credential-helper'
 
 if (__DEV__) {
   installDevGlobals()
@@ -85,35 +77,15 @@ if (__DEV__) {
 
 migrateRendererGUID()
 
-if (shellNeedsPatching(process)) {
-  updateEnvironmentForProcess()
-}
-
-enableSourceMaps()
-
-// Tell dugite where to find the git environment,
-// see https://github.com/desktop/dugite/pull/85
-process.env['LOCAL_GIT_DIRECTORY'] = Path.resolve(__dirname, 'git')
-
-// Ensure that dugite infers the GIT_EXEC_PATH
-// based on the LOCAL_GIT_DIRECTORY env variable
-// instead of just blindly trusting what's set in
-// the current environment. See https://git.io/JJ7KF
-delete process.env.GIT_EXEC_PATH
-
 const startTime = performance.now()
 
-if (!process.env.TEST_ENV) {
-  /* This is the magic trigger for webpack to go compile
-   * our sass into css and inject it into the DOM. */
-  require('../../styles/desktop.scss')
-}
+import '../../styles/desktop.scss'
 
-// TODO (electron): Remove this once
+// TODO: Remove this once
 // https://bugs.chromium.org/p/chromium/issues/detail?id=1113293
-// gets fixed and propagated to electron.
+// gets fixed and propagated to the host webview.
 if (__DARWIN__) {
-  require('../lib/fix-emoji-spacing')
+  void import('../lib/fix-emoji-spacing')
 }
 
 let currentState: IAppState | null = null
@@ -123,7 +95,7 @@ const sendErrorWithContext = (
   context: Record<string, string> = {},
   nonFatal?: boolean
 ) => {
-  const error = withSourceMappedStack(e)
+  const error = normalizeError(e)
 
   console.error('Uncaught exception', error)
 
@@ -202,15 +174,12 @@ const onUncaughtException = (error: unknown) => {
       'message' in error &&
       error.message === resizeLoopCompletedMessage)
   ) {
-    sendNonFatalException(
-      'resizeObserverLoopCompleted',
-      withSourceMappedStack(error)
-    )
+    sendNonFatalException('resizeObserverLoopCompleted', normalizeError(error))
     return
   }
 
   sendErrorWithContext(error)
-  reportUncaughtException(withSourceMappedStack(error))
+  reportUncaughtException(normalizeError(error))
 
   // We used to subscribe to uncaughtException using process.once but we want
   // to be able to ignore the resize observer error above so we need to
@@ -264,18 +233,8 @@ installAuthenticatedImageTokenHandler(accountsStore.resolveToken)
 
 const signInStore = new SignInStore(accountsStore)
 
-trampolineServer.registerCommandHandler(
-  TrampolineCommandIdentifier.AskPass,
-  createAskpassTrampolineHandler(accountsStore)
-)
-
 const repositoriesStore = new RepositoriesStore(
   new RepositoriesDatabase('Database')
-)
-
-trampolineServer.registerCommandHandler(
-  TrampolineCommandIdentifier.CredentialHelper,
-  createCredentialHelperTrampolineHandler(accountsStore, repositoriesStore)
 )
 
 const pullRequestStore = new PullRequestStore(
@@ -353,7 +312,6 @@ dispatcher.registerErrorHandler(missingRepositoryHandler)
 dispatcher.registerErrorHandler(localChangesOverwrittenHandler)
 dispatcher.registerErrorHandler(rebaseConflictsHandler)
 dispatcher.registerErrorHandler(refusedWorkflowUpdate)
-dispatcher.registerErrorHandler(discardChangesHandler)
 dispatcher.registerErrorHandler(secretScanningPushProtectionErrorHandler)
 
 document.body.classList.add(`platform-${process.platform}`)
@@ -362,8 +320,7 @@ dispatcher.initializeAppFocusState()
 
 initializeRendererNotificationHandler(notificationsStore)
 
-// The trampoline UI helper needs a reference to the dispatcher before it's used
-trampolineUIHelper.setDispatcher(dispatcher)
+installAskpassHandler(dispatcher)
 
 ipcRenderer.on('focus', () => {
   const { selectedState } = appStore.getState()
@@ -421,7 +378,7 @@ ipcRenderer.on('cli-action', (_, action) =>
     delete defaults?.[k]
     delete types?.[k]
   })
-})(Grid.defaultProps, Grid.propTypes)
+})(Grid.defaultProps, Reflect.get(Grid, 'propTypes'))
 
 ReactDOM.render(
   <App

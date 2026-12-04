@@ -1,4 +1,4 @@
-import { TestContext, it, describe } from 'node:test'
+import { TestContext, it, describe, vi } from 'vitest'
 import {
   partialSelectionFixture,
   createAssistedCommitRunHarness,
@@ -28,10 +28,9 @@ async function rolledBackRefreshFixture(t: TestContext) {
   const originalIndex = await optionalBytes(await indexPath(repository))
   const refresh = h.assisted.recovery.refresh.bind(h.assisted.recovery)
   let failedRefresh = false
-  t.mock.method(
-    h.assisted.recovery,
-    'refresh',
-    async (...args: Parameters<typeof refresh>) => {
+  const refreshSpy = vi
+    .spyOn(h.assisted.recovery, 'refresh')
+    .mockImplementation(async (...args: Parameters<typeof refresh>) => {
       const [repo, afterSuccess] = args
       if (afterSuccess) {
         h.cancel(repository)
@@ -45,8 +44,8 @@ async function rolledBackRefreshFixture(t: TestContext) {
         throw new Error('Transient post-rollback status failure')
       }
       return refresh(repo, afterSuccess)
-    }
-  )
+    })
+  t.onTestFinished(() => refreshSpy.mockRestore())
   await h.dispatcher.createCopilotAssistedCommits(
     repository,
     h.request(repository)
@@ -111,8 +110,8 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
         await optionalBytes(join(repository.path, 'file')),
         workingBytes
       )
-      assert.strictEqual(h.propose.mock.callCount(), 1)
-      assert.strictEqual(h.commits.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
+      assert.strictEqual(h.commits.mock.calls.length, 0)
       h.dispatcher.dismissCopilotAssistedCommitError(repository, state.runId)
       assert.strictEqual(
         h.state(repository).changesState.assistedCommit.kind,
@@ -127,18 +126,17 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
       h.assisted.selections
     )
     let changed = false
-    t.mock.method(
-      h.assisted.selections,
-      'getRecoveryDiff',
-      async (...args: Parameters<typeof getDiff>) => {
+    const getRecoveryDiff = vi
+      .spyOn(h.assisted.selections, 'getRecoveryDiff')
+      .mockImplementation(async (...args: Parameters<typeof getDiff>) => {
         const diff = await getDiff(...args)
         if (!changed) {
           changed = true
           await rawGit(repository, ['switch', '-c', 'during-reconciliation'])
         }
         return diff
-      }
-    )
+      })
+    t.onTestFinished(() => getRecoveryDiff.mockRestore())
     await h.dispatcher.retryCopilotAssistedCommitRecovery(
       repository,
       state.runId
@@ -173,7 +171,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
     h.assisted.recovery['restore'] = async () => {
       throw failure
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -206,7 +204,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
         )
       }
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     await h.dispatcher.createCopilotAssistedCommits(
@@ -240,7 +238,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
     h.assisted.recovery['restore'] = async () => {
       throw new Error('Refresh unavailable')
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -288,7 +286,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
       }
       return refresh(repo)
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.assisted.readers['deferredRefreshes'].set(repository.id, repository)
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
@@ -323,7 +321,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
     h.assisted.recovery['restore'] = async () => {
       throw new Error('Synthetic initial restoration failure')
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -344,7 +342,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
         throw new Error('Synthetic successful retry notification failure')
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     await h.dispatcher.retryCopilotAssistedCommitRecovery(
       repository,
       state.runId
@@ -370,12 +368,12 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
         h.assisted.recovery['restore'] = async () => {
           throw new Error('Synthetic reconciliation failure')
         }
-        h.propose.mock.mockImplementation(async (_account, analysis) => {
+        h.propose.mockImplementation(async (_account, analysis) => {
           h.cancel(repository)
           return wholeSelectionResponse(analysis)
         })
       } else {
-        h.propose.mock.mockImplementation(async () => {
+        h.propose.mockImplementation(async () => {
           throw new Error('Synthetic planning failure')
         })
       }
@@ -387,7 +385,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
       assert.ok(failure.kind === 'error')
       assert.strictEqual(failure.retry, action === 'retry' ? 'refresh' : null)
       h.assisted.recovery['restore'] = restore
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         wholeSelectionResponse(analysis)
       )
       let replacement:
@@ -406,7 +404,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
           )
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       if (action === 'retry') {
         await h.dispatcher.retryCopilotAssistedCommitRecovery(
           repository,
@@ -449,7 +447,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
       }
       return refresh(repo)
     }
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       h.assisted.readers['deferredRefreshes'].set(repository.id, repository)
       throw new Error('Synthetic planning failure')
     })
@@ -481,7 +479,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
     h.assisted.recovery['restore'] = async () => {
       throw new Error('Synthetic refresh failure')
     }
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return wholeSelectionResponse(analysis)
     })
@@ -527,7 +525,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     const original = new Error('Synthetic original SDK billing failure')
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       throw original
     })
     await h.dispatcher.createCopilotAssistedCommits(
@@ -559,7 +557,7 @@ describe('AppStore assisted commit recovery and refresh retry', () => {
       }
       return refresh(repo)
     }
-    h.propose.mock.mockImplementation(async () => {
+    h.propose.mockImplementation(async () => {
       h.assisted.readers['deferredRefreshes'].set(repository.id, repository)
       throw original
     })

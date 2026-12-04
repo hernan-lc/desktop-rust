@@ -1,157 +1,134 @@
-import { git, IGitStringExecutionOptions } from './core'
 import { Repository } from '../../models/repository'
 import { IFetchProgress } from '../../models/progress'
-import { FetchProgressParser, executionOptionsWithProgress } from '../progress'
 import { IRemote } from '../../models/remote'
 import { ITrackingBranch } from '../../models/branch'
-import { envForRemoteOperation } from './environment'
-
-async function getFetchArgs(
-  remote: string,
-  progressCallback: ((progress: IFetchProgress) => void) | undefined,
-  recurseSubmodules: boolean
-) {
-  return [
-    'fetch',
-    ...(progressCallback ? ['--progress'] : []),
-    '--prune',
-    `--recurse-submodules=${recurseSubmodules ? 'on-demand' : 'no'}`,
-    '--',
-    remote,
-  ]
-}
+import { backendRemoteProxy, envForProxy } from './environment'
+import { backend } from '../../backend/client'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
+import { FetchStreamProgressParser } from '../progress/fetch-stream'
+import { fetchFailureToGitError } from './fetch-error'
 
 /**
- * Fetch from the given remote.
+ * Fetch from the given remote using the reviewed Rust backend.
  *
- * @param repository - The repository to fetch into
- *
- * @param account    - The account to use when authenticating with the remote
- *
- * @param remote     - The remote to fetch from
- *
- * @param progressCallback - An optional function which will be invoked
- *                           with information about the current progress
- *                           of the fetch operation. When provided this enables
- *                           the '--progress' command line flag for
- *                           'git fetch'.
- * @param isBackgroundTask  - Whether the fetch is being performed as a
- *                            background task as opposed to being user initiated
- * @param recurseSubmodules - Whether to fetch populated submodules on demand.
+ * Proxy settings explicitly resolved for the renderer are forwarded through
+ * the typed operation contract; host-inherited proxy variables remain in the
+ * host's Git environment and are not copied across IPC.
  */
 export async function fetch(
   repository: Repository,
   remote: IRemote,
   progressCallback?: (progress: IFetchProgress) => void,
   isBackgroundTask = false,
-  recurseSubmodules = true
+  recurseSubmodules = true,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
-  let opts: IGitStringExecutionOptions = {
-    successExitCodes: new Set([0]),
-    env: await envForRemoteOperation(remote.url),
-  }
-
-  if (progressCallback) {
-    const title = `Fetching ${remote.name}`
-    const kind = 'fetch'
-
-    opts = await executionOptionsWithProgress(
-      { ...opts, trackLFSProgress: true, isBackgroundTask },
-      new FetchProgressParser(),
-      progress => {
-        // In addition to progress output from the remote end and from
-        // git itself, the stderr output from pull contains information
-        // about ref updates. We don't need to bring those into the progress
-        // stream so we'll just punt on anything we don't know about for now.
-        if (progress.kind === 'context') {
-          if (!progress.text.startsWith('remote: Counting objects')) {
+  const title = `Fetching ${remote.name}`
+  const parser =
+    progressCallback === undefined
+      ? undefined
+      : new FetchStreamProgressParser(progress => {
+          if (
+            progress.kind === 'context' &&
+            !progress.text.startsWith('remote: Counting objects')
+          ) {
             return
           }
-        }
-
-        const description =
-          progress.kind === 'progress' ? progress.details.text : progress.text
-        const value = progress.percent
-
-        progressCallback({
-          kind,
-          title,
-          description,
-          value,
-          remote: remote.name,
+          progressCallback({
+            kind: 'fetch',
+            title,
+            description:
+              progress.kind === 'progress'
+                ? progress.details.text
+                : progress.text,
+            value: progress.percent,
+            remote: remote.name,
+          })
         })
-      }
+  progressCallback?.({ kind: 'fetch', title, value: 0, remote: remote.name })
+  const proxy = backendRemoteProxy(await envForProxy(remote.url))
+  try {
+    const failure = await withRepositoryGitOperation(
+      repository.path,
+      'mutation',
+      () =>
+        backend().fetchRepositoryRemote(
+          repository.path,
+          remote.name,
+          remote.url,
+          recurseSubmodules,
+          isBackgroundTask,
+          repository.gitHubRepository?.owner.login,
+          parser === undefined ? undefined : chunk => parser.push(chunk),
+          undefined,
+          proxy
+        ),
+      true,
+      undefined,
+      scope
     )
-
-    // Initial progress
-    progressCallback({ kind, title, value: 0, remote: remote.name })
+    if (failure !== undefined) {
+      throw fetchFailureToGitError(failure, repository.path, remote.name)
+    }
+  } finally {
+    parser?.finish()
   }
-
-  const args = await getFetchArgs(
-    remote.name,
-    progressCallback,
-    recurseSubmodules
-  )
-
-  await git(args, repository.path, 'fetch', opts)
 }
 
-/** Fetch a given refspec from the given remote. */
+/** Fetch a given refspec from the given remote using the reviewed Rust backend. */
 export async function fetchRefspec(
   repository: Repository,
   remote: IRemote,
   refspec: string
 ): Promise<void> {
-  await git(
-    ['fetch', '--', remote.name, refspec],
+  const proxy = backendRemoteProxy(await envForProxy(remote.url))
+  const failure = await withRepositoryGitOperation(
     repository.path,
-    'fetchRefspec',
-    {
-      successExitCodes: new Set([0, 128]),
-      env: await envForRemoteOperation(remote.url),
-    }
+    'mutation',
+    () =>
+      backend().fetchRepositoryRemote(
+        repository.path,
+        remote.name,
+        remote.url,
+        true,
+        false,
+        repository.gitHubRepository?.owner.login,
+        undefined,
+        refspec,
+        proxy
+      ),
+    true
   )
+  if (failure !== undefined && failure.exitCode !== 128) {
+    throw fetchFailureToGitError(failure, repository.path, remote.name)
+  }
 }
 
 /** Fast-forward tracking branches, optionally excluding unadmitted submodules. */
 export async function fastForwardBranches(
   repository: Repository,
   branches: ReadonlyArray<ITrackingBranch>,
-  recurseSubmodules = true
+  recurseSubmodules = true,
+  scope?: IRepositoryGitScope
 ): Promise<void> {
   if (branches.length === 0) {
     return
   }
 
-  const refPairs = branches.map(branch => `${branch.upstreamRef}:${branch.ref}`)
-
-  await git(
-    [
-      'fetch',
-      '.',
-      // Make sure we don't try to update branches that can't be fast-forwarded
-      // even if the user disabled this via the git config option
-      // `fetch.showForcedUpdates`
-      '--show-forced-updates',
-      // Prevent `git fetch` from touching the `FETCH_HEAD`
-      '--no-write-fetch-head',
-      ...(recurseSubmodules ? [] : ['--recurse-submodules=no']),
-      // Take branch refs from stdin to circumvent shell max line length
-      // limitations (mainly on Windows)
-      '--stdin',
-    ],
+  await withRepositoryGitOperation(
     repository.path,
-    'fastForwardBranches',
-    {
-      // Fetch exits with an exit code of 1 if one or more refs failed to update
-      // which is what we expect will happen
-      successExitCodes: new Set([0, 1]),
-      env: {
-        // This will make sure the reflog entries are correct after
-        // fast-forwarding the branches.
-        GIT_REFLOG_ACTION: 'pull',
-      },
-      stdin: refPairs.join('\n'),
-    }
+    'mutation',
+    () =>
+      backend().fastForwardRepositoryBranches(
+        repository.path,
+        branches,
+        recurseSubmodules
+      ),
+    true,
+    undefined,
+    scope
   )
 }

@@ -1,5 +1,9 @@
-import { basename, isAbsolute, join } from 'path'
-import { enumerateValues, HKEY } from 'registry-js'
+import {
+  isHostPathAbsolute,
+  joinWindowsHostPath,
+  platformPathBasename,
+} from '../path-basename'
+import { backend } from '../../backend/client'
 
 type RegistryValues = ReadonlyArray<
   | {
@@ -20,7 +24,7 @@ const copilotUninstallKey = `${uninstallKey}\\GitHub Copilot`
 
 /** Resolve a configured executable path to the GitHub CLI executable. */
 export function getCopilotAppExecutable(path: string): string | null {
-  return isAbsolute(path) &&
+  return isHostPathAbsolute(path, 'win32') &&
     !path.includes('\0') &&
     path.toLowerCase().endsWith('.exe')
     ? path
@@ -53,13 +57,16 @@ function getPaths(values: RegistryValues): ReadonlyArray<string> {
   )
   const candidates = []
   if (
-    isAbsolute(location) &&
-    basename(binary) === binary &&
+    isHostPathAbsolute(location, 'win32') &&
+    platformPathBasename(binary, 'win32') === binary &&
     binary.toLowerCase().endsWith('.exe')
   ) {
-    candidates.push(join(location, binary))
+    candidates.push(joinWindowsHostPath(location, binary))
   }
-  if (isAbsolute(icon) && icon.toLowerCase().endsWith('.exe')) {
+  if (
+    isHostPathAbsolute(icon, 'win32') &&
+    icon.toLowerCase().endsWith('.exe')
+  ) {
     candidates.push(icon)
   }
   return candidates
@@ -75,20 +82,27 @@ export function getWindowsCopilotAppCandidates(
 ): ReadonlyArray<string> {
   const paths = new Set<string>()
   try {
-    getPaths(registry.readValues(copilotUninstallKey)).forEach(path =>
+    getPaths(registry.readValues(copilotUninstallKey)).forEach(path => {
       paths.add(path)
-    )
+    })
   } catch (error) {
     log.debug(`Could not read HKEY_CURRENT_USER\\${copilotUninstallKey}`, error)
   }
 
-  if (env.LOCALAPPDATA && isAbsolute(env.LOCALAPPDATA)) {
+  if (env.LOCALAPPDATA && isHostPathAbsolute(env.LOCALAPPDATA, 'win32')) {
     paths.add(
-      join(env.LOCALAPPDATA, 'Programs', 'GitHub Copilot', 'github.exe')
+      joinWindowsHostPath(
+        env.LOCALAPPDATA,
+        'Programs',
+        'GitHub Copilot',
+        'github.exe'
+      )
     )
   }
-  if (env.ProgramFiles && isAbsolute(env.ProgramFiles)) {
-    paths.add(join(env.ProgramFiles, 'GitHub Copilot', 'github.exe'))
+  if (env.ProgramFiles && isHostPathAbsolute(env.ProgramFiles, 'win32')) {
+    paths.add(
+      joinWindowsHostPath(env.ProgramFiles, 'GitHub Copilot', 'github.exe')
+    )
   }
   return [...paths]
 }
@@ -97,9 +111,18 @@ export function getWindowsCopilotAppCandidates(
 export async function findCopilotAppCandidates(): Promise<
   ReadonlyArray<string>
 > {
+  const metadata = await backend().windowsCopilotInstallMetadata()
+  const values = [
+    { name: 'DisplayName', data: metadata.displayName },
+    { name: 'Publisher', data: metadata.publisher },
+    { name: 'InstallLocation', data: metadata.installLocation },
+    { name: 'MainBinaryName', data: metadata.mainBinaryName },
+    { name: 'DisplayIcon', data: metadata.displayIcon },
+  ]
   return getWindowsCopilotAppCandidates(
     {
-      readValues: key => enumerateValues(HKEY.HKEY_CURRENT_USER, key),
+      readValues: key =>
+        key.toLowerCase() === copilotUninstallKey.toLowerCase() ? values : [],
     },
     process.env
   )

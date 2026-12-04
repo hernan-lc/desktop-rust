@@ -1,6 +1,6 @@
-import { DiffHunk } from './raw-diff'
-import { Image } from './image'
-import { SubmoduleStatus } from '../status'
+import type { DiffHunk } from './raw-diff'
+import type { Image } from './image'
+import type { SubmoduleStatus } from '../status'
 /**
  * V8 has a limit on the size of string it can create, and unless we want to
  * trigger an unhandled exception we need to do the encoding conversion by hand
@@ -116,6 +116,12 @@ export interface ILargeTextDiff extends ITextDiffData {
 
 export interface IUnrenderableDiff {
   readonly kind: DiffType.Unrenderable
+
+  /** Why the diff cannot be rendered, when the cause is not its size. */
+  readonly reason?: 'load-failed'
+
+  /** The backend error detail when the diff failed to load. */
+  readonly message?: string
 }
 
 /** The union of diff types that can be rendered in Desktop */

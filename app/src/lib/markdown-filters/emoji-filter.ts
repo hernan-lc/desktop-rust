@@ -1,8 +1,6 @@
-import { INodeFilter } from './node-filter'
-import { fileURLToPath } from 'url'
-import { readFile } from 'fs/promises'
+import type { INodeFilter } from './node-filter'
 import escapeRegExp from 'lodash/escapeRegExp'
-import { Emoji } from '../emoji'
+import type { Emoji } from '../emoji'
 
 /**
  * The Emoji Markdown filter will take a text node and create multiple text and
@@ -34,12 +32,11 @@ export class EmojiFilter implements INodeFilter {
    */
   public createFilterTreeWalker(doc: Document): TreeWalker {
     return doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
-      acceptNode: function (node) {
-        return node.parentNode !== null &&
-          ['CODE', 'PRE'].includes(node.parentNode.nodeName)
+      acceptNode: node =>
+        node.parentNode !== null &&
+        ['CODE', 'PRE'].includes(node.parentNode.nodeName)
           ? NodeFilter.FILTER_SKIP
-          : NodeFilter.FILTER_ACCEPT
-      },
+          : NodeFilter.FILTER_ACCEPT,
     })
   }
 
@@ -67,7 +64,7 @@ export class EmojiFilter implements INodeFilter {
       return null
     }
 
-    const nodes = new Array<Text | HTMLImageElement | HTMLSpanElement>()
+    const nodes: (Text | HTMLImageElement | HTMLSpanElement)[] = []
     for (let i = 0; i < emojiMatches.length; i++) {
       const emojiKey = emojiMatches[i]
       const emoji = this.allEmoji.get(emojiKey)
@@ -131,8 +128,35 @@ export class EmojiFilter implements INodeFilter {
     if (cached !== undefined) {
       return cached
     }
-    const imageBuffer = await readFile(fileURLToPath(filePath))
-    const b64src = imageBuffer.toString('base64')
+    const url = new URL(filePath)
+    let imageBuffer: Uint8Array
+    if (url.protocol === 'file:') {
+      throw new Error('File emoji URLs are not supported by the Rust renderers')
+    } else {
+      // The Rust shell serves the same bundled emoji through the renderer's
+      // origin. Restrict reads to that bundle instead of fetching arbitrary
+      // URLs supplied in an emoji map.
+      const root = new URL('emoji/', document.baseURI)
+      const relative = url.pathname.slice(root.pathname.length)
+      if (
+        url.protocol !== root.protocol ||
+        url.host !== root.host ||
+        url.username !== '' ||
+        url.password !== '' ||
+        url.search !== '' ||
+        url.hash !== '' ||
+        !url.pathname.startsWith(root.pathname) ||
+        !/^[a-zA-Z0-9_+-]+\.png$/.test(relative)
+      ) {
+        throw new Error('Invalid bundled emoji URL')
+      }
+      const response = await fetch(url.toString(), { redirect: 'error' })
+      if (!response.ok) {
+        throw new Error('Could not load bundled emoji')
+      }
+      imageBuffer = new Uint8Array(await response.arrayBuffer())
+    }
+    const b64src = Buffer.from(imageBuffer).toString('base64')
     const uri = `data:image/png;base64,${b64src}`
     this.emojiBase64URICache.set(filePath, uri)
 

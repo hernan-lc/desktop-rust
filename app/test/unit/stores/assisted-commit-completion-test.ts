@@ -1,4 +1,4 @@
-import { it, describe } from 'node:test'
+import { it, describe, vi } from 'vitest'
 import { seed, count } from '../../helpers/assisted-commit'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
@@ -27,7 +27,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
         timestamp: Date.now(),
       })
       const record = StatsStore.prototype.recordCommit.bind(h.statsStore)
-      h.commits.mock.mockImplementation(async () => {
+      h.commits.mockImplementation(async () => {
         h.statsStore['db'].close()
         try {
           await record()
@@ -89,7 +89,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
         throw new Error('Synthetic preparing observer failure')
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     await h.dispatcher
       .createCopilotAssistedCommits(repository, h.request(repository))
       .catch(error => error)
@@ -98,7 +98,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
       h.assisted.state['runs'].get(repository.id)?.finished,
       true
     )
-    assert.strictEqual(h.propose.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
   })
 
   it('completes mandatory settlement even when teardown error notification throws', async t => {
@@ -126,8 +126,8 @@ describe('AppStore assisted commit completion and notification settlement', () =
         throw new Error('Synthetic teardown observer failure')
       }
     })
-    t.after(() => subscription.dispose())
-    h.propose.mock.mockImplementation(async () => {
+    t.onTestFinished(() => subscription.dispose())
+    h.propose.mockImplementation(async () => {
       h.assisted.readers['deferredRefreshes'].set(repository.id, repository)
       throw new Error('Synthetic planner failure')
     })
@@ -159,13 +159,13 @@ describe('AppStore assisted commit completion and notification settlement', () =
           throw new Error('Synthetic post-accept observer failure')
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const outcome = await h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
       )
       assert.strictEqual(outcome.kind, 'local-ready')
-      assert.strictEqual(h.commits.mock.callCount(), 1)
+      assert.strictEqual(h.commits.mock.calls.length, 1)
       assert.strictEqual(await count(repository), 2)
       assert.strictEqual(h.state(repository).isCommitting, false)
     })
@@ -192,16 +192,15 @@ describe('AppStore assisted commit completion and notification settlement', () =
           const load = h.appStore._loadChangedFilesForCurrentSelection.bind(
             h.appStore
           )
-          t.mock.method(
-            h.appStore,
-            '_loadChangedFilesForCurrentSelection',
-            async (repo: Repository) => {
+          const loadChangedFiles = vi
+            .spyOn(h.appStore, '_loadChangedFilesForCurrentSelection')
+            .mockImplementation(async (repo: Repository) => {
               if (settledReaders) {
                 throw new Error('Synthetic settled History failure')
               }
               return load(repo)
-            }
-          )
+            })
+          t.onTestFinished(() => loadChangedFiles.mockRestore())
           const finish = h.assisted.readers['finish'].bind(h.assisted.readers)
           h.assisted.readers['finish'] = async run => {
             await finish(run)
@@ -212,7 +211,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
         if (exit === 'decline') {
           h.assisted.dialogs['lastConsent'] = null
         }
-        h.propose.mock.mockImplementation(async (_account, analysis) => {
+        h.propose.mockImplementation(async (_account, analysis) => {
           if (exit === 'error') {
             throw originalFailure
           }
@@ -238,7 +237,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
                   throw notificationFailure
                 }
               })
-        t.after(() => subscription.dispose())
+        t.onTestFinished(() => subscription.dispose())
         const shown = deferred<void>()
         const popupSubscription = h.appStore.onDidUpdate(() => {
           if (
@@ -248,7 +247,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
             shown.resolve()
           }
         })
-        t.after(() => popupSubscription.dispose())
+        t.onTestFinished(() => popupSubscription.dispose())
         const operation = h.dispatcher.createCopilotAssistedCommits(
           repository,
           h.request(repository)
@@ -266,8 +265,8 @@ describe('AppStore assisted commit completion and notification settlement', () =
           exit === 'cancel'
             ? 'cancelled'
             : exit === 'decline'
-            ? 'declined'
-            : 'error'
+              ? 'declined'
+              : 'error'
         )
         if (outcome.kind === 'error') {
           const causes = assistedCommitErrorCauses(outcome.error)
@@ -277,7 +276,7 @@ describe('AppStore assisted commit completion and notification settlement', () =
           assert.strictEqual(h.assisted.state['runs'].has(repository.id), false)
         }
         assert.strictEqual(await count(repository), 1)
-        assert.strictEqual(h.commits.mock.callCount(), 0)
+        assert.strictEqual(h.commits.mock.calls.length, 0)
         assert.strictEqual(h.state(repository).isCommitting, false)
       })
     }

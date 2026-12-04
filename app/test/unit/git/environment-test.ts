@@ -1,6 +1,18 @@
-import { describe, it } from 'node:test'
+// @vitest-environment node
+import { describe, it, vi } from 'vitest'
 import assert from 'node:assert'
-import { envForProxy } from '../../../src/lib/git/environment'
+import {
+  backendRemoteProxy,
+  envForProxy,
+} from '../../../src/lib/git/environment'
+import {
+  inheritHostProxy,
+  resolveGitProxy,
+} from '../../../src/lib/resolve-git-proxy'
+
+vi.mock('../../../src/ui/main-process-proxy', () => ({
+  resolveProxy: vi.fn(async () => 'DESKTOP_INHERIT_PROXY'),
+}))
 
 describe('git/environmnent', () => {
   const httpProxyUrl = 'http://proxy:8888/'
@@ -19,6 +31,16 @@ describe('git/environmnent', () => {
   }
 
   describe('envForProxy', () => {
+    it('leaves a host-configured proxy in the child environment without forwarding it', async () => {
+      assert.equal(
+        await resolveGitProxy('https://github.com/'),
+        inheritHostProxy
+      )
+      assert.deepStrictEqual(
+        await envForProxy('https://github.com/', {}, resolveGitProxy),
+        {}
+      )
+    })
     it('sets the correct environment variable based on protocol', async () => {
       assert.deepStrictEqual(
         await envForProxy('https://github.com/', {}, defaultResolver),
@@ -112,6 +134,21 @@ describe('git/environmnent', () => {
           defaultResolver
         ),
         undefined
+      )
+    })
+  })
+
+  describe('backendRemoteProxy', () => {
+    it('converts only explicitly resolved protocol proxies', () => {
+      assert.equal(backendRemoteProxy(undefined), undefined)
+      assert.equal(backendRemoteProxy({}), undefined)
+      assert.deepStrictEqual(
+        backendRemoteProxy({
+          http_proxy: httpProxyUrl,
+          https_proxy: httpsProxyUrl,
+          unrelated: 'ignored',
+        }),
+        { http: httpProxyUrl, https: httpsProxyUrl }
       )
     })
   })

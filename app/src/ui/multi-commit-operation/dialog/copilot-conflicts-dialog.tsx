@@ -1,6 +1,5 @@
 import * as React from 'react'
-import { join } from 'path'
-import { Dialog, DialogContent, DialogFooter } from '../../dialog'
+import { Dialog, DialogContent, DialogError, DialogFooter } from '../../dialog'
 import { DialogHeader } from '../../dialog/header'
 import { Dispatcher } from '../../dispatcher'
 import { Emoji } from '../../../lib/emoji'
@@ -41,6 +40,7 @@ import { PreferencesTab } from '../../../models/preferences'
 import { MultiCommitOperationKind } from '../../../models/multi-commit-operation'
 import { TabBar, TabBarType } from '../../tab-bar'
 import { CopilotConflictsChanges } from './copilot-conflicts-changes'
+import { joinRepositoryFilePath } from '../../../lib/path-basename'
 
 import {
   CopilotFileResolutionChoice,
@@ -78,6 +78,7 @@ enum CopilotConflictsTab {
 interface ICopilotConflictsDialogState {
   readonly isContinuing: boolean
   readonly selectedTab: CopilotConflictsTab
+  readonly resolutionError: string | null
 }
 
 const CopilotConflictsDialogTitleId = 'Dialog_Copilot_Conflicts'
@@ -102,6 +103,7 @@ export class CopilotConflictsDialog extends React.Component<
     this.state = {
       isContinuing: false,
       selectedTab: CopilotConflictsTab.Summary,
+      resolutionError: null,
     }
   }
 
@@ -126,6 +128,12 @@ export class CopilotConflictsDialog extends React.Component<
   }
 
   private onContinue = async () => {
+    if (
+      this.state.isContinuing ||
+      this.state.resolutionError !== null ||
+      this.props.copilotResolutions === null
+    )
+      return
     this.setState({ isContinuing: true })
     try {
       // Write Copilot resolutions to disk before continuing the operation.
@@ -135,8 +143,8 @@ export class CopilotConflictsDialog extends React.Component<
       )
       await this.props.onContinueAfterConflicts()
     } catch (e) {
-      this.setState({ isContinuing: false })
-      throw e
+      const message = e instanceof Error ? e.message : String(e)
+      this.setState({ isContinuing: false, resolutionError: message })
     }
   }
 
@@ -211,14 +219,14 @@ export class CopilotConflictsDialog extends React.Component<
 
   private onOverflowMenuClick = (path: string) => {
     const { repository, dispatcher, resolvedExternalEditor } = this.props
-    const absolutePath = join(repository.path, path)
+    const absolutePath = joinRepositoryFilePath(repository.path, path)
 
     const items: IMenuItem[] = []
 
     if (resolvedExternalEditor !== null) {
       items.push({
         label: `Open in ${resolvedExternalEditor}`,
-        action: () => this.props.openFileInExternalEditor(absolutePath),
+        action: () => this.props.openFileInExternalEditor(path),
       })
     }
 
@@ -555,8 +563,8 @@ export class CopilotConflictsDialog extends React.Component<
       choice === 'ours'
         ? oursLabel
         : choice === 'theirs'
-        ? theirsLabel
-        : 'Choose a resolution'
+          ? theirsLabel
+          : 'Choose a resolution'
 
     const onDropdownClick = this.getSkippedDropdownClickHandler(skipped.path)
     const onOverflowClick = this.getOverflowMenuClickHandler(skipped.path)
@@ -661,7 +669,8 @@ export class CopilotConflictsDialog extends React.Component<
 
   public render() {
     const { operationKind, workingDirectory, model } = this.props
-    const { isContinuing, selectedTab } = this.state
+    const { isContinuing, selectedTab, resolutionError } = this.state
+    const resolutionUnavailable = this.props.copilotResolutions === null
 
     const unmergedFiles = getUnmergedFiles(workingDirectory)
     const operation = __DARWIN__ ? operationKind : operationKind.toLowerCase()
@@ -683,6 +692,13 @@ export class CopilotConflictsDialog extends React.Component<
         loading={isContinuing}
         disabled={isContinuing}
       >
+        {(resolutionError !== null ||
+          (resolutionUnavailable && !isContinuing)) && (
+          <DialogError>
+            {resolutionError ??
+              'These suggestions are no longer available. Inspect the files and recovery history, refresh, and generate suggestions again.'}
+          </DialogError>
+        )}
         <DialogHeader
           title={`Resolve conflicts before ${operationKind}`}
           titleId={CopilotConflictsDialogTitleId}
@@ -720,11 +736,18 @@ export class CopilotConflictsDialog extends React.Component<
             </Button>
             <OkCancelButtonGroup
               okButtonText={`Continue ${operation}`}
-              okButtonDisabled={hasUnresolvedSkippedFiles || isContinuing}
+              okButtonDisabled={
+                hasUnresolvedSkippedFiles ||
+                isContinuing ||
+                resolutionError !== null ||
+                resolutionUnavailable
+              }
               okButtonTitle={
-                hasUnresolvedSkippedFiles
-                  ? 'Some files were skipped by Copilot. Those need to be resolved manually.'
-                  : undefined
+                resolutionError !== null || resolutionUnavailable
+                  ? 'Refresh the repository and generate suggestions again.'
+                  : hasUnresolvedSkippedFiles
+                    ? 'Some files were skipped by Copilot. Those need to be resolved manually.'
+                    : undefined
               }
               cancelButtonText={`Abort ${operation}`}
               onCancelButtonClick={this.onAbort}

@@ -2,7 +2,7 @@ import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import { ObservableRef } from './observable-ref'
 import { createUniqueId, releaseUniqueId } from './id-pool'
-import classNames from 'classnames'
+import { classNames } from '../../lib/classnames'
 import { assertNever } from '../../lib/fatal-error'
 import { rectEquals, rectContains, offsetRect } from './rect'
 
@@ -257,10 +257,18 @@ export class Tooltip<T extends TooltipTarget> extends React.Component<
   }
 
   public onTargetRef = (target: TooltipTarget | null) => {
+    // Observable refs can fire while the tree around this component is being
+    // torn down; ignore updates after unmount.
+    if (this.unmounted) {
+      return
+    }
     this.setState({ target, tooltipHost: tooltipHostFor(target) })
   }
 
   public onTooltipRef = (elem: HTMLDivElement | null) => {
+    if (this.unmounted) {
+      return
+    }
     if (elem === null) {
       if (this.state.id) {
         releaseUniqueId(this.state.id)
@@ -639,7 +647,10 @@ export class Tooltip<T extends TooltipTarget> extends React.Component<
     }
   }
 
+  private unmounted = false
+
   public componentWillUnmount() {
+    this.unmounted = true
     this.cancelShowTooltip()
     this.props.target.unsubscribe(this.onTargetRef)
     this.removeTooltip(this.state.target)

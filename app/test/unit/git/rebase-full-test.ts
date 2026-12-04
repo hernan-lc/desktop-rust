@@ -1,13 +1,14 @@
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 
 import {
-  rebase,
+  rebase as rebaseInRepository,
   abortRebase,
   getRebaseInternalState,
   RebaseResult,
 } from '../../../src/lib/git/rebase'
-import { getCommits, getBranches, git } from '../../../src/lib/git'
+import { getCommits, getBranches } from '../../../src/lib/git'
+import { exec } from '../../helpers/host-git-exec'
 import { setupEmptyRepository } from '../../helpers/repositories'
 import {
   makeCommit,
@@ -16,6 +17,24 @@ import {
 } from '../../helpers/repository-scaffolding'
 import { Branch } from '../../../src/models/branch'
 import { getStatusOrThrow } from '../../helpers/status'
+
+import { currentBasis } from '../../helpers/rust-backend'
+
+/** Start a rebase the way the app does, from the repository's current basis. */
+const rebase: typeof rebaseInRepository = async (
+  repository,
+  baseBranch,
+  targetBranch,
+  progress,
+  expected
+) =>
+  rebaseInRepository(
+    repository,
+    baseBranch,
+    targetBranch,
+    progress,
+    expected ?? (await currentBasis(repository))
+  )
 
 async function findBranch(
   repo: import('../../../src/models/repository').Repository,
@@ -57,22 +76,14 @@ describe('git/rebase', () => {
 
         const targetRef = `refs/heads/${targetName}`
         // Imported refs can have names that git branch does not create.
-        await git(['update-ref', targetRef, 'HEAD'], repo.path, 'create target')
+        await exec(['update-ref', targetRef, 'HEAD'], repo.path)
         await makeCommit(repo, {
           entries: [{ path: 'base.txt', contents: 'base' }],
           commitMessage: 'base commit',
         })
 
-        await git(
-          ['checkout', '--detach', targetRef],
-          repo.path,
-          'checkout target'
-        )
-        await git(
-          ['symbolic-ref', 'HEAD', targetRef],
-          repo.path,
-          'attach target'
-        )
+        await exec(['checkout', '--detach', targetRef], repo.path)
+        await exec(['symbolic-ref', 'HEAD', targetRef], repo.path)
         await makeCommit(repo, {
           entries: [{ path: 'feature.txt', contents: 'feature' }],
           commitMessage: 'feature commit',

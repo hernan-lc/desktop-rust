@@ -5,17 +5,20 @@
 /* eslint-disable jsx-a11y/no-static-element-interactions */
 /* eslint-disable jsx-a11y/click-events-have-key-events */
 import * as React from 'react'
-import { Octicon, OcticonSymbol } from '../octicons'
+import { Octicon, type OcticonSymbol } from '../octicons'
 import * as octicons from '../octicons/octicons.generated'
 import { assertNever } from '../../lib/fatal-error'
-import { ToolbarButton, ToolbarButtonStyle } from './button'
+import { ToolbarButton, type ToolbarButtonStyle } from './button'
 import { rectEquals } from '../lib/rect'
-import classNames from 'classnames'
+import { classNames } from '../../lib/classnames'
 import FocusTrap from 'focus-trap-react'
-import { Options as FocusTrapOptions } from 'focus-trap'
-import { TooltipTarget } from '../lib/tooltip'
-import { AriaHasPopupType } from '../lib/aria-types'
+import type { TooltipTarget } from '../lib/tooltip'
+import type { AriaHasPopupType } from '../lib/aria-types'
 import { enableResizingToolbarButtons } from '../../lib/feature-flag'
+
+type FocusTrapOptions = NonNullable<
+  React.ComponentProps<typeof FocusTrap>['focusTrapOptions']
+>
 
 export type DropdownState = 'open' | 'closed'
 
@@ -91,6 +94,9 @@ export interface IToolbarDropdownProps {
    * Use this to render the contents of the fold out.
    */
   readonly dropdownContentRenderer: () => JSX.Element | null
+
+  /** An independent action displayed beside the dropdown trigger. */
+  readonly secondaryAction?: React.ReactNode
 
   /**
    * A callback which is invoked when the button's context menu
@@ -428,11 +434,14 @@ export class ToolbarDropdown extends React.Component<
         focusTrapOptions={this.focusTrapOptions}
       >
         <div id="foldout-container" style={this.getFoldoutContainerStyle()}>
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: The backdrop is a pointer-only dismissal surface; keyboard dismissal is handled by the foldout. */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: Keyboard focus remains in the foldout, which handles Escape. */}
           <div
             className="overlay"
             tabIndex={-1}
             onClick={this.handleOverlayClick}
           />
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: This container handles Escape bubbled from its focused children. */}
           <div
             className="foldout"
             style={this.getFoldoutStyle()}
@@ -467,6 +476,7 @@ export class ToolbarDropdown extends React.Component<
     )
 
     return (
+      // biome-ignore lint/a11y/noStaticElementInteractions: This wrapper forwards keyboard and drag events to its owner.
       <div
         className={className}
         onKeyDown={this.props.onKeyDown}
@@ -506,6 +516,11 @@ export class ToolbarDropdown extends React.Component<
           {this.props.dropdownStyle !== ToolbarDropdownStyle.MultiOption &&
             this.renderDropdownArrow()}
         </ToolbarButton>
+        {this.props.secondaryAction != null && (
+          <div className="toolbar-dropdown-secondary-action">
+            {this.props.secondaryAction}
+          </div>
+        )}
         {this.props.dropdownStyle === ToolbarDropdownStyle.MultiOption &&
           this.renderDropdownArrow()}
       </div>

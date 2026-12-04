@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import { Repository } from '../../../src/models/repository'
 import {
@@ -10,7 +10,7 @@ import {
   getBranchCheckouts,
 } from '../../../src/lib/git'
 import { setupFixtureRepository } from '../../helpers/repositories'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { offsetFromNow } from '../../../src/lib/offset-from'
 
 async function createAndCheckout(
@@ -18,7 +18,11 @@ async function createAndCheckout(
   name: string
 ): Promise<void> {
   await createBranch(repository, name, null)
-  const [branch] = await getBranches(repository, `refs/heads/${name}`)
+  const [branch] = await getBranches(
+    repository,
+    undefined,
+    `refs/heads/${name}`
+  )
   if (branch === undefined) {
     throw new Error(`Unable to create branch: ${name}`)
   }

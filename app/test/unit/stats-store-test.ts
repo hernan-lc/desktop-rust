@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, it, mock } from 'node:test'
+import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import assert from 'node:assert'
-import { ipcRenderer } from 'electron'
+import { hostIpc } from '../../src/web/host-bridge'
 import { TestStatsDatabase } from '../helpers/databases'
 import { mockNotification } from '../helpers/mock-notification'
 
@@ -19,19 +19,27 @@ describe('StatsStore', () => {
   let statsDb: TestStatsDatabase
 
   beforeEach(() => {
-    const invoke = ipcRenderer.invoke
-    mock.method(
-      ipcRenderer,
-      'invoke',
-      async (channel: string, ...args: unknown[]) =>
-        channel === 'get-notifications-permission'
-          ? 'granted'
-          : invoke(channel, ...args)
-    )
+    vi.spyOn(
+      hostIpc as {
+        invoke: (channel: string, ...args: unknown[]) => Promise<unknown>
+      },
+      'invoke'
+    ).mockImplementation(async (channel: string, ...args: unknown[]) => {
+      if (channel === 'get-notifications-permission') {
+        return 'granted'
+      }
+      if (channel === 'get-app-architecture') {
+        return 'x64'
+      }
+      if (channel === 'get-guid') {
+        return '00000000-0000-4000-8000-000000000000'
+      }
+      throw new Error(`Unexpected test IPC channel: ${channel}`)
+    })
   })
 
   afterEach(() => {
-    mock.restoreAll()
+    vi.restoreAllMocks()
     statsDb.close()
     localStorage.removeItem('has-sent-stats-opt-in-ping')
     localStorage.removeItem('last-daily-stats-report')
@@ -285,10 +293,7 @@ describe('StatsStore', () => {
           throw new Error('Permission lookup failed')
         },
       })
-      const invoke = ipcRenderer.invoke
-      t.mock.method(
-        ipcRenderer,
-        'invoke',
+      vi.mocked(hostIpc.invoke).mockImplementation(
         async (channel: string, ...args: unknown[]) => {
           if (channel === 'get-notifications-permission') {
             if (permission !== null) {
@@ -296,24 +301,32 @@ describe('StatsStore', () => {
             }
             throw new Error('Permission lookup failed')
           }
-          return invoke(channel, ...args)
+          if (channel === 'get-app-architecture') {
+            return 'x64'
+          }
+          if (channel === 'get-guid') {
+            return '00000000-0000-4000-8000-000000000000'
+          }
+          throw new Error(`Unexpected test IPC channel: ${channel}`)
         }
       )
-      const warn = t.mock.method(log, 'warn')
+      const warn = vi.spyOn(log, 'warn')
+      t.onTestFinished(() => warn.mockRestore())
       let requestBody: string | undefined
-      t.mock.method(
-        globalThis,
-        'fetch',
-        async (_input: string | URL | Request, init?: RequestInit) => {
-          requestBody = typeof init?.body === 'string' ? init.body : undefined
-          return new Response(null, { status: 200 })
-        }
-      )
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(
+          async (_input: string | URL | Request, init?: RequestInit) => {
+            requestBody = typeof init?.body === 'string' ? init.body : undefined
+            return new Response(null, { status: 200 })
+          }
+        )
+      t.onTestFinished(() => fetchSpy.mockRestore())
       const store = new StatsStore(statsDb, new TestActivityMonitor())
       await store.increment('commits')
 
       assert.strictEqual(await store.sendStats([], []), true)
-      assert.strictEqual(warn.mock.callCount(), permission === null ? 1 : 0)
+      assert.strictEqual(warn.mock.calls.length, permission === null ? 1 : 0)
       assert.ok(requestBody)
       const payload = JSON.parse(requestBody)
       assert.strictEqual(
@@ -335,21 +348,22 @@ describe('StatsStore', () => {
     const previousPreviewFeatures = process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
     localStorage.setItem('has-sent-stats-opt-in-ping', '1')
     delete process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
-    t.after(() => {
+    t.onTestFinished(() => {
       if (previousPreviewFeatures !== undefined) {
         process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = previousPreviewFeatures
       }
     })
 
-    t.mock.method(
-      globalThis,
-      'fetch',
-      async (input: string | URL | Request, init?: RequestInit) => {
-        requestUrl = String(input)
-        requestBody = typeof init?.body === 'string' ? init.body : undefined
-        return new Response(null, { status: 200 })
-      }
-    )
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async (input: string | URL | Request, init?: RequestInit) => {
+          requestUrl = String(input)
+          requestBody = typeof init?.body === 'string' ? init.body : undefined
+          return new Response(null, { status: 200 })
+        }
+      )
+    t.onTestFinished(() => fetchSpy.mockRestore())
 
     const store = new StatsStore(statsDb, activityMonitor)
     await store.increment('commits')
@@ -408,7 +422,7 @@ describe('StatsStore', () => {
     process.env.GITHUB_DESKTOP_PREVIEW_FEATURES = '1'
     localStorage.removeItem('has-sent-stats-opt-in-ping')
     localStorage.removeItem('stats-opt-out')
-    t.after(() => {
+    t.onTestFinished(() => {
       localStorage.removeItem('stats-opt-out')
       if (previousPreviewFeatures === undefined) {
         delete process.env.GITHUB_DESKTOP_PREVIEW_FEATURES
@@ -417,15 +431,16 @@ describe('StatsStore', () => {
       }
     })
 
-    t.mock.method(
-      globalThis,
-      'fetch',
-      async (_input: string | URL | Request, init?: RequestInit) => {
-        requestBody = typeof init?.body === 'string' ? init.body : undefined
-        resolveRequest?.()
-        return new Response(null, { status: 200 })
-      }
-    )
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(
+        async (_input: string | URL | Request, init?: RequestInit) => {
+          requestBody = typeof init?.body === 'string' ? init.body : undefined
+          resolveRequest?.()
+          return new Response(null, { status: 200 })
+        }
+      )
+    t.onTestFinished(() => fetchSpy.mockRestore())
 
     new StatsStore(statsDb, activityMonitor)
     await requestReceived

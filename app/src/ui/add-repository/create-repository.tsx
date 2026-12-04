@@ -1,10 +1,8 @@
 import * as React from 'react'
-import * as Path from 'path'
 
 import { Dispatcher } from '../dispatcher'
 import {
   initGitRepository,
-  createCommit,
   getStatus,
   getAuthorIdentity,
   getRepositoryType,
@@ -25,10 +23,13 @@ import { PopupType } from '../../models/popup'
 import { Ref } from '../lib/ref'
 import { enableReadmeOverwriteWarning } from '../../lib/feature-flag'
 import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
-import { mkdir } from 'fs/promises'
 import { directoryExists } from '../../lib/directory-exists'
+import {
+  hostPathParentDirectory,
+  joinUserHostPath,
+  platformPathBasename,
+} from '../../lib/path-basename'
 import { FoldoutType } from '../../lib/app-state'
-import { join } from 'path'
 import { isTopMostDialog } from '../dialog/is-top-most'
 import { InputError } from '../lib/input-description/input-error'
 import { InputWarning } from '../lib/input-description/input-warning'
@@ -41,6 +42,8 @@ import {
   withoutRepositoryGitAccess,
 } from '../../lib/git/repository-operation'
 import { Repository } from '../../models/repository'
+import { DiffSelectionType } from '../../models/diff'
+import { backend } from '../../backend/client'
 
 /** URL used to provide information about submodules to the user. */
 const submoduleDocsUrl = 'https://gh.io/git-submodules'
@@ -221,7 +224,7 @@ export class CreateRepository extends React.Component<
       // If the path is considered unsafe by Git we won't be able to
       // verify that it's a repository (or worktree). So we'll fall back to this
       // naive approximation.
-      isRepository = await directoryExists(join(fullPath, '.git'))
+      isRepository = await directoryExists(joinUserHostPath(fullPath, '.git'))
     }
 
     if (type.kind === 'regular') {
@@ -252,7 +255,7 @@ export class CreateRepository extends React.Component<
       return
     }
 
-    const readMePath = Path.join(fullPath, 'README.md')
+    const readMePath = joinUserHostPath(fullPath, 'README.md')
     const readMeExists = await pathExists(readMePath)
 
     if (!this.mounted) {
@@ -328,28 +331,10 @@ export class CreateRepository extends React.Component<
     >
   ): Promise<Repository | undefined> {
     try {
-      await mkdir(fullPath, { recursive: true })
+      await initGitRepository(fullPath)
       if (this.mounted) {
         this.setState({ isValidPath: true })
       }
-    } catch (e) {
-      if (e.code === 'EACCES' && e.errno === -13) {
-        if (this.mounted) {
-          this.setState({ isValidPath: false })
-        }
-        return
-      }
-
-      log.error(
-        `createRepository: the directory at ${fullPath} is not valid`,
-        e
-      )
-      this.postCreationError(e)
-      return
-    }
-
-    try {
-      await initGitRepository(fullPath)
     } catch (e) {
       log.error(
         `createRepository: unable to initialize a Git repository at ${fullPath}`,
@@ -423,11 +408,7 @@ export class CreateRepository extends React.Component<
     }
 
     try {
-      const gitAttributes = Path.join(fullPath, '.gitattributes')
-      const gitAttributesExists = await pathExists(gitAttributes)
-      if (!gitAttributesExists) {
-        await writeGitAttributes(fullPath)
-      }
+      await writeGitAttributes(fullPath)
     } catch (e) {
       log.error(
         `createRepository: unable to write .gitattributes at ${fullPath}`,
@@ -436,7 +417,7 @@ export class CreateRepository extends React.Component<
       this.postCreationError(e)
     }
 
-    const status = await getStatus(repository, true, true).catch(e => {
+    const status = await getStatus(repository, true, true, true).catch(e => {
       log.error(`createRepository: unable to get status for ${fullPath}`, e)
       this.postCreationError(new CreateRepositoryError(e))
       return null
@@ -450,7 +431,14 @@ export class CreateRepository extends React.Component<
       const wd = status.workingDirectory
       const files = wd.files
       if (files.length > 0) {
-        await createCommit(repository, 'Initial commit', files)
+        const selectedPaths = files
+          .filter(
+            file => file.selection.getSelectionType() === DiffSelectionType.All
+          )
+          .map(file => file.path)
+        if (selectedPaths.length > 0) {
+          await backend().createInitialCommit(repository.path, selectedPaths)
+        }
       }
     } catch (e) {
       log.error(`createRepository: initial commit failed at ${fullPath}`, e)
@@ -699,12 +687,12 @@ export class CreateRepository extends React.Component<
           <RepositoryPath
             initialName={
               this.props.initialPath
-                ? Path.basename(this.props.initialPath)
+                ? platformPathBasename(this.props.initialPath)
                 : undefined
             }
             initialPath={
               this.props.initialPath
-                ? Path.dirname(this.props.initialPath)
+                ? hostPathParentDirectory(this.props.initialPath)
                 : undefined
             }
             onFullPathChanged={this.onFullPathChanged}

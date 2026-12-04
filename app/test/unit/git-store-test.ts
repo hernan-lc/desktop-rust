@@ -1,8 +1,8 @@
-import { beforeEach, describe, it, TestContext } from 'node:test'
+import { beforeEach, describe, it, vi, type TestContext } from 'vitest'
 import assert from 'node:assert'
-import { writeFile } from 'fs/promises'
+import { readFile, unlink, writeFile } from 'fs/promises'
 import * as Path from 'path'
-import { exec } from 'dugite'
+import { exec } from '../helpers/host-git-exec'
 
 import { shell } from '../helpers/test-app-shell'
 import {
@@ -10,7 +10,6 @@ import {
   setupFixtureRepository,
 } from '../helpers/repositories'
 import { GitStore } from '../../src/lib/stores'
-import { AppFileStatusKind } from '../../src/models/status'
 import { Repository } from '../../src/models/repository'
 import { TipState, IValidBranch } from '../../src/models/tip'
 import { getCommit, getRemotes } from '../../src/lib/git'
@@ -23,6 +22,8 @@ import {
 import { BranchType } from '../../src/models/branch'
 import { TestStatsStore } from '../helpers/test-stats-store'
 import { isolateGitConfig } from '../helpers/git-config'
+
+vi.mock('../../src/lib/custom-integration', () => ({}))
 
 describe('GitStore', () => {
   describe('loadCommitBatch', () => {
@@ -40,71 +41,6 @@ describe('GitStore', () => {
       assert.equal(commits.length, 100)
       assert.equal(commits[0], '708a46eac512c7b2486da2247f116d11a100b611')
     })
-  })
-
-  it('can discard changes from a repository', async t => {
-    const repo = await setupEmptyRepository(t)
-    const gitStore = new GitStore(repo, shell, new TestStatsStore())
-
-    const readmeFile = 'README.md'
-    const readmeFilePath = Path.join(repo.path, readmeFile)
-
-    await writeFile(readmeFilePath, 'SOME WORDS GO HERE\n')
-
-    const licenseFile = 'LICENSE.md'
-    const licenseFilePath = Path.join(repo.path, licenseFile)
-
-    await writeFile(licenseFilePath, 'SOME WORDS GO HERE\n')
-
-    // commit the readme file but leave the license
-    await exec(['add', readmeFile], repo.path)
-    await exec(['commit', '-m', 'added readme file'], repo.path)
-
-    await writeFile(readmeFilePath, 'WRITING SOME NEW WORDS\n')
-    // setup requires knowing about the current tip
-    await gitStore.loadStatus()
-
-    let status = await getStatusOrThrow(repo)
-    let files = status.workingDirectory.files
-
-    assert.equal(files.length, 2)
-    assert.equal(files[0].path, 'README.md')
-    assert.equal(files[0].status.kind, AppFileStatusKind.Modified)
-
-    // discard the LICENSE.md file
-    await gitStore.discardChanges([files[1]])
-
-    status = await getStatusOrThrow(repo)
-    files = status.workingDirectory.files
-
-    assert.equal(files.length, 1)
-  })
-
-  it('can discard a renamed file', async t => {
-    const repo = await setupEmptyRepository(t)
-    const gitStore = new GitStore(repo, shell, new TestStatsStore())
-
-    const file = 'README.md'
-    const renamedFile = 'NEW-README.md'
-    const filePath = Path.join(repo.path, file)
-
-    await writeFile(filePath, 'SOME WORDS GO HERE\n')
-
-    // commit the file, and then rename it
-    await exec(['add', file], repo.path)
-    await exec(['commit', '-m', 'added file'], repo.path)
-    await exec(['mv', file, renamedFile], repo.path)
-
-    const statusBeforeDiscard = await getStatusOrThrow(repo)
-    const filesToDiscard = statusBeforeDiscard.workingDirectory.files
-
-    // discard the renamed file
-    await gitStore.discardChanges(filesToDiscard)
-
-    const status = await getStatusOrThrow(repo)
-    const files = status.workingDirectory.files
-
-    assert.equal(files.length, 0)
   })
 
   describe('undo first commit', () => {
@@ -139,6 +75,26 @@ describe('GitStore', () => {
 
       const after = await getStatusOrThrow(repository)
       assert(after.currentTip === undefined)
+    })
+
+    it('does not restore deleted files when the selected commit is stale', async t => {
+      const { repository, firstCommit } = await setupRepo(t)
+      const file = Path.join(repository.path, 'README.md')
+      await writeFile(file, 'newer commit\n')
+      await exec(['add', '--', 'README.md'], repository.path)
+      await exec(['commit', '-m', 'second'], repository.path)
+      const before = await exec(['rev-parse', 'HEAD'], repository.path)
+      await unlink(file)
+      const gitStore = new GitStore(repository, shell, new TestStatsStore())
+      const errors: Array<Error> = []
+      gitStore.onDidError(error => errors.push(error))
+      await gitStore.undoCommit(firstCommit)
+      assert.equal(errors.length, 1)
+      await assert.rejects(readFile(file), { code: 'ENOENT' })
+      assert.equal(
+        (await exec(['rev-parse', 'HEAD'], repository.path)).stdout,
+        before.stdout
+      )
     })
 
     it('pre-fills the commit message', async t => {
@@ -208,31 +164,10 @@ describe('GitStore', () => {
     })
   })
 
-  describe('repository with HEAD file', () => {
-    it('can discard modified change cleanly', async t => {
-      const path = await setupFixtureRepository(t, 'repository-with-HEAD-file')
-      const repo = new Repository(path, 1, null, false)
-      const gitStore = new GitStore(repo, shell, new TestStatsStore())
-
-      const file = 'README.md'
-      const filePath = Path.join(repo.path, file)
-
-      await writeFile(filePath, 'SOME WORDS GO HERE\n')
-
-      let status = await getStatusOrThrow(repo)
-      let files = status.workingDirectory.files
-      assert.equal(files.length, 1)
-
-      await gitStore.discardChanges([files[0]])
-
-      status = await getStatusOrThrow(repo)
-      files = status.workingDirectory.files
-      assert.equal(files.length, 0)
-    })
-  })
-
   describe('loadBranches', () => {
-    beforeEach(isolateGitConfig)
+    beforeEach(async t => {
+      await isolateGitConfig(t)
+    })
 
     const setupRepositories = async (t: TestContext) => {
       const upstream = await setupEmptyRepository(t)

@@ -54,7 +54,7 @@ dialog {
   border-radius: var(--border-radius);
 
   color: var(--text-color);
-  background: var(--background-color);
+  background-color: var(--background-color);
 
   // This resets the properties we animate in the transition group
   // such that if there's ever a race condition between the JS timing
@@ -163,6 +163,7 @@ dialog {
 
   .dialog-header {
     height: 50px;
+    background-color: var(--background-color);
     border-bottom: var(--base-border);
 
     display: flex;
@@ -240,6 +241,7 @@ dialog {
 
   .dialog-content {
     padding: var(--spacing-double);
+    background-color: var(--background-color);
 
     // This allows for using <Rows> to structure content within dialog content.
     // All Rows that are direct descendants of dialog content except for the
@@ -294,6 +296,7 @@ dialog {
 
   .dialog-footer {
     display: flex;
+    background-color: var(--background-color);
     flex-direction: column;
 
     border-top: var(--base-border);
@@ -568,6 +571,13 @@ dialog {
 
   &#create-repository {
     width: 400px;
+
+    @media (max-height: 650px) {
+      .dialog-content {
+        overflow-y: auto;
+        max-height: calc(100vh - 170px);
+      }
+    }
 
     #create-repo-path-msg {
       margin-bottom: var(--spacing);

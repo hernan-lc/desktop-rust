@@ -1,17 +1,23 @@
-import { StatsDatabase, ILaunchStats, IDailyMeasures } from './stats-database'
+import { buildStatsPayload } from './stats-payload'
+export { buildStatsPayload } from './stats-payload'
+import type {
+  StatsDatabase,
+  ILaunchStats,
+  IDailyMeasures,
+} from './stats-database'
 import { getVersion } from '../../ui/lib/app-proxy'
 import { hasShownWelcomeFlow } from '../welcome'
 import {
-  Account,
+  type Account,
   isDotComAccount,
   isEnterpriseAccount,
 } from '../../models/account'
 import { getOS } from '../get-os'
-import { Repository } from '../../models/repository'
+import type { Repository } from '../../models/repository'
 import { merge } from '../../lib/merge'
 import { getPersistedThemeName } from '../../ui/lib/application-theme'
-import { IUiActivityMonitor } from '../../ui/lib/ui-activity-monitor'
-import { Disposable } from 'event-kit'
+import type { IUiActivityMonitor } from '../../ui/lib/ui-activity-monitor'
+import type { Disposable } from 'event-kit'
 import {
   showChangesFilterDefault,
   showChangesFilterKey,
@@ -31,23 +37,23 @@ import {
   getNumberArray,
   setNumberArray,
 } from '../local-storage'
-import { PushOptions } from '../git'
+import type { PushOptions } from '../git'
 import { getShowSideBySideDiff } from '../../ui/lib/diff-mode'
 import { getAppArchitecture } from '../../ui/main-process-proxy'
-import { Architecture } from '../get-architecture'
+import type { Architecture } from '../get-architecture'
 import { MultiCommitOperationKind } from '../../models/multi-commit-operation'
 import { getNotificationsEnabled } from '../stores/notifications-store'
 import { isInApplicationFolder } from '../../ui/main-process-proxy'
 import { getRendererGUID } from '../get-renderer-guid'
-import { ValidNotificationPullRequestReviewState } from '../valid-notification-pull-request-review'
-import { useExternalCredentialHelperKey } from '../trampoline/use-external-credential-helper'
+import type { ValidNotificationPullRequestReviewState } from '../valid-notification-pull-request-review'
+import { useExternalCredentialHelperKey } from '../use-external-credential-helper'
 import { getUserAgent } from '../http'
 import { getHooksEnvEnabled } from '../hooks/config'
 import { enableNewStatsEndpoint } from '../feature-flag'
 import { parseModelKey } from '../copilot/byok'
 import { DefaultCopilotModel } from '../stores/copilot-store'
 import { getSystemNotificationsPermission } from '../notifications/notification-permission'
-import { TokenRefreshEvent } from '../credential-sessions'
+import type { TokenRefreshEvent } from '../credential-sessions'
 
 type PullRequestReviewStatFieldInfix =
   | 'Approved'
@@ -493,18 +499,7 @@ interface IOptInStatusPing {
   readonly previousOptInValue: boolean | null
 }
 
-type StatsPayload = DailyStats | IOptInStatusPing
-
-interface ITelemetryEvent {
-  readonly app: 'desktop'
-  readonly event_type: 'usage' | 'ping'
-  readonly dimensions: Readonly<Record<string, string>>
-  readonly measures?: Readonly<Record<string, number>>
-}
-
-interface ITelemetryPayload {
-  readonly events: ReadonlyArray<ITelemetryEvent>
-}
+export type StatsPayload = DailyStats | IOptInStatusPing
 
 /**
  * Testable interface for StatsStore
@@ -515,134 +510,6 @@ interface ITelemetryPayload {
  */
 export interface IStatsStore {
   increment: (k: keyof NumericMeasures, n?: number) => Promise<void>
-}
-
-function stringifyDimensions<
-  T extends { readonly [K in keyof T]: string | boolean | null }
->(dimensions: T): Readonly<Record<string, string>> {
-  return Object.fromEntries(
-    Object.entries(dimensions).map(([key, value]) => [key, String(value)])
-  )
-}
-
-/**
- * Transform the flat payload accepted by Central into CAFE's TelemetryAPI
- * event format. CAFE expects `eventType` as `event_type`, dimensions encoded
- * as strings, and measures encoded as integers inside an `events` array.
- * Central previously performed the string conversion and integer rounding
- * server-side, so the CAFE payload must perform those conversions here.
- *
- * This conversion stays at the HTTP boundary so the legacy Central path can
- * continue sending the original payload unchanged.
- */
-export function buildStatsPayload(body: StatsPayload): ITelemetryPayload {
-  if (body.eventType === 'ping') {
-    return {
-      events: [
-        {
-          app: 'desktop',
-          event_type: body.eventType,
-          dimensions: stringifyDimensions({
-            optIn: body.optIn,
-            previousOptInValue: body.previousOptInValue,
-          }),
-        },
-      ],
-    }
-  }
-
-  const {
-    eventType,
-    version,
-    osVersion,
-    platform,
-    architecture,
-    guid,
-    theme,
-    selectedTerminalEmulator,
-    selectedTextEditor,
-    diffMode,
-    dotComAccount,
-    enterpriseAccount,
-    usesShortLivedToken,
-    notificationsEnabled,
-    notificationsPermission,
-    launchedFromApplicationsFolder,
-    linkUnderlinesVisible,
-    diffCheckMarksVisible,
-    useExternalCredentialHelper,
-    filteringChangesEnabled,
-    gitHooksEnvEnabled,
-    copilotConflictResolutionModel,
-    active,
-    tutorialStarted,
-    tutorialRepoCreated,
-    tutorialEditorInstalled,
-    tutorialBranchCreated,
-    tutorialFileEdited,
-    tutorialCommitCreated,
-    tutorialBranchPushed,
-    tutorialPrCreated,
-    tutorialCompleted,
-    mainReadyTime,
-    loadTime,
-    rendererReadyTime,
-    ...remainingMeasures
-  } = body
-
-  // Central converted dimension values to strings for us.
-  const dimensions = stringifyDimensions({
-    version,
-    osVersion,
-    platform,
-    architecture,
-    guid,
-    theme,
-    selectedTerminalEmulator,
-    selectedTextEditor,
-    diffMode,
-    dotComAccount,
-    enterpriseAccount,
-    usesShortLivedToken,
-    notificationsEnabled,
-    notificationsPermission,
-    launchedFromApplicationsFolder,
-    linkUnderlinesVisible,
-    diffCheckMarksVisible,
-    useExternalCredentialHelper: useExternalCredentialHelper ?? null,
-    filteringChangesEnabled,
-    gitHooksEnvEnabled,
-    copilotConflictResolutionModel,
-    active,
-    tutorialStarted,
-    tutorialRepoCreated,
-    tutorialEditorInstalled,
-    tutorialBranchCreated,
-    tutorialFileEdited,
-    tutorialCommitCreated,
-    tutorialBranchPushed,
-    tutorialPrCreated,
-    tutorialCompleted,
-  })
-
-  // Central rounded decimal measures to integers for us.
-  const measures = {
-    ...remainingMeasures,
-    mainReadyTime: Math.round(mainReadyTime),
-    loadTime: Math.round(loadTime),
-    rendererReadyTime: Math.round(rendererReadyTime),
-  }
-
-  return {
-    events: [
-      {
-        app: 'desktop',
-        event_type: eventType,
-        dimensions,
-        measures,
-      },
-    ],
-  }
 }
 
 const defaultPostImplementation = (body: StatsPayload) => {
@@ -1446,7 +1313,7 @@ export class StatsStore implements IStatsStore {
 
   public increment = (k: keyof NumericMeasures, n = 1) =>
     this.updateDailyMeasures(
-      m => ({ [k]: m[k] + n } as Pick<IDailyMeasures, keyof NumericMeasures>)
+      m => ({ [k]: m[k] + n }) as Pick<IDailyMeasures, keyof NumericMeasures>
     )
 
   /**

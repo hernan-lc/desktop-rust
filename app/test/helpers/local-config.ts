@@ -1,5 +1,5 @@
 import { Repository } from '../../src/models/repository'
-import { exec } from 'dugite'
+import { exec } from './host-git-exec'
 
 export async function setupLocalConfig(
   repository: Repository,

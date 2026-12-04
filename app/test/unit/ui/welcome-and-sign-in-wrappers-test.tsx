@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { afterEach, beforeEach, describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import * as React from 'react'
 
 import type {
@@ -101,12 +101,15 @@ describe('welcome and sign-in wrappers', () => {
       PopupType.SignIn,
     ]
     const closedTypes: Array<PopupType | undefined> = []
-    t.mock.method(dispatcher, 'closePopup', (type?: PopupType) => {
-      closedTypes.push(type)
-      if (popupStack[popupStack.length - 1] === type) {
-        popupStack.pop()
-      }
-    })
+    const closePopup = vi
+      .spyOn(dispatcher, 'closePopup')
+      .mockImplementation((type?: PopupType) => {
+        closedTypes.push(type)
+        if (popupStack[popupStack.length - 1] === type) {
+          popupStack.pop()
+        }
+      })
+    t.onTestFinished(() => closePopup.mockRestore())
     const onDismissed = () => {
       popupStack.pop()
     }
@@ -147,9 +150,12 @@ describe('welcome and sign-in wrappers', () => {
     const dispatcher = new TestDispatcher()
     const closedTypes: Array<PopupType | undefined> = []
     let dismissed = 0
-    t.mock.method(dispatcher, 'closePopup', (type?: PopupType) => {
-      closedTypes.push(type)
-    })
+    const closePopup = vi
+      .spyOn(dispatcher, 'closePopup')
+      .mockImplementation((type?: PopupType) => {
+        closedTypes.push(type)
+      })
+    t.onTestFinished(() => closePopup.mockRestore())
     const onDismissed = () => dismissed++
     const view = render(
       <SignInDialog
@@ -193,11 +199,11 @@ describe('welcome and sign-in wrappers', () => {
   let restoreIpcSend: (() => void) | undefined
 
   beforeEach(async () => {
-    const electron = await import('electron')
-    const previousSend = electron.ipcRenderer.send
-    electron.ipcRenderer.send = () => {}
+    const hostBridge = await import('../../../src/web/host-bridge')
+    const previousSend = hostBridge.hostIpc.send
+    hostBridge.hostIpc.send = () => {}
     restoreIpcSend = () => {
-      electron.ipcRenderer.send = previousSend
+      hostBridge.hostIpc.send = previousSend
     }
   })
 

@@ -1,7 +1,7 @@
 import { getCopilotAccountCacheKey } from '../../../src/lib/stores/copilot-store'
 import { TokenStore } from '../../../src/lib/stores/token-store'
 import assert from 'node:assert/strict'
-import { describe, it, TestContext } from 'node:test'
+import { describe, it, TestContext, vi } from 'vitest'
 import { access, readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { AccountsStore } from '../../../src/lib/stores/accounts-store'
@@ -44,8 +44,8 @@ async function credentialHarness(t: TestContext) {
     () => now
   )
   const h = await createAssistedCommitRunHarness(t, accountsStore)
-  h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
-  h.appStore['updateCopilotQuotaSnapshotsForCurrentAccount'] = () => {}
+  h.appStore['copilotModelsProjection'].updateForCurrentAccount = () => {}
+  h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
   h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
   const original = h.appStore['accounts'][0]
   const account = await accountsStore.addAccount(original, {
@@ -64,8 +64,8 @@ async function credentialHarness(t: TestContext) {
 async function assignedAccountHarness(t: TestContext) {
   const h = await createAssistedCommitRunHarness(t)
   h.appStore['updateRepositorySelectionAfterRepositoriesChanged'] = () => {}
-  h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
-  h.appStore['updateCopilotQuotaSnapshotsForCurrentAccount'] = () => {}
+  h.appStore['copilotModelsProjection'].updateForCurrentAccount = () => {}
+  h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
   h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
   const original = h.appStore['accounts'][0]
   const other = await h.stores.accountsStore.addAccount(
@@ -118,7 +118,7 @@ describe('assisted runs with repository-assigned accounts', () => {
       h.request(h.repository)
     )
     assert.equal(result.kind, 'local-ready')
-    assert.equal(h.propose.mock.calls[0].arguments[0], h.other)
+    assert.equal(h.propose.mock.calls[0][0], h.other)
     assert.deepEqual(
       h.appStore['gitStoreCache'].get(h.repository).repository,
       updated
@@ -138,7 +138,7 @@ describe('assisted runs with repository-assigned accounts', () => {
       request
     )
     assert.equal(result.kind, 'error')
-    assert.equal(h.propose.mock.callCount(), 0)
+    assert.equal(h.propose.mock.calls.length, 0)
     assert.equal(await count(h.repository), 1)
   })
 
@@ -146,7 +146,7 @@ describe('assisted runs with repository-assigned accounts', () => {
     const h = await assignedAccountHarness(t)
     const entered = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       entered.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -170,14 +170,14 @@ describe('assisted runs with repository-assigned accounts', () => {
     assert.equal(result.kind, 'error')
     assert.equal(h.appStore['accounts'].length, 2)
     assert.equal(await count(h.repository), 1)
-    assert.equal(h.commits.mock.callCount(), 0)
+    assert.equal(h.commits.mock.calls.length, 0)
   })
 
   it('rolls back earlier native commits after its repository is assigned to another signed-in account', async t => {
     const h = await assignedAccountHarness(t)
     const originalHead = await rawGit(h.repository, ['rev-parse', 'HEAD'])
     const originalIndex = await optionalBytes(await indexPath(h.repository))
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const progress = h.assisted.context.progress.bind(h.assisted.context)
@@ -212,7 +212,7 @@ describe('assisted runs with repository-assigned accounts', () => {
       await readFile(join(h.repository.path, 'two'), 'utf8'),
       'selected two\n'
     )
-    assert.equal(h.commits.mock.callCount(), 0)
+    assert.equal(h.commits.mock.calls.length, 0)
   })
 
   it('refreshes background deferred work with the current assigned repository snapshot', async t => {
@@ -233,14 +233,13 @@ describe('assisted runs with repository-assigned accounts', () => {
       h.repository,
       h.other.login
     )
-    const load = t.mock.method(
-      h.appStore,
-      '_loadChangedFilesForCurrentSelection',
-      async () => {}
-    )
+    const load = vi
+      .spyOn(h.appStore, '_loadChangedFilesForCurrentSelection')
+      .mockImplementation(async () => {})
+    t.onTestFinished(() => load.mockRestore())
     await h.assisted.readers.resumeHistory(h.repository)
-    assert.equal(load.mock.callCount(), 1)
-    assert.deepEqual(load.mock.calls[0].arguments[0], updated)
+    assert.equal(load.mock.calls.length, 1)
+    assert.deepEqual(load.mock.calls[0][0], updated)
   })
 })
 
@@ -258,7 +257,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
       if (phase === 'first-click') {
         await h.rotate()
       } else {
-        h.propose.mock.mockImplementation(async (original, analysis) => {
+        h.propose.mockImplementation(async (original, analysis) => {
           assert.strictEqual(original, h.account)
           await h.rotate()
           return wholeSelectionResponse(analysis)
@@ -271,7 +270,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
       assert.equal(result.kind, 'local-ready')
       assert.equal(h.renewals(), 1)
       assert.equal(h.appStore['accounts'][0].token, 'rotated-access-1')
-      assert.equal(h.propose.mock.callCount(), 1)
+      assert.equal(h.propose.mock.calls.length, 1)
       assert.equal(await count(repository), 2)
       assert.equal(h.state(repository).changesState.assistedCommit.kind, 'idle')
     })
@@ -284,7 +283,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
       await writeFile(join(source.path, 'two'), 'selected two\n')
       const h = await credentialHarness(t)
       const repository = await h.register(source)
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         splitResponse(analysis)
       )
       const originalHead = await rawGit(repository, ['rev-parse', 'HEAD'])
@@ -348,7 +347,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
       if (phase === 'first-click') {
         await replace()
       } else {
-        h.propose.mock.mockImplementation(async (_account, analysis) => {
+        h.propose.mockImplementation(async (_account, analysis) => {
           await replace()
           return wholeSelectionResponse(analysis)
         })
@@ -366,8 +365,8 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
         )
       }
       assert.equal(await count(repository), 1)
-      assert.equal(h.commits.mock.callCount(), 0)
-      assert.equal(h.propose.mock.callCount(), phase === 'first-click' ? 0 : 1)
+      assert.equal(h.commits.mock.calls.length, 0)
+      assert.equal(h.propose.mock.calls.length, phase === 'first-click' ? 0 : 1)
     })
   }
 
@@ -376,20 +375,19 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     h.dispatcher.updateCommitOptions(repository, { allowEmptyCommit: true })
-    const bind = t.mock.method(
-      h.stores.accountsStore,
-      'createTokenGetter',
-      () => {
+    const bind = vi
+      .spyOn(h.stores.accountsStore, 'createTokenGetter')
+      .mockImplementation(() => {
         throw new Error('Empty commits must not look up credentials')
-      }
-    )
+      })
+    t.onTestFinished(() => bind.mockRestore())
     const result = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
     )
     assert.equal(result.kind, 'local-ready')
-    assert.equal(bind.mock.callCount(), 0)
-    assert.equal(h.propose.mock.callCount(), 0)
+    assert.equal(bind.mock.calls.length, 0)
+    assert.equal(h.propose.mock.calls.length, 0)
     assert.equal(
       await rawGit(repository, ['log', '-1', '--format=%s']),
       'Empty commit'
@@ -407,7 +405,7 @@ describe('assisted runs on upstream credential and worktree APIs', () => {
     }
     const entered = deferred<void>()
     const finish = deferred<void>()
-    t.after(() => finish.resolve())
+    t.onTestFinished(() => finish.resolve())
     h.appStore['_refreshWorktrees'] = async () => {}
     h.appStore['_checkoutBranch'] = async () => {
       entered.resolve()
@@ -474,7 +472,7 @@ describe('assisted run account and BYOK authorization', () => {
     const repository = await h.register(source)
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -507,8 +505,8 @@ describe('assisted run account and BYOK authorization', () => {
         authKind: 'none' as const,
         models: [{ id: 'synthetic-model', name: 'Synthetic model' }],
       }
-      h.appStore['byokProviders'] = [provider]
-      h.appStore['selectedCopilotModelsByAccount'] = new Map([
+      h.appStore['copilotByok']['providers'] = [provider]
+      h.appStore['copilotSelections']['selectionsByAccount'] = new Map([
         [
           getCopilotAccountCacheKey(makeCopilotAccount()),
           {
@@ -521,7 +519,7 @@ describe('assisted run account and BYOK authorization', () => {
         repository,
         h.request(repository)
       )
-      h.appStore['byokProviders'] =
+      h.appStore['copilotByok']['providers'] =
         change === 'deleted'
           ? []
           : [{ ...provider, baseUrl: 'http://127.0.0.1:2' }]
@@ -530,7 +528,7 @@ describe('assisted run account and BYOK authorization', () => {
         request
       )
       assert.strictEqual(outcome.kind, 'error')
-      assert.strictEqual(h.propose.mock.callCount(), 0)
+      assert.strictEqual(h.propose.mock.calls.length, 0)
       assert.strictEqual(await count(repository), 1)
     })
   }
@@ -549,10 +547,18 @@ describe('assisted run account and BYOK authorization', () => {
         authKind: 'apiKey' as const,
         models: [{ id: 'synthetic-model', name: 'Synthetic model' }],
       }
-      t.mock.method(TokenStore, 'getItem', async () => 'synthetic-key')
-      t.mock.method(TokenStore, 'deleteItem', async () => true)
-      h.appStore['byokProviders'] = [provider]
-      h.appStore['selectedCopilotModelsByAccount'] = new Map([
+      const getItem = vi
+        .spyOn(TokenStore, 'getItem')
+        .mockResolvedValue('synthetic-key')
+      const deleteItem = vi
+        .spyOn(TokenStore, 'deleteItem')
+        .mockResolvedValue(true)
+      t.onTestFinished(() => {
+        getItem.mockRestore()
+        deleteItem.mockRestore()
+      })
+      h.appStore['copilotByok']['providers'] = [provider]
+      h.appStore['copilotSelections']['selectionsByAccount'] = new Map([
         [
           getCopilotAccountCacheKey(makeCopilotAccount()),
           {
@@ -563,7 +569,7 @@ describe('assisted run account and BYOK authorization', () => {
       ])
       const entered = deferred<void>()
       const finish = deferred<void>()
-      h.propose.mock.mockImplementation(async (_account, analysis) => {
+      h.propose.mockImplementation(async (_account, analysis) => {
         entered.resolve()
         await finish.promise
         return wholeSelectionResponse(analysis)
@@ -601,8 +607,8 @@ describe('assisted run account and BYOK authorization', () => {
       authKind: 'none' as const,
       models: [{ id: 'synthetic-model', name: 'Synthetic model' }],
     }
-    h.appStore['byokProviders'] = [provider]
-    h.appStore['selectedCopilotModelsByAccount'] = new Map([
+    h.appStore['copilotByok']['providers'] = [provider]
+    h.appStore['copilotSelections']['selectionsByAccount'] = new Map([
       [
         getCopilotAccountCacheKey(makeCopilotAccount()),
         {
@@ -611,7 +617,7 @@ describe('assisted run account and BYOK authorization', () => {
         },
       ],
     ])
-    h.propose.mock.mockImplementation(async (_account, analysis) =>
+    h.propose.mockImplementation(async (_account, analysis) =>
       splitResponse(analysis)
     )
     const progress = h.assisted.context['progress'].bind(h.assisted.context)
@@ -638,6 +644,6 @@ describe('assisted run account and BYOK authorization', () => {
       await optionalBytes(await indexPath(repository)),
       index
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 })

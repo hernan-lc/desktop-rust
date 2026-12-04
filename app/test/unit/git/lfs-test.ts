@@ -1,4 +1,5 @@
-import { describe, it } from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import * as Path from 'path'
 import { writeFile } from 'fs/promises'
@@ -8,12 +9,19 @@ import {
   setupEmptyRepository,
 } from '../../helpers/repositories'
 import { Repository } from '../../../src/models/repository'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import {
   isUsingLFS,
   isTrackedByLFS,
   filesNotTrackedByLFS,
 } from '../../../src/lib/git/lfs'
+
+// The Rust backend runs the system Git, which needs git-lfs installed to track
+// paths; the Node path uses the git-lfs that dugite bundles.
+const systemLFSMissing =
+  process.env.DESKTOP_TEST_RUST_BACKEND === '1' &&
+  spawnSync('git', ['lfs', 'version']).status !== 0
+const itWithLFS = it.skipIf(systemLFSMissing)
 
 describe('git-lfs', () => {
   describe('isUsingLFS', () => {
@@ -25,7 +33,7 @@ describe('git-lfs', () => {
       assert(!usingLFS)
     })
 
-    it('returns true if LFS is tracking a path', async t => {
+    itWithLFS('returns true if LFS is tracking a path', async t => {
       const path = await setupFixtureRepository(t, 'test-repo')
       const repository = new Repository(path, -1, null, false)
 
@@ -50,21 +58,24 @@ describe('git-lfs', () => {
       assert(!usingLFS)
     })
 
-    it('returns true if LFS tracks a path alongside a non-LFS Git filter', async t => {
-      const repository = await setupEmptyRepository(t)
-      const attributesPath = Path.join(
-        repository.path,
-        '.git',
-        'info',
-        'attributes'
-      )
+    itWithLFS(
+      'returns true if LFS tracks a path alongside a non-LFS Git filter',
+      async t => {
+        const repository = await setupEmptyRepository(t)
+        const attributesPath = Path.join(
+          repository.path,
+          '.git',
+          'info',
+          'attributes'
+        )
 
-      await writeFile(attributesPath, '* filter=annex\n')
-      await exec(['lfs', 'track', '*.psd'], repository.path)
+        await writeFile(attributesPath, '* filter=annex\n')
+        await exec(['lfs', 'track', '*.psd'], repository.path)
 
-      const usingLFS = await isUsingLFS(repository)
-      assert(usingLFS)
-    })
+        const usingLFS = await isUsingLFS(repository)
+        assert(usingLFS)
+      }
+    )
   })
 
   describe('isTrackedByLFS', () => {

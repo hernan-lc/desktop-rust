@@ -1,7 +1,8 @@
 import assert from 'node:assert'
 import { mkdir, realpath, writeFile } from 'fs/promises'
 import * as Path from 'path'
-import { describe, it, TestContext } from 'node:test'
+import { afterEach, describe, it, TestContext, vi } from 'vitest'
+import { mockMethod } from '../../helpers/mock-method'
 import * as React from 'react'
 
 import { API, IAPIRepositoryCloneInfo } from '../../../src/lib/api'
@@ -19,6 +20,8 @@ import { createTempDirectory } from '../../helpers/temp'
 import { fireEvent, render, screen, waitFor } from '../../helpers/ui/render'
 import { protectAssistedCommitResources } from '../../../src/lib/git/repository-operation'
 
+afterEach(() => vi.restoreAllMocks())
+
 const applicationPathError =
   'The local path cannot end in .app on macOS. Choose a different folder name to avoid creating an application bundle.'
 
@@ -27,15 +30,15 @@ async function renderCloneDialog(
   initialURL = 'https://example.com/owner/repository.git',
   darwin = true
 ) {
-  const electron = await import('electron')
+  const hostBridge = await import('../../../src/web/host-bridge')
   const originalDarwin = __DARWIN__
-  const originalSend = electron.ipcRenderer.send
+  const originalSend = hostBridge.hostIpc.send
   const originalDefaultDir = localStorage.getItem('last-clone-location')
   Object.assign(globalThis, { __DARWIN__: darwin })
-  electron.ipcRenderer.send = () => {}
-  t.after(() => {
+  hostBridge.hostIpc.send = () => {}
+  t.onTestFinished(() => {
     Object.assign(globalThis, { __DARWIN__: originalDarwin })
-    electron.ipcRenderer.send = originalSend
+    hostBridge.hostIpc.send = originalSend
     if (originalDefaultDir === null) {
       localStorage.removeItem('last-clone-location')
     } else {
@@ -45,22 +48,22 @@ async function renderCloneDialog(
 
   const directory = await createTempDirectory(t)
   setDefaultDir(directory)
-  const clone = t.mock.fn<Dispatcher['clone']>()
+  const clone = vi.fn<Dispatcher['clone']>()
   const dispatcher: Pick<Dispatcher, 'clone' | 'closeFoldout'> = {
     clone,
-    closeFoldout: t.mock.fn<Dispatcher['closeFoldout']>(),
+    closeFoldout: vi.fn<Dispatcher['closeFoldout']>(),
   }
   const element = (
     <CloneRepository
       dispatcher={dispatcher as Dispatcher}
-      onDismissed={t.mock.fn()}
+      onDismissed={vi.fn()}
       accounts={[]}
       initialURL={initialURL}
       selectedTab={CloneRepositoryTab.Generic}
       selectedAccount={null}
-      onTabSelected={t.mock.fn()}
+      onTabSelected={vi.fn()}
       apiRepositories={new Map()}
-      onRefreshRepositories={t.mock.fn()}
+      onRefreshRepositories={vi.fn()}
       isTopMost={true}
     />
   )
@@ -164,8 +167,8 @@ describe('CloneRepository path validation', () => {
   it('validates a path chosen through the macOS directory picker', async t => {
     const { directory, pathInput, cloneButton } = await renderCloneDialog(t)
     const path = Path.join(directory, 'chosen.app')
-    const electron = await import('electron')
-    t.mock.method(electron.ipcRenderer, 'invoke', async (channel: string) => {
+    const hostBridge = await import('../../../src/web/host-bridge')
+    mockMethod(hostBridge.hostIpc, 'invoke', async (channel: string) => {
       assert.strictEqual(channel, 'show-save-dialog')
       return path
     })
@@ -180,9 +183,8 @@ describe('CloneRepository path validation', () => {
   })
 
   it('does not dispatch a clone when an invalid path is submitted directly', async t => {
-    const { directory, pathInput, container, clone } = await renderCloneDialog(
-      t
-    )
+    const { directory, pathInput, container, clone } =
+      await renderCloneDialog(t)
     fireEvent.change(pathInput, {
       target: { value: Path.join(directory, 'repository.app') },
     })
@@ -194,7 +196,7 @@ describe('CloneRepository path validation', () => {
       assert.ok(screen.getByText(applicationPathError))
       assert.strictEqual(container.querySelector('.dialog-header .spin'), null)
     })
-    assert.strictEqual(clone.mock.callCount(), 0)
+    assert.strictEqual(clone.mock.calls.length, 0)
   })
 
   it('preserves existing non-empty directory validation', async t => {
@@ -218,7 +220,7 @@ describe('CloneRepository path validation', () => {
       view.directory,
       await realpath(view.directory),
     ])
-    t.after(() => protection.release())
+    t.onTestFinished(() => protection.release())
     const path = Path.join(view.directory, 'protected-clone')
     fireEvent.change(view.pathInput, { target: { value: path } })
     const message =
@@ -234,7 +236,7 @@ describe('CloneRepository path validation', () => {
         true
       )
     )
-    assert.strictEqual(view.clone.mock.callCount(), 0)
+    assert.strictEqual(view.clone.mock.calls.length, 0)
     protection.release()
     view.rerender(React.cloneElement(view.element))
     await waitFor(() =>
@@ -256,8 +258,8 @@ describe('CloneRepository path validation', () => {
     assert.ok(form)
     fireEvent.submit(form)
 
-    await waitFor(() => assert.strictEqual(clone.mock.callCount(), 1))
-    assert.deepStrictEqual(clone.mock.calls[0].arguments, [
+    await waitFor(() => assert.strictEqual(clone.mock.calls.length, 1))
+    assert.deepStrictEqual(clone.mock.calls[0], [
       url,
       path,
       { defaultBranch: undefined },
@@ -281,7 +283,7 @@ describe('CloneRepository path validation', () => {
 
 describe('CloneRepository URL tab without an accessible account', () => {
   function mockInaccessibleRepository(t: TestContext) {
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({ fetchRepositoryCloneInfo: async () => null })
     )
   }
@@ -298,8 +300,8 @@ describe('CloneRepository URL tab without an accessible account', () => {
     assert.ok(form)
     fireEvent.submit(form)
 
-    await waitFor(() => assert.strictEqual(clone.mock.callCount(), 1))
-    assert.deepStrictEqual(clone.mock.calls[0].arguments, [
+    await waitFor(() => assert.strictEqual(clone.mock.calls.length, 1))
+    assert.deepStrictEqual(clone.mock.calls[0], [
       url,
       pathInput.value,
       { defaultBranch: undefined },
@@ -322,7 +324,7 @@ describe('CloneRepository URL tab without an accessible account', () => {
     await waitFor(() =>
       assert.ok(screen.getByText(/We couldn't find that repository/))
     )
-    assert.strictEqual(clone.mock.callCount(), 0)
+    assert.strictEqual(clone.mock.calls.length, 0)
   })
 })
 
@@ -384,27 +386,27 @@ describe('CloneRepository GitHub tab account changes', () => {
   ) {
     const originalResizeObserver = window.ResizeObserver
     Object.assign(window, { ResizeObserver: SizedResizeObserver })
-    const electron = await import('electron')
-    const originalSend = electron.ipcRenderer.send
-    electron.ipcRenderer.send = () => {}
-    t.after(() => {
+    const hostBridge = await import('../../../src/web/host-bridge')
+    const originalSend = hostBridge.hostIpc.send
+    hostBridge.hostIpc.send = () => {}
+    t.onTestFinished(() => {
       Object.assign(window, { ResizeObserver: originalResizeObserver })
-      electron.ipcRenderer.send = originalSend
+      hostBridge.hostIpc.send = originalSend
     })
-    t.mock.method(API, 'fromAccount', () =>
+    mockMethod(API, 'fromAccount', () =>
       createMockAPI({ fetchRepositoryCloneInfo })
     )
     setDefaultDir(await createTempDirectory(t))
 
-    const clone = t.mock.fn<Dispatcher['clone']>()
+    const clone = vi.fn<Dispatcher['clone']>()
     const changeCloneRepositoriesAccount =
-      t.mock.fn<Dispatcher['changeCloneRepositoriesAccount']>()
+      vi.fn<Dispatcher['changeCloneRepositoriesAccount']>()
     const dispatcher: Pick<
       Dispatcher,
       'clone' | 'closeFoldout' | 'changeCloneRepositoriesAccount'
     > = {
       clone,
-      closeFoldout: t.mock.fn<Dispatcher['closeFoldout']>(),
+      closeFoldout: vi.fn<Dispatcher['closeFoldout']>(),
       changeCloneRepositoriesAccount,
     }
     const element = (
@@ -413,14 +415,14 @@ describe('CloneRepository GitHub tab account changes', () => {
     ) => (
       <CloneRepository
         dispatcher={dispatcher as Dispatcher}
-        onDismissed={t.mock.fn()}
+        onDismissed={vi.fn()}
         accounts={accounts}
         initialURL={null}
         selectedTab={CloneRepositoryTab.GitHub}
-        onTabSelected={t.mock.fn()}
+        onTabSelected={vi.fn()}
         selectedAccount={selectedAccount}
         apiRepositories={apiRepositories}
-        onRefreshRepositories={t.mock.fn()}
+        onRefreshRepositories={vi.fn()}
         isTopMost={true}
       />
     )
@@ -518,7 +520,7 @@ describe('CloneRepository GitHub tab account changes', () => {
       screen.getByRole('option', { name: /@bob/, hidden: true })
     )
     fireEvent.click(bobItem)
-    assert.strictEqual(changeCloneRepositoriesAccount.mock.callCount(), 1)
+    assert.strictEqual(changeCloneRepositoriesAccount.mock.calls.length, 1)
 
     await waitFor(() => {
       const input = screen.getByPlaceholderText('Filter your repositories')
@@ -575,8 +577,8 @@ describe('CloneRepository GitHub tab account changes', () => {
       defaultBranch: 'main',
     })
 
-    await waitFor(() => assert.strictEqual(clone.mock.callCount(), 1))
-    const [url, , options] = clone.mock.calls[0].arguments
+    await waitFor(() => assert.strictEqual(clone.mock.calls.length, 1))
+    const [url, , options] = clone.mock.calls[0]
     assert.strictEqual(url, 'https://github.com/alice/a.git')
     assert.deepStrictEqual(options, {
       defaultBranch: 'main',

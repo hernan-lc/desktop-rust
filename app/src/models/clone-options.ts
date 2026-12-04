@@ -9,9 +9,20 @@ export type CloneOptions = {
   /**
    * The account to authenticate with, since the repository being cloned
    * can't be resolved to an account assignment yet. The endpoint must match
-   * the one being cloned from. See `IGitExecutionOptions.fallbackAccount`.
+   * the one being cloned from.
    */
   readonly fallbackAccount?: IAccountIdentity
+
+  /**
+   * A verified account whose stored credentials the host may use for this
+   * clone's HTTPS transport. When present it replaces renderer trampoline
+   * credentials entirely.
+   */
+  readonly account?: {
+    readonly endpoint: string
+    readonly login: string
+    readonly id: number
+  }
 }
 
 /** Options for cloning a repository through the app. */

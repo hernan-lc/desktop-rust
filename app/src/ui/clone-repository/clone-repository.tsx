@@ -1,4 +1,3 @@
-import * as Path from 'path'
 import * as React from 'react'
 import { Dispatcher } from '../dispatcher'
 import { getDefaultDir, setDefaultDir } from '../lib/default-dir'
@@ -30,13 +29,18 @@ import { merge } from '../../lib/merge'
 import { ClickSource } from '../lib/list'
 import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
 import { showOpenDialog, showSaveDialog } from '../main-process-proxy'
-import { readdir } from 'fs/promises'
 import { isTopMostDialog } from '../dialog/is-top-most'
-import memoizeOne from 'memoize-one'
+import { memoizeOne } from '../../lib/memoize-one'
+import {
+  hostPathParentDirectory,
+  joinUserHostPath,
+  platformPathBasename,
+} from '../../lib/path-basename'
 import { groupAccountsByHost } from '../../lib/group-accounts-by-host'
 import { SignInResult } from '../../lib/stores/sign-in-store'
 import { LinkButton } from '../lib/link-button'
 import { Row } from '../lib/row'
+import { backend } from '../../backend/client'
 import {
   canonicalMutationPath,
   isRepositoryAffectedByAssistedCommit,
@@ -201,6 +205,7 @@ export class CloneRepository extends React.Component<
   )
 
   private mounted = false
+  private pathValidationGeneration = 0
 
   /**
    * The account whose repositories the GitHub tab's selection and filter
@@ -277,6 +282,7 @@ export class CloneRepository extends React.Component<
 
   public componentWillUnmount(): void {
     this.mounted = false
+    this.pathValidationGeneration++
     this.checkIsTopMostDialog(false)
   }
 
@@ -611,6 +617,8 @@ export class CloneRepository extends React.Component<
   }
 
   private validatePath = async () => {
+    const generation = ++this.pathValidationGeneration
+    const tab = this.props.selectedTab
     const tabState = this.getSelectedTabState()
     const { path, url, error } = tabState
     const { initialPath } = this.state
@@ -627,7 +635,11 @@ export class CloneRepository extends React.Component<
       // We only care about the result if the path hasn't
       // changed since we went async
       const newTabState = this.getSelectedTabState()
-      if (newTabState.path === path) {
+      if (
+        generation === this.pathValidationGeneration &&
+        this.props.selectedTab === tab &&
+        newTabState.path === path
+      ) {
         this.setSelectedTabState({ error: pathValidation, path })
       }
     }
@@ -658,7 +670,7 @@ export class CloneRepository extends React.Component<
     const safeName = lastParsedIdentifier
       ? sanitizeCloneName(lastParsedIdentifier.name)
       : null
-    const directory = safeName ? Path.join(path, safeName) : path
+    const directory = safeName ? joinUserHostPath(path, safeName) : path
 
     this.setSelectedTabState(
       { path: directory, error: null },
@@ -706,12 +718,12 @@ export class CloneRepository extends React.Component<
     const dirPath = tabState.path
     if (lastParsedIdentifier) {
       if (safeName) {
-        newPath = Path.join(Path.dirname(dirPath), safeName)
+        newPath = joinUserHostPath(hostPathParentDirectory(dirPath), safeName)
       } else {
-        newPath = Path.dirname(dirPath)
+        newPath = hostPathParentDirectory(dirPath)
       }
     } else if (safeName) {
-      newPath = Path.join(dirPath, safeName)
+      newPath = joinUserHostPath(dirPath, safeName)
     } else {
       newPath = dirPath
     }
@@ -736,7 +748,7 @@ export class CloneRepository extends React.Component<
 
     if (
       __DARWIN__ &&
-      Path.basename(Path.resolve(path)).toLowerCase().endsWith('.app')
+      platformPathBasename(path).toLowerCase().endsWith('.app')
     ) {
       return new Error(
         'The local path cannot end in .app on macOS. Choose a different folder name to avoid creating an application bundle.'
@@ -744,8 +756,39 @@ export class CloneRepository extends React.Component<
     }
 
     try {
+      const generation = this.pathValidationGeneration
+      const tab = this.props.selectedTab
+      {
+        // This is a UI hint only; Git still checks the destination when it
+        // starts, as files or links can change after this request completes.
+        const status = await backend().cloneDestinationStatus(path)
+        if (status === 'dangling_symlink') {
+          return new Error(
+            'A broken symbolic link already exists at this path. Choose a different folder.'
+          )
+        }
+        if (status === 'not_directory') {
+          return new Error(
+            'There is already a file with this name. Git can only clone to a folder.'
+          )
+        }
+        if (status === 'not_empty') {
+          return new Error(
+            'This folder contains files. Git can only clone to empty folders.'
+          )
+        }
+        if (status === 'unreadable') {
+          return new Error(
+            'Unable to read path on disk. Please check the path and try again.'
+          )
+        }
+      }
       const canonical = await canonicalMutationPath(path)
-      if (this.getSelectedTabState().path === path) {
+      if (
+        generation === this.pathValidationGeneration &&
+        this.props.selectedTab === tab &&
+        this.getSelectedTabState().path === path
+      ) {
         this.validatedClonePath = { path, canonical }
       }
       if (isRepositoryAffectedByAssistedCommit(canonical)) {
@@ -753,15 +796,7 @@ export class CloneRepository extends React.Component<
           'Finish or cancel the assisted commit run before cloning into this directory.'
         )
       }
-      const directoryFiles = await readdir(path)
-
-      if (directoryFiles.length === 0) {
-        return null
-      } else {
-        return new Error(
-          'This folder contains files. Git can only clone to empty folders.'
-        )
-      }
+      return null
     } catch (error) {
       if (error.code === 'ENOTDIR') {
         // path refers to a file or other file system entry
@@ -826,13 +861,12 @@ export class CloneRepository extends React.Component<
   }
 
   private clone = async () => {
-    this.setState({ loading: true })
-
     // Capture what's being cloned before going async, so that changes made
     // while the clone is being prepared can't mix one account's repository
     // with another account.
     const request = this.getCloneRequest()
     const { path } = request
+    this.setState({ loading: true })
 
     if (path == null) {
       const error = new Error(`Directory could not be created at this path.`)
@@ -842,6 +876,7 @@ export class CloneRepository extends React.Component<
     }
 
     const pathError = await this.validateClonePath(path)
+    if (!this.mounted) return
     if (pathError !== null) {
       this.setState({ loading: false })
       this.setSelectedTabState({ error: pathError })
@@ -849,6 +884,7 @@ export class CloneRepository extends React.Component<
     }
 
     const cloneInfo = await this.resolveCloneInfo(request)
+    if (!this.mounted) return
     if (!cloneInfo) {
       const error = new Error(
         `We couldn't find that repository. Check that you are logged in, the network is accessible, and the URL or repository alias are spelled correctly.`
@@ -861,6 +897,7 @@ export class CloneRepository extends React.Component<
     const { url, defaultBranch } = cloneInfo
 
     const currentPathError = await this.validateClonePath(path)
+    if (!this.mounted) return
     if (currentPathError !== null) {
       this.setState({ loading: false })
       this.setSelectedTabState({ error: currentPathError })
@@ -909,7 +946,7 @@ export class CloneRepository extends React.Component<
     )
     this.props.onDismissed()
 
-    setDefaultDir(Path.resolve(path, '..'))
+    setDefaultDir(hostPathParentDirectory(path))
   }
 
   private onWindowFocus = () => {

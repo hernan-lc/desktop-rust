@@ -1,23 +1,23 @@
-import {
+import type {
   IAssistedCommitHead,
   IAssistedCommitSnapshot,
 } from '../../models/assisted-commit'
-import { ICopilotAssistedCommitRequest } from '../../models/copilot-assisted-commit'
+import type { ICopilotAssistedCommitRequest } from '../../models/copilot-assisted-commit'
 import {
-  DiffSelection,
+  type DiffSelection,
   DiffSelectionType,
   DiffType,
-  IDiff,
-  ILargeTextDiff,
-  ITextDiff,
+  type IDiff,
+  type ILargeTextDiff,
+  type ITextDiff,
 } from '../../models/diff'
-import { Repository } from '../../models/repository'
+import type { Repository } from '../../models/repository'
 import {
-  WorkingDirectoryFileChange,
+  type WorkingDirectoryFileChange,
   WorkingDirectoryStatus,
 } from '../../models/status'
 import { TipState } from '../../models/tip'
-import { ChangesSelectionKind, IRepositoryState } from '../app-state'
+import { ChangesSelectionKind, type IRepositoryState } from '../app-state'
 import {
   assistedCommitInputIdentityMatches,
   getAssistedCommitInputVersions,
@@ -27,16 +27,17 @@ import { arrayEquals } from '../equality'
 import { getWorkingDirectoryDiff } from '../git'
 import {
   AssistedCommitError,
-  IAssistedCommitRecovery,
-  IAssistedCommitResult,
+  type IAssistedCommitRecovery,
+  type IAssistedCommitResult,
   readAssistedCommitHead,
 } from '../git/assisted-commit'
 import {
+  type IRepositoryGitScope,
   protectAssistedCommitResources,
   withRepositoryGitErrorPropagation,
   withRepositoryGitOperation,
 } from '../git/repository-operation'
-import { RepositoryStateCache } from '../stores/repository-state-cache'
+import type { RepositoryStateCache } from '../stores/repository-state-cache'
 import { getTipSha } from '../tip'
 
 /** Frozen inputs and verified transaction history needed to restore selection. */
@@ -57,12 +58,38 @@ export interface IAssistedCommitSelectionSource {
 
 interface IRestoredSelection {
   readonly text: string | null
+  readonly displayedDiff?: ITextDiff | ILargeTextDiff
   readonly head: IAssistedCommitHead
   readonly version: string
 }
 
+/** Compare the actual line-selection coordinates, including newline state. */
+export function sameSelectionDiff(
+  left: ITextDiff | ILargeTextDiff,
+  right: ITextDiff | ILargeTextDiff
+): boolean {
+  return (
+    left.text === right.text &&
+    left.hunks.length === right.hunks.length &&
+    left.hunks.every((hunk, index) => {
+      const other = right.hunks[index]
+      return (
+        hunk.unifiedDiffStart === other.unifiedDiffStart &&
+        hunk.header.oldStartLine === other.header.oldStartLine &&
+        hunk.header.oldLineCount === other.header.oldLineCount &&
+        hunk.header.newStartLine === other.header.newStartLine &&
+        hunk.header.newLineCount === other.header.newLineCount &&
+        hunk.lines.length === other.lines.length &&
+        hunk.lines.every((line, i) => line.equals(other.lines[i]))
+      )
+    })
+  )
+}
+
 interface ISelectionBasis {
   readonly text: string | null
+  /** Exact displayed lines, including newline markers, for native consumers. */
+  readonly displayedDiff?: ITextDiff | ILargeTextDiff
   readonly sourceSelectionType:
     | DiffSelectionType.All
     | DiffSelectionType.Partial
@@ -96,7 +123,8 @@ export class AssistedCommitSelection {
     repository: Repository,
     selectedFiles: ReadonlyArray<WorkingDirectoryFileChange> = this.cache.get(
       repository
-    ).changesState.workingDirectory.files
+    ).changesState.workingDirectory.files,
+    scope?: IRepositoryGitScope
   ): Promise<ReadonlyMap<string, ITextDiff | ILargeTextDiff>> {
     const certified = new Map<string, ITextDiff | ILargeTextDiff>()
     const files = selectedFiles.filter(
@@ -112,12 +140,14 @@ export class AssistedCommitSelection {
       if (authority?.text === null) {
         continue
       }
-      const diff = await this.getRecoveryDiff(repository, file)
+      const diff = await this.getRecoveryDiff(repository, file, scope)
       if (
         authority === undefined ||
         diff === null ||
         (diff.kind !== DiffType.Text && diff.kind !== DiffType.LargeText) ||
-        diff.text !== authority.text
+        diff.text !== authority.text ||
+        (authority.displayedDiff !== undefined &&
+          !sameSelectionDiff(authority.displayedDiff, diff))
       ) {
         throw new AssistedCommitError(
           'selection-changed',
@@ -152,7 +182,8 @@ export class AssistedCommitSelection {
   /** Certify restored masks before native manual staging consumes them. */
   public async verifyManual(
     repository: Repository,
-    files: ReadonlyArray<WorkingDirectoryFileChange>
+    files: ReadonlyArray<WorkingDirectoryFileChange>,
+    scope?: IRepositoryGitScope
   ): Promise<ReadonlyMap<string, ITextDiff | ILargeTextDiff>> {
     const restored = files.filter(file => this.restored.has(file.selection))
     if (restored.length === 0) {
@@ -177,8 +208,9 @@ export class AssistedCommitSelection {
       }
     }
     assertCurrentSelection()
-    const certified = await withRepositoryGitErrorPropagation(() =>
-      this.verifyRestored(repository, restored)
+    const certified = await withRepositoryGitErrorPropagation(
+      strictScope => this.verifyRestored(repository, restored, strictScope),
+      scope
     )
     assertCurrentSelection()
     return certified
@@ -187,61 +219,80 @@ export class AssistedCommitSelection {
   /** Bind requested masks to their original diff before snapshot capture. */
   public async verifyRequested(
     repository: Repository,
-    files: ReadonlyArray<WorkingDirectoryFileChange>
+    files: ReadonlyArray<WorkingDirectoryFileChange>,
+    scope?: IRepositoryGitScope
   ): Promise<ReadonlyArray<string>> {
     const protection = protectAssistedCommitResources(repository.path)
     try {
-      return await withRepositoryGitOperation(repository.path, 'read', () =>
-        withRepositoryGitErrorPropagation(async () => {
-          const versions = await getAssistedCommitInputVersions(
-            repository,
-            files
-          )
-          await this.verifyRestored(repository, files)
-          for (const file of files) {
-            const retained = this.bases.get(file.selection)
-            const type = file.selection.getSelectionType()
-            if (type !== DiffSelectionType.Partial && retained === undefined) {
-              continue
-            }
-            if (
-              type === DiffSelectionType.All &&
-              retained?.sourceSelectionType === DiffSelectionType.Partial
-            ) {
-              throw new AssistedCommitError(
-                'selection-changed',
-                'The original partial selection became whole-file selection during refresh. Review and reselect current changes.'
-              )
-            }
-            const basis =
-              retained?.text ?? this.restored.get(file.selection)?.text
-            const diff = await this.getRecoveryDiff(repository, file)
-            if (
-              basis === undefined ||
-              basis === null ||
-              diff === null ||
-              (diff.kind !== DiffType.Text &&
-                diff.kind !== DiffType.LargeText) ||
-              diff.text !== basis
-            ) {
-              throw new AssistedCommitError(
-                'selection-changed',
-                'The selected partial diff no longer matches its original basis. Review and reselect current changes.'
-              )
-            }
-          }
-          const current = await getAssistedCommitInputVersions(
-            repository,
-            files
-          )
-          if (!arrayEquals(versions, current)) {
-            throw new AssistedCommitError(
-              'selection-changed',
-              'Selected files changed while their selection was being verified. Review and reselect current changes.'
+      return await withRepositoryGitOperation(
+        repository.path,
+        'read',
+        () =>
+          withRepositoryGitErrorPropagation(async strictScope => {
+            const versions = await getAssistedCommitInputVersions(
+              repository,
+              files
             )
-          }
-          return versions
-        })
+            await this.verifyRestored(repository, files, strictScope)
+            for (const file of files) {
+              const retained = this.bases.get(file.selection)
+              const type = file.selection.getSelectionType()
+              if (
+                type !== DiffSelectionType.Partial &&
+                retained === undefined
+              ) {
+                continue
+              }
+              if (
+                type === DiffSelectionType.All &&
+                retained?.sourceSelectionType === DiffSelectionType.Partial
+              ) {
+                throw new AssistedCommitError(
+                  'selection-changed',
+                  'The original partial selection became whole-file selection during refresh. Review and reselect current changes.'
+                )
+              }
+              const basis =
+                retained?.text ?? this.restored.get(file.selection)?.text
+              const reviewedDiff =
+                retained?.displayedDiff ??
+                this.restored.get(file.selection)?.displayedDiff
+              const diff = await this.getRecoveryDiff(
+                repository,
+                file,
+                strictScope
+              )
+              if (
+                basis === undefined ||
+                basis === null ||
+                diff === null ||
+                (diff.kind !== DiffType.Text &&
+                  diff.kind !== DiffType.LargeText) ||
+                diff.text !== basis ||
+                (reviewedDiff !== undefined &&
+                  !sameSelectionDiff(reviewedDiff, diff))
+              ) {
+                throw new AssistedCommitError(
+                  'selection-changed',
+                  'The selected partial diff no longer matches its original basis. Review and reselect current changes.'
+                )
+              }
+            }
+            const current = await getAssistedCommitInputVersions(
+              repository,
+              files
+            )
+            if (!arrayEquals(versions, current)) {
+              throw new AssistedCommitError(
+                'selection-changed',
+                'Selected files changed while their selection was being verified. Review and reselect current changes.'
+              )
+            }
+            return versions
+          }, scope),
+        false,
+        undefined,
+        scope
       )
     } finally {
       protection.release()
@@ -250,7 +301,8 @@ export class AssistedCommitSelection {
 
   /** Preserve verified selections when cancellation happens before capture. */
   public async certifyUncaptured(
-    run: IAssistedCommitSelectionSource
+    run: IAssistedCommitSelectionSource,
+    scope?: IRepositoryGitScope
   ): Promise<void> {
     const versions = await getAssistedCommitInputVersions(
       run.repository,
@@ -269,26 +321,38 @@ export class AssistedCommitSelection {
     this.assertCapturedHead(run, head)
     const bases = new Map<
       DiffSelection,
-      { readonly index: number; readonly text: string | null }
+      {
+        readonly index: number
+        readonly text: string | null
+        readonly displayedDiff?: ITextDiff | ILargeTextDiff
+      }
     >()
     for (const [index, file] of run.request.files.entries()) {
       if (file.selection.getSelectionType() === DiffSelectionType.Partial) {
-        const diff = await this.getRecoveryDiff(run.repository, file)
+        const diff = await this.getRecoveryDiff(run.repository, file, scope)
         const originalText =
           this.bases.get(file.selection)?.text ??
           this.restored.get(file.selection)?.text
+        const reviewedDiff =
+          this.bases.get(file.selection)?.displayedDiff ??
+          this.restored.get(file.selection)?.displayedDiff
         if (
           diff === null ||
           (diff.kind !== DiffType.Text && diff.kind !== DiffType.LargeText) ||
           originalText === undefined ||
-          originalText !== diff.text
+          originalText !== diff.text ||
+          (reviewedDiff !== undefined && !sameSelectionDiff(reviewedDiff, diff))
         ) {
           throw new AssistedCommitError(
             'selection-changed',
             'The original partial diff could not be verified. Review and reselect current changes.'
           )
         }
-        bases.set(file.selection, { index, text: diff.text })
+        bases.set(file.selection, {
+          index,
+          text: diff.text,
+          displayedDiff: diff,
+        })
       } else {
         bases.set(file.selection, { index, text: null })
       }
@@ -308,6 +372,7 @@ export class AssistedCommitSelection {
     for (const [selection, basis] of bases) {
       this.restored.set(selection, {
         text: basis.text,
+        displayedDiff: basis.displayedDiff,
         head: latestHead,
         version: latestVersions[basis.index],
       })
@@ -318,22 +383,29 @@ export class AssistedCommitSelection {
   /** Read canonical diff only when the current display has identical semantics. */
   public async getRecoveryDiff(
     repository: Repository,
-    file: WorkingDirectoryFileChange
+    file: WorkingDirectoryFileChange,
+    scope?: IRepositoryGitScope
   ): Promise<IDiff | null> {
-    const canonical = await getWorkingDirectoryDiff(repository, file, false, {
-      noTextconv: true,
-    })
+    const canonical = await getWorkingDirectoryDiff(
+      repository,
+      file,
+      false,
+      { noTextconv: true },
+      scope
+    )
     const displayed = await getWorkingDirectoryDiff(
       repository,
       file,
-      this.hideWhitespace()
+      this.hideWhitespace(),
+      undefined,
+      scope
     )
     if (
       (canonical.kind === DiffType.Text ||
         canonical.kind === DiffType.LargeText) &&
       (displayed.kind === DiffType.Text ||
         displayed.kind === DiffType.LargeText) &&
-      canonical.text === displayed.text
+      sameSelectionDiff(canonical, displayed)
     ) {
       return canonical
     }
@@ -381,7 +453,8 @@ export class AssistedCommitSelection {
   /** Reconcile original selected changes against verified current files and history. */
   public async restore(
     run: IAssistedCommitSelectionSource,
-    history: 'original' | 'current' = 'original'
+    history: 'original' | 'current' = 'original',
+    scope?: IRepositoryGitScope
   ): Promise<boolean> {
     const current = this.cache.get(run.repository)
     const tip = current.branchesState.tip
@@ -395,11 +468,11 @@ export class AssistedCommitSelection {
       snapshot === undefined
         ? assistedCommitHeadMatches(run.initialState.branchesState.tip, tip)
         : currentHead !== undefined
-        ? currentHead.ref === snapshot.originalHead.ref &&
-          currentHead.sha === snapshot.originalHead.sha
-        : snapshot.originalHead.sha === null
-        ? tip.kind === TipState.Unborn
-        : getTipSha(tip) === snapshot.originalHead.sha
+          ? currentHead.ref === snapshot.originalHead.ref &&
+            currentHead.sha === snapshot.originalHead.sha
+          : snapshot.originalHead.sha === null
+            ? tip.kind === TipState.Unborn
+            : getTipSha(tip) === snapshot.originalHead.sha
     const versions = await getAssistedCommitInputVersions(
       run.repository,
       run.request.files
@@ -414,7 +487,11 @@ export class AssistedCommitSelection {
     const files: WorkingDirectoryFileChange[] = []
     const bases = new Map<
       DiffSelection,
-      { readonly index: number; readonly text: string | null }
+      {
+        readonly index: number
+        readonly text: string | null
+        readonly displayedDiff?: ITextDiff | ILargeTextDiff
+      }
     >()
     for (const file of current.changesState.workingDirectory.files) {
       const previous = original.get(file.id)
@@ -435,16 +512,23 @@ export class AssistedCommitSelection {
       ) {
         const diff =
           previous.selection.getSelectionType() === DiffSelectionType.Partial
-            ? await this.getRecoveryDiff(run.repository, file)
+            ? await this.getRecoveryDiff(run.repository, file, scope)
             : null
         const text =
           diff !== null &&
           (diff.kind === DiffType.Text || diff.kind === DiffType.LargeText)
             ? diff.text
             : null
+        const retained = this.bases.get(previous.selection)
         if (
           previous.selection.getSelectionType() === DiffSelectionType.Partial &&
-          (text === null || text !== this.bases.get(previous.selection)?.text)
+          (text === null ||
+            text !== retained?.text ||
+            (diff !== null &&
+              (diff.kind === DiffType.Text ||
+                diff.kind === DiffType.LargeText) &&
+              retained?.displayedDiff !== undefined &&
+              !sameSelectionDiff(retained.displayedDiff, diff)))
         ) {
           files.push(file.withIncludeAll(false))
           needsReview = true
@@ -455,6 +539,11 @@ export class AssistedCommitSelection {
             selected => selected.id === file.id
           ),
           text,
+          displayedDiff:
+            diff !== null &&
+            (diff.kind === DiffType.Text || diff.kind === DiffType.LargeText)
+              ? diff
+              : undefined,
         })
         files.push(file.withSelection(previous.selection))
       } else if (
@@ -469,7 +558,7 @@ export class AssistedCommitSelection {
             )
         )
       ) {
-        const diff = await this.getRecoveryDiff(run.repository, file)
+        const diff = await this.getRecoveryDiff(run.repository, file, scope)
         if (
           diff !== null &&
           (diff.kind === DiffType.Text || diff.kind === DiffType.LargeText)
@@ -484,6 +573,7 @@ export class AssistedCommitSelection {
               selected => selected.id === file.id
             ),
             text: diff.text,
+            displayedDiff: diff,
           })
           files.push(file.withSelection(reconciled.selection))
           needsReview ||= reconciled.needsReview
@@ -524,6 +614,7 @@ export class AssistedCommitSelection {
     for (const [selection, basis] of bases) {
       this.restored.set(selection, {
         text: basis.text,
+        displayedDiff: basis.displayedDiff,
         head: latestHead,
         version: latestVersions[basis.index],
       })
@@ -580,21 +671,25 @@ export class AssistedCommitSelection {
     const state = this.cache.get(repository).changesState
     const displayed = state.selection
     const current = state.workingDirectory.findFileWithID(file.id)
-    const basis =
+    const displayedDiff =
       displayed.kind === ChangesSelectionKind.WorkingDirectory &&
       displayed.selectedFileIDs.length === 1 &&
       displayed.selectedFileIDs[0] === file.id &&
       displayed.diff !== null &&
       (displayed.diff.kind === DiffType.Text ||
         displayed.diff.kind === DiffType.LargeText)
-        ? displayed.diff.text
+        ? displayed.diff
         : current === null
-        ? undefined
-        : this.bases.get(current.selection)?.text
+          ? undefined
+          : this.bases.get(current.selection)?.displayedDiff
+    const basis =
+      displayedDiff?.text ??
+      (current === null ? undefined : this.bases.get(current.selection)?.text)
     const type = diffSelection.getSelectionType()
     if (type !== DiffSelectionType.None) {
       this.bases.set(diffSelection, {
         text: basis ?? null,
+        displayedDiff,
         sourceSelectionType: type,
       })
     } else {
@@ -612,15 +707,15 @@ export class AssistedCommitSelection {
       tip.kind === TipState.Valid
         ? { ref: tip.branch.ref, sha: tip.branch.tip.sha }
         : tip.kind === TipState.Unborn
-        ? {
-            ref: tip.ref.startsWith('refs/heads/')
-              ? tip.ref
-              : `refs/heads/${tip.ref}`,
-            sha: null,
-          }
-        : tip.kind === TipState.Detached
-        ? { ref: null, sha: tip.currentSha }
-        : undefined
+          ? {
+              ref: tip.ref.startsWith('refs/heads/')
+                ? tip.ref
+                : `refs/heads/${tip.ref}`,
+              sha: null,
+            }
+          : tip.kind === TipState.Detached
+            ? { ref: null, sha: tip.currentSha }
+            : undefined
     if (
       expected === undefined ||
       expected.ref !== head.ref ||

@@ -1,7 +1,7 @@
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import * as React from 'react'
-import { ipcRenderer } from 'electron'
+import { hostIpc } from '../../../src/web/host-bridge'
 import { RepositorySectionTab } from '../../../src/lib/app-state'
 import { ErrorWithMetadata } from '../../../src/lib/error-with-metadata'
 import { CopilotAssistedCommitError } from '../../../src/lib/copilot-assisted-commit'
@@ -134,10 +134,10 @@ describe('assisted commit error details', () => {
   }
 
   it('leaves ordinary error dialogs unchanged unless causes are explicitly requested', t => {
-    const send = ipcRenderer.send
-    ipcRenderer.send = () => {}
-    t.after(() => {
-      ipcRenderer.send = send
+    const send = hostIpc.send
+    hostIpc.send = () => {}
+    t.onTestFinished(() => {
+      hostIpc.send = send
     })
     render(
       <AppError

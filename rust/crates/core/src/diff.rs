@@ -13,6 +13,182 @@ use std::{
     path::{Path, PathBuf},
 };
 
+impl Repository {
+    /// Capture the currently staged patch for commit-message generation.
+    pub(crate) async fn renderer_staged_diff(&self, amend_head: Option<&str>) -> Result<Value> {
+        let mut command = args(&[
+            "diff",
+            "--no-ext-diff",
+            "--patch-with-raw",
+            "--no-color",
+            "--staged",
+        ]);
+        if let Some(head) = amend_head {
+            anyhow::ensure!(
+                matches!(head.len(), 40 | 64) && head.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "Invalid amend commit"
+            );
+            command.push(format!("{head}^").into());
+        }
+        let permit = crate::comparison_snapshots::reserve().await?;
+        let output = process::run_staged_patch(&self.path, &command).await?;
+        ensure_success(&output)?;
+        anyhow::ensure!(
+            output.stdout.len() <= 10 * 1024 * 1024,
+            "Diff is too large to render"
+        );
+        crate::comparison_snapshots::insert(&self.id(), output.stdout, permit)
+    }
+
+    /// Compute a tree from a private copy without refreshing the live index.
+    pub(crate) async fn live_index_tree(&self) -> Result<String> {
+        let index_path = self.index_path().await?;
+        let original = read_index(&index_path)?;
+        let scratch = Scratch::new(&index_path)?;
+        if let Some(index) = &original {
+            scratch.write_index(index)?;
+        } else {
+            let empty = process::run_git(
+                &self.path,
+                &args(&["read-tree", "--empty"]),
+                None,
+                Some(&scratch.alternate_index),
+            )
+            .await?;
+            ensure_success(&empty)?;
+        }
+        let output = process::run_git(
+            &self.path,
+            &args(&["write-tree"]),
+            None,
+            Some(&scratch.alternate_index),
+        )
+        .await?;
+        ensure_success(&output)?;
+        anyhow::ensure!(
+            read_index(&index_path)? == original,
+            "Index changed while checking the reviewed tree"
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    }
+
+    /// Produce the renderer's raw working diff without exposing arbitrary Git commands.
+    pub(crate) async fn renderer_working_diff(
+        &self,
+        path: GitPath,
+        base: crate::RendererDiffBase,
+        hide_whitespace: bool,
+        no_textconv: bool,
+    ) -> Result<Value> {
+        let path = validate_path(path)?;
+        let failure_path = path.clone();
+        let mut command = args(&["diff"]);
+        if no_textconv {
+            command.extend(args(&["--no-textconv"]));
+        }
+        if hide_whitespace {
+            command.extend(args(&["-w"]));
+        }
+        command.extend(args(&[
+            "--no-ext-diff",
+            "--patch-with-raw",
+            "-z",
+            "--no-color",
+        ]));
+        let output = match base {
+            crate::RendererDiffBase::Empty => {
+                // Snapshot the file before invoking Git; `--no-index` must not
+                // follow a renderer-supplied path outside the repository.
+                // An untracked directory (for example a nested repository) has
+                // no file content of its own to compare.
+                if std::fs::symlink_metadata(self.path.join(&path))
+                    .is_ok_and(|metadata| metadata.is_dir())
+                {
+                    return Ok(json!({"stdout":"","stderr":""}));
+                }
+                let side = self.worktree_side(&path).await?;
+                if side.entry.is_none() {
+                    bail!("working file no longer exists");
+                }
+                if side.oversized {
+                    bail!("file exceeds the working diff limit");
+                }
+                // `-w` combined with `--patch-with-raw` makes Git read the
+                // input twice, which fails for non-seekable stdin with
+                // "fatal: unable to read files to diff". Spool the snapshot
+                // to a temporary file so Git can re-read it, then rewrite the
+                // temporary path in the output back to the `-` token the
+                // stdin form would have produced.
+                let spool = std::env::temp_dir()
+                    .join(format!("desktop-diff-spool-{}", uuid::Uuid::new_v4()));
+                let spool_path = spool.to_string_lossy().into_owned();
+                let spool_bytes = spool_path.as_bytes().to_vec();
+                let write_result = std::fs::write(&spool, &side.bytes);
+                let output = match write_result {
+                    Ok(()) => {
+                        command.push("--no-index".into());
+                        command.push("--".into());
+                        command.push("/dev/null".into());
+                        command.push(spool_path.clone().into());
+                        let output = process::run_git(&self.path, &command, None, None).await;
+                        let _ = std::fs::remove_file(&spool);
+                        output?
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                let stdout = replace_bytes(&output.stdout, &spool_bytes, b"-");
+                let stderr = replace_bytes(&output.stderr, &spool_bytes, b"-");
+                crate::process::RawOutput {
+                    code: output.code,
+                    stdout,
+                    stderr,
+                }
+            }
+            _ => {
+                if matches!(base, crate::RendererDiffBase::Head) {
+                    command.push("HEAD".into());
+                }
+                command.push("--".into());
+                command.push(path);
+                self.run(&command).await?
+            }
+        };
+        if output.code != 0 && !(matches!(base, crate::RendererDiffBase::Empty) && output.code == 1)
+        {
+            // Surface the operation context: the bare Git stderr alone ("unable
+            // to read files to diff") does not say which file or base failed.
+            bail!(
+                "working diff of {:?} (base {:?}) failed with code {}: {}",
+                failure_path,
+                base,
+                output.code,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(
+            json!({"stdout":STANDARD.encode(output.stdout), "stderr":STANDARD.encode(output.stderr)}),
+        )
+    }
+}
+
+fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
+    if needle.is_empty() {
+        return haystack.to_vec();
+    }
+    let mut result = Vec::with_capacity(haystack.len());
+    let mut index = 0;
+    while index < haystack.len() {
+        if haystack[index..].starts_with(needle) {
+            result.extend_from_slice(replacement);
+            index += needle.len();
+        } else {
+            result.push(haystack[index]);
+            index += 1;
+        }
+    }
+    result
+}
+
 const CONTENT_LIMIT: usize = 1024 * 1024;
 const INDEX_LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -34,6 +210,17 @@ struct Side {
     bytes: Vec<u8>,
     oversized: bool,
     size: u64,
+}
+
+pub(crate) struct SelectedWorktreeSnapshot {
+    patch: Vec<u8>,
+    pub(crate) index: Vec<u8>,
+    pub(crate) live_index: Option<Vec<u8>>,
+    pub(crate) head: Vec<u8>,
+    pub(crate) branch: Vec<u8>,
+    pub(crate) operation: String,
+    pub(crate) tree: Option<String>,
+    review: Option<crate::commit::StagedReview>,
 }
 
 #[derive(Serialize)]
@@ -117,13 +304,628 @@ impl Side {
     }
 }
 
+fn normalized_selection_path(path: GitPath) -> Result<std::ffi::OsString> {
+    let path = validate_path(path)?;
+    Ok(Path::new(&path)
+        .components()
+        .collect::<PathBuf>()
+        .into_os_string())
+}
+
 impl Repository {
+    async fn snapshot_head_index(
+        &self,
+        scratch: &Scratch,
+    ) -> Result<(process::RawOutput, process::RawOutput)> {
+        let head = self
+            .run(&args(&["rev-parse", "--verify", "--quiet", "HEAD"]))
+            .await?;
+        anyhow::ensure!(
+            matches!(head.code, 0 | 1),
+            "cannot resolve HEAD for selected changes"
+        );
+        let branch = self
+            .run(&args(&["symbolic-ref", "--quiet", "HEAD"]))
+            .await?;
+        anyhow::ensure!(
+            matches!(branch.code, 0 | 1),
+            "cannot resolve branch for selected changes"
+        );
+        let base = if head.code == 0 {
+            args(&["read-tree", std::str::from_utf8(&head.stdout)?.trim()])
+        } else {
+            args(&["read-tree", "--empty"])
+        };
+        let initialized =
+            process::run_git(&self.path, &base, None, Some(&scratch.alternate_index)).await?;
+        anyhow::ensure!(
+            initialized.code == 0,
+            "cannot initialize selected-change snapshot"
+        );
+        Ok((head, branch))
+    }
+
+    async fn ensure_snapshot_head(
+        &self,
+        head: &process::RawOutput,
+        branch: &process::RawOutput,
+    ) -> Result<()> {
+        let now = self
+            .run(&args(&["rev-parse", "--verify", "--quiet", "HEAD"]))
+            .await?;
+        let current = self
+            .run(&args(&["symbolic-ref", "--quiet", "HEAD"]))
+            .await?;
+        anyhow::ensure!(
+            head.code == now.code
+                && head.stdout == now.stdout
+                && branch.code == current.code
+                && branch.stdout == current.stdout,
+            "HEAD or branch changed while capturing selected changes; retry"
+        );
+        Ok(())
+    }
+
+    /// Preview selectable changes against HEAD regardless of the live index.
+    pub(crate) async fn copilot_commit_diff_detail(
+        &self,
+        path: GitPath,
+        original_path: Option<GitPath>,
+    ) -> Result<Value> {
+        let path = normalized_selection_path(path)?;
+        let original_path = original_path.map(normalized_selection_path).transpose()?;
+        let scratch = Scratch::new(&self.index_path().await?)?;
+        let (head, branch) = self.snapshot_head_index(&scratch).await?;
+        let original = read_index(&scratch.alternate_index)?;
+        let (view, _, _) = self
+            .capture_diff(
+                &path,
+                false,
+                &original,
+                &scratch,
+                true,
+                original_path.as_deref(),
+            )
+            .await?;
+        self.ensure_snapshot_head(&head, &branch).await?;
+        Ok(serde_json::to_value(view)?)
+    }
+
+    /// Snapshot reviewed working-tree selections in a private index based on
+    /// HEAD, without changing the caller's real index or working tree.
+    pub(crate) async fn selected_worktree_patch(
+        &self,
+        paths: Vec<GitPath>,
+        remove_paths: Vec<GitPath>,
+        partial: Vec<crate::CopilotLineSelection>,
+        amend_head: Option<&str>,
+        expected_head: Option<&crate::protocol::CopilotExpectedHead>,
+    ) -> Result<Vec<u8>> {
+        Ok(self
+            .capture_selected_worktree(
+                paths,
+                remove_paths,
+                partial,
+                amend_head,
+                expected_head,
+                false,
+                false,
+            )
+            .await?
+            .patch)
+    }
+
+    /// Preview the exact private index that a later selected-file commit must
+    /// recapture and compare before publishing. This operation does not write
+    /// the live index or create a commit.
+    #[cfg(test)]
+    async fn selected_commit_preview(
+        &self,
+        paths: Vec<GitPath>,
+        remove_paths: Vec<GitPath>,
+        partial: Vec<crate::CopilotLineSelection>,
+        amend_head: Option<&str>,
+        expected_head: Option<&crate::protocol::CopilotExpectedHead>,
+    ) -> Result<Value> {
+        self.selected_commit_preview_with_empty(
+            paths,
+            remove_paths,
+            partial,
+            false,
+            amend_head,
+            expected_head,
+        )
+        .await
+    }
+
+    pub(crate) async fn selected_commit_preview_with_empty(
+        &self,
+        paths: Vec<GitPath>,
+        remove_paths: Vec<GitPath>,
+        partial: Vec<crate::CopilotLineSelection>,
+        allow_empty: bool,
+        amend_head: Option<&str>,
+        expected_head: Option<&crate::protocol::CopilotExpectedHead>,
+    ) -> Result<Value> {
+        Ok(self
+            .capture_selected_commit_review(
+                paths,
+                remove_paths,
+                partial,
+                allow_empty,
+                amend_head,
+                expected_head,
+            )
+            .await?
+            .1)
+    }
+
+    pub(crate) async fn capture_selected_commit_review(
+        &self,
+        paths: Vec<GitPath>,
+        remove_paths: Vec<GitPath>,
+        partial: Vec<crate::CopilotLineSelection>,
+        allow_empty: bool,
+        amend_head: Option<&str>,
+        expected_head: Option<&crate::protocol::CopilotExpectedHead>,
+    ) -> Result<(SelectedWorktreeSnapshot, Value)> {
+        let requested = serde_json::to_vec(&(
+            &paths,
+            &remove_paths,
+            &partial,
+            allow_empty,
+            amend_head,
+            expected_head,
+        ))?;
+        anyhow::ensure!(
+            requested.len() <= 1024 * 1024,
+            "selected commit review request is too large"
+        );
+        let snapshot = self
+            .capture_selected_worktree(
+                paths,
+                remove_paths,
+                partial,
+                amend_head,
+                expected_head,
+                true,
+                allow_empty,
+            )
+            .await?;
+        let review = snapshot
+            .review
+            .as_ref()
+            .context("missing selected-index review")?;
+        let review_bytes = serde_json::to_vec(review)?;
+        anyhow::ensure!(
+            review_bytes.len() <= 1024 * 1024,
+            "selected commit review is too large; split the selection"
+        );
+        let mut digest = Sha256::new();
+        digest.update(b"desktop-selected-commit-preview-v3\0");
+        let repository_id = self.id();
+        for value in [
+            repository_id.as_bytes(),
+            &requested[..],
+            &snapshot.head,
+            &snapshot.branch,
+            snapshot.operation.as_bytes(),
+            &snapshot.index,
+            &review_bytes,
+        ] {
+            digest.update((value.len() as u64).to_be_bytes());
+            digest.update(value);
+        }
+        match &snapshot.live_index {
+            Some(index) => {
+                digest.update([1]);
+                digest.update((index.len() as u64).to_be_bytes());
+                digest.update(index);
+            }
+            None => digest.update([0]),
+        }
+        let result = json!({"basis":format!("{:x}", digest.finalize()), "tree":snapshot.tree, "head": if snapshot.head.is_empty() { None } else { Some(std::str::from_utf8(&snapshot.head)?.trim().to_owned()) }, "branch": if snapshot.branch.is_empty() { None } else { Some(std::str::from_utf8(&snapshot.branch)?.trim().to_owned()) }, "review":review});
+        Ok((snapshot, result))
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Selection and review options are independently verified"
+    )]
+    async fn capture_selected_worktree(
+        &self,
+        paths: Vec<GitPath>,
+        remove_paths: Vec<GitPath>,
+        partial: Vec<crate::CopilotLineSelection>,
+        amend_head: Option<&str>,
+        expected_head: Option<&crate::protocol::CopilotExpectedHead>,
+        certify_live_index: bool,
+        allow_empty: bool,
+    ) -> Result<SelectedWorktreeSnapshot> {
+        anyhow::ensure!(
+            !paths.is_empty()
+                || !remove_paths.is_empty()
+                || !partial.is_empty()
+                || amend_head.is_some()
+                || allow_empty,
+            "select at least one working-tree file"
+        );
+        let mut path_bytes = Vec::new();
+        let mut remove_bytes = Vec::new();
+        let mut removed_names = HashSet::new();
+        for path in remove_paths {
+            let path = normalized_selection_path(path)?;
+            anyhow::ensure!(
+                removed_names.insert(path.as_encoded_bytes().to_vec()),
+                "removed paths must not repeat"
+            );
+            remove_bytes.extend_from_slice(path.as_encoded_bytes());
+            remove_bytes.push(0);
+            anyhow::ensure!(
+                remove_bytes.len() <= 1024 * 1024,
+                "removed paths are too large"
+            );
+        }
+        let mut names = HashSet::new();
+        for path in paths {
+            let path = normalized_selection_path(path)?;
+            let absolute = self.path.join(&path);
+            if let Ok(metadata) = fs::symlink_metadata(&absolute) {
+                anyhow::ensure!(
+                    !metadata.is_dir(),
+                    "select individual files, not directories"
+                );
+            }
+            anyhow::ensure!(
+                names.insert(path.as_encoded_bytes().to_vec()),
+                "selected paths must not overlap"
+            );
+            path_bytes.extend_from_slice(path.as_encoded_bytes());
+            path_bytes.push(0);
+            anyhow::ensure!(
+                path_bytes.len() <= 1024 * 1024,
+                "selected paths are too large"
+            );
+        }
+        let scratch = Scratch::new(&self.index_path().await?)?;
+        let live_index = if certify_live_index {
+            read_index(&scratch.index_path)?
+        } else {
+            None
+        };
+        let git_directory = if certify_live_index {
+            Some(self.git_directory().await?)
+        } else {
+            None
+        };
+        let operation = if let Some(directory) = &git_directory {
+            let directory = directory.clone();
+            crate::cancellation::blocking(move || crate::discard::operation_certificate(&directory))
+                .await?
+        } else {
+            String::new()
+        };
+        let (head, branch) = self.snapshot_head_index(&scratch).await?;
+        if let Some(expected) = expected_head {
+            let oid = (head.code == 0)
+                .then(|| std::str::from_utf8(&head.stdout).map(str::trim))
+                .transpose()?;
+            let reference = (branch.code == 0)
+                .then(|| std::str::from_utf8(&branch.stdout).map(str::trim))
+                .transpose()?;
+            anyhow::ensure!(
+                expected.sha.as_deref() == oid && expected.reference.as_deref() == reference,
+                "HEAD or branch changed since selection was restored; review selected changes"
+            );
+        }
+        let head_oid = std::str::from_utf8(&head.stdout)?.trim();
+        let parent = if let Some(expected) = amend_head {
+            anyhow::ensure!(
+                head.code == 0 && expected == head_oid,
+                "HEAD changed since the amend request was prepared"
+            );
+            let result = self
+                .run(&args(&[
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    &format!("{head_oid}^"),
+                ]))
+                .await?;
+            if result.code == 0 {
+                Some(String::from_utf8(result.stdout)?.trim().to_owned())
+            } else {
+                anyhow::ensure!(result.code == 1, "cannot resolve the amend parent");
+                // A failed parent lookup may also mean a shallow or damaged
+                // history. Only use the empty tree after inspecting the raw
+                // commit and proving it really has no parent.
+                let commit = self
+                    .run(&args(&[
+                        "--no-replace-objects",
+                        "cat-file",
+                        "commit",
+                        head_oid,
+                    ]))
+                    .await?;
+                anyhow::ensure!(commit.code == 0, "cannot inspect the amend commit");
+                let header = commit
+                    .stdout
+                    .split(|b| *b == b'\n')
+                    .take_while(|line| !line.is_empty());
+                anyhow::ensure!(
+                    !header.into_iter().any(|line| line.starts_with(b"parent ")),
+                    "cannot amend a commit whose parent is unavailable"
+                );
+                let empty = process::run_git(
+                    &self.path,
+                    &args(&["hash-object", "-w", "-t", "tree", "--stdin"]),
+                    Some(Vec::new()),
+                    None,
+                )
+                .await?;
+                anyhow::ensure!(
+                    empty.code == 0,
+                    "cannot create the empty tree for amend review"
+                );
+                let oid = String::from_utf8(empty.stdout)?.trim().to_owned();
+                anyhow::ensure!(
+                    oid.len() == head_oid.len() && oid.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "invalid empty tree object ID"
+                );
+                Some(oid)
+            }
+        } else {
+            None
+        };
+        let original = read_index(&scratch.alternate_index)?;
+        let mut instructions = Vec::new();
+        let partial = partial
+            .into_iter()
+            .map(|selection| {
+                let path = normalized_selection_path(selection.path)?;
+                anyhow::ensure!(
+                    names.insert(path.as_encoded_bytes().to_vec()),
+                    "selected paths must not overlap"
+                );
+                Ok((
+                    path,
+                    selection
+                        .original_path
+                        .map(normalized_selection_path)
+                        .transpose()?,
+                    selection.basis,
+                    selection.lines,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let partial_names: HashSet<_> = partial
+            .iter()
+            .map(|(path, _, _, _)| path.as_encoded_bytes().to_vec())
+            .collect();
+        let mut rename_sources = HashSet::new();
+        for (path, original_path, basis, lines) in partial {
+            if let Some(source) = original_path.as_deref() {
+                anyhow::ensure!(
+                    !partial_names.contains(source.as_encoded_bytes())
+                        && rename_sources.insert(source.as_encoded_bytes().to_vec()),
+                    "rename source overlaps another selection"
+                );
+                // A recreated source is excluded unless it was selected as a
+                // separate file. Never leak it into the generated prompt.
+                if !names.contains(source.as_encoded_bytes())
+                    && removed_names.insert(source.as_encoded_bytes().to_vec())
+                {
+                    remove_bytes.extend_from_slice(source.as_encoded_bytes());
+                    remove_bytes.push(0);
+                    anyhow::ensure!(
+                        remove_bytes.len() <= 1024 * 1024,
+                        "removed paths are too large"
+                    );
+                }
+            }
+            anyhow::ensure!(!lines.is_empty(), "select at least one changed line");
+            let (view, before, after) = self
+                .capture_diff(
+                    &path,
+                    false,
+                    &original,
+                    &scratch,
+                    true,
+                    original_path.as_deref(),
+                )
+                .await?;
+            anyhow::ensure!(
+                view.can_select,
+                "This diff does not support line selection; use whole-file staging"
+            );
+            anyhow::ensure!(
+                view.basis == basis,
+                "File or HEAD changed; reload the diff and select lines again"
+            );
+            let selected: HashSet<_> = lines.into_iter().collect();
+            let valid: HashSet<_> = view
+                .hunks
+                .iter()
+                .flat_map(|hunk| &hunk.lines)
+                .filter(|line| matches!(line.kind, "added" | "deleted"))
+                .map(|line| line.id)
+                .collect();
+            anyhow::ensure!(
+                selected.is_subset(&valid),
+                "selection contains a context or unknown line"
+            );
+            let desired = select_content(&before.bytes, &view.hunks, &selected, false)?;
+            let destination_exists = after.exists() || !desired.is_empty();
+            let (mode, oid) = if destination_exists {
+                let mode = before
+                    .entry
+                    .as_ref()
+                    .or(after.entry.as_ref())
+                    .context("missing file mode")?
+                    .mode
+                    .clone();
+                (
+                    mode,
+                    self.hash_selection(&path, desired, view.selection_lfs)
+                        .await?,
+                )
+            } else {
+                let length = before
+                    .entry
+                    .as_ref()
+                    .context("file is no longer tracked")?
+                    .oid
+                    .len();
+                ("0".to_owned(), "0".repeat(length))
+            };
+            instructions.extend_from_slice(format!("{mode} {oid}\t").as_bytes());
+            instructions.extend_from_slice(path.as_encoded_bytes());
+            instructions.push(0);
+            anyhow::ensure!(
+                instructions.len() <= 1024 * 1024,
+                "selected paths are too large"
+            );
+        }
+        if !remove_bytes.is_empty() {
+            let removed = process::run_git(
+                &self.path,
+                &args(&["update-index", "--force-remove", "-z", "--stdin"]),
+                Some(remove_bytes),
+                Some(&scratch.alternate_index),
+            )
+            .await?;
+            anyhow::ensure!(
+                removed.code == 0,
+                "cannot snapshot removed working-tree files"
+            );
+        }
+        if !path_bytes.is_empty() {
+            let updated = process::run_git(
+                &self.path,
+                &args(&[
+                    "update-index",
+                    "--add",
+                    "--remove",
+                    "--replace",
+                    "-z",
+                    "--stdin",
+                ]),
+                Some(path_bytes),
+                Some(&scratch.alternate_index),
+            )
+            .await?;
+            anyhow::ensure!(
+                updated.code == 0,
+                "cannot snapshot selected working-tree files"
+            );
+        }
+        if !instructions.is_empty() {
+            let updated = process::run_git(
+                &self.path,
+                &args(&["update-index", "-z", "--index-info"]),
+                Some(instructions),
+                Some(&scratch.alternate_index),
+            )
+            .await?;
+            anyhow::ensure!(updated.code == 0, "cannot snapshot selected lines");
+        }
+        let tree = if certify_live_index {
+            let output = process::run_git(
+                &self.path,
+                &args(&["write-tree"]),
+                None,
+                Some(&scratch.alternate_index),
+            )
+            .await?;
+            ensure_success(&output)?;
+            let oid = String::from_utf8(output.stdout)?.trim().to_owned();
+            anyhow::ensure!(
+                matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Invalid selected tree ID"
+            );
+            Some(oid)
+        } else {
+            None
+        };
+        let selected_index =
+            read_index(&scratch.alternate_index)?.context("selected index is missing")?;
+        let review = if certify_live_index {
+            Some(
+                self.review_staged_index(Some(&scratch.alternate_index), parent.as_deref())
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let mut command = args(&[
+            "diff",
+            "--cached",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+        ]);
+        if let Some(parent) = parent {
+            command.push(parent.into());
+        }
+        command.push("--".into());
+        let patch = if certify_live_index {
+            Vec::new()
+        } else {
+            let patch =
+                process::run_git(&self.path, &command, None, Some(&scratch.alternate_index))
+                    .await?;
+            anyhow::ensure!(
+                patch.code == 0,
+                "cannot compare selected working-tree files"
+            );
+            patch.stdout
+        };
+        self.ensure_snapshot_head(&head, &branch).await?;
+        if certify_live_index {
+            anyhow::ensure!(
+                read_index(&scratch.alternate_index)?.as_ref() == Some(&selected_index),
+                "Selected index changed during review; retry"
+            );
+            anyhow::ensure!(
+                read_index(&scratch.index_path)? == live_index,
+                "Index changed while reviewing selected changes; retry"
+            );
+            let directory = git_directory.context("missing Git directory")?;
+            let now = crate::cancellation::blocking(move || {
+                crate::discard::operation_certificate(&directory)
+            })
+            .await?;
+            anyhow::ensure!(
+                now == operation,
+                "Repository operation changed while reviewing selected changes; retry"
+            );
+        }
+        Ok(SelectedWorktreeSnapshot {
+            patch,
+            index: selected_index,
+            live_index,
+            head: if head.code == 0 {
+                head.stdout
+            } else {
+                Vec::new()
+            },
+            branch: if branch.code == 0 {
+                branch.stdout
+            } else {
+                Vec::new()
+            },
+            operation,
+            tree,
+            review,
+        })
+    }
+
     pub(crate) async fn diff_detail(&self, path: GitPath, staged: bool) -> Result<Value> {
         let path = validate_path(path)?;
         let scratch = Scratch::new(&self.index_path().await?)?;
         let index_before = read_index(&scratch.index_path)?;
         let (view, _, _) = self
-            .capture_diff(&path, staged, &index_before, &scratch)
+            .capture_diff(&path, staged, &index_before, &scratch, false, None)
             .await?;
         if read_index(&scratch.index_path)? != index_before {
             bail!("Index changed while loading diff; reload the file");
@@ -147,7 +949,7 @@ impl Repository {
         let original = read_index(&index_path)?;
         let scratch = Scratch::new(&index_path)?;
         let (view, before, after) = self
-            .capture_diff(&path, staged, &original, &scratch)
+            .capture_diff(&path, staged, &original, &scratch, false, None)
             .await?;
         if !view.can_select {
             bail!("This diff does not support line selection; use whole-file staging");
@@ -220,6 +1022,138 @@ impl Repository {
         Ok(json!({"code":0,"stdout":"","stderr":""}))
     }
 
+    /// Apply a reviewed rename selection to the live index without losing
+    /// unrelated entries or including a recreated, unselected source file.
+    pub(crate) async fn select_renamed_diff(
+        &self,
+        path: GitPath,
+        original_path: GitPath,
+        basis: &str,
+        selected: Vec<usize>,
+        preserve_source: bool,
+    ) -> Result<Value> {
+        anyhow::ensure!(!selected.is_empty(), "select at least one changed line");
+        let path = normalized_selection_path(path)?;
+        let source = normalized_selection_path(original_path)?;
+        anyhow::ensure!(path != source, "invalid rename source");
+        let index_path = self.index_path().await?;
+        let mut transaction = IndexTransaction::begin(&index_path)?;
+        let original = read_index(&index_path)?;
+        let head_scratch = Scratch::new(&index_path)?;
+        let (head, branch) = self.snapshot_head_index(&head_scratch).await?;
+        let head_index = read_index(&head_scratch.alternate_index)?;
+        let (view, before, after) = self
+            .capture_diff(
+                &path,
+                false,
+                &head_index,
+                &head_scratch,
+                true,
+                Some(&source),
+            )
+            .await?;
+        anyhow::ensure!(
+            view.can_select && view.basis == basis,
+            "File or HEAD changed; reload the diff and select lines again"
+        );
+        let selected: HashSet<_> = selected.into_iter().collect();
+        let valid: HashSet<_> = view
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| matches!(line.kind, "added" | "deleted"))
+            .map(|line| line.id)
+            .collect();
+        anyhow::ensure!(
+            selected.is_subset(&valid),
+            "selection contains a context or unknown line"
+        );
+        let desired = select_content(&before.bytes, &view.hunks, &selected, false)?;
+        let exists = after.exists() || !desired.is_empty();
+        let (mode, oid) = if exists {
+            let mode = before
+                .entry
+                .as_ref()
+                .or(after.entry.as_ref())
+                .context("missing file mode")?
+                .mode
+                .clone();
+            (
+                mode,
+                self.hash_selection(&path, desired, view.selection_lfs)
+                    .await?,
+            )
+        } else {
+            (
+                "0".to_owned(),
+                "0".repeat(
+                    before
+                        .entry
+                        .as_ref()
+                        .context("missing source entry")?
+                        .oid
+                        .len(),
+                ),
+            )
+        };
+        let scratch = Scratch::new(&index_path)?;
+        if let Some(original) = &original {
+            scratch.write_index(original)?;
+        } else {
+            let empty = process::run_git(
+                &self.path,
+                &args(&["read-tree", "--empty"]),
+                None,
+                Some(&scratch.alternate_index),
+            )
+            .await?;
+            ensure_success(&empty)?;
+        }
+        if !preserve_source {
+            let mut input = source.as_encoded_bytes().to_vec();
+            input.push(0);
+            let updated = process::run_git(
+                &self.path,
+                &args(&["update-index", "--force-remove", "-z", "--stdin"]),
+                Some(input),
+                Some(&scratch.alternate_index),
+            )
+            .await?;
+            ensure_success(&updated)?;
+        }
+        let mut instruction = format!("{mode} {oid}\t").into_bytes();
+        instruction.extend(path.as_encoded_bytes());
+        instruction.push(0);
+        let updated = process::run_git(
+            &self.path,
+            &args(&["update-index", "-z", "--index-info"]),
+            Some(instruction),
+            Some(&scratch.alternate_index),
+        )
+        .await?;
+        ensure_success(&updated)?;
+        let replacement =
+            read_index(&scratch.alternate_index)?.context("Git did not produce an index")?;
+        let (current, _, _) = self
+            .capture_diff(
+                &path,
+                false,
+                &head_index,
+                &head_scratch,
+                true,
+                Some(&source),
+            )
+            .await?;
+        anyhow::ensure!(
+            current.basis == basis && read_index(&index_path)? == original,
+            "File or index changed; reload the diff and select lines again"
+        );
+        self.ensure_snapshot_head(&head, &branch).await?;
+        crate::cancellation::Cancellation::current().check()?;
+        transaction.commit(&replacement)?;
+        Ok(json!({"code":0,"stdout":"","stderr":""}))
+    }
+
     /// Build the canonical blob after reversing a certified unstaged selection.
     pub(crate) async fn discarded_selection(
         &self,
@@ -233,7 +1167,9 @@ impl Repository {
         let index_path = self.index_path().await?;
         let original = read_index(&index_path)?;
         let scratch = Scratch::new(&index_path)?;
-        let (view, before, after) = self.capture_diff(path, false, &original, &scratch).await?;
+        let (view, before, after) = self
+            .capture_diff(path, false, &original, &scratch, false, None)
+            .await?;
         if view.basis != basis {
             bail!("File, attributes, or index changed; reload the diff");
         }
@@ -366,6 +1302,8 @@ impl Repository {
         staged: bool,
         original_index: &Option<Vec<u8>>,
         scratch: &Scratch,
+        head_index: bool,
+        original_path: Option<&OsStr>,
     ) -> Result<(View, Side, Side)> {
         // ls-files excludes ignored metadata and traversals through symlink directories.
         let mut allowed = args(&[
@@ -387,8 +1325,25 @@ impl Repository {
         {
             bail!("path is not a tracked or untracked repository file");
         }
-        let index_entry = self.index_entry(path).await?;
-        let mut before = if staged {
+        let index_entry = self
+            .index_entry_at(
+                path,
+                head_index.then_some(scratch.alternate_index.as_path()),
+            )
+            .await?;
+        let mut before = if let Some(source) = original_path {
+            anyhow::ensure!(
+                head_index && !staged && source != path,
+                "invalid rename source"
+            );
+            anyhow::ensure!(
+                !self.head_side(path).await?.exists(),
+                "rename destination already exists in HEAD"
+            );
+            let side = self.head_side(source).await?;
+            anyhow::ensure!(side.exists(), "rename source is not tracked in HEAD");
+            side
+        } else if staged {
             let renamed = self
                 .run(&args(&[
                     "diff",
@@ -412,11 +1367,13 @@ impl Repository {
             )
             .await?
         } else {
-            self.blob_side(if self.intent_to_add(path, index_entry.is_some()).await? {
-                None
-            } else {
-                index_entry.clone()
-            })
+            self.blob_side(
+                if !head_index && self.intent_to_add(path, index_entry.is_some()).await? {
+                    None
+                } else {
+                    index_entry.clone()
+                },
+            )
             .await?
         };
         let mut after = if staged {
@@ -510,6 +1467,7 @@ impl Repository {
             attributes.stdout.as_slice(),
             conversion.stdout.as_slice(),
             path.as_encoded_bytes(),
+            original_path.map_or(b"".as_slice(), OsStr::as_encoded_bytes),
             &[u8::from(staged)],
             original_index.as_deref().unwrap_or_default(),
             before.bytes.as_slice(),
@@ -668,6 +1626,20 @@ impl Repository {
     }
 
     pub(crate) async fn conflict_detail(&self, path: GitPath) -> Result<Value> {
+        self.conflict_detail_bounded(path, None, false).await
+    }
+
+    pub(crate) async fn conflict_detail_bounded(
+        &self,
+        path: GitPath,
+        max_working_bytes: Option<u64>,
+        certificate_only: bool,
+    ) -> Result<Value> {
+        anyhow::ensure!(
+            max_working_bytes
+                .is_none_or(|limit| limit <= crate::comparison_snapshots::MAX_BYTES as u64),
+            "Conflict file limit exceeds the supported size"
+        );
         let path = crate::discard_fs::checked_path(path)?;
         let mut command = args(&["ls-files", "--unmerged", "-z", "--"]);
         command.push(path.clone());
@@ -684,7 +1656,13 @@ impl Repository {
         let working = if gitlink {
             None
         } else {
-            Some(self.conflict_working_state(&path).await?)
+            match self.conflict_working_state(&path, max_working_bytes).await {
+                Ok(state) => Some(state),
+                Err(error) if error.is::<crate::discard_fs::WorkingFileTooLarge>() => {
+                    return Ok(json!({"kind":"too_large"}));
+                }
+                Err(error) => return Err(error),
+            }
         };
         let context = self.conflict_context(&path).await?;
         digest.update(serde_json::to_vec(&working)?);
@@ -703,6 +1681,10 @@ impl Repository {
             if fields.len() != 3 {
                 bail!("invalid unmerged index entry");
             }
+            if certificate_only {
+                stages.push(json!({"stage":fields[2].parse::<u8>()?}));
+                continue;
+            }
             let mut side = self
                 .blob_side(Some(Entry {
                     mode: fields[0].into(),
@@ -720,12 +1702,19 @@ impl Repository {
         )
     }
 
-    async fn conflict_working_state(&self, path: &OsStr) -> Result<crate::discard_fs::FileState> {
+    async fn conflict_working_state(
+        &self,
+        path: &OsStr,
+        limit: Option<u64>,
+    ) -> Result<crate::discard_fs::FileState> {
         let root = self.path.clone();
         let path = path.to_owned();
         crate::cancellation::blocking(move || {
             let root = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
-            crate::discard_fs::capture(&root, Path::new(&path), None)
+            match limit {
+                Some(limit) => crate::discard_fs::capture_bounded(&root, Path::new(&path), limit),
+                None => crate::discard_fs::capture(&root, Path::new(&path), None),
+            }
         })
         .await
     }
@@ -877,9 +1866,13 @@ impl Repository {
     }
 
     async fn index_entry(&self, path: &OsStr) -> Result<Option<Entry>> {
+        self.index_entry_at(path, None).await
+    }
+
+    async fn index_entry_at(&self, path: &OsStr, index: Option<&Path>) -> Result<Option<Entry>> {
         let mut command = args(&["ls-files", "--stage", "-z", "--"]);
         command.push(path.to_owned());
-        let output = self.run(&command).await?;
+        let output = process::run_git(&self.path, &command, None, index).await?;
         ensure_success(&output)?;
         let mut found = None;
         for record in output
@@ -1136,7 +2129,13 @@ impl Scratch {
     fn new(index_path: &Path) -> Result<Self> {
         let parent = index_path.parent().context("index has no parent")?;
         let directory = parent.join(format!("desktop-diff-{}", uuid::Uuid::new_v4()));
-        fs::create_dir(&directory)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&directory)?;
         Ok(Self {
             index_path: index_path.to_owned(),
             alternate_index: directory.join("index"),
@@ -1322,34 +2321,4 @@ fn select_content(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preserves_final_newline_changes_in_both_directions() {
-        let hunks = parse_hunks(
-            b"--- a\n+++ b\n@@ -1,2 +1,2 @@\n a\n-old\n\\ No newline at end of file\n+new\n",
-        )
-        .unwrap();
-        let selected = HashSet::from([1, 2]);
-        assert!(hunks[0].lines[1].no_newline);
-        assert_eq!(
-            select_content(b"a\nold", &hunks, &selected, false).unwrap(),
-            b"a\nnew\n"
-        );
-        assert_eq!(
-            select_content(b"a\nold", &hunks, &selected, true).unwrap(),
-            b"a\nold"
-        );
-    }
-
-    #[test]
-    fn handles_empty_base_and_zero_length_old_ranges() {
-        let hunks =
-            parse_hunks(b"@@ -0,0 +1,2 @@\n+first\n+last\n\\ No newline at end of file\n").unwrap();
-        assert_eq!(
-            select_content(b"", &hunks, &HashSet::from([1]), false).unwrap(),
-            b"last"
-        );
-    }
-}
+mod tests;

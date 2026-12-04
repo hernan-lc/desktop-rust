@@ -30,11 +30,6 @@ import {
 import { Octicon } from '../octicons'
 import * as octicons from '../octicons/octicons.generated'
 import {
-  isConfigFileLockError,
-  parseConfigLockFilePathFromError,
-} from '../../lib/git'
-import { ConfigLockFileExists } from '../lib/config-lock-file-exists'
-import {
   setDefaultBranch,
   getDefaultBranch,
 } from '../../lib/helpers/default-branch'
@@ -56,6 +51,7 @@ import {
   ICustomIntegration,
   TargetPathArgument,
   isValidCustomIntegration,
+  validateCustomIntegrationPath,
 } from '../../lib/custom-integration'
 import {
   defaultGitHookEnvShell,
@@ -138,6 +134,8 @@ interface IPreferencesState {
   readonly initialCommitterEmail: string | null
   readonly initialDefaultBranch: string | null
   readonly disallowedCharactersMessage: string | null
+  readonly gitSaveError?: string
+  readonly integrationSaveError?: string
   readonly useWindowsOpenSSH: boolean
   readonly showCommitLengthWarning: boolean
   readonly notificationsEnabled: boolean
@@ -165,14 +163,6 @@ interface IPreferencesState {
   readonly availableShells: ReadonlyArray<Shell>
   readonly selectedShell: Shell
 
-  /**
-   * If unable to save Git configuration values (name, email)
-   * due to an existing configuration lock file this property
-   * will contain the (fully qualified) path to said lock file
-   * such that an error may be presented and the user given a
-   * choice to delete the lock file.
-   */
-  readonly existingLockFilePath?: string
   readonly repositoryIndicatorsEnabled: boolean
 
   readonly initiallySelectedTheme: ApplicationTheme
@@ -215,6 +205,7 @@ export class Preferences extends React.Component<
   IPreferencesProps,
   IPreferencesState
 > {
+  private saveInProgress = false
   public constructor(props: IPreferencesProps) {
     super(props)
 
@@ -391,6 +382,16 @@ export class Preferences extends React.Component<
         onSubmit={this.onSave}
       >
         {this.renderDisallowedCharactersError()}
+        {this.state.gitSaveError !== undefined && (
+          <DialogError>
+            <span role="alert">{this.state.gitSaveError}</span>
+          </DialogError>
+        )}
+        {this.state.integrationSaveError !== undefined && (
+          <DialogError>
+            <span role="alert">{this.state.integrationSaveError}</span>
+          </DialogError>
+        )}
         <div className="preferences-container">
           <TabBar
             onTabClicked={this.onTabClicked}
@@ -606,45 +607,30 @@ export class Preferences extends React.Component<
         )
         break
       case PreferencesTab.Git: {
-        const { existingLockFilePath } = this.state
-        const error =
-          existingLockFilePath !== undefined ? (
-            <DialogError>
-              <ConfigLockFileExists
-                lockFilePath={existingLockFilePath}
-                onLockFileDeleted={this.onLockFileDeleted}
-                onError={this.onLockFileDeleteError}
-              />
-            </DialogError>
-          ) : null
-
         View = (
-          <>
-            {error}
-            <Git
-              name={this.state.committerName}
-              email={this.state.committerEmail}
-              accounts={this.props.accounts}
-              defaultBranch={this.state.defaultBranch}
-              onNameChanged={this.onCommitterNameChanged}
-              onEmailChanged={this.onCommitterEmailChanged}
-              onDefaultBranchChanged={this.onDefaultBranchChanged}
-              isLoadingGitConfig={this.state.isLoadingGitConfig}
-              onEditGlobalGitConfig={this.props.onEditGlobalGitConfig}
-              selectedTabIndex={this.state.selectedGitTabIndex}
-              onSelectedTabIndexChanged={this.onSelectedGitTabIndexChanged}
-              onEnableGitHookEnvChanged={this.onEnableGitHookEnvChanged}
-              onCacheGitHookEnvChanged={this.onCacheGitHookEnvChanged}
-              onSelectedShellChanged={this.onSelectedGitHookEnvShellChanged}
-              enableGitHookEnv={
-                this.state.enableGitHookEnv ?? defaultHooksEnvEnabledValue
-              }
-              cacheGitHookEnv={this.state.cacheGitHookEnv ?? true}
-              selectedShell={
-                this.state.selectedGitHookEnvShell ?? defaultGitHookEnvShell
-              }
-            />
-          </>
+          <Git
+            name={this.state.committerName}
+            email={this.state.committerEmail}
+            accounts={this.props.accounts}
+            defaultBranch={this.state.defaultBranch}
+            onNameChanged={this.onCommitterNameChanged}
+            onEmailChanged={this.onCommitterEmailChanged}
+            onDefaultBranchChanged={this.onDefaultBranchChanged}
+            isLoadingGitConfig={this.state.isLoadingGitConfig}
+            onEditGlobalGitConfig={this.props.onEditGlobalGitConfig}
+            selectedTabIndex={this.state.selectedGitTabIndex}
+            onSelectedTabIndexChanged={this.onSelectedGitTabIndexChanged}
+            onEnableGitHookEnvChanged={this.onEnableGitHookEnvChanged}
+            onCacheGitHookEnvChanged={this.onCacheGitHookEnvChanged}
+            onSelectedShellChanged={this.onSelectedGitHookEnvShellChanged}
+            enableGitHookEnv={
+              this.state.enableGitHookEnv ?? defaultHooksEnvEnabledValue
+            }
+            cacheGitHookEnv={this.state.cacheGitHookEnv ?? true}
+            selectedShell={
+              this.state.selectedGitHookEnvShell ?? defaultGitHookEnvShell
+            }
+          />
         )
         break
       }
@@ -787,14 +773,6 @@ export class Preferences extends React.Component<
     this.setState({ repositoryIndicatorsEnabled })
   }
 
-  private onLockFileDeleted = () => {
-    this.setState({ existingLockFilePath: undefined })
-  }
-
-  private onLockFileDeleteError = (e: Error) => {
-    this.props.dispatcher.postError(e)
-  }
-
   private onUseWindowsOpenSSHChanged = (useWindowsOpenSSH: boolean) => {
     this.setState({ useWindowsOpenSSH })
   }
@@ -907,19 +885,19 @@ export class Preferences extends React.Component<
   }
 
   private onUseCustomEditorChanged = (useCustomEditor: boolean) => {
-    this.setState({ useCustomEditor })
+    this.setState({ useCustomEditor, integrationSaveError: undefined })
   }
 
   private onCustomEditorChanged = (customEditor: ICustomIntegration) => {
-    this.setState({ customEditor })
+    this.setState({ customEditor, integrationSaveError: undefined })
   }
 
   private onUseCustomShellChanged = (useCustomShell: boolean) => {
-    this.setState({ useCustomShell })
+    this.setState({ useCustomShell, integrationSaveError: undefined })
   }
 
   private onCustomShellChanged = (customShell: ICustomIntegration) => {
-    this.setState({ customShell })
+    this.setState({ customShell, integrationSaveError: undefined })
   }
 
   private onCopilotAppPathChanged = (copilotAppPath: string) => {
@@ -1014,6 +992,18 @@ export class Preferences extends React.Component<
   }
 
   private onSave = async () => {
+    if (this.saveInProgress) {
+      return
+    }
+    this.saveInProgress = true
+    try {
+      await this.savePreferences()
+    } finally {
+      this.saveInProgress = false
+    }
+  }
+
+  private savePreferences = async () => {
     const { dispatcher } = this.props
     const copilotAppPath = this.state.copilotAppPath.trim()
     const initialCopilotAppPath = this.props.copilotAppPath?.trim() ?? ''
@@ -1034,9 +1024,77 @@ export class Preferences extends React.Component<
       return
     }
 
+    // Validate exactly the visible integration drafts before changing any
+    // settings. A backend response can arrive after the user edits again.
+    const { useCustomEditor, customEditor, useCustomShell, customShell } =
+      this.state
+    const integrationsChanged = () =>
+      this.state.useCustomEditor !== useCustomEditor ||
+      this.state.customEditor !== customEditor ||
+      this.state.useCustomShell !== useCustomShell ||
+      this.state.customShell !== customShell
+    const integrationError = (message: string) =>
+      this.setState({
+        selectedIndex: PreferencesTab.Integrations,
+        integrationSaveError: message,
+      })
+    let editorToSave = customEditor
+    let shellToSave = customShell
     try {
-      let shouldRefreshAuthor = false
+      if (useCustomEditor) {
+        const valid = await isValidCustomIntegration(customEditor)
+        const pathResult: { isValid: boolean; bundleID?: string } = valid
+          ? await validateCustomIntegrationPath(customEditor.path)
+          : { isValid: false }
+        if (integrationsChanged()) {
+          integrationError(
+            'Integration settings changed while they were being checked. Review them and save again.'
+          )
+          return
+        }
+        if (!valid || !pathResult.isValid) {
+          integrationError(
+            'Choose a valid custom editor and include the target path in its arguments.'
+          )
+          return
+        }
+        editorToSave = { ...customEditor, bundleID: pathResult.bundleID }
+      }
+      if (useCustomShell) {
+        const valid = await isValidCustomIntegration(customShell)
+        const pathResult: { isValid: boolean; bundleID?: string } = valid
+          ? await validateCustomIntegrationPath(customShell.path)
+          : { isValid: false }
+        if (integrationsChanged()) {
+          integrationError(
+            'Integration settings changed while they were being checked. Review them and save again.'
+          )
+          return
+        }
+        if (!valid || !pathResult.isValid) {
+          integrationError(
+            'Choose a valid custom shell and include the target path in its arguments.'
+          )
+          return
+        }
+        shellToSave = { ...customShell, bundleID: pathResult.bundleID }
+      }
+    } catch (error) {
+      log.error('Could not validate custom integration settings', error)
+      integrationError(
+        integrationsChanged()
+          ? 'Integration settings changed while they were being checked. Review them and save again.'
+          : 'Could not validate the custom integration. Check its path and arguments, then try again.'
+      )
+      return
+    }
+    this.setState({ integrationSaveError: undefined })
 
+    this.setState({ gitSaveError: undefined })
+    let shouldRefreshAuthor = false
+    let savingDefaultBranch = false
+    let savingGitSettings = true
+    try {
       if (this.state.committerName !== this.state.initialCommitterName) {
         await setGlobalConfigValue('user.name', this.state.committerName)
         shouldRefreshAuthor = true
@@ -1049,6 +1107,7 @@ export class Preferences extends React.Component<
 
       if (this.props.repository !== null && shouldRefreshAuthor) {
         dispatcher.refreshAuthor(this.props.repository)
+        shouldRefreshAuthor = false
       }
 
       // If the entered default branch is empty, we don't store it and keep
@@ -1062,8 +1121,12 @@ export class Preferences extends React.Component<
         this.state.defaultBranch.length > 0 &&
         this.state.defaultBranch !== this.state.initialDefaultBranch
       ) {
+        savingDefaultBranch = true
         await setDefaultBranch(this.state.defaultBranch)
+        savingDefaultBranch = false
       }
+
+      savingGitSettings = false
 
       if (
         this.props.repositoryIndicatorsEnabled !==
@@ -1088,20 +1151,21 @@ export class Preferences extends React.Component<
         }
       }
     } catch (e) {
-      if (isConfigFileLockError(e)) {
-        const lockFilePath = parseConfigLockFilePathFromError(e.result)
-
-        if (lockFilePath !== null) {
-          this.setState({
-            existingLockFilePath: lockFilePath,
-            selectedIndex: PreferencesTab.Git,
-          })
-          return
-        }
+      if (this.props.repository !== null && shouldRefreshAuthor) {
+        dispatcher.refreshAuthor(this.props.repository)
+      }
+      if (!savingGitSettings) {
+        this.props.onDismissed()
+        dispatcher.postError(e)
+        return
       }
 
-      this.props.onDismissed()
-      dispatcher.postError(e)
+      this.setState({
+        selectedIndex: PreferencesTab.Git,
+        gitSaveError: savingDefaultBranch
+          ? 'The default branch could not be saved. Check its name and Git configuration. Some changes may already have been saved; review them before retrying.'
+          : 'Git settings could not be saved. Some changes may already have been saved; review them before retrying.',
+      })
       return
     }
 
@@ -1111,21 +1175,19 @@ export class Preferences extends React.Component<
 
     await dispatcher.setStatsOptOut(this.state.optOutOfUsageTracking, false)
 
-    const { useCustomEditor, customEditor, useCustomShell, customShell } =
-      this.state
-
-    const isValidCustomEditor =
-      customEditor && (await isValidCustomIntegration(customEditor))
-    dispatcher.setUseCustomEditor(useCustomEditor && isValidCustomEditor)
-    if (isValidCustomEditor) {
-      dispatcher.setCustomEditor(customEditor)
+    if (integrationsChanged()) {
+      integrationError(
+        'Integration settings changed while saving. Some other settings may already have been saved; review and save again.'
+      )
+      return
     }
-
-    const isValidCustomShell =
-      customShell && (await isValidCustomIntegration(customShell))
-    dispatcher.setUseCustomShell(useCustomShell && isValidCustomShell)
-    if (isValidCustomShell) {
-      dispatcher.setCustomShell(customShell)
+    dispatcher.setUseCustomEditor(useCustomEditor)
+    if (useCustomEditor) {
+      dispatcher.setCustomEditor(editorToSave)
+    }
+    dispatcher.setUseCustomShell(useCustomShell)
+    if (useCustomShell) {
+      dispatcher.setCustomShell(shellToSave)
     }
 
     if (enableCopilotAppHandoff() && copilotAppPathChanged) {

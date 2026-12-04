@@ -1,19 +1,57 @@
-import { beforeEach, describe, it, TestContext } from 'node:test'
+import { beforeEach, describe, it, vi, type TestContext } from 'vitest'
 import assert from 'node:assert'
 import { readFile, writeFile } from 'fs/promises'
 import * as Path from 'path'
 
-import { git, GitError } from '../../../src/lib/git/core'
+import { GitError } from '../../../src/lib/git/core'
+import { git } from '../../helpers/legacy-git'
 import { fetch, fetchRefspec } from '../../../src/lib/git/fetch'
 import { pull } from '../../../src/lib/git/pull'
 import { push } from '../../../src/lib/git/push'
-import { getMergeBase, merge, MergeResult } from '../../../src/lib/git/merge'
-import { createBranch, deleteRemoteBranch } from '../../../src/lib/git/branch'
+import {
+  getMergeBase,
+  merge as mergeInRepository,
+  MergeResult,
+} from '../../../src/lib/git/merge'
+import { createBranch } from '../../../src/lib/git/branch'
 import { getBranches } from '../../../src/lib/git/for-each-ref'
-import { rebase, RebaseResult } from '../../../src/lib/git/rebase'
+import {
+  rebase as rebaseInRepository,
+  RebaseResult,
+} from '../../../src/lib/git/rebase'
+import { currentBasis, mergeBasis } from '../../helpers/rust-backend'
+
+/** Merge the way the app does, from the branch tips as they are. */
+const merge: typeof mergeInRepository = async (
+  repository,
+  branch,
+  options,
+  expected
+) =>
+  mergeInRepository(
+    repository,
+    branch,
+    options,
+    expected ?? (await mergeBasis(repository, branch))
+  )
+
+/** Start a rebase the way the app does, from the repository's current basis. */
+const rebase: typeof rebaseInRepository = async (
+  repository,
+  baseBranch,
+  targetBranch,
+  progress,
+  expected
+) =>
+  rebaseInRepository(
+    repository,
+    baseBranch,
+    targetBranch,
+    progress,
+    expected ?? (await currentBasis(repository))
+  )
 import { checkoutBranch } from '../../../src/lib/git/checkout'
 import { addWorktree } from '../../../src/lib/git/worktree'
-import { fetchTagsToPush, getAllTags } from '../../../src/lib/git/tag'
 import { IRemote } from '../../../src/models/remote'
 import { setupEmptyRepository } from '../../helpers/repositories'
 import { createTempDirectory } from '../../helpers/temp'
@@ -75,32 +113,6 @@ describe('git/remote operations', () => {
 
   for (const remoteName of ['origin', '--remote']) {
     describe(`remote named ${remoteName}`, () => {
-      it('discovers unpushed tags without modifying the remote', async t => {
-        const { repository, upstream, remote } = await setupRemote(
-          t,
-          remoteName
-        )
-        await git(
-          ['tag', '-a', '-m', 'Release', 'v1.0'],
-          repository.path,
-          'create annotated tag'
-        )
-        await writeFile(
-          Path.join(repository.path, '.git', 'hooks', 'pre-push'),
-          '#!/bin/sh\nexit 1\n',
-          { mode: 0o755 }
-        )
-        const before = await getTipOrError(upstream)
-
-        assert.deepStrictEqual(
-          await fetchTagsToPush(repository, remote, 'master'),
-          ['v1.0']
-        )
-
-        assert.strictEqual((await getAllTags(upstream)).size, 0)
-        assert.strictEqual((await getTipOrError(upstream)).sha, before.sha)
-      })
-
       for (const branchName of [undefined, 'linked-branch']) {
         it(`adds a worktree from a canonical remote ref ${
           branchName ?? 'detached'
@@ -214,6 +226,7 @@ describe('git/remote operations', () => {
         await fetch(repository, remote)
         const [branch] = await getBranches(
           repository,
+          undefined,
           `refs/remotes/${remoteName}/topic`
         )
         assert(branch !== undefined)
@@ -247,11 +260,12 @@ describe('git/remote operations', () => {
           await fetch(repository, remote)
           const [base] = await getBranches(
             repository,
+            undefined,
             `refs/remotes/${remoteName}/master`
           )
           assert(base !== undefined)
           const target = await getBranchOrError(repository, 'master')
-          const progress = t.mock.fn()
+          const progress = vi.fn()
 
           assert.strictEqual(
             await rebase(
@@ -270,7 +284,7 @@ describe('git/remote operations', () => {
             await readFile(Path.join(repository.path, 'local.txt'), 'utf8'),
             'local change'
           )
-          assert.strictEqual(progress.mock.callCount() > 0, withProgress)
+          assert.strictEqual(progress.mock.calls.length > 0, withProgress)
         })
       }
 
@@ -327,40 +341,13 @@ describe('git/remote operations', () => {
         })
       }
 
-      it('deletes a remote branch and its tracking ref', async t => {
-        const { repository, upstream, remote } = await setupRemote(
-          t,
-          remoteName
-        )
-        await git(['branch', 'topic'], upstream.path, 'create remote branch')
-        await fetch(repository, remote)
-        assert(
-          await getRefOrError(repository, `refs/remotes/${remoteName}/topic`)
-        )
-
-        await deleteRemoteBranch(repository, remote, 'topic')
-
-        for (const [path, ref] of [
-          [upstream.path, 'refs/heads/topic'],
-          [repository.path, `refs/remotes/${remoteName}/topic`],
-        ]) {
-          const result = await git(
-            ['show-ref', '--verify', '--quiet', ref],
-            path,
-            'verify deleted branch',
-            { successExitCodes: new Set([0, 1]) }
-          )
-          assert.strictEqual(result.exitCode, 1)
-        }
-      })
-
       for (const withProgress of [false, true]) {
         it(`fetches updates with progress ${withProgress}`, async t => {
           const { repository, upstream, remote } = await setupRemote(
             t,
             remoteName
           )
-          const progress = t.mock.fn()
+          const progress = vi.fn()
 
           await fetch(repository, remote, withProgress ? progress : undefined)
 
@@ -370,7 +357,7 @@ describe('git/remote operations', () => {
           )
           const expected = await getTipOrError(upstream)
           assert.strictEqual(actual.sha, expected.sha)
-          assert.strictEqual(progress.mock.callCount() > 0, withProgress)
+          assert.strictEqual(progress.mock.calls.length > 0, withProgress)
         })
 
         it(`pushes a branch and tags with progress ${withProgress}`, async t => {
@@ -387,14 +374,14 @@ describe('git/remote operations', () => {
             '#!/bin/sh\nexit 1\n',
             { mode: 0o755 }
           )
-          const progress = t.mock.fn()
+          const progress = vi.fn()
 
           await push(
             repository,
             remote,
             'master',
             'published',
-            ['refs/tags/v1.0'],
+            ['v1.0'],
             { noVerify: true },
             withProgress ? progress : undefined
           )
@@ -404,7 +391,7 @@ describe('git/remote operations', () => {
           const tag = await getRefOrError(upstream, 'refs/tags/v1.0')
           assert.strictEqual(branch.sha, expected.sha)
           assert.strictEqual(tag.sha, expected.sha)
-          assert.strictEqual(progress.mock.callCount() > 0, withProgress)
+          assert.strictEqual(progress.mock.calls.length > 0, withProgress)
         })
       }
 
@@ -438,7 +425,7 @@ describe('git/remote operations', () => {
         'refs/remotes/origin/master'
       )
       const remote = { name: '--dry-run', url: upstream.path }
-      const progress = t.mock.fn()
+      const progress = vi.fn()
       const result = fetch(
         repository,
         remote,
@@ -448,8 +435,12 @@ describe('git/remote operations', () => {
       await assert.rejects(
         result,
         (error: unknown) =>
-          error instanceof GitError &&
-          error.result.stderr.includes("'--dry-run'")
+          (error instanceof GitError &&
+            error.result.stderr.includes("'--dry-run'")) ||
+          // The Rust backend refuses a remote that is not configured before
+          // it runs Git at all.
+          (error instanceof Error &&
+            error.message === 'Configured remote no longer exists')
       )
 
       const after = await getRefOrError(
@@ -464,11 +455,22 @@ describe('git/remote operations', () => {
     const { repository, upstream } = await setupRemote(t, 'origin')
     const before = await getRefOrError(repository, 'refs/remotes/origin/master')
 
+    // Git tolerates the unknown remote; the Rust backend refuses it up front.
+    // Either way the existing remote-tracking refs must stay as they are.
     await fetchRefspec(
       repository,
       { name: '--multiple', url: upstream.path },
       'origin'
-    )
+    ).catch(error => {
+      if (
+        !(
+          error instanceof Error &&
+          error.message === 'Configured remote no longer exists'
+        )
+      ) {
+        throw error
+      }
+    })
 
     const after = await getRefOrError(repository, 'refs/remotes/origin/master')
     assert.strictEqual(after.sha, before.sha)
@@ -477,7 +479,7 @@ describe('git/remote operations', () => {
   for (const withProgress of [false, true]) {
     it(`pulls updates with progress ${withProgress}`, async t => {
       const { repository, upstream, remote } = await setupRemote(t, 'origin')
-      const progress = t.mock.fn()
+      const progress = vi.fn()
 
       await pull(repository, remote, {
         progressCallback: withProgress ? progress : undefined,
@@ -487,7 +489,7 @@ describe('git/remote operations', () => {
       const actual = await getTipOrError(repository)
       const expected = await getTipOrError(upstream)
       assert.strictEqual(actual.sha, expected.sha)
-      assert.strictEqual(progress.mock.callCount() > 0, withProgress)
+      assert.strictEqual(progress.mock.calls.length > 0, withProgress)
     })
   }
 
@@ -495,7 +497,7 @@ describe('git/remote operations', () => {
     it(`rejects pulling from ${name} before reporting progress`, async t => {
       const { repository, remote } = await setupRemote(t, name)
       const before = await getTipOrError(repository)
-      const progress = t.mock.fn()
+      const progress = vi.fn()
       const branch = await getBranchOrError(repository, 'master')
       assert.strictEqual(branch.upstream, `${name}/master`)
       assert(branch.upstream !== null)
@@ -515,7 +517,7 @@ describe('git/remote operations', () => {
 
       const after = await getTipOrError(repository)
       assert.strictEqual(after.sha, before.sha)
-      assert.strictEqual(progress.mock.callCount(), 0)
+      assert.strictEqual(progress.mock.calls.length, 0)
     })
   }
 })

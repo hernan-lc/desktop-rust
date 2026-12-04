@@ -13,7 +13,7 @@ const SkewUpperBound = 30 * 1000
 
 // We don't need cryptographically secure random numbers for
 // the skew. Pseudo-random should be just fine.
-// eslint-disable-next-line insecure-random
+// oxlint-disable-next-line desktop/insecure-random -- Scheduling jitter does not need cryptographic randomness.
 const skew = Math.ceil(Math.random() * SkewUpperBound)
 
 export class RepositoryIndicatorUpdater {

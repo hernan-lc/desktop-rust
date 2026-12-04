@@ -1,17 +1,21 @@
-import { withSourceMappedStack } from '../source-map-support'
+import { normalizeError } from '../normalize-error'
 
 /**
  * Formats an error for log file output. Use this instead of
  * multiple calls to log.error.
  */
 export function formatError(error: Error, title?: string) {
-  error = withSourceMappedStack(error)
-
-  if (error.stack) {
-    return title ? `${title}\n${error.stack}` : error.stack.trim()
-  } else {
-    return title
-      ? `${title}\n${error.name}: ${error.message}`
-      : `${error.name}: ${error.message}`
-  }
+  const normalized = normalizeError(error)
+  const summary = normalized.message
+    ? `${normalized.name}: ${normalized.message}`
+    : normalized.name
+  const stack = normalized.stack?.trim()
+  const details = !stack
+    ? summary
+    : stack === summary ||
+        stack.startsWith(`${summary}\n`) ||
+        stack.startsWith(`${summary}\r\n`)
+      ? stack
+      : `${summary}\n${stack}`
+  return title ? `${title}\n${details}` : details
 }

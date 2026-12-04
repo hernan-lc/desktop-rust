@@ -1,11 +1,14 @@
 import * as React from 'react'
-import * as Path from 'path'
 
-import { Repository } from '../../models/repository'
-import { Dispatcher } from '../dispatcher'
+import type { Repository } from '../../models/repository'
+import type { Dispatcher } from '../dispatcher'
 import { Dialog, DialogContent, DialogFooter } from '../dialog'
 import { TextBox } from '../lib/text-box'
 import { OkCancelButtonGroup } from '../dialog/ok-cancel-button-group'
+import {
+  platformPathBasename,
+  replaceHostPathBasename,
+} from '../../lib/path-basename'
 
 interface IRenameWorktreeDialogProps {
   readonly repository: Repository
@@ -27,7 +30,7 @@ export class RenameWorktreeDialog extends React.Component<
     super(props)
 
     this.state = {
-      newName: Path.basename(props.worktreePath),
+      newName: platformPathBasename(props.worktreePath),
       renaming: false,
     }
   }
@@ -39,7 +42,10 @@ export class RenameWorktreeDialog extends React.Component<
   private onSubmit = async () => {
     const { worktreePath, repository, onDismissed } = this.props
     const { newName } = this.state
-    const newPath = Path.join(Path.dirname(worktreePath), newName)
+    const newPath = replaceHostPathBasename(worktreePath, newName)
+    if (newPath === null) {
+      return
+    }
 
     this.setState({ renaming: true })
 
@@ -57,7 +63,7 @@ export class RenameWorktreeDialog extends React.Component<
   }
 
   public render() {
-    const currentName = Path.basename(this.props.worktreePath)
+    const currentName = platformPathBasename(this.props.worktreePath)
     const disabled =
       this.state.newName.length === 0 ||
       this.state.newName === currentName ||

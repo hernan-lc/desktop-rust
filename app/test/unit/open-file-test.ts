@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
+import { afterEach, describe, it, vi } from 'vitest'
 import { join } from 'path'
 
 import { shell } from '../../src/lib/app-shell'
@@ -9,6 +9,8 @@ import { openFile } from '../../src/ui/lib/open-file'
 function createMockDispatcher(postError: Dispatcher['postError']): Dispatcher {
   return { postError } as Dispatcher
 }
+
+afterEach(() => vi.restoreAllMocks())
 
 describe('openFile', () => {
   const root = __WIN32__ ? 'C:\\repo' : '/repo'
@@ -31,47 +33,65 @@ describe('openFile', () => {
   ]
 
   for (const path of paths) {
-    it(`passes the exact path to the shell for ${path}`, async t => {
-      const openPath = t.mock.method(shell, 'openPath', async () => '')
-      const postError = t.mock.fn(async () => {})
+    it(`passes the exact path to the shell for ${path}`, async () => {
+      const openPath = vi
+        .spyOn(shell, 'openPath')
+        .mockImplementation(async () => '')
+      const postError = vi.fn(async () => {})
       const fullPath = join(root, path)
 
       await openFile(fullPath, createMockDispatcher(postError))
 
-      assert.strictEqual(openPath.mock.callCount(), 1)
-      assert.deepStrictEqual(openPath.mock.calls[0].arguments, [fullPath])
-      assert.strictEqual(postError.mock.callCount(), 0)
+      assert.strictEqual(openPath.mock.calls.length, 1)
+      assert.deepStrictEqual(openPath.mock.calls[0], [fullPath])
+      assert.strictEqual(postError.mock.calls.length, 0)
     })
   }
 
-  it('reports an opening failure using the original path', async t => {
-    t.mock.method(shell, 'openPath', async () => 'Failed to open path')
-    const postError = t.mock.fn(async (_error: Error) => {})
+  it('reports an opening failure using the original path', async () => {
+    vi.spyOn(shell, 'openPath').mockImplementation(
+      async () => 'Failed to open path'
+    )
+    const postError = vi.fn(async (_error: Error) => {})
     const fullPath = join(root, 'my notes#1.txt')
 
     await openFile(fullPath, createMockDispatcher(postError))
 
-    assert.strictEqual(postError.mock.callCount(), 1)
-    assert.deepEqual(postError.mock.calls[0].arguments, [
+    assert.strictEqual(postError.mock.calls.length, 1)
+    assert.deepEqual(postError.mock.calls[0], [
       {
         name: 'no-external-program',
-        message: `Unable to open file ${fullPath} in an external program. Please check you have a program associated with this file extension`,
+        message: `Unable to open file ${fullPath} in an external program. Failed to open path`,
       },
     ])
   })
 
-  it('propagates unexpected opening errors', async t => {
+  it('shows an uncertain opening result without retrying', async () => {
+    const openPath = vi
+      .spyOn(shell, 'openPath')
+      .mockResolvedValue('Unable to confirm that the path was opened.')
+    const postError = vi.fn(async (_error: Error) => {})
+    const fullPath = join(root, 'file.txt')
+    await openFile(fullPath, createMockDispatcher(postError))
+    assert.equal(openPath.mock.calls.length, 1)
+    assert.match(
+      postError.mock.calls[0][0].message,
+      /Unable to confirm that the path was opened/
+    )
+  })
+
+  it('propagates unexpected opening errors', async () => {
     const error = new Error('Opening failed')
-    t.mock.method(shell, 'openPath', async () => {
+    vi.spyOn(shell, 'openPath').mockImplementation(async () => {
       throw error
     })
-    const postError = t.mock.fn(async () => {})
+    const postError = vi.fn(async () => {})
 
     await assert.rejects(
       openFile(join(root, 'readme.txt'), createMockDispatcher(postError)),
       error
     )
 
-    assert.strictEqual(postError.mock.callCount(), 0)
+    assert.strictEqual(postError.mock.calls.length, 0)
   })
 })

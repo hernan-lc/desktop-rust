@@ -1,6 +1,6 @@
 import assert from 'node:assert'
-import { before, describe, it } from 'node:test'
-import { ipcRenderer } from 'electron'
+import { beforeAll as before, describe, it, vi } from 'vitest'
+import { hostIpc } from '../../../src/web/host-bridge'
 import * as React from 'react'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
@@ -15,7 +15,7 @@ import {
 import { fireEvent, render, screen, waitFor } from '../../helpers/ui/render'
 
 before(() => {
-  ipcRenderer.send = () => {}
+  hostIpc.send = () => {}
 })
 
 describe('real assisted Changes sidebar wiring', () => {
@@ -26,8 +26,9 @@ describe('real assisted Changes sidebar wiring', () => {
     const repository = await h.register(source)
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    const invoke = t.mock.method(h.dispatcher, 'createCopilotAssistedCommits')
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    const invoke = vi.spyOn(h.dispatcher, 'createCopilotAssistedCommits')
+    t.onTestFinished(() => invoke.mockRestore())
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -86,7 +87,7 @@ describe('real assisted Changes sidebar wiring', () => {
         view.rerender(element())
       }
     })
-    t.after(() => {
+    t.onTestFinished(() => {
       mounted = false
       subscription.dispose()
       view.unmount()
@@ -117,13 +118,16 @@ describe('real assisted Changes sidebar wiring', () => {
         .closest('.copilot-commit-panel.with-options')
     )
     finish.resolve()
-    assert.strictEqual(invoke.mock.callCount(), 1)
-    assert.strictEqual((await invoke.mock.calls[0].result)?.kind, 'local-ready')
+    assert.strictEqual(invoke.mock.calls.length, 1)
+    assert.strictEqual(
+      (await invoke.mock.results[0].value)?.kind,
+      'local-ready'
+    )
     await waitFor(() =>
       assert.strictEqual(h.state(repository).isCommitting, false)
     )
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
     assert.strictEqual(
       h.state(repository).changesState.assistedCommit.kind,
       'idle'

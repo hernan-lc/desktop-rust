@@ -1,11 +1,18 @@
 import assert from 'node:assert'
-import { before, describe, it, mock } from 'node:test'
+import {
+  afterEach,
+  beforeAll as before,
+  beforeEach,
+  describe,
+  it,
+} from 'vitest'
 import * as FileSystem from 'fs/promises'
-import type { CopyOptions } from 'fs'
-import * as Dugite from 'dugite'
-import { basename, join } from 'path'
-import { getProxyCommandPath } from 'process-proxy'
+import { join } from 'path'
 import type { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-run'
+import {
+  installNodeHostBridge,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 
 let harness: typeof import('../../helpers/assisted-commit-run')
 let fixtures: typeof import('../../helpers/assisted-commit')
@@ -15,33 +22,6 @@ let hooks: typeof import('../../../src/lib/hooks/config')
 let popupTypes: typeof import('../../../src/models/popup')
 
 before(async () => {
-  const copy = FileSystem.cp
-  const resolveBinary = Dugite.resolveGitBinary
-  const resolveExecPath = Dugite.resolveGitExecPath
-  mock.module('fs/promises', {
-    namedExports: {
-      ...FileSystem,
-      cp: (source: string, destination: string, options?: CopyOptions) =>
-        copy(
-          ['process-proxy', 'process-proxy.exe'].includes(basename(source))
-            ? getProxyCommandPath()
-            : source,
-          destination,
-          options
-        ),
-    },
-  })
-  mock.module('dugite', {
-    namedExports: { ...Dugite, resolveGitBinary: () => resolveBinary() },
-  })
-  mock.module('../../../src/lib/hooks/get-shell-env.ts', {
-    namedExports: {
-      getShellEnv: async () => ({
-        kind: 'success',
-        env: { ...process.env, GIT_EXEC_PATH: resolveExecPath() },
-      }),
-    },
-  })
   ;[harness, fixtures, remotes, models, hooks, popupTypes] = await Promise.all([
     import('../../helpers/assisted-commit-run'),
     import('../../helpers/assisted-commit'),
@@ -71,6 +51,9 @@ function resolveHookPopups(
 }
 
 describe('assisted push with native hook interception', () => {
+  beforeEach(() => installNodeHostBridge())
+  afterEach(() => uninstallNodeHostBridge())
+
   it('preserves the configured remote name and exact frozen ref update in native pre-push input', async t => {
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
@@ -120,11 +103,11 @@ describe('assisted push with native hook interception', () => {
         'echo "native rejecting pre-push" >&2\nexit 1'
       )
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         models.splitResponse(analysis)
       )
       const subscription = resolveHookPopups(h, action)
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const outcome = await h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -140,8 +123,8 @@ describe('assisted push with native hook interception', () => {
           ? await fixtures.tip(repository)
           : remote.originalTip
       )
-      assert.strictEqual(h.propose.mock.callCount(), 1)
-      assert.strictEqual(h.commits.mock.callCount(), 2)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
+      assert.strictEqual(h.commits.mock.calls.length, 2)
       assert.strictEqual(h.state(repository).isCommitting, false)
       assert.strictEqual(h.state(repository).isPushPullFetchInProgress, false)
       assert.strictEqual(h.state(repository).hookProgress, null)
@@ -178,7 +161,7 @@ describe('assisted push with native hook interception', () => {
     h.dispatcher.updateCommitOptions(repository, { skipCommitHooks: true })
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     let subscription = resolveHookPopups(h, 'abort')
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)
@@ -195,7 +178,7 @@ describe('assisted push with native hook interception', () => {
     subscription = resolveHookPopups(h, 'ignore')
     h.dispatcher.updateCommitOptions(repository, { allowEmptyCommit: true })
     h.appStore['accounts'] = []
-    h.runtime.mock.mockImplementation(async () => false)
+    h.runtime.mockImplementation(async () => false)
     const retry = await h.dispatcher.retryCopilotAssistedCommitPush(
       repository,
       state.runId
@@ -208,8 +191,8 @@ describe('assisted push with native hook interception', () => {
     assert.strictEqual(await fixtures.tip(repository), fullTip)
     assert.strictEqual(await remote.tip(), fullTip)
     assert.strictEqual(await fixtures.count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
     assert.strictEqual(h.state(repository).allowEmptyCommit, true)
     assert.strictEqual(h.state(repository).skipCommitHooks, true)
   })
@@ -233,9 +216,9 @@ describe('assisted push with native hook interception', () => {
         state.hookProgress.abort()
       }
     })
-    t.after(() => subscription.dispose())
+    t.onTestFinished(() => subscription.dispose())
     const abort = resolveHookPopups(h, 'abort')
-    t.after(() => abort.dispose())
+    t.onTestFinished(() => abort.dispose())
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
       h.request(repository)

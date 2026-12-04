@@ -1,11 +1,24 @@
+import type {
+  DoubleClickAction,
+  HostCertificate,
+  HostOpenDialogOptions,
+  HostSaveDialogOptions,
+} from './host-types'
 import { IMenuItemState } from './menu-update'
 import { MenuIDs } from '../models/menu-ids'
-import { ISerializableMenuItem } from './menu-item'
 import { MenuLabelsEvent } from '../models/menu-labels'
-import { MenuEvent } from '../main-process/menu'
+import { MenuEvent } from './menu-event'
 import { LogLevel } from './logging/log-level'
-import { ICrashDetails } from '../crash/shared'
 import { WindowState } from './window-state'
+
+/** Whether an error happened before or after the main window was usable. */
+export type ErrorType = 'launch' | 'generic'
+
+/** The nature of an error reported to the host. */
+export interface ICrashDetails {
+  readonly type: ErrorType
+  readonly error: Error
+}
 import { IMenu } from '../models/app-menu'
 import { ILaunchStats } from './stats'
 import { URLActionType } from './parse-app-url'
@@ -13,8 +26,10 @@ import { Architecture } from './get-architecture'
 import { EndpointToken } from './endpoint-token'
 import { PathType } from '../ui/lib/app-proxy'
 import { ThemeSource } from '../ui/lib/theme-source'
-import { DesktopNotificationPermission } from 'desktop-notifications'
-import { NotificationCallback } from 'desktop-notifications'
+import type {
+  DesktopNotificationPermission,
+  NotificationCallback,
+} from './notifications/notification-types'
 import { DesktopAliveEvent } from './stores/alive-store'
 import { CLIAction } from './cli-action'
 
@@ -33,7 +48,7 @@ export type RequestChannels = {
   'renderer-ready': (time: number) => void
   'execute-menu-item-by-id': (id: string) => void
   'show-certificate-trust-dialog': (
-    certificate: Electron.Certificate,
+    certificate: HostCertificate,
     message: string
   ) => void
   'get-app-menu': () => void
@@ -44,7 +59,6 @@ export type RequestChannels = {
     extra: Record<string, string>,
     nonFatal: boolean
   ) => void
-  'unsafe-open-directory': (path: string) => void
   'menu-event': (name: MenuEvent) => void
   log: (level: LogLevel, message: string) => void
   'will-quit': () => void
@@ -60,7 +74,7 @@ export type RequestChannels = {
   'url-action': (action: URLActionType) => void
   'cli-action': (action: CLIAction) => void
   'certificate-error': (
-    certificate: Electron.Certificate,
+    certificate: HostCertificate,
     error: string,
     url: string
   ) => void
@@ -107,32 +121,25 @@ export type RequestResponseChannels = {
   'get-path': (path: PathType) => Promise<string>
   'get-app-architecture': () => Promise<Architecture>
   'get-app-path': () => Promise<string>
-  'get-exec-path': () => Promise<string>
   'is-running-under-arm64-translation': () => Promise<boolean>
   'move-to-trash': (path: string) => Promise<void>
   'show-item-in-folder': (path: string) => Promise<void>
   'write-clipboard-text': (text: string) => Promise<void>
-  'confirm-reveal-directory': () => Promise<boolean>
-  'show-contextual-menu': (
-    items: ReadonlyArray<ISerializableMenuItem>,
-    addSpellCheckMenu: boolean
-  ) => Promise<ReadonlyArray<number> | null>
   'is-window-focused': () => Promise<boolean>
   'open-external': (path: string) => Promise<boolean>
+  'desktop.io.open-path': (request: {
+    readonly path: string
+  }) => Promise<string>
   'is-in-application-folder': () => Promise<boolean | null>
   'move-to-applications-folder': () => Promise<void>
   'check-for-updates': (url: string) => Promise<Error | undefined>
   'get-current-window-state': () => Promise<WindowState | undefined>
   'get-current-window-zoom-factor': () => Promise<number | undefined>
   'resolve-proxy': (url: string) => Promise<string>
-  'show-save-dialog': (
-    options: Electron.SaveDialogOptions
-  ) => Promise<string | null>
-  'show-open-dialog': (
-    options: Electron.OpenDialogOptions
-  ) => Promise<string | null>
+  'show-save-dialog': (options: HostSaveDialogOptions) => Promise<string | null>
+  'show-open-dialog': (options: HostOpenDialogOptions) => Promise<string | null>
   'is-window-maximized': () => Promise<boolean>
-  'get-apple-action-on-double-click': () => Promise<Electron.AppleActionOnDoubleClickPref>
+  'get-apple-action-on-double-click': () => Promise<DoubleClickAction>
   'should-use-dark-colors': () => Promise<boolean>
   'save-guid': (guid: string) => Promise<void>
   'get-guid': () => Promise<string>

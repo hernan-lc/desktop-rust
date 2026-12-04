@@ -1,10 +1,10 @@
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import {
   abortMerge,
   getMergeBase,
   getBranches,
-  merge,
+  merge as mergeInRepository,
   MergeResult,
 } from '../../../src/lib/git'
 import {
@@ -12,9 +12,25 @@ import {
   setupFixtureRepository,
   setupConflictedRepo,
 } from '../../helpers/repositories'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { Repository } from '../../../src/models/repository'
-import { git } from '../../../src/lib/git/core'
+import { git } from '../../helpers/legacy-git'
+
+import { mergeBasis } from '../../helpers/rust-backend'
+
+/** Merge the way the app does, from the branch tips as they are. */
+const merge: typeof mergeInRepository = async (
+  repository,
+  branch,
+  options,
+  expected
+) =>
+  mergeInRepository(
+    repository,
+    branch,
+    options,
+    expected ?? (await mergeBasis(repository, branch))
+  )
 
 describe('git/merge', () => {
   describe('merge', () => {
@@ -140,7 +156,7 @@ describe('git/merge', () => {
         const repository = await setupEmptyRepository(t)
         await assert.rejects(
           () => abortMerge(repository),
-          /There is no merge in progress, so there is nothing to abort/
+          /There is no merge in progress, so there is nothing to abort|the requested Git operation is not in progress/
         )
       })
     })

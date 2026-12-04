@@ -1,82 +1,45 @@
-import * as Path from 'path'
 import type { Repository } from '../../models/repository'
-import type { WorktreeEntry, WorktreeType } from '../../models/worktree'
+import type { WorktreeEntry } from '../../models/worktree'
 import { pathExists } from '../path-exists'
-import { git } from './core'
-
-export function parseWorktreePorcelainOutput(
-  stdout: string
-): ReadonlyArray<WorktreeEntry> {
-  if (stdout.trim().length === 0) {
-    return []
-  }
-
-  // With -z, worktree blocks are separated by double NUL and fields within
-  // a block are separated by single NUL
-  const blocks = stdout.replace(/\0$/, '').split('\0\0')
-  const entries: WorktreeEntry[] = []
-
-  for (let i = 0; i < blocks.length; i++) {
-    const lines = blocks[i].split('\0')
-    let path = ''
-    let head = ''
-    let branch: string | null = null
-    let isDetached = false
-    let isLocked = false
-    let isPrunable = false
-
-    for (const line of lines) {
-      if (line.startsWith('worktree ')) {
-        // Git for Windows will output paths using forward slashes, i.e.
-        // c:/Users/niik/... but repositories added in Desktop always pass
-        // through getRepositoryType which uses path.resolve to deduce the
-        // absolute top level directory and that will normalize paths as well
-        // so by normalizing here we can be more confident about comparing paths
-        path = Path.normalize(line.substring('worktree '.length))
-      } else if (line.startsWith('HEAD ')) {
-        head = line.substring('HEAD '.length)
-      } else if (line.startsWith('branch ')) {
-        branch = line.substring('branch '.length)
-      } else if (line === 'detached') {
-        isDetached = true
-      } else if (line === 'locked' || line.startsWith('locked ')) {
-        isLocked = true
-      } else if (line === 'prunable' || line.startsWith('prunable ')) {
-        isPrunable = true
-      }
-    }
-
-    const type: WorktreeType = i === 0 ? 'main' : 'linked'
-    entries.push({ path, head, branch, isDetached, type, isLocked, isPrunable })
-  }
-
-  return entries
-}
+import { backend } from '../../backend/client'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
+import { normalizeGitReportedHostPath } from '../path-basename'
 
 export async function listWorktrees(
-  repositoryOrPath: Repository | string
+  repositoryOrPath: Repository | string,
+  scope?: IRepositoryGitScope
 ): Promise<ReadonlyArray<WorktreeEntry>> {
-  const result = await git(
-    ['worktree', 'list', '--porcelain', '-z'],
+  const repositoryPath =
     typeof repositoryOrPath === 'string'
       ? repositoryOrPath
-      : repositoryOrPath.path,
-    'listWorktrees'
+      : repositoryOrPath.path
+  const read = () => backend().repositoryWorktrees(repositoryPath)
+  const entries = await withRepositoryGitOperation(
+    repositoryPath,
+    'read',
+    read,
+    true,
+    undefined,
+    scope
   )
-
-  return parseWorktreePorcelainOutput(result.stdout)
+  return entries.map(entry => ({
+    ...entry,
+    path: normalizeGitReportedHostPath(entry.path),
+  }))
 }
 
 export async function listWorktreesFromGitDir(
   gitDir: string
 ): Promise<ReadonlyArray<WorktreeEntry>> {
-  const result = await git(
-    ['--git-dir', gitDir, 'worktree', 'list', '--porcelain', '-z'],
-    gitDir,
-    'listWorktreesFromGitDir'
-  )
-
-  return parseWorktreePorcelainOutput(result.stdout)
+  const read = () => backend().repositoryWorktrees(gitDir, true)
+  const entries = await withRepositoryGitOperation(gitDir, 'read', read, true)
+  return entries.map(entry => ({
+    ...entry,
+    path: normalizeGitReportedHostPath(entry.path),
+  }))
 }
 
 /**
@@ -130,19 +93,18 @@ export async function addWorktree(
   path: string,
   options: IAddWorktreeOptions = {}
 ): Promise<void> {
-  const args = ['worktree', 'add']
-
-  if (options.createBranch) {
-    args.push('-b', options.createBranch)
-  }
-
-  args.push('--', path)
-
-  if (options.commitish) {
-    args.push(options.commitish)
-  }
-
-  await git(args, repository.path, 'addWorktree')
+  return withRepositoryGitOperation(
+    repository.path,
+    'mutation',
+    () =>
+      backend().mutateRepositoryWorktree(repository.path, {
+        kind: 'add',
+        path,
+        create_branch: options.createBranch || null,
+        commitish: options.commitish || null,
+      }),
+    true
+  )
 }
 
 export async function removeWorktree(
@@ -150,13 +112,17 @@ export async function removeWorktree(
   worktreePath: string,
   force: boolean = false
 ): Promise<void> {
-  const args = ['worktree', 'remove']
-  if (force) {
-    args.push('--force')
-  }
-  args.push(worktreePath)
-
-  await git(args, repositoryPath, 'removeWorktree')
+  return withRepositoryGitOperation(
+    repositoryPath,
+    'mutation',
+    () =>
+      backend().mutateRepositoryWorktree(repositoryPath, {
+        kind: 'remove',
+        path: worktreePath,
+        force,
+      }),
+    true
+  )
 }
 
 /**
@@ -171,17 +137,15 @@ export async function moveWorktree(
   oldPath: string,
   newPath: string
 ): Promise<void> {
-  const mainWorktree = (await listWorktrees(repository)).find(
-    wt => wt.type === 'main'
-  )
-
-  if (mainWorktree === undefined) {
-    throw new Error('Could not determine the main worktree of the repository')
-  }
-
-  await git(
-    ['worktree', 'move', '--', oldPath, newPath],
-    mainWorktree.path,
-    'moveWorktree'
+  return withRepositoryGitOperation(
+    repository.path,
+    'mutation',
+    () =>
+      backend().mutateRepositoryWorktree(repository.path, {
+        kind: 'move',
+        from: oldPath,
+        to: newPath,
+      }),
+    true
   )
 }

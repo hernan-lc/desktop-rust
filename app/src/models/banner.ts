@@ -16,10 +16,15 @@ export enum BannerType {
   SuccessfulSquash = 'SuccessfulSquash',
   SuccessfulReorder = 'SuccessfulReorder',
   ConflictsFound = 'ConflictsFound',
-  OSVersionNoLongerSupported = 'OSVersionNoLongerSupported',
+  DiscardedSelection = 'DiscardedSelection',
 }
 
 export type Banner =
+  | {
+      readonly type: BannerType.DiscardedSelection
+      readonly undoId: string
+      readonly onUndo: () => void
+    }
   | {
       readonly type: BannerType.SuccessfulMerge
       /** name of the branch that was merged into */
@@ -121,4 +126,3 @@ export type Banner =
       /** callback to run when user clicks on link in banner text */
       readonly onOpenConflictsDialog: () => void
     }
-  | { readonly type: BannerType.OSVersionNoLongerSupported }

@@ -2,6 +2,7 @@
 //! Secrets cross only a private helper pipe and an ephemeral authenticated loopback
 //! connection. Neither this channel nor its capability is exposed to the web UI.
 mod auth_sources;
+pub(crate) mod clone;
 mod endpoint;
 mod intent;
 mod lfs_storage;
@@ -36,8 +37,46 @@ const CHANGED: &str = "Repository account or destination changed; reload before 
 
 tokio::task_local! { static CURRENT: Arc<Lease>; static NATIVE_CONFIGURATION: bool; }
 
+/// Poll a deeply nested read in its own task while retaining request-scoped
+/// cancellation and credential policy. Aborting the caller aborts the child.
+pub(crate) async fn scoped_read_task<T, F>(work: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: Future<Output = Result<T>> + Send + 'static,
+{
+    struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+    impl<T> Drop for AbortOnDrop<T> {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let cancellation = Cancellation::current();
+    let lease = CURRENT.try_with(Clone::clone).ok();
+    let native = NATIVE_CONFIGURATION
+        .try_with(|value| *value)
+        .unwrap_or(false);
+    let mut task = AbortOnDrop(tokio::spawn(async move {
+        cancellation
+            .scope(async move {
+                match lease {
+                    Some(lease) => {
+                        CURRENT
+                            .scope(lease, NATIVE_CONFIGURATION.scope(native, work))
+                            .await
+                    }
+                    None => NATIVE_CONFIGURATION.scope(native, work).await,
+                }
+            })
+            .await
+    }));
+    (&mut task.0)
+        .await
+        .context("Repository review task failed")?
+}
+
 struct Lease {
     repository: Repository,
+    pinned_clone_root: bool,
     basis: String,
     assignment: AccountAssignment,
     operation: Operation,
@@ -69,6 +108,9 @@ struct Request {
     capability: String,
     operation: String,
     directory: String,
+    git_dir: Option<String>,
+    git_common_dir: Option<String>,
+    git_work_tree: Option<String>,
     input: String,
 }
 #[derive(Serialize, Deserialize)]
@@ -102,6 +144,11 @@ pub(crate) async fn scope<T>(
     if !needs_credentials(operation) {
         return work.await;
     }
+    if let Operation::RendererPush { request, .. } = operation
+        && let Some(account) = &request.account
+    {
+        return scope_explicit_push_account(repository, operation, account, work).await;
+    }
     let account = repository.account_store_state().await?;
     if matches!(account.view.assignment, AccountAssignment::Effective {}) {
         return work.await;
@@ -130,6 +177,77 @@ pub(crate) async fn scope<T>(
             checkout_head_remote: None,
             host,
             session: None,
+        },
+        work,
+    )
+    .await
+}
+
+/// Run a renderer push under an explicitly chosen stored account for a
+/// repository that cannot yet resolve its saved assignment. Verification
+/// mirrors the clone selected-account path: the account identity and the push
+/// destination host are checked, the stored session is opened natively, and
+/// access is proved before the broker grants this operation's collected push
+/// endpoints. No token crosses the renderer boundary.
+async fn scope_explicit_push_account<T>(
+    repository: &Repository,
+    operation: &Operation,
+    account: &crate::CloneAccount,
+    work: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    ensure!(
+        account.id > 0 && account.id <= 9_007_199_254_740_991,
+        "A verified account ID is required for push"
+    );
+    let Operation::RendererPush { request, .. } = operation else {
+        unreachable!()
+    };
+    let version = crate::process::run(repository.path(), &crate::args(&["--version"])).await?;
+    ensure!(
+        version.code == 0 && supported_git(&version.stdout),
+        "Assigned HTTPS credentials require Git 2.46 or newer"
+    );
+    ensure!(
+        std::env::var_os("GIT_SSL_NO_VERIFY").is_none(),
+        "Push cannot use GIT_SSL_NO_VERIFY with an assigned account"
+    );
+    let host = account.host.to_ascii_lowercase();
+    let endpoint = Endpoint::from_operation_url(&request.expected_url)?;
+    ensure!(
+        endpoint.kind == endpoint::EndpointKind::Git
+            && endpoint.origin.authority().eq_ignore_ascii_case(&host),
+        "Push account belongs to a different host"
+    );
+    let identity = endpoint.identity();
+    let session = Session::open_for_account(
+        repository.path(),
+        &identity,
+        Some(ChosenAccount {
+            host: &host,
+            login: &account.login,
+            id: Some(account.id),
+        }),
+    )
+    .await?
+    .map_err(|_| anyhow::anyhow!(REFUSED))?;
+    ensure!(
+        session.repository_access(&identity).await?,
+        "Assigned account cannot access the requested repository"
+    );
+    let basis = repository.account_state().await?.view.basis;
+    scope_selected(
+        repository,
+        LeaseSelection {
+            basis,
+            assignment: AccountAssignment::Assigned {
+                host: host.clone(),
+                login: account.login.clone(),
+                id: account.id,
+            },
+            operation: operation.clone(),
+            checkout_head_remote: None,
+            host,
+            session: Some(Arc::new(session)),
         },
         work,
     )
@@ -218,9 +336,16 @@ async fn scope_selected<T>(
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .context("Start private Git credential broker")?;
+    #[cfg(not(test))]
     let helper = std::env::current_exe().context("Locate Git credential helper")?;
+    #[cfg(test)]
+    let helper = match std::env::var_os("DESKTOP_TEST_CLONE_HELPER") {
+        Some(path) => std::path::PathBuf::from(path),
+        None => std::env::current_exe().context("Locate Git credential helper")?,
+    };
     let lease = Arc::new(Lease {
         repository: repository.clone(),
+        pinned_clone_root: clone::pinned_checkout_active(),
         basis,
         assignment,
         operation,
@@ -301,14 +426,50 @@ fn needs_credentials(operation: &Operation) -> bool {
             | Operation::LfsTransfer { .. }
             | Operation::LfsCheckout { .. }
             | Operation::Commit { .. }
+            | Operation::TagCreateAnnotated { .. }
+            | Operation::SelectedCommitPreview { .. }
+            | Operation::PrepareSelectedCommit { .. }
+            | Operation::PublishSelectedCommit { .. }
+            | Operation::RevalidateCommitCheckpoint { .. }
+            | Operation::RecoverPublishedCommitCheckpoint { .. }
+            | Operation::CloseUnchangedCommitCheckpoint { .. }
+            | Operation::InterpretTrailers { .. }
+            | Operation::MergeTreePreview { .. }
+            | Operation::MergeBase { .. }
+            | Operation::RendererSubmoduleStatus
+            | Operation::RendererCheckoutIndex { .. }
+            | Operation::RendererCheckoutHeadPaths { .. }
+            | Operation::RendererResetIndex { .. }
+            | Operation::RendererUpdateIndex { .. }
+            | Operation::RendererWriteWorkingFile { .. }
+            | Operation::RendererUnstageAll
+            | Operation::RendererRemoveIndexAll
+            | Operation::RendererDeleteInitialHead { .. }
+            | Operation::RendererUpdateRefTransaction { .. }
+            | Operation::VerifySelectedIndex { .. }
+            | Operation::RendererResetSubmodules { .. }
+            | Operation::RendererUpdateSubmodules { .. }
+            | Operation::InitialCommit { .. }
+            | Operation::RendererFinishMergeCommit
+            | Operation::RendererAbortSquash { .. }
+            | Operation::ManageRemote { .. }
             | Operation::Stage { .. }
+            | Operation::SelectDiff { .. }
+            | Operation::SelectRenamedDiff { .. }
             | Operation::StageConflict { .. }
             | Operation::ResolveConflict { .. }
             | Operation::Recover { .. }
             | Operation::Checkout { .. }
+            | Operation::RendererCheckoutDirect { .. }
+            | Operation::RendererWorktreeApply {
+                action: crate::renderer_worktree::WorktreeAction::Add { .. },
+                ..
+            }
+            | Operation::RendererDetach { .. }
             | Operation::Detach { .. }
             | Operation::CreateBranch { .. }
             | Operation::Discard { .. }
+            | Operation::DiscardBatch { .. }
             | Operation::UndoDiscard { .. }
             | Operation::Merge { .. }
             | Operation::MergeAbort
@@ -316,8 +477,23 @@ fn needs_credentials(operation: &Operation) -> bool {
             | Operation::RebaseAbort
             | Operation::RebaseContinue
             | Operation::CherryPick { .. }
+            | Operation::RendererCherryPickContinue { .. }
+            | Operation::RendererCherryPickStart { .. }
+            | Operation::RendererRebaseContinue { .. }
+            | Operation::RendererRebaseStart { .. }
+            | Operation::RendererMergeStart { .. }
+            | Operation::RendererFastForward { .. }
+            | Operation::RendererFetch { .. }
+            | Operation::RendererPull { .. }
+            | Operation::RendererPush { .. }
+            | Operation::RendererRemoteHead { .. }
             | Operation::Revert { .. }
+            | Operation::RendererRevertPreview { .. }
+            | Operation::RendererRevert { .. }
             | Operation::StashSave { .. }
+            | Operation::RendererStashSave { .. }
+            | Operation::RendererStashPop { .. }
+            | Operation::RendererStashDrop { .. }
             | Operation::StashApply { .. }
             | Operation::StashMove { .. }
             | Operation::WorktreeAdd { .. }
@@ -471,10 +647,31 @@ impl Lease {
         }
         let directory = PathBuf::from(crate::os_from_bytes(&STANDARD.decode(request.directory)?)?);
         let root = Repository::open(&directory).await?;
+        let selected_root = if self.pinned_clone_root {
+            self.repository.path().canonicalize()?
+        } else {
+            self.repository.path().to_owned()
+        };
         ensure!(
-            root.path() == self.repository.path(),
+            root.path() == selected_root,
             "Nested repository requires its own account selection"
         );
+        // Git can execute a submodule credential helper from the parent
+        // worktree while GIT_DIR identifies the nested repository. CWD alone
+        // is therefore insufficient to bind the helper to this lease.
+        if request.git_dir.is_some() {
+            let expected = bound_helper_git_directory(&self.repository, false).await?;
+            validate_helper_path(request.git_dir.as_deref(), &directory, &expected)?;
+        }
+        if request.git_common_dir.is_some() {
+            let expected = bound_helper_git_directory(&self.repository, true).await?;
+            validate_helper_path(request.git_common_dir.as_deref(), &directory, &expected)?;
+        }
+        validate_helper_path(
+            request.git_work_tree.as_deref(),
+            &directory,
+            self.repository.path(),
+        )?;
         ensure!(
             context
                 .username()
@@ -530,9 +727,55 @@ impl Lease {
     }
 }
 
+async fn bound_helper_git_directory(repository: &Repository, common: bool) -> Result<PathBuf> {
+    let args = if common {
+        crate::args(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    } else {
+        crate::args(&["rev-parse", "--absolute-git-dir"])
+    };
+    // Ignore broker-process Git directory overrides: the expected context is
+    // defined by the selected worktree, not by inherited environment state.
+    let output = crate::process::run_bound_discovery(repository.path(), &args).await?;
+    ensure!(output.code == 0, "Cannot inspect selected Git directory");
+    let bytes = output
+        .stdout
+        .strip_suffix(b"\n")
+        .context("Invalid Git directory response")?;
+    Ok(PathBuf::from(crate::os_from_bytes(bytes)?))
+}
+
+fn validate_helper_path(
+    encoded: Option<&str>,
+    cwd: &std::path::Path,
+    expected: &std::path::Path,
+) -> Result<()> {
+    let Some(encoded) = encoded else {
+        return Ok(());
+    };
+    let raw = crate::os_from_bytes(&STANDARD.decode(encoded)?)?;
+    let path = PathBuf::from(raw);
+    ensure!(
+        !path.as_os_str().is_empty(),
+        "Invalid helper Git directory context"
+    );
+    let actual = if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    };
+    ensure!(
+        actual.canonicalize()? == expected.canonicalize()?,
+        "Nested repository requires its own account selection"
+    );
+    Ok(())
+}
+
 /// Applied centrally so checkout/commit hooks, LFS and gh checkout descendants
 /// inherit policy. Values added to Git config contain no token or capability.
 pub(crate) fn apply(command: &mut Command) {
+    if clone::apply(command) {
+        return;
+    }
     if NATIVE_CONFIGURATION
         .try_with(|value| *value)
         .unwrap_or(false)
@@ -597,6 +840,12 @@ pub(crate) async fn redact(mut output: RawOutput) -> RawOutput {
     {
         return output;
     }
+    if let Some(secrets) = clone::secrets() {
+        for secret in secrets {
+            output.stdout = redact_literal(output.stdout, &secret);
+            output.stderr = redact_literal(output.stderr, &secret);
+        }
+    }
     if let Ok(lease) = CURRENT.try_with(Clone::clone) {
         if let Some(session) = lease.session.lock().await.as_ref() {
             output = session.redact_output(output);
@@ -606,7 +855,37 @@ pub(crate) async fn redact(mut output: RawOutput) -> RawOutput {
     }
     output
 }
-fn redact_literal(bytes: Vec<u8>, secret: &[u8]) -> Vec<u8> {
+
+/// A pending credential session can acquire a secret while Git is running.
+/// Do not publish live output until its redaction set is known.
+pub(crate) async fn live_output_secrets(final_chunk: bool) -> Option<Vec<Vec<u8>>> {
+    if NATIVE_CONFIGURATION
+        .try_with(|value| *value)
+        .unwrap_or(false)
+    {
+        return Some(Vec::new());
+    }
+    if let Some(secrets) = clone::secrets() {
+        return Some(secrets);
+    }
+    let Ok(lease) = CURRENT.try_with(Clone::clone) else {
+        return Some(Vec::new());
+    };
+    let session = if final_chunk {
+        lease.session.lock().await
+    } else {
+        lease.session.try_lock().ok()?
+    };
+    if session.is_none() && !final_chunk {
+        return None;
+    }
+    let mut secrets = session
+        .as_ref()
+        .map_or_else(Vec::new, |session| session.redaction_secrets());
+    secrets.push(lease.capability.as_bytes().to_vec());
+    Some(secrets)
+}
+pub(crate) fn redact_literal(bytes: Vec<u8>, secret: &[u8]) -> Vec<u8> {
     if secret.is_empty() {
         return bytes;
     }
@@ -627,6 +906,9 @@ fn redact_literal(bytes: Vec<u8>, secret: &[u8]) -> Vec<u8> {
 /// Restore caller configuration plus this operation's tokenless policy after a
 /// native branch guard removes its own hook overrides.
 pub(crate) fn inherited_parameters() -> Option<std::ffi::OsString> {
+    if let Some(parameters) = clone::parameters() {
+        return Some(parameters);
+    }
     let original = std::env::var_os("GIT_CONFIG_PARAMETERS");
     if NATIVE_CONFIGURATION
         .try_with(|value| *value)
@@ -639,6 +921,21 @@ pub(crate) fn inherited_parameters() -> Option<std::ffi::OsString> {
     {
         Ok(parameters) => Some(parameters),
         Err(_) => original,
+    }
+}
+
+/// Append this operation's credential routing to caller-owned configuration
+/// parameters. The caller's entries remain ordered before Desktop's final
+/// helper policy, exactly as with the host-inherited parameter base.
+pub(crate) fn parameters_with_operation_configuration(
+    base: std::ffi::OsString,
+) -> std::ffi::OsString {
+    if clone::parameters().is_some() {
+        return base;
+    }
+    match CURRENT.try_with(|lease| append_configuration(base.clone(), &lease.config)) {
+        Ok(parameters) => parameters,
+        Err(_) => base,
     }
 }
 
@@ -787,6 +1084,11 @@ async fn helper_inner(operation: &str) -> Result<Reply> {
         capability: std::env::var(CAPABILITY)?,
         operation: operation.to_owned(),
         directory: STANDARD.encode(std::env::current_dir()?.as_os_str().as_encoded_bytes()),
+        git_dir: std::env::var_os("GIT_DIR").map(|value| STANDARD.encode(value.as_encoded_bytes())),
+        git_common_dir: std::env::var_os("GIT_COMMON_DIR")
+            .map(|value| STANDARD.encode(value.as_encoded_bytes())),
+        git_work_tree: std::env::var_os("GIT_WORK_TREE")
+            .map(|value| STANDARD.encode(value.as_encoded_bytes())),
         input: STANDARD.encode(input),
     };
     tokio::time::timeout(Duration::from_secs(35), async {
@@ -800,6 +1102,132 @@ async fn helper_inner(operation: &str) -> Result<Reply> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn helper_expected_git_directories_ignore_inherited_git_overrides() {
+        use std::{fs, process::Command};
+        const CHILD: &str = "DESKTOP_TEST_HELPER_GIT_DIR_CHILD";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let root = std::path::PathBuf::from(root);
+            let repo = super::Repository::open(&root).await.unwrap();
+            let git = super::bound_helper_git_directory(&repo, false)
+                .await
+                .unwrap();
+            let common = super::bound_helper_git_directory(&repo, true)
+                .await
+                .unwrap();
+            assert_eq!(
+                git.canonicalize().unwrap(),
+                root.join(".git").canonicalize().unwrap()
+            );
+            assert_eq!(
+                common.canonicalize().unwrap(),
+                root.join(".git").canonicalize().unwrap()
+            );
+            return;
+        }
+        let root =
+            std::env::temp_dir().join(format!("desktop-bound-helper-{}", uuid::Uuid::new_v4()));
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        for directory in [&root, &nested] {
+            assert!(
+                Command::new("git")
+                    .arg("init")
+                    .arg("-q")
+                    .arg(directory)
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_COMMON_DIR")
+                    .env_remove("GIT_WORK_TREE")
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "git_credentials::tests::helper_expected_git_directories_ignore_inherited_git_overrides", "--nocapture"])
+            .env(CHILD, &root)
+            .env("GIT_DIR", nested.join(".git"))
+            .env("GIT_COMMON_DIR", nested.join(".git"))
+            .env("GIT_WORK_TREE", &nested)
+            .output().unwrap();
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_context_paths_are_canonical_and_invalid_values_fail_closed() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use std::{fs, os::unix::fs::symlink};
+        let root =
+            std::env::temp_dir().join(format!("desktop-helper-context-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("gitdir")).unwrap();
+        fs::create_dir(root.join("other")).unwrap();
+        symlink(root.join("gitdir"), root.join("alias")).unwrap();
+        let expected = root.join("gitdir");
+        let encode = |value: &str| STANDARD.encode(value.as_bytes());
+        assert!(super::validate_helper_path(None, &root, &expected).is_ok());
+        assert!(super::validate_helper_path(Some(&encode("gitdir")), &root, &expected).is_ok());
+        assert!(super::validate_helper_path(Some(&encode("alias")), &root, &expected).is_ok());
+        assert!(super::validate_helper_path(Some(&encode("other")), &root, &expected).is_err());
+        assert!(super::validate_helper_path(Some(&encode("")), &root, &expected).is_err());
+        assert!(super::validate_helper_path(Some("%%%"), &root, &expected).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn scoped_read_inherits_cancellation_and_aborts_when_dropped() {
+        let token = super::Cancellation::default();
+        let parent = token.clone();
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        token
+            .scope(super::NATIVE_CONFIGURATION.scope(true, async move {
+                let work = super::scoped_read_task(async move {
+                    assert!(
+                        super::NATIVE_CONFIGURATION
+                            .try_with(|value| *value)
+                            .unwrap()
+                    );
+                    started_tx.send(()).unwrap();
+                    super::Cancellation::current().cancelled().await;
+                    Ok(())
+                });
+                let cancel = async move {
+                    started_rx.await.unwrap();
+                    parent.cancel();
+                };
+                let (result, ()) = tokio::join!(work, cancel);
+                result.unwrap();
+            }))
+            .await;
+
+        struct Dropped(Option<tokio::sync::oneshot::Sender<()>>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                if let Some(sender) = self.0.take() {
+                    let _ = sender.send(());
+                }
+            }
+        }
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(super::scoped_read_task(async move {
+            let _dropped = Dropped(Some(dropped_tx));
+            started_tx.send(()).unwrap();
+            std::future::pending::<anyhow::Result<()>>().await
+        }));
+        started_rx.await.unwrap();
+        task.abort();
+        tokio::time::timeout(std::time::Duration::from_secs(1), dropped_rx)
+            .await
+            .unwrap()
+            .unwrap();
+    }
     use super::*;
 
     #[test]

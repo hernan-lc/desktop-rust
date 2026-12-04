@@ -228,10 +228,39 @@ async fn write(base: &Path, r: &Receipt) -> Result<()> {
     })
     .await?
 }
-// Never publish raw transport URLs: credentials can live in userinfo, paths,
-// query strings, remote-helper commands, or local filesystem names.
-fn endpoint_view(index: usize, e: &Endpoint) -> Value {
-    json!({"index":index,"destination":format!("Push destination {}",index+1),"expected":e.expected,"available_locally":e.available_locally,"phase":e.phase,"error":e.error,"restored_as":e.restored_as})
+fn endpoint_view(index: usize, e: &Endpoint, reveal_filesystem: bool) -> Value {
+    // Preserve a recognizable target while removing URL credentials and query
+    // data. Ambiguous Git transport syntax stays opaque and cannot be approved.
+    // Filesystem remotes can reveal the user or repository layout in durable
+    // history views, so they receive the opaque destination label too.
+    let filesystem_remote = e.destination.starts_with('/')
+        || e.destination.starts_with("./")
+        || e.destination.starts_with("../")
+        || !e.destination.contains(':');
+    let destination = if filesystem_remote && !reveal_filesystem {
+        None
+    } else if crate::remote_discovery::safe_url(&e.destination) {
+        Some(e.destination.clone())
+    } else if let Ok(mut url) = url::Url::parse(&e.destination) {
+        if matches!(url.scheme(), "http" | "https" | "ssh" | "git")
+            && url.set_username("").is_ok()
+            && url.set_password(None).is_ok()
+        {
+            url.set_query(None);
+            url.set_fragment(None);
+            let sanitized = url.to_string();
+            crate::remote_discovery::safe_url(&sanitized)
+                .then(|| format!("{sanitized} (credentials and query hidden)"))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let display_safe = destination.is_some();
+    let destination =
+        destination.unwrap_or_else(|| format!("Push destination {} (URL hidden)", index + 1));
+    json!({"index":index,"destination":destination,"display_safe":display_safe,"expected":e.expected,"available_locally":e.available_locally,"phase":e.phase,"error":e.error,"restored_as":e.restored_as})
 }
 fn clean_error(error: &str, endpoints: &[Endpoint]) -> String {
     let mut result = error.to_owned();
@@ -639,7 +668,7 @@ impl Repository {
         let cached = self.remote_cached(&request.remote, &reference).await?;
         let context = json!({"repository":self.id(),"request":request,"reference":reference,"configuration":configuration,"endpoints":endpoints,"cached":cached});
         let basis = format!("{:x}", Sha256::digest(serde_json::to_vec(&context)?));
-        let view = json!({"basis":basis,"remote":request.remote,"reference":reference,"supplied_expectations":request.expected.is_some(),"fetch_backup":request.fetch_backup,"endpoints":endpoints.iter().enumerate().map(|(i,e)|endpoint_view(i,e)).collect::<Vec<_>>(),"cached_refs":cached});
+        let view = json!({"basis":basis,"remote":request.remote,"reference":reference,"supplied_expectations":request.expected.is_some(),"fetch_backup":request.fetch_backup,"endpoints":endpoints.iter().enumerate().map(|(i,e)|endpoint_view(i,e,true)).collect::<Vec<_>>(),"cached_refs":cached});
         Ok(Plan {
             view,
             configuration,
@@ -958,7 +987,7 @@ impl Repository {
             );
             let result:Result<Value>=async {
                 let r=read(&base,id,&self.id())?;let mut endpoints=Vec::new();
-                for (i,e) in r.endpoints.iter().enumerate() {let mut value=endpoint_view(i,e);value["backup_ref"]=json!(e.backup_ref);value["backup_oid"]=json!(self.remote_ref_oid(&e.backup_ref).await?);value["backup_direct"]=json!(self.remote_direct_ref(&e.backup_ref).await?);endpoints.push(value);}
+                for (i,e) in r.endpoints.iter().enumerate() {let mut value=endpoint_view(i,e,false);value["backup_ref"]=json!(e.backup_ref);value["backup_oid"]=json!(self.remote_ref_oid(&e.backup_ref).await?);value["backup_direct"]=json!(self.remote_direct_ref(&e.backup_ref).await?);endpoints.push(value);}
                 Ok(json!({"id":r.id,"remote":r.request.remote,"reference":self.remote_head_ref(&r.request.branch).await?,"created_ns":r.created_ns,"local_deletion_receipt_id":r.local_deletion_receipt_id,"phase":r.phase,"error":r.error,"warnings":r.warnings,"endpoints":endpoints}))
             }.await;
             records.push(match result {Ok(value)=>value,Err(_)=>json!({"id":id,"error":"Cannot read this remote deletion receipt; inspect its private metadata"})});
@@ -1052,6 +1081,46 @@ impl Repository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn destination_review_only_displays_urls_passing_the_safe_url_policy() {
+        let endpoint = |destination: &str| Endpoint {
+            raw: destination.into(),
+            destination: destination.into(),
+            explicit: true,
+            read_url: None,
+            expected: None,
+            available_locally: false,
+            backup_ref: String::new(),
+            phase: "pending".into(),
+            error: None,
+            restored_as: Vec::new(),
+        };
+        let views: Vec<_> = [
+            "https://example.test/first.git",
+            "https://example.test/second.git",
+            "https://user:secret@example.test/third.git",
+            "https://example.test/fourth.git?token=anothersecret",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(index, url)| endpoint_view(index, &endpoint(url), true))
+        .collect();
+        assert_eq!(views[0]["destination"], "https://example.test/first.git");
+        assert_eq!(views[1]["destination"], "https://example.test/second.git");
+        assert_eq!(
+            views[2]["destination"],
+            "https://example.test/third.git (credentials and query hidden)"
+        );
+        assert_eq!(
+            views[3]["destination"],
+            "https://example.test/fourth.git (credentials and query hidden)"
+        );
+        assert_eq!(views[2]["display_safe"], true);
+        assert_eq!(views[3]["display_safe"], true);
+        let rendered = serde_json::to_string(&views).unwrap();
+        assert!(!rendered.contains("secret"));
+        assert!(!rendered.contains("token="));
+    }
     #[test]
     fn custom_fetch_mapping() {
         assert_eq!(

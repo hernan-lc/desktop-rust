@@ -1,4 +1,9 @@
 import { Disposable } from 'event-kit'
+import type {
+  IRemoteBranchDeletionReview,
+  IRemoteBranchDeletionResult,
+} from '../../backend/client'
+import { backend } from '../../backend/client'
 
 import {
   IAPIOrganization,
@@ -10,6 +15,7 @@ import {
   IAPICreatePushProtectionBypassResponse,
 } from '../../lib/api'
 import { shell } from '../../lib/app-shell'
+import { isHostPathAbsolute } from '../../lib/path-basename'
 import {
   CompareAction,
   Foldout,
@@ -39,7 +45,6 @@ import {
   listWorktrees,
   IAddWorktreeOptions,
 } from '../../lib/git'
-import { isGitOnPath } from '../../lib/is-git-on-path'
 import {
   IOpenRepositoryFromURLAction,
   IUnknownAction,
@@ -100,7 +105,6 @@ import { TipState, IValidBranch } from '../../models/tip'
 import { Banner, BannerType } from '../../models/banner'
 
 import { ApplicationTheme } from '../lib/application-theme'
-import { installCLI } from '../lib/install-cli'
 import {
   executeMenuItem,
   moveToApplicationsFolder,
@@ -134,7 +138,6 @@ import { UnreachableCommitsTab } from '../history/unreachable-commits-dialog'
 import { sendNonFatalException } from '../../lib/helpers/non-fatal-exception'
 import { SignInResult } from '../../lib/stores/sign-in-store'
 import { ICustomIntegration } from '../../lib/custom-integration'
-import { isAbsolute } from 'path'
 import { CLIAction } from '../../lib/cli-action'
 import { BypassReasonType } from '../secret-scanning/bypass-push-protection-dialog'
 import {
@@ -549,6 +552,7 @@ export class Dispatcher {
     // if the branch is tracking a remote branch
     const upstreamBranchesMatching = await getBranches(
       repository,
+      undefined,
       `refs/remotes/${targetBranch.upstream}`
     )
 
@@ -974,23 +978,29 @@ export class Dispatcher {
     return this.appStore._deleteBranch(repository, branch, includeUpstream)
   }
 
-  /**
-   * Delete the remote branch.
-   */
-  public deleteRemoteBranch(
+  /** Review every push destination before deleting an upstream branch. */
+  public previewRemoteBranchDeletion(
     repository: Repository,
     branch: Branch
-  ): Promise<void> {
-    return this.appStore._deleteBranch(repository, branch)
+  ): Promise<IRemoteBranchDeletionReview> {
+    return this.appStore._previewRemoteBranchDeletion(repository, branch)
+  }
+
+  /** Apply the exact branch and destination review confirmed by the user. */
+  public deleteReviewedRemoteBranch(
+    repository: Repository,
+    review: IRemoteBranchDeletionReview
+  ): Promise<IRemoteBranchDeletionResult> {
+    return this.appStore._deleteReviewedRemoteBranch(repository, review)
   }
 
   /** Discard the changes to the given files. */
   public discardChanges(
     repository: Repository,
     files: ReadonlyArray<WorkingDirectoryFileChange>,
-    moveToTrash: boolean = true
+    reviewBasis?: string
   ): Promise<void> {
-    return this.appStore._discardChanges(repository, files, moveToTrash)
+    return this.appStore._discardChanges(repository, files, reviewBasis)
   }
 
   /** Discard the changes from the given diff selection. */
@@ -1006,6 +1016,41 @@ export class Dispatcher {
       diff,
       selection
     )
+  }
+
+  public undoRepositoryDiscard(
+    repository: Repository,
+    undoId: string
+  ): Promise<void> {
+    return this.appStore._undoRepositoryDiscard(repository, undoId)
+  }
+
+  public recoverPublishedCommitCheckpoint(
+    repository: Repository,
+    id: string
+  ): Promise<void> {
+    return this.appStore._recoverPublishedCommitCheckpoint(repository, id)
+  }
+
+  public closeUnchangedCommitCheckpoint(
+    repository: Repository,
+    id: string
+  ): Promise<void> {
+    return this.appStore._closeUnchangedCommitCheckpoint(repository, id)
+  }
+
+  public forgetPreparedCommitCheckpoint(
+    repository: Repository,
+    id: string
+  ): Promise<void> {
+    return this.appStore._forgetPreparedCommitCheckpoint(repository, id)
+  }
+
+  public forgetRepositoryDiscard(
+    repository: Repository,
+    undoId: string
+  ): Promise<void> {
+    return this.appStore._forgetRepositoryDiscard(repository, undoId)
   }
 
   /** Start amending the most recent commit. */
@@ -1753,15 +1798,25 @@ export class Dispatcher {
   /** Opens a Git-enabled terminal setting the working directory to the repository path */
   public async openShell(
     path: string,
-    ignoreWarning: boolean = false
+    ignoreWarning: boolean = false,
+    repository?: Repository
   ): Promise<void> {
-    const gitFound = await isGitOnPath()
+    let gitFound = ignoreWarning
+    if (!gitFound) {
+      try {
+        await backend().gitVersion()
+        gitFound = true
+      } catch {
+        gitFound = false
+      }
+    }
     if (gitFound || ignoreWarning) {
-      this.appStore._openShell(path)
+      await this.appStore._openShell(path, repository)
     } else {
       this.appStore._showPopup({
         type: PopupType.InstallGit,
         path,
+        repository,
       })
     }
   }
@@ -1771,6 +1826,14 @@ export class Dispatcher {
    */
   public async openInExternalEditor(fullPath: string): Promise<void> {
     return this.appStore._openInExternalEditor(fullPath)
+  }
+
+  /** Open a repository-relative file in the configured external editor. */
+  public async openRepositoryFileInExternalEditor(
+    repository: Repository,
+    path: string
+  ): Promise<void> {
+    return this.appStore._openRepositoryFileInExternalEditor(repository, path)
   }
 
   /** Open the selected checkout in the GitHub Copilot app. */
@@ -2109,7 +2172,7 @@ export class Dispatcher {
     }
 
     if (filepath !== null) {
-      if (isAbsolute(filepath)) {
+      if (isHostPathAbsolute(filepath)) {
         log.error(`Refusing to open absolute path: ${filepath}`)
         return
       }
@@ -2403,23 +2466,6 @@ export class Dispatcher {
     })
   }
 
-  /**
-   * Install the CLI tool.
-   *
-   * This is used only on macOS.
-   */
-  public async installDarwinCLI() {
-    try {
-      await installCLI()
-
-      this.showPopup({ type: PopupType.CLIInstalled })
-    } catch (e) {
-      log.error('Error installing CLI', e)
-
-      this.postError(e)
-    }
-  }
-
   /** Save the generic git credentials. */
   public async saveGenericGitCredentials(
     hostname: string,
@@ -2506,11 +2552,7 @@ export class Dispatcher {
           retryAction.lastRetainedCommitRef
         )
       case RetryActionType.DiscardChanges:
-        return this.discardChanges(
-          retryAction.repository,
-          retryAction.files,
-          false
-        )
+        return this.discardChanges(retryAction.repository, retryAction.files)
       case RetryActionType.PopStash:
         return this.popStash(retryAction.repository, retryAction.stashEntry)
       default:

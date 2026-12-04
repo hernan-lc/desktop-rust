@@ -1,13 +1,5 @@
-import {
-  BigIntStats,
-  lstatSync,
-  realpathSync,
-  readdirSync,
-  opendirSync,
-} from 'fs'
-import { lstat, realpath } from 'fs/promises'
+import { backend, BackendError } from '../../backend/client'
 import { isErrnoException } from '../errno-exception'
-import { basename, dirname, join } from 'path'
 
 /** A certified identity/version changed, distinct from an unexpected I/O failure. */
 export class AssistedCommitFileVersionMismatchError extends Error {
@@ -26,114 +18,84 @@ export function isAssistedCommitPathLayoutError(error: unknown): boolean {
   )
 }
 
-function version(stat: BigIntStats | null): string {
-  return stat === null
-    ? 'missing'
-    : [
-        stat.dev,
-        stat.ino,
-        stat.mode,
-        ...(stat.isDirectory() ? [] : [stat.size, stat.mtimeNs, stat.ctimeNs]),
-      ].join(':')
+/** A captured host fence: `verify` re-checks it, `fenceId` admits it to spawn. */
+export interface IVerifyFence {
+  (): Promise<void>
+  readonly fenceId: string
 }
 
-async function optionalStat(path: string): Promise<BigIntStats | null> {
-  try {
-    return await lstat(path, { bigint: true })
-  } catch (error) {
-    if (isErrnoException(error) && error.code === 'ENOENT') {
-      return null
-    }
-    if (isAssistedCommitPathLayoutError(error)) {
-      throw new AssistedCommitFileVersionMismatchError(path, { cause: error })
-    }
-    throw error
+function fenceMismatch(
+  error: unknown
+): AssistedCommitFileVersionMismatchError | null {
+  if (
+    error instanceof BackendError &&
+    error.code === 'assisted_commit_file_version_mismatch'
+  ) {
+    const path = (error.details as { path?: unknown } | undefined)?.path
+    return new AssistedCommitFileVersionMismatchError(
+      typeof path === 'string' ? path : ''
+    )
   }
+  return null
+}
+
+async function captureHostFence(
+  repositoryPath: string,
+  paths: ReadonlyArray<string>,
+  mode: 'versions' | 'mutable_file' | 'mutable_tree' | 'object_tree',
+  budget: number
+): Promise<IVerifyFence> {
+  let fenceId: string
+  try {
+    fenceId = await backend().repositoryAssistedCommitFenceCapture(
+      repositoryPath,
+      [...new Set(paths)],
+      mode,
+      budget
+    )
+  } catch (error) {
+    throw fenceMismatch(error) ?? error
+  }
+  const verify = async () => {
+    const mismatched = await backend().repositoryAssistedCommitFenceVerify(
+      repositoryPath,
+      fenceId
+    )
+    if (mismatched !== null) {
+      throw new AssistedCommitFileVersionMismatchError(mismatched)
+    }
+  }
+  return Object.assign(verify, { fenceId })
+}
+
+/** Best-effort release of entry-scoped host fences after their window closes. */
+export async function releaseAssistedCommitEntryFences(
+  repositoryPath: string,
+  fenceIds: ReadonlyArray<string> | undefined
+): Promise<void> {
+  if (fenceIds === undefined) {
+    return
+  }
+  await Promise.all(
+    fenceIds.map(fenceId =>
+      backend()
+        .repositoryAssistedCommitFenceRelease(repositoryPath, fenceId)
+        .catch(() => {})
+    )
+  )
 }
 
 /**
- * Certify backing metadata across awaited verification and a non-yielding entry.
+ * Certify backing metadata across awaited verification and push entry.
  *
  * Directory contents may change independently; only their identity is fenced.
  * This does not replace content/ref verification or grant Git ownership.
  */
-export async function captureFileVersionFence(
+export function captureFileVersionFence(
+  repositoryPath: string,
   paths: ReadonlyArray<string>
-): Promise<() => void> {
-  const files = await Promise.all(
-    [...new Set(paths)].map(async path => {
-      const stat = await optionalStat(path)
-      let physical: string | null
-      try {
-        physical = stat === null ? null : await realpath(path)
-      } catch (error) {
-        if (
-          (isErrnoException(error) && error.code === 'ENOENT') ||
-          isAssistedCommitPathLayoutError(error)
-        ) {
-          throw new AssistedCommitFileVersionMismatchError(path, {
-            cause: error,
-          })
-        }
-        throw error
-      }
-      return {
-        path,
-        version: version(stat),
-        physical,
-        targetVersion:
-          physical === null
-            ? version(null)
-            : version(await optionalStat(physical)),
-      }
-    })
-  )
-  return function verifyFileVersionsSync() {
-    for (const file of files) {
-      let stat: BigIntStats | null
-      try {
-        // eslint-disable-next-line no-sync
-        stat = lstatSync(file.path, { bigint: true })
-      } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-          stat = null
-        } else {
-          if (isAssistedCommitPathLayoutError(error)) {
-            throw new AssistedCommitFileVersionMismatchError(file.path, {
-              cause: error,
-            })
-          }
-          throw error
-        }
-      }
-      let physical: string | null
-      let target: BigIntStats | null
-      try {
-        // eslint-disable-next-line no-sync
-        physical = stat === null ? null : realpathSync.native(file.path)
-        // eslint-disable-next-line no-sync
-        target =
-          physical === null ? null : lstatSync(physical, { bigint: true })
-      } catch (error) {
-        if (
-          (isErrnoException(error) && error.code === 'ENOENT') ||
-          isAssistedCommitPathLayoutError(error)
-        ) {
-          throw new AssistedCommitFileVersionMismatchError(file.path, {
-            cause: error,
-          })
-        }
-        throw error
-      }
-      if (
-        version(stat) !== file.version ||
-        physical !== file.physical ||
-        version(target) !== file.targetVersion
-      ) {
-        throw new AssistedCommitFileVersionMismatchError(file.path)
-      }
-    }
-  }
+): Promise<IVerifyFence> {
+  return captureHostFence(repositoryPath, paths, 'versions', 4096)
 }
 
 /**
@@ -141,140 +103,25 @@ export async function captureFileVersionFence(
  *
  * Symlinks and shared hard links are unsupported; parent routing stays fixed.
  */
-export async function captureMutableFileRoutingFence(
+export function captureMutableFileRoutingFence(
+  repositoryPath: string,
   paths: ReadonlyArray<string>
-): Promise<() => void> {
-  const verifyParents = await captureFileVersionFence(
-    paths.map(path => dirname(path))
-  )
-  const files = await Promise.all(
-    [...new Set(paths)].map(async path => ({
-      path,
-      physical: join(await realpath(dirname(path)), basename(path)),
-    }))
-  )
-  const verify = () => {
-    verifyParents()
-    for (const file of files) {
-      let stat: BigIntStats
-      try {
-        // eslint-disable-next-line no-sync
-        stat = lstatSync(file.path, { bigint: true })
-      } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-          continue
-        }
-        if (isAssistedCommitPathLayoutError(error)) {
-          throw new AssistedCommitFileVersionMismatchError(file.path, {
-            cause: error,
-          })
-        }
-        throw error
-      }
-      if (
-        !stat.isFile() ||
-        stat.isSymbolicLink() ||
-        stat.nlink !== BigInt(1) ||
-        // eslint-disable-next-line no-sync
-        realpathSync.native(file.path) !== file.physical
-      ) {
-        throw new AssistedCommitFileVersionMismatchError(file.path)
-      }
-    }
-  }
-  verify()
-  return verify
+): Promise<IVerifyFence> {
+  return captureHostFence(repositoryPath, paths, 'mutable_file', 4096)
 }
 
 /** Certify ref/reflog tree routing without freezing legitimate files or directory creation. */
-export async function captureMutableTreeRoutingFence(
+export function captureMutableTreeRoutingFence(
+  repositoryPath: string,
   paths: ReadonlyArray<string>
-): Promise<() => void> {
-  return captureTreeRoutingFence(paths, false)
+): Promise<IVerifyFence> {
+  return captureHostFence(repositoryPath, paths, 'mutable_tree', 1_000_000)
 }
 
 /** Certify object-store routes while allowing native immutable object hard links. */
-export async function captureObjectDirectoryRoutingFence(
+export function captureObjectDirectoryRoutingFence(
+  repositoryPath: string,
   paths: ReadonlyArray<string>
-): Promise<() => void> {
-  return captureTreeRoutingFence(paths, true)
-}
-
-async function captureTreeRoutingFence(
-  paths: ReadonlyArray<string>,
-  allowHardLinks: boolean
-): Promise<() => void> {
-  const verifyParents = await captureFileVersionFence(
-    paths.map(path => dirname(path))
-  )
-  const verify = () => {
-    verifyParents()
-    const pending = [...new Set(paths)]
-    let inspected = 0
-    const checkBudget = (path: string) => {
-      if (allowHardLinks && ++inspected > 4096) {
-        throw new AssistedCommitFileVersionMismatchError(path, {
-          cause: new Error(
-            'Object routing exceeds the 4096-entry certification budget'
-          ),
-        })
-      }
-    }
-    for (const path of pending) {
-      checkBudget(path)
-    }
-    while (pending.length > 0) {
-      const path = pending.pop()
-      if (path === undefined) {
-        break
-      }
-      try {
-        // eslint-disable-next-line no-sync
-        const stat = lstatSync(path, { bigint: true })
-        if (
-          stat.isSymbolicLink() ||
-          (!stat.isDirectory() &&
-            (!stat.isFile() || (!allowHardLinks && stat.nlink !== BigInt(1))))
-        ) {
-          throw new AssistedCommitFileVersionMismatchError(path)
-        }
-        if (stat.isDirectory()) {
-          if (allowHardLinks) {
-            // eslint-disable-next-line no-sync
-            const directory = opendirSync(path)
-            try {
-              // eslint-disable-next-line no-sync
-              let child = directory.readSync()
-              while (child !== null) {
-                checkBudget(path)
-                pending.push(join(path, child.name))
-                // eslint-disable-next-line no-sync
-                child = directory.readSync()
-              }
-            } finally {
-              // eslint-disable-next-line no-sync
-              directory.closeSync()
-            }
-          } else {
-            // eslint-disable-next-line no-sync
-            for (const child of readdirSync(path)) {
-              pending.push(join(path, child))
-            }
-          }
-        }
-      } catch (error) {
-        if (isErrnoException(error) && error.code === 'ENOENT') {
-          continue
-        }
-        if (isAssistedCommitPathLayoutError(error)) {
-          throw new AssistedCommitFileVersionMismatchError(path, {
-            cause: error,
-          })
-        }
-        throw error
-      }
-    }
-  }
-  verify()
-  return verify
+): Promise<IVerifyFence> {
+  return captureHostFence(repositoryPath, paths, 'object_tree', 4096)
 }

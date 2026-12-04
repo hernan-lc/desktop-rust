@@ -1,7 +1,7 @@
 import * as Path from 'path'
 import { setupEmptyRepository } from './repositories'
 import { makeCommit, switchTo } from './repository-scaffolding'
-import { exec } from 'dugite'
+import { exec } from './host-git-exec'
 import { RepositoriesStore, GitStore } from '../../src/lib/stores'
 import { RepositoryStateCache } from '../../src/lib/stores/repository-state-cache'
 import {
@@ -11,9 +11,9 @@ import {
 import { IAPIFullRepository, getDotComAPIEndpoint } from '../../src/lib/api'
 import { shell } from './test-app-shell'
 import { TestStatsStore } from './test-stats-store'
-import { TestContext } from 'node:test'
+import type { TestCleanupContext } from './temp'
 
-export async function createRepository(t: TestContext) {
+export async function createRepository(t: TestCleanupContext) {
   const repo = await setupEmptyRepository(t)
 
   const firstCommit = {

@@ -1,5 +1,4 @@
 import * as React from 'react'
-import * as Path from 'path'
 import { AppFileStatusKind, CommittedFileChange } from '../../../models/status'
 import { IDiff, ImageDiffType } from '../../../models/diff'
 import { WorkingDirectoryFileChange } from '../../../models/status'
@@ -11,6 +10,7 @@ import { DiffOptions } from '../../diff/diff-options'
 import { Repository } from '../../../models/repository'
 import { Dispatcher } from '../../dispatcher'
 import { openFile } from '../../lib/open-file'
+import { joinRepositoryFilePath } from '../../../lib/path-basename'
 import { getResolutionDiff, IResolutionDiff } from '../../../lib/git'
 import {
   IFileContents,
@@ -282,7 +282,10 @@ export class CopilotConflictsChanges extends React.Component<
   private onRowDoubleClick = (row: number) => {
     const file = this.getCommittedFiles()[row]
     if (file !== undefined) {
-      const fullPath = Path.join(this.props.repository.path, file.path)
+      const fullPath = joinRepositoryFilePath(
+        this.props.repository.path,
+        file.path
+      )
       openFile(fullPath, this.props.dispatcher)
     }
   }

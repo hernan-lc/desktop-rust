@@ -18,7 +18,6 @@ import { OpenThankYouCard } from './open-thank-you-card'
 import { SuccessfulSquash } from './successful-squash'
 import { SuccessBanner } from './success-banner'
 import { ConflictsFoundBanner } from './conflicts-found-banner'
-import { OSVersionNoLongerSupportedBanner } from './os-version-no-longer-supported-banner'
 
 export function renderBanner(
   banner: Banner,
@@ -26,6 +25,17 @@ export function renderBanner(
   onDismissed: () => void
 ): JSX.Element {
   switch (banner.type) {
+    case BannerType.DiscardedSelection:
+      return (
+        <SuccessBanner
+          key="discarded-selection"
+          timeout={15000}
+          onDismissed={onDismissed}
+          onUndo={banner.onUndo}
+        >
+          Selected changes discarded.
+        </SuccessBanner>
+      )
     case BannerType.SuccessfulMerge:
       return (
         <SuccessfulMerge
@@ -169,8 +179,6 @@ export function renderBanner(
           key={'conflicts-found'}
         ></ConflictsFoundBanner>
       )
-    case BannerType.OSVersionNoLongerSupported:
-      return <OSVersionNoLongerSupportedBanner onDismissed={onDismissed} />
     default:
       return assertNever(banner, `Unknown popup type: ${banner}`)
   }

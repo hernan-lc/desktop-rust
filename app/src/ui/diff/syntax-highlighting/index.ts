@@ -1,9 +1,6 @@
-import * as Path from 'path'
-
 import { assertNever } from '../../../lib/fatal-error'
 
 import { getPartialBlobContents } from '../../../lib/git/show'
-import { readPartialFile } from '../../../lib/file-system'
 import { highlight } from '../../../lib/highlighter/worker'
 import { ITokens } from '../../../lib/highlighter/types'
 
@@ -15,6 +12,9 @@ import {
 import { Repository } from '../../../models/repository'
 import { DiffHunk, DiffLineType, DiffLine } from '../../../models/diff'
 import { getOldPathOrDefault } from '../../../lib/get-old-path'
+import { backend } from '../../../backend/client'
+import { withRepositoryGitOperation } from '../../../lib/git/repository-operation'
+import { gitPathBasename, gitPathExtension } from '../../../lib/path-basename'
 
 /** The maximum number of bytes we'll process for highlighting. */
 const MaxHighlightContentLength = 1024 * 1024
@@ -87,11 +87,23 @@ async function getNewFileContent(
   }
 
   if (file instanceof WorkingDirectoryFileChange) {
-    return readPartialFile(
-      Path.join(repository.path, file.path),
-      0,
-      MaxHighlightContentLength - 1
+    const read = () =>
+      backend().repositoryReadSnapshot(
+        repository.path,
+        'renderer_working_file',
+        {
+          path: file.path,
+          max_bytes: MaxHighlightContentLength,
+          prefix: true,
+        }
+      )
+    const bytes = await withRepositoryGitOperation(
+      repository.path,
+      'read',
+      read,
+      true
     )
+    return bytes === null ? null : Buffer.from(bytes)
   } else if (file instanceof CommittedFileChange) {
     return getPartialBlobContents(
       repository,
@@ -193,8 +205,8 @@ export async function highlightContents(
       ? {}
       : highlight(
           oldContents,
-          Path.basename(oldPath),
-          Path.extname(oldPath),
+          gitPathBasename(oldPath),
+          gitPathExtension(oldPath),
           tabSize,
           lineFilters.oldLineFilter
         ).catch(e => {
@@ -205,8 +217,8 @@ export async function highlightContents(
       ? {}
       : highlight(
           newContents,
-          Path.basename(file.path),
-          Path.extname(file.path),
+          gitPathBasename(file.path),
+          gitPathExtension(file.path),
           tabSize,
           lineFilters.newLineFilter
         ).catch(e => {

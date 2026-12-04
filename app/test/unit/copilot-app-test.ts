@@ -1,11 +1,9 @@
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
-import { isAbsolute } from 'path'
+import { describe, it } from 'vitest'
 import {
   CopilotAppError,
   createCopilotAppIntegration,
   ICopilotAppDependencies,
-  runCopilotAppCommand,
   validateCopilotAppPath,
 } from '../../src/lib/copilot-app'
 import {
@@ -42,7 +40,6 @@ function setup(overrides: Partial<ICopilotAppDependencies> = {}) {
       }
       return null
     },
-    isAbsolutePath: isAbsolute,
     pathExists: async path => path === appBinary,
     run: async (executable, args, timeout) => {
       calls.push({ executable, args, timeout })
@@ -272,8 +269,21 @@ if (__DARWIN__ || __WIN32__) {
       ])
     })
 
-    it('does not invoke missing installations or invalid repository paths', async () => {
-      const app = setup()
+    it('does not invoke missing installations and preserves host path rejection', async () => {
+      const hostCalls: Array<{
+        executable: string
+        args: ReadonlyArray<string>
+        timeout: number
+      }> = []
+      const app = setup({
+        run: async (executable, args, timeout) => {
+          hostCalls.push({ executable, args, timeout })
+          if (args[1] === 'relative') {
+            throw new Error('Copilot app handoff paths must be absolute')
+          }
+          return { stdout: '', stderr: '' }
+        },
+      })
       const missing = __WIN32__ ? 'C:\\missing.exe' : '/missing.app'
       await assert.rejects(
         app.openInCopilotApp(missing, repositoryPath),
@@ -283,7 +293,9 @@ if (__DARWIN__ || __WIN32__) {
         app.openInCopilotApp(appPath, 'relative'),
         errorWithKind('launch-failed')
       )
-      assert.deepStrictEqual(app.calls, [])
+      assert.deepStrictEqual(hostCalls, [
+        { executable: appBinary, args: ['open', 'relative'], timeout: 30000 },
+      ])
     })
 
     it('reports a disappeared binary as not found', async () => {
@@ -379,55 +391,3 @@ if (__DARWIN__ || __WIN32__) {
     })
   })
 }
-
-describe('Copilot App process execution', () => {
-  it('collects output and passes shell characters without shell interpretation', async () => {
-    const value = 'spaces & $(echo unexpected); %PATH% "quoted"'
-    const result = await runCopilotAppCommand(
-      process.execPath,
-      [
-        '-e',
-        'process.stdout.write(process.argv[1]); process.stderr.write("diagnostic")',
-        value,
-      ],
-      5000
-    )
-    assert.deepStrictEqual(result, { stdout: value, stderr: 'diagnostic' })
-  })
-
-  it('rejects nonzero exits with stderr', async () => {
-    await assert.rejects(
-      runCopilotAppCommand(
-        process.execPath,
-        ['-e', 'process.stderr.write("rejected"); process.exit(7)'],
-        5000
-      ),
-      (error: unknown) => {
-        assert.ok(
-          error instanceof Error && 'code' in error && 'stderr' in error
-        )
-        assert.strictEqual(error.code, 7)
-        assert.strictEqual(error.stderr, 'rejected')
-        return true
-      }
-    )
-  })
-
-  it('rejects spawn errors', async () => {
-    await assert.rejects(
-      runCopilotAppCommand('/missing/copilot/github', [], 5000),
-      { code: 'ENOENT' }
-    )
-  })
-
-  it('bounds processes that never exit', async () => {
-    await assert.rejects(
-      runCopilotAppCommand(
-        process.execPath,
-        ['-e', 'setInterval(() => {}, 1000)'],
-        100
-      ),
-      { killed: true, signal: 'SIGKILL' }
-    )
-  })
-})

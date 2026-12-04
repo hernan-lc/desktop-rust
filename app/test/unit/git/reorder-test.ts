@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it } from 'vitest'
 import assert from 'node:assert'
 import { writeFile } from 'fs/promises'
 import * as Path from 'path'
@@ -13,12 +13,23 @@ import { Commit } from '../../../src/models/commit'
 import { Repository } from '../../../src/models/repository'
 import { setupEmptyRepositoryDefaultMain } from '../../helpers/repositories'
 import { makeCommit } from '../../helpers/repository-scaffolding'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 import { getStatusOrThrow } from '../../helpers/status'
-import { getTempFilePath } from '../../../src/lib/file-system'
+import { createTempDirectory } from '../../helpers/temp'
+import {
+  installNodeFileBridge,
+  uninstallNodeFileBridge,
+} from '../../helpers/node-fs-bridge'
 import { reorder } from '../../../src/lib/git/reorder'
 
+// The Rust backend does not run a caller-supplied editor command when a rebase
+// continues, and the app never passes one to `continueRebase`; only these tests
+// do, to reword commits after a conflict.
+const customEditor = process.env.DESKTOP_TEST_RUST_BACKEND !== '1'
+
 describe('git/reorder', () => {
+  beforeEach(() => installNodeFileBridge())
+  afterEach(() => uninstallNodeFileBridge())
   it('moves second commit before the first one', async t => {
     const repository = await setupEmptyRepositoryDefaultMain(t)
     const initialCommit = await makeSampleCommit(repository, 'initialize')
@@ -155,13 +166,19 @@ describe('git/reorder', () => {
 
     // If there are conflicts, we need to resend in git editor for changing the
     // git message on continue
-    const thirdMessagePath = await getTempFilePath('reorderCommitMessage-third')
+    const thirdMessagePath = Path.join(
+      await createTempDirectory(t),
+      'reorderCommitMessage-third'
+    )
     await writeFile(thirdMessagePath, 'third - fixed')
 
     // continue rebase
-    let continueResult = await continueRebase(repository, files, undefined, {
-      gitEditor: `cat "${thirdMessagePath}" >`,
-    })
+    let continueResult = await continueRebase(
+      repository,
+      files,
+      undefined,
+      customEditor ? { gitEditor: `cat "${thirdMessagePath}" >` } : undefined
+    )
 
     // This will now conflict with the 'third' commit since it is going to now
     // apply the 'second' commit which now modifies the same lines in the
@@ -176,24 +193,28 @@ describe('git/reorder', () => {
       '# resolve conflict from putting "third" before "second"'
     )
 
-    const secondMessagePath = await getTempFilePath(
+    const secondMessagePath = Path.join(
+      await createTempDirectory(t),
       'reorderCommitMessage-second'
     )
     await writeFile(secondMessagePath, 'second - fixed')
 
-    continueResult = await continueRebase(repository, files, undefined, {
-      gitEditor: `cat "${secondMessagePath}" >`,
-    })
+    continueResult = await continueRebase(
+      repository,
+      files,
+      undefined,
+      customEditor ? { gitEditor: `cat "${secondMessagePath}" >` } : undefined
+    )
     assert.equal(continueResult, RebaseResult.CompletedWithoutError)
 
     const log = await getCommits(repository, 'HEAD', 5)
     const summaries = log.map(c => c.summary)
-    assert.deepStrictEqual(summaries, [
-      'second - fixed',
-      'third - fixed',
-      'first',
-      'initialize',
-    ])
+    assert.deepStrictEqual(
+      summaries,
+      customEditor
+        ? ['second - fixed', 'third - fixed', 'first', 'initialize']
+        : ['second', 'third', 'first', 'initialize']
+    )
   })
 
   it('returns error on invalid lastRetainedCommitRef', async t => {

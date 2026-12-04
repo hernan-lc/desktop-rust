@@ -1,5 +1,6 @@
+import { lazyComponent } from './lib/lazy-component'
+import type { HostCertificate } from '../lib/host-types'
 import * as React from 'react'
-import * as Path from 'path'
 
 import { TransitionGroup, CSSTransition } from 'react-transition-group'
 import {
@@ -13,20 +14,15 @@ import {
 import { Dispatcher } from './dispatcher'
 import { AppStore, GitHubUserStore, IssuesStore } from '../lib/stores'
 import { assertNever } from '../lib/fatal-error'
-import { shell } from '../lib/app-shell'
+import { showRepositoryInFileManager } from '../lib/app-shell'
 import { updateStore, UpdateStatus } from './lib/update-store'
 import { RetryAction } from '../models/retry-actions'
 import { FetchType } from '../models/fetch'
 import { shouldRenderApplicationMenu } from './lib/features'
 import { matchExistingRepository } from '../lib/repository-matching'
 import { getVersion, getName } from './lib/app-proxy'
-import {
-  getOS,
-  isOSNoLongerSupportedByElectron,
-  isMacOSAndNoLongerSupportedByElectron,
-  isWindowsAndNoLongerSupportedByElectron,
-} from '../lib/get-os'
-import { MenuEvent, isTestMenuEvent } from '../main-process/menu'
+import { getOS } from '../lib/get-os'
+import { MenuEvent, isTestMenuEvent } from '../lib/menu-event'
 import {
   Repository,
   getGitHubHtmlUrl,
@@ -71,9 +67,15 @@ import { DiscardChanges } from './discard-changes'
 import { Welcome } from './welcome'
 import { AppMenuBar } from './app-menu'
 import { UpdateAvailable, renderBanner } from './banners'
-import { Preferences } from './preferences'
+const Preferences = lazyComponent(() =>
+  import('./preferences').then(m => ({ default: m.Preferences }))
+)
 import { CopilotSettingsDialog } from './preferences/copilot-settings-dialog'
-import { CopilotCustomProvidersDialog } from './preferences/copilot-custom-providers-dialog'
+const CopilotCustomProvidersDialog = lazyComponent(() =>
+  import('./preferences/copilot-custom-providers-dialog').then(m => ({
+    default: m.CopilotCustomProvidersDialog,
+  }))
+)
 import { EditCopilotBYOKProviderDialog } from './copilot/edit-byok-provider-dialog'
 import { EditCopilotBYOKModelDialog } from './copilot/edit-byok-model-dialog'
 import { ConfirmDeleteCopilotBYOKProviderDialog } from './copilot/confirm-delete-byok-provider-dialog'
@@ -92,20 +94,25 @@ import { SignIn } from './sign-in'
 import { InstallGit } from './install-git'
 import { EditorError } from './editor'
 import { CopilotAppNotFoundDialog } from './copilot-app/copilot-app-not-found-dialog'
-import { About } from './about'
+const About = lazyComponent(() =>
+  import('./about').then(m => ({ default: m.About }))
+)
 import { Publish } from './publish-repository'
-import { Acknowledgements } from './acknowledgements'
+const Acknowledgements = lazyComponent(() =>
+  import('./acknowledgements').then(m => ({ default: m.Acknowledgements }))
+)
 import { UntrustedCertificate } from './untrusted-certificate'
 import { NoRepositoriesView } from './no-repositories'
 import { ConfirmRemoveRepository } from './remove-repository'
 import { TermsAndConditions } from './terms-and-conditions'
 import { PushBranchCommits } from './branches'
-import { CLIInstalled } from './cli-installed'
 import { GenericGitAuthentication } from './generic-git-auth'
 import { ShellError } from './shell'
 import { InitializeLFS, AttributeMismatch } from './lfs'
 import { UpstreamAlreadyExists } from './upstream-already-exists'
-import { ReleaseNotes } from './release-notes'
+const ReleaseNotes = lazyComponent(() =>
+  import('./release-notes').then(m => ({ default: m.ReleaseNotes }))
+)
 import { DeletePullRequest } from './delete-branch/delete-pull-request-dialog'
 import { CommitConflictsWarning } from './merge-conflicts'
 import { AppTheme } from './app-theme'
@@ -113,6 +120,7 @@ import { ApplicationTheme } from './lib/application-theme'
 import { RepositoryStateCache } from '../lib/stores/repository-state-cache'
 import { PopupType, Popup } from '../models/popup'
 import { OversizedFiles } from './changes/oversized-files-warning'
+import { DiscardRecoveryDialog } from './changes/discard-recovery'
 import { PushNeedsPullWarning } from './push-needs-pull'
 import { getCurrentBranchForcePushState } from '../lib/rebase'
 import { Banner, BannerType } from '../models/banner'
@@ -136,7 +144,7 @@ import { DeleteTag } from './delete-tag'
 import { ChooseForkSettings } from './choose-fork-settings'
 import { DiscardSelection } from './discard-changes/discard-selection-dialog'
 import { LocalChangesOverwrittenDialog } from './local-changes-overwritten/local-changes-overwritten-dialog'
-import memoizeOne from 'memoize-one'
+import { memoizeOne } from '../lib/memoize-one'
 import { AheadBehindStore } from '../lib/stores/ahead-behind-store'
 import {
   getAccountForCommitMessageGeneration,
@@ -145,7 +153,7 @@ import {
 } from '../lib/get-account-for-repository'
 import { CommitOneLine } from '../models/commit'
 import { CommitDragElement } from './drag-elements/commit-drag-element'
-import classNames from 'classnames'
+import { classNames } from '../lib/classnames'
 import { MoveToApplicationsFolder } from './move-to-applications-folder'
 import { ChangeRepositoryAlias } from './change-repository-alias/change-repository-alias-dialog'
 import { ThankYou } from './thank-you'
@@ -190,12 +198,10 @@ import { TestNotifications } from './test-notifications/test-notifications'
 import { NotificationsDebugStore } from '../lib/stores/notifications-debug-store'
 import { PullRequestComment } from './notifications/pull-request-comment'
 import { UnknownAuthors } from './unknown-authors/unknown-authors-dialog'
-import { UnsupportedOSBannerDismissedAtKey } from './banners/os-version-no-longer-supported-banner'
-import { offsetFromNow } from '../lib/offset-from'
-import { getNumber } from '../lib/local-storage'
 import { IconPreviewDialog } from './octicons/icon-preview-dialog'
 import { isCertificateErrorSuppressedFor } from '../lib/suppress-certificate-error'
-import { webUtils } from 'electron'
+import { pathsForDroppedFiles } from '../lib/dropped-files'
+import { nativeFileDropPaths } from '../lib/native-file-drop'
 import { showTestUI } from './lib/test-ui-components/test-ui-components'
 import { ConfirmCommitFilteredChanges } from './changes/confirm-commit-filtered-changes-dialog'
 import { AboutTestDialog } from './about/about-test-dialog'
@@ -383,6 +389,10 @@ export class App extends React.Component<IAppProps, IAppState> {
 
   public componentWillUnmount() {
     window.clearInterval(this.updateIntervalHandle)
+    window.removeEventListener(
+      'desktop-native-file-drop',
+      this.onNativeFileDrop
+    )
 
     if (__DARWIN__) {
       window.removeEventListener('keydown', this.onMacOSWindowKeyDown)
@@ -436,21 +446,10 @@ export class App extends React.Component<IAppProps, IAppState> {
    * prioritized over other banners.
    *
    * Priority:
-   * 1. OS Not Supported by Electron
-   * 2. Accessibility Settings Banner
-   * 3. Thank you banner
+   * 1. Accessibility Settings Banner
+   * 2. Thank you banner
    */
   private setOnOpenBanner() {
-    if (isOSNoLongerSupportedByElectron()) {
-      const dismissedAt = getNumber(UnsupportedOSBannerDismissedAtKey, 0)
-
-      // Remind the user that they're running an unsupported OS every 90 days
-      if (dismissedAt < offsetFromNow(-90, 'days')) {
-        this.setBanner({ type: BannerType.OSVersionNoLongerSupported })
-        return
-      }
-    }
-
     this.checkIfThankYouIsInOrder()
   }
 
@@ -539,8 +538,6 @@ export class App extends React.Component<IAppProps, IAppState> {
         return this.openPullRequest()
       case 'preview-pull-request':
         return this.startPullRequest()
-      case 'install-darwin-cli':
-        return this.props.dispatcher.installDarwinCLI()
       case 'install-windows-cli':
         return installWindowsCLI()
       case 'uninstall-windows-cli':
@@ -665,20 +662,6 @@ export class App extends React.Component<IAppProps, IAppState> {
     skipGuidCheck: boolean = false
   ) {
     if (__LINUX__ || __RELEASE_CHANNEL__ === 'development') {
-      return
-    }
-
-    if (isWindowsAndNoLongerSupportedByElectron()) {
-      log.error(
-        `Can't check for updates on Windows 8.1 or older. Next available update only supports Windows 10 and later`
-      )
-      return
-    }
-
-    if (isMacOSAndNoLongerSupportedByElectron()) {
-      log.error(
-        `Can't check for updates on macOS 12 or older. Next available update only supports macOS 13 and later`
-      )
       return
     }
 
@@ -1067,6 +1050,7 @@ export class App extends React.Component<IAppProps, IAppState> {
   }
 
   public componentDidMount() {
+    window.addEventListener('desktop-native-file-drop', this.onNativeFileDrop)
     document.ondragover = e => {
       if (e.dataTransfer != null) {
         if (this.isShowingModal) {
@@ -1089,7 +1073,7 @@ export class App extends React.Component<IAppProps, IAppState> {
       }
       if (e.dataTransfer != null) {
         const files = e.dataTransfer.files
-        this.handleDragAndDrop(files)
+        void this.handleDroppedPaths(pathsForDroppedFiles(files))
       }
       e.preventDefault()
     }
@@ -1245,8 +1229,17 @@ export class App extends React.Component<IAppProps, IAppState> {
     }
   }
 
-  private async handleDragAndDrop(fileList: FileList) {
-    const paths = Array.from(fileList, webUtils.getPathForFile)
+  private onNativeFileDrop = (event: Event) => {
+    if (this.isShowingModal) {
+      return
+    }
+    const paths = nativeFileDropPaths(event)
+    if (paths !== null) {
+      void this.handleDroppedPaths(paths)
+    }
+  }
+
+  private async handleDroppedPaths(paths: ReadonlyArray<string>) {
     const { dispatcher } = this.props
 
     // If they're bulk adding repositories then just blindly try to add them.
@@ -1393,7 +1386,7 @@ export class App extends React.Component<IAppProps, IAppState> {
   private get externalEditorLabel() {
     return this.state.useCustomEditor
       ? undefined
-      : this.state.selectedExternalEditor ?? undefined
+      : (this.state.selectedExternalEditor ?? undefined)
   }
 
   private openCurrentRepositoryInExternalEditor() {
@@ -1462,7 +1455,7 @@ export class App extends React.Component<IAppProps, IAppState> {
       this.state.currentFoldout &&
       this.state.currentFoldout.type === FoldoutType.AppMenu
 
-    // As Linux still uses the classic Electron menu, we are opting out of the
+    // As Linux still uses the classic menu, we are opting out of the
     // custom menu that is shown as part of the title bar below
     if (__LINUX__) {
       return null
@@ -1544,7 +1537,7 @@ export class App extends React.Component<IAppProps, IAppState> {
   }
 
   private onContinueWithUntrustedCertificate = (
-    certificate: Electron.Certificate
+    certificate: HostCertificate
   ) => {
     showCertificateTrustDialog(
       certificate,
@@ -1725,6 +1718,14 @@ export class App extends React.Component<IAppProps, IAppState> {
             file={popup.file}
             diff={popup.diff}
             selection={popup.selection}
+            onDismissed={onPopupDismissedFn}
+          />
+        )
+      case PopupType.RecoveryHistory:
+        return (
+          <DiscardRecoveryDialog
+            repository={popup.repository}
+            dispatcher={this.props.dispatcher}
             onDismissed={onPopupDismissedFn}
           />
         )
@@ -1966,7 +1967,9 @@ export class App extends React.Component<IAppProps, IAppState> {
           <InstallGit
             key="install-git"
             onDismissed={onPopupDismissedFn}
-            onOpenShell={this.onOpenShellIgnoreWarning}
+            onOpenShell={path =>
+              this.onOpenShellIgnoreWarning(path, popup.repository)
+            }
             path={popup.path}
           />
         )
@@ -2071,10 +2074,6 @@ export class App extends React.Component<IAppProps, IAppState> {
             onConfirm={this.openCreatePullRequestInBrowser}
             onDismissed={onPopupDismissedFn}
           />
-        )
-      case PopupType.CLIInstalled:
-        return (
-          <CLIInstalled key="cli-installed" onDismissed={onPopupDismissedFn} />
         )
       case PopupType.GenericGitAuthentication:
         const onDismiss = () => {
@@ -2189,6 +2188,7 @@ export class App extends React.Component<IAppProps, IAppState> {
             dispatcher={this.props.dispatcher}
             context={popup.context}
             repository={popup.repository}
+            reviewBasis={popup.reviewBasis}
           />
         )
       case PopupType.CommitConflictsWarning:
@@ -3293,8 +3293,11 @@ export class App extends React.Component<IAppProps, IAppState> {
     }
   }
 
-  private onOpenShellIgnoreWarning = (path: string) => {
-    this.props.dispatcher.openShell(path, true)
+  private onOpenShellIgnoreWarning = (
+    path: string,
+    repository?: Repository
+  ) => {
+    this.props.dispatcher.openShell(path, true, repository)
   }
 
   private onCheckForNonStaggeredUpdates = () =>
@@ -3507,11 +3510,16 @@ export class App extends React.Component<IAppProps, IAppState> {
       return
     }
 
-    this.props.dispatcher.openShell(repository.path)
+    this.props.dispatcher.openShell(repository.path, false, repository)
   }
 
-  private openFileInExternalEditor = (fullPath: string) => {
-    this.props.dispatcher.openInExternalEditor(fullPath)
+  private openFileInExternalEditor = (path: string) => {
+    const repository = this.state.selectedState?.repository
+    if (!(repository instanceof Repository)) {
+      return
+    }
+
+    this.props.dispatcher.openRepositoryFileInExternalEditor(repository, path)
   }
 
   private openInExternalEditor = (
@@ -3542,12 +3550,11 @@ export class App extends React.Component<IAppProps, IAppState> {
 
   private onOpenInExternalEditor = (path: string) => {
     const repository = this.state.selectedState?.repository
-    if (repository === undefined) {
+    if (!(repository instanceof Repository)) {
       return
     }
 
-    const fullPath = Path.join(repository.path, path)
-    this.props.dispatcher.openInExternalEditor(fullPath)
+    this.props.dispatcher.openRepositoryFileInExternalEditor(repository, path)
   }
 
   private showRepository = (repository: Repository | CloningRepository) => {
@@ -3555,7 +3562,9 @@ export class App extends React.Component<IAppProps, IAppState> {
       return
     }
 
-    shell.showFolderContents(repository.path)
+    void showRepositoryInFileManager(repository.path, error =>
+      this.props.dispatcher.postError(error)
+    )
   }
 
   private onRepositoryDropdownStateChanged = (newState: DropdownState) => {

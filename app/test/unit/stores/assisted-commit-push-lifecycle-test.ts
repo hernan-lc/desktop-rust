@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it, vi } from 'vitest'
 import { cp, rename, rm, symlink, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { Repository } from '../../../src/models/repository'
@@ -7,6 +7,10 @@ import { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-ru
 import { addBareRemote } from '../../helpers/assisted-commit-push'
 import { count, rawGit, seed, tip } from '../../helpers/assisted-commit'
 import { createTempDirectory } from '../../helpers/temp'
+import {
+  installNodeHostBridge,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 import {
   deferred,
   wholeSelectionResponse,
@@ -19,6 +23,9 @@ import { AccountsStore } from '../../../src/lib/stores/accounts-store'
 import { AsyncInMemoryStore, InMemoryStore } from '../../helpers/stores'
 
 describe('assisted push lifecycle ownership', () => {
+  beforeEach(() => installNodeHostBridge())
+  afterEach(() => uninstallNodeHostBridge())
+
   for (const change of ['rotation', 'replacement'] as const) {
     it(`preserves the issuing session across push-only retry after credential ${change}`, async t => {
       let now = Date.now()
@@ -33,8 +40,8 @@ describe('assisted push lifecycle ownership', () => {
         () => now
       )
       const h = await createAssistedCommitRunHarness(t, accounts)
-      h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
-      h.appStore['updateCopilotQuotaSnapshotsForCurrentAccount'] = () => {}
+      h.appStore['copilotModelsProjection'].updateForCurrentAccount = () => {}
+      h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
       h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
       const original = h.appStore['accounts'][0]
       const account = await accounts.addAccount(original, {
@@ -79,8 +86,8 @@ describe('assisted push lifecycle ownership', () => {
         change === 'rotation' ? accepted : remote.originalTip
       )
       assert.equal(await count(repository), 2)
-      assert.equal(h.propose.mock.callCount(), 1)
-      assert.equal(h.commits.mock.callCount(), 1)
+      assert.equal(h.propose.mock.calls.length, 1)
+      assert.equal(h.commits.mock.calls.length, 1)
     })
   }
 
@@ -93,8 +100,8 @@ describe('assisted push lifecycle ownership', () => {
       await writeFile(join(source.path, 'file'), 'after\n')
       const h = await createAssistedCommitRunHarness(t)
       h.appStore['updateRepositorySelectionAfterRepositoriesChanged'] = () => {}
-      h.appStore['updateCopilotModelsForCurrentAccount'] = () => {}
-      h.appStore['updateCopilotQuotaSnapshotsForCurrentAccount'] = () => {}
+      h.appStore['copilotModelsProjection'].updateForCurrentAccount = () => {}
+      h.appStore['copilotQuotaProjection'].updateForCurrentAccount = () => {}
       h.appStore['refreshSelectedRepositoryAfterAccountChange'] = async () => {}
       const original = h.appStore['accounts'][0]
       const other = await h.stores.accountsStore.addAccount(
@@ -141,15 +148,14 @@ describe('assisted push lifecycle ownership', () => {
       } else {
         const host = h.assisted.push['repository']
         const nativePush = host.push.bind(host)
-        t.mock.method(
-          host,
-          'push',
-          async (...args: Parameters<typeof host.push>) => {
+        const push = vi
+          .spyOn(host, 'push')
+          .mockImplementation(async (...args: Parameters<typeof host.push>) => {
             nativeEntries++
             await h.appStore._updateRepositoryAccount(repository, other.login)
             return nativePush(...args)
-          }
-        )
+          })
+        t.onTestFinished(() => push.mockRestore())
       }
       const run = h.assisted.state.runs.get(repository.id)
       assert.ok(run)
@@ -162,8 +168,8 @@ describe('assisted push lifecycle ownership', () => {
       assert.equal(await tip(repository), accepted)
       assert.equal(await remote.tip(), remote.originalTip)
       assert.equal(await count(repository), 2)
-      assert.equal(h.propose.mock.callCount(), 1)
-      assert.equal(h.commits.mock.callCount(), 1)
+      assert.equal(h.propose.mock.calls.length, 1)
+      assert.equal(h.commits.mock.calls.length, 1)
       assert.equal(nativeEntries, timing === 'native-entry' ? 1 : 0)
     })
   }
@@ -196,7 +202,7 @@ describe('assisted push lifecycle ownership', () => {
           }
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
       const initial = await h.dispatcher.createCopilotAssistedCommits(
         repository,
@@ -204,7 +210,7 @@ describe('assisted push lifecycle ownership', () => {
       )
       assert.ok(initial.kind === 'push-error')
       assert.strictEqual(renderedMessage, initial.error.message)
-      assert.match(renderedMessage, /Original receiver rejection/)
+      assert.match(renderedMessage, /Push failed or was rejected/)
       const state = h.state(repository).changesState.assistedCommit
       assert.ok(state.kind === 'push-error')
       const lease =
@@ -229,8 +235,8 @@ describe('assisted push lifecycle ownership', () => {
         )
         assert.strictEqual(await count(source), 2)
         assert.strictEqual(await remote.tip(), remote.originalTip)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
-        assert.strictEqual(h.commits.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
+        assert.strictEqual(h.commits.mock.calls.length, 1)
       } finally {
         lease?.release()
       }
@@ -267,7 +273,7 @@ describe('assisted push lifecycle ownership', () => {
     const requested = new Repository(source.path, repository.id, null, false)
     const retry = h.dispatcher
       .retryCopilotAssistedCommitPush(requested, state.runId)
-      .then(outcome => ({ kind: 'settled', outcome } as const))
+      .then(outcome => ({ kind: 'settled', outcome }) as const)
     let timer: NodeJS.Timeout | undefined
     try {
       const observed = await Promise.race([
@@ -293,8 +299,8 @@ describe('assisted push lifecycle ownership', () => {
     assert.strictEqual(await remote.tip(), remote.originalTip)
     assert.strictEqual(await count(source), 2)
     assert.strictEqual(await count(foreign), 1)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
   })
 
   it('fences the actual execution symlink as well as a requested canonical alias on retry', async t => {
@@ -337,7 +343,7 @@ describe('assisted push lifecycle ownership', () => {
       await tip(new Repository(replacement, -1, null, false)),
       fullTip
     )
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('retry targets repository A after switching UI to repository B, leaving B history, files and preference untouched', async t => {
@@ -381,7 +387,7 @@ describe('assisted push lifecycle ownership', () => {
       await rawGit(repositoryB, ['diff', '--name-only', '--']),
       'file'
     )
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   for (const change of ['extra-commit', 'other-branch'] as const) {
@@ -429,8 +435,8 @@ describe('assisted push lifecycle ownership', () => {
         change === 'extra-commit' ? 3 : 2
       )
       assert.strictEqual(await remote.tip(), remote.originalTip)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
-      assert.strictEqual(h.commits.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
+      assert.strictEqual(h.commits.mock.calls.length, 1)
     })
   }
 
@@ -446,7 +452,7 @@ describe('assisted push lifecycle ownership', () => {
     const h = await createAssistedCommitRunHarness(t)
     const repository = await h.register(source)
     const statisticsFailure = new Error('Synthetic statistics write failure')
-    h.commits.mock.mockImplementation(() => {
+    h.commits.mockImplementation(() => {
       throw statisticsFailure
     })
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
@@ -457,7 +463,7 @@ describe('assisted push lifecycle ownership', () => {
     assert.ok(outcome.kind === 'push-error')
     const state = h.state(repository).changesState.assistedCommit
     assert.ok(state.kind === 'push-error')
-    assert.match(state.error.message, /actual fixture push failure/)
+    assert.match(state.error.message, /Push failed or was rejected/)
     assert.ok(
       assistedCommitErrorCauses(state.error).includes(statisticsFailure)
     )
@@ -499,7 +505,7 @@ describe('assisted push lifecycle ownership', () => {
     assert.strictEqual(await tip(repository), fullTip)
     assert.strictEqual(await count(repository), 2)
     assert.strictEqual(await count(new Repository(saved, -1, null, false)), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('rejects ordinary Push at admission instead of waiting on its own metadata read behind an assisted lease', async t => {
@@ -510,7 +516,7 @@ describe('assisted push lifecycle ownership', () => {
     const repository = await h.register(source)
     const analyzing = deferred<void>()
     const finish = deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return wholeSelectionResponse(analysis)
@@ -571,7 +577,7 @@ describe('assisted push lifecycle ownership', () => {
     )
     assert.strictEqual(h.assisted.state['runs'].has(repository.id), false)
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('certifies a physical path alias without rebinding the original push destination or tip', async t => {
@@ -609,6 +615,6 @@ describe('assisted push lifecycle ownership', () => {
     assert.strictEqual(await remote.tip(), fullTip)
     assert.strictEqual(await tip(repository), fullTip)
     assert.strictEqual(await count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 })

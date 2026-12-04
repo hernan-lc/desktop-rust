@@ -1,5 +1,6 @@
-import { DiffSelectionType, DiffType } from '../../models/diff'
-import { Repository } from '../../models/repository'
+import { BackendError } from '../../backend/client'
+import { DiffSelectionType, DiffType, type IDiff } from '../../models/diff'
+import type { Repository } from '../../models/repository'
 import { WorkingDirectoryStatus } from '../../models/status'
 import { ChangesSelectionKind } from '../app-state'
 import { getAssistedCommitInputVersions } from '../assisted-commit-request'
@@ -9,10 +10,13 @@ import {
   AssistedCommitError,
   readAssistedCommitHead,
 } from '../git/assisted-commit'
-import { AssistedCommitSelection } from './selection'
-import { AssistedCommitState } from './state'
-import { IAssistedCommitRun } from './types'
-import { verifyRepositoryGitSpawnFence } from '../git/repository-operation'
+import { type AssistedCommitSelection, sameSelectionDiff } from './selection'
+import type { AssistedCommitState } from './state'
+import type { IAssistedCommitRun } from './types'
+import {
+  type IRepositoryGitScope,
+  verifyRepositoryGitSpawnFence,
+} from '../git/repository-operation'
 
 /** Result of verifying and installing the current display diff. */
 export type SelectionDisplayResult =
@@ -28,7 +32,8 @@ export async function updateWorkingDirectorySelectionDiff(
   repository: Repository,
   state: AssistedCommitState,
   selections: AssistedCommitSelection,
-  hideWhitespace: boolean
+  hideWhitespace: boolean,
+  scope?: IRepositoryGitScope
 ): Promise<SelectionDisplayResult> {
   const cache = state.cache
   const stateBeforeLoad = cache.get(repository)
@@ -68,11 +73,59 @@ export async function updateWorkingDirectorySelectionDiff(
     return { kind: 'unchanged' }
   }
 
-  const diff = await getWorkingDirectoryDiff(
-    repository,
-    selectedFileBeforeLoad,
-    hideWhitespace
-  )
+  let diff: IDiff
+  try {
+    try {
+      diff = await getWorkingDirectoryDiff(
+        repository,
+        selectedFileBeforeLoad,
+        hideWhitespace,
+        undefined,
+        scope
+      )
+    } catch (error) {
+      if (!(error instanceof BackendError)) {
+        throw error
+      }
+      // Diff reads can race worktree writes (editors, analyzers); retry once
+      // before surfacing a failure.
+      await new Promise(resolve => setTimeout(resolve, 300))
+      diff = await getWorkingDirectoryDiff(
+        repository,
+        selectedFileBeforeLoad,
+        hideWhitespace,
+        undefined,
+        scope
+      )
+    }
+  } catch (error) {
+    if (
+      !(error instanceof BackendError) ||
+      state.selectionOwner(repository) !== undefined
+    ) {
+      throw error
+    }
+    const latest = cache.get(repository).changesState
+    if (
+      latest.selection !== selectionBeforeLoad ||
+      latest.workingDirectory.findFileWithID(selectedFileIdBeforeLoad) !==
+        selectedFileBeforeLoad
+    ) {
+      return { kind: 'unchanged' }
+    }
+    log.warn('Could not load the working directory diff', error)
+    cache.updateChangesState(repository, () => ({
+      selection: {
+        ...selectionBeforeLoad,
+        diff: {
+          kind: DiffType.Unrenderable,
+          reason: 'load-failed',
+          message: error.message,
+        },
+      },
+    }))
+    return { kind: 'updated' }
+  }
 
   const stateAfterLoad = cache.get(repository)
   const changesState = stateAfterLoad.changesState
@@ -112,6 +165,7 @@ export async function updateWorkingDirectorySelectionDiff(
       DiffSelectionType.Partial && !engineOwnsSelection
       ? {
           text: basis?.text ?? null,
+          displayedDiff: basis?.displayedDiff,
           sourceSelectionType: DiffSelectionType.Partial,
         }
       : undefined)
@@ -125,7 +179,8 @@ export async function updateWorkingDirectorySelectionDiff(
       repository,
       currentlySelectedFile,
       false,
-      { noTextconv: true }
+      { noTextconv: true },
+      scope
     )
     const latest = cache.get(repository).changesState
     if (
@@ -145,7 +200,10 @@ export async function updateWorkingDirectorySelectionDiff(
         canonical.kind !== DiffType.LargeText) ||
       (diff.kind !== DiffType.Text && diff.kind !== DiffType.LargeText) ||
       canonical.text !== retainedBasis.text ||
-      diff.text !== retainedBasis.text
+      diff.text !== retainedBasis.text ||
+      (retainedBasis.displayedDiff !== undefined &&
+        (!sameSelectionDiff(retainedBasis.displayedDiff, canonical) ||
+          !sameSelectionDiff(retainedBasis.displayedDiff, diff)))
     ) {
       return {
         kind: 'invalid',
@@ -163,14 +221,18 @@ export async function updateWorkingDirectorySelectionDiff(
         repository,
         currentlySelectedFile,
         false,
-        { noTextconv: true }
+        { noTextconv: true },
+        scope
       )
       if (
         (canonical.kind !== DiffType.Text &&
           canonical.kind !== DiffType.LargeText) ||
         (diff.kind !== DiffType.Text && diff.kind !== DiffType.LargeText) ||
         canonical.text !== basis.text ||
-        diff.text !== basis.text
+        diff.text !== basis.text ||
+        (basis.displayedDiff !== undefined &&
+          (!sameSelectionDiff(basis.displayedDiff, canonical) ||
+            !sameSelectionDiff(basis.displayedDiff, diff)))
       ) {
         return {
           kind: 'invalid',
@@ -233,7 +295,7 @@ export async function updateWorkingDirectorySelectionDiff(
 
   const newSelection =
     currentlySelectedFile.selection.withSelectableLines(selectableLines)
-  verifyRepositoryGitSpawnFence()
+  await verifyRepositoryGitSpawnFence(scope)
   selections.inheritDisplaySelection(newSelection, basis, retainedBasis)
   cache.updateChangesState(repository, latest => {
     const unchanged = {

@@ -1,9 +1,9 @@
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import { readFile, symlink, writeFile } from 'fs/promises'
 import { pathExists } from '../../../src/lib/path-exists'
 import * as Path from 'path'
-import { exec } from 'dugite'
+import { exec } from '../../helpers/host-git-exec'
 
 import { setupEmptyRepository } from '../../helpers/repositories'
 import { getStatusOrThrow } from '../../helpers/status'

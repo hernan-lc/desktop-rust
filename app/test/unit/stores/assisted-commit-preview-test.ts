@@ -1,8 +1,8 @@
 import assert from 'node:assert'
-import { describe, it, TestContext } from 'node:test'
+import { describe, it, TestContext, vi } from 'vitest'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
-import { ipcRenderer } from 'electron'
+import { hostIpc } from '../../../src/web/host-bridge'
 import { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-run'
 import { rawGit, seed } from '../../helpers/assisted-commit'
 import { MockIPC } from '../../helpers/mock-ipc'
@@ -67,15 +67,16 @@ async function previewFixture(t: TestContext) {
   h.appStore['repositories'] = [repository]
   const merge = h.appStore['setupPRMergeTreePromise']
   h.appStore['setupPRMergeTreePromise'] = () => {}
-  t.after(() => {
+  t.onTestFinished(() => {
     h.appStore['setupPRMergeTreePromise'] = merge
   })
   const { tip, defaultBranch } = h.state(repository).branchesState
   assert.ok(tip.kind === TipState.Valid && defaultBranch !== null)
   const errors: Error[] = []
   const subscription = h.appStore.onDidError(error => errors.push(error))
-  t.after(() => subscription.dispose())
-  const read = t.mock.method(gitStore, 'getCommitsBetweenBranches')
+  t.onTestFinished(() => subscription.dispose())
+  const read = vi.spyOn(gitStore, 'getCommitsBetweenBranches')
+  t.onTestFinished(() => read.mockRestore())
   const preview = () =>
     h.appStore['_initializePullRequestPreview'](
       repository,
@@ -84,7 +85,12 @@ async function previewFixture(t: TestContext) {
     )
   const menuEnabled = (enabled: boolean) => {
     const ipc = new MockIPC()
-    const send = t.mock.method(ipcRenderer, 'send', ipc.send.bind(ipc))
+    const sendIpc = ipc.send.bind(ipc) as (
+      channel: string,
+      ...args: unknown[]
+    ) => void
+    const send = vi.spyOn(hostIpc, 'send').mockImplementation(sendIpc)
+    t.onTestFinished(() => send.mockRestore())
     try {
       updateMenuState(
         {
@@ -95,7 +101,7 @@ async function previewFixture(t: TestContext) {
         null
       )
     } finally {
-      send.mock.restore()
+      send.mockRestore()
     }
     const updates = ipc.sends.find(call => call.channel === 'update-menu-state')
       ?.args[0]
@@ -166,7 +172,7 @@ describe('assisted commit pull request preview admission', () => {
       }))
       await h.dispatcher.startPullRequest(repository)
       await preview()
-      assert.strictEqual(read.mock.callCount(), 0)
+      assert.strictEqual(read.mock.calls.length, 0)
       assert.deepStrictEqual(errors, [])
       assert.strictEqual(h.state(repository).pullRequestState, null)
       assert.strictEqual(h.appStore.getState().currentPopup, null)
@@ -177,10 +183,10 @@ describe('assisted commit pull request preview admission', () => {
     const { repository, menuEnabled, preview, read, errors } =
       await previewFixture(t)
     const lease = await acquireAssistedCommitGitLease(repository.path)
-    t.after(() => lease.release())
+    t.onTestFinished(() => lease.release())
     menuEnabled(false)
     await preview()
-    assert.strictEqual(read.mock.callCount(), 0)
+    assert.strictEqual(read.mock.calls.length, 0)
     assert.deepStrictEqual(errors, [])
   })
 
@@ -203,10 +209,11 @@ describe('assisted commit pull request preview admission', () => {
     try {
       menuEnabled(false)
       await preview()
-      const readDiff = t.mock.method(gitStore, 'performFailableOperation')
+      const readDiff = vi.spyOn(gitStore, 'performFailableOperation')
+      t.onTestFinished(() => readDiff.mockRestore())
       await h.dispatcher.changePullRequestFileSelection(repository, file)
-      assert.strictEqual(readDiff.mock.callCount(), 0)
-      readDiff.mock.restore()
+      assert.strictEqual(readDiff.mock.calls.length, 0)
+      readDiff.mockRestore()
       assert.strictEqual(h.state(repository).pullRequestState, state)
       assert.strictEqual(h.appStore.getState().currentPopup, null)
     } finally {

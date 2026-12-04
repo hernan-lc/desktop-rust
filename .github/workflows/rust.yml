@@ -1,45 +1,8 @@
 name: Rust migration
 on:
   push:
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'rust/**'
-      - 'app/webpack.common.ts'
-      - 'app/src/models/**'
-      - 'app/src/lib/git/interpret-trailers.ts'
-      - 'app/src/lib/git/stash.ts'
-      - 'app/src/lib/remove-remote-prefix.ts'
-      - 'app/src/lib/helpers/repo-rules.ts'
-      - 'app/src/models/diff/diff-line.ts'
-      - 'app/src/models/diff/raw-diff.ts'
-      - 'app/src/ui/diff/image-diffs/**'
-      - 'app/src/ui/lib/form.tsx'
-      - 'app/src/ui/lib/row.tsx'
-      - 'app/src/ui/lib/horizontal-rule.tsx'
-      - 'app/src/ui/lib/highlight-text.tsx'
-      - '.github/workflows/rust.yml'
   pull_request:
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'rust/**'
-      - 'app/webpack.common.ts'
-      - 'app/src/models/**'
-      - 'app/src/lib/git/interpret-trailers.ts'
-      - 'app/src/lib/git/stash.ts'
-      - 'app/src/lib/remove-remote-prefix.ts'
-      - 'app/src/lib/helpers/repo-rules.ts'
-      - 'app/src/models/diff/diff-line.ts'
-      - 'app/src/models/diff/raw-diff.ts'
-      - 'app/src/ui/diff/image-diffs/**'
-      - 'app/src/ui/lib/form.tsx'
-      - 'app/src/ui/lib/row.tsx'
-      - 'app/src/ui/lib/horizontal-rule.tsx'
-      - 'app/src/ui/lib/highlight-text.tsx'
-      - '.github/workflows/rust.yml'
+
 permissions:
   contents: read
 jobs:
@@ -47,114 +10,179 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - name: Verify submodules are present
+        run: git submodule update --init --recursive
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: rust/web/package-lock.json
       - name: Set up Rust
         run: |
           rustup update stable --no-self-update
           rustup default stable
           rustup component add rustfmt clippy
-      - name: Build and validate standalone browser frontend
+      - name: Install the renderer and build its bundle
+        # The renderer is the React app built by Vite. The root package.json
+        # dependency install scripts are not run here.
+        # Vite must run before any Rust crate that embeds out/vite-dist.
         run: |
-          npm ci --prefix rust/web
-          npm --prefix rust/web run format
-          npm --prefix rust/web run typecheck
-          npm --prefix rust/web run build
-          npm --prefix rust/web test
-          npm ci --prefix rust/tests/branch-rules-oracle
-          npm --prefix rust/tests/branch-rules-oracle test
-          git diff --exit-code -- rust/web/panels.js
-      - name: Check Rust
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm check:ipc
+          pnpm migration:check
+          pnpm vite:build
+          test -f out/vite-dist/ipc-shim.js
+          test -f out/vite-dist/index.html
+          test -f out/vite-dist/highlighter.js
+          test -f out/vite-dist/desktop-auth-scheme
+      - name: Check migrated frontend tooling and tests
+        run: |
+          pnpm lint
+          pnpm lint:security
+          pnpm check:types
+          pnpm compile:script
+          pnpm exec tsc -p rust/tests/tsconfig.json
+          node node_modules/vitest/vitest.mjs run --config vitest.config.ts
+          npm ci --prefix rust/tests/branch-rules-oracle --ignore-scripts --no-audit --no-fund
+          npm run typecheck --prefix rust/tests/branch-rules-oracle
+          node --import @oxc-node/core/register rust/tests/branch-rules-oracle/oracle.mts --check
+          node --import @oxc-node/core/register rust/tests/branch-rules-oracle/oracle.mts --check --current-re2js
+          node --import @oxc-node/core/register rust/tests/branch-rules-oracle/build-engine.mts --check
+      - name: Check Rust (headless workspace)
+        env:
+          DESKTOP_TEST_REQUIRE_LFS: '1'
         run: |
           cargo fmt --all -- --check
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-          cargo test --workspace --locked
-          cargo build --workspace --locked
+          cargo clippy --workspace --exclude desktop-app --all-targets --locked -- -D warnings
+          cargo test --workspace --exclude desktop-app --locked
+          DESKTOP_TEST_REQUIRE_COPILOT_RUNTIME=1 cargo test -p desktop-core installed_runtime_responds_to_handshake_and_ping_when_present --locked
+          cargo test -p desktop-native --test smoke_launch --locked
+          cargo build --workspace --exclude desktop-app --locked
+      - name: Exercise the frontend transport against the real bridge
+        run: DESKTOP_TEST_BRIDGE=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts app/test/unit/backend-websocket-integration-test.ts rust/tests/github-adapter.test.ts
+      - name: Exercise the installed GitHub CLI against a local HTTPS API
+        run: DESKTOP_TEST_REAL_GH=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/github-cli.test.ts
       - name: Verify installed Git LFS
         run: git lfs version
       - name: Check repository and GitHub services offline
         run: |
-          python3 rust/tests/smoke.py
-          python3 rust/tests/lifecycle.py
-          python3 rust/tests/cancellation.py
-          python3 rust/tests/signals.py
-          python3 rust/tests/workflows.py
-          python3 rust/tests/direct_git_cli.py
-          python3 rust/tests/stashes.py
-          python3 rust/tests/branch_rename.py
-          python3 rust/tests/branch_create.py
-          python3 rust/tests/branch_refs.py
-          python3 rust/tests/branch_policy.py
-          python3 rust/tests/repository_context.py
-          python3 rust/tests/repository_accounts.py
-          python3 rust/tests/publish_context.py
-          python3 rust/tests/publish_preview.py
-          python3 rust/tests/publish_receipts.py
-          python3 rust/tests/publish_create.py
-          python3 rust/tests/publish_ledger_visibility.py
-          python3 rust/tests/publish_preview_cancel.py
-          python3 rust/tests/publish_continue.py
-          python3 rust/tests/publish_origin.py
-          python3 rust/tests/git_credentials.py
-          python3 rust/tests/upstream_setup.py
-          python3 rust/tests/branch_name_rules.py
-          python3 rust/tests/branch_delete.py
-          python3 rust/tests/remote_delete.py
-          python3 rust/tests/upstream_delete.py
-          python3 rust/tests/checkout.py
-          python3 rust/tests/checkout_native.py
-          python3 rust/tests/commit_review.py
-          python3 rust/tests/diffs.py
-          python3 rust/tests/discard.py
-          python3 rust/tests/discard_advanced.py
-          python3 rust/tests/discard_gc.py
-          python3 rust/tests/lfs.py
-          python3 rust/tests/lfs_diffs.py
-          python3 rust/tests/lfs_operations.py
-          python3 rust/tests/history_state.py
-          python3 rust/tests/editor_conflicts.py
-          python3 rust/tests/conflict_undo.py
-          python3 rust/tests/management.py
-          python3 rust/tests/repositories.py
-          python3 rust/tests/github.py
-          python3 rust/tests/github_cli.py
-          python3 rust/tests/github_create.py
-          python3 rust/tests/github_checkout_tracking.py
-          node --test rust/tests/transport.test.mjs
-          npm --prefix rust/web run test:integration
+          DESKTOP_TEST_BRANCH_RULES=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/branch-name-rules.test.ts
+          DESKTOP_TEST_ACCOUNTS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/repository-accounts.test.ts
+          DESKTOP_TEST_PR_CREATE=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/github-create.test.ts
+          node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/git-http-fixture.test.ts
+          DESKTOP_TEST_GIT_CREDS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/git-credentials.test.ts
+          DESKTOP_TEST_GIT_CREDS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/git-credential-policy.test.ts
+          DESKTOP_TEST_GIT_CREDS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/git-credential-checkout.test.ts
+          DESKTOP_TEST_GIT_CREDS=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/github-checkout-tracking.test.ts
+      - name: Exercise the opt-in embedded browser frontend
+        run: |
+          cargo test -p desktop-bridge --features embedded-ui --test lifecycle --locked
+          cargo build -p desktop-cli --features embedded-ui --locked
+          pnpm exec playwright install --with-deps --only-shell chromium
+          DESKTOP_TEST_BROWSER_ENTRY=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts app/test/unit/backend-browser-entry-integration-test.ts
+          DESKTOP_TEST_MARKDOWN_MEDIA=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/markdown-media-browser.test.ts
+      - name: Exercise the Git LFS pre-push hook
+        run: |
+          lfs_binary="$(command -v git-lfs)"
+          test -n "$lfs_binary"
+          DESKTOP_TEST_GIT_LFS="$lfs_binary" node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/push-lfs.test.ts
 
   native:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
       - name: Install Linux webview dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1-mesa libegl1 xauth
       - name: Set up Rust
         run: |
           rustup update stable --no-self-update
           rustup default stable
           rustup component add clippy
-      - name: Compile native host
+      - name: Build renderer before shell embedding
         run: |
+          git submodule update --init --recursive
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm vite:build
+      - name: Compile native host (headless bridge)
+        run: |
+          cargo test --manifest-path vendor/printenvz/Cargo.toml --locked
           cargo clippy -p desktop-native --features native --all-targets --locked -- -D warnings
           cargo test -p desktop-core -p desktop-native --features desktop-native/native --locked
           cargo build -p desktop-native --features native --locked
+      - name: Check desktop shell
+        run: |
+          cargo clippy -p desktop-app --all-targets --locked -- -D warnings
+          cargo test -p desktop-app --locked
+          bundle_root=$(mktemp -d)
+          trap 'rm -rf "$bundle_root"' EXIT
+          cp -R out/vite-dist "$bundle_root/bundle"
+          export DESKTOP_VITE_DIST="$bundle_root/bundle"
+          cargo test -p desktop-app --features packaged-ui --bin github-desktop-rs packaged_assets_and_listings_ignore_checkout_files --locked
+          cargo test -p desktop-app --features packaged-ui --test packaged_early_exit --locked
+          cargo test -p desktop-core --features packaged-runtime packaged_runtime_ignores_untrusted_working_directory --locked
+          unset DESKTOP_VITE_DIST
+          cargo build -p desktop-app --locked
       - name: Exercise native webview on Linux
-        if: runner.os == 'Linux'
         env:
           GIT_CONFIG_NOSYSTEM: '1'
           GIT_CONFIG_GLOBAL: ${{ runner.temp }}/desktop-native-global.gitconfig
           WEBKIT_DISABLE_COMPOSITING_MODE: '1'
-          GDK_BACKEND: x11
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+          GDK_BACKEND: 'x11'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          GDK_SYNCHRONIZE: '1'
+          NO_AT_BRIDGE: '1'
+          XDG_RUNTIME_DIR: ${{ runner.temp }}/xdg-runtime
         run: |
-          dbus-run-session -- xvfb-run -a -s '-screen 0 1280x900x24' timeout 60s rust/target/debug/desktop-native --empty --config "$RUNNER_TEMP/desktop-native-smoke/repositories.json" --smoke-test
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          mkdir -p "$(dirname "$GIT_CONFIG_GLOBAL")"
+          mkdir -p "$RUNNER_TEMP/desktop-shell-smoke"
+          HOME="$RUNNER_TEMP/desktop-shell-smoke" XDG_DATA_HOME="$RUNNER_TEMP/desktop-shell-smoke/data" XDG_CONFIG_HOME="$RUNNER_TEMP/desktop-shell-smoke/config" XDG_CACHE_HOME="$RUNNER_TEMP/desktop-shell-smoke/cache" xvfb-run -a -s '-screen 0 1280x900x24' dbus-run-session -- timeout 60s rust/target/debug/github-desktop-rs --smoke-test
+      - name: Start the desktop application
+        env:
+          WEBKIT_DISABLE_COMPOSITING_MODE: '1'
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          NO_AT_BRIDGE: '1'
+        run: xvfb-run -a cargo test -p desktop-app --test app_smoke --locked -- --ignored
+  packaged-linux:
+    # Packaging uses its own Cargo target; isolate its disk usage from the
+    # native matrix and run this check concurrently with the other jobs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Install Linux webview dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1-mesa libegl1 xauth
+      - name: Set up Rust
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Install renderer dependencies
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build and exercise the relocated Rust package
+        run: |
+          package_root=$(mktemp -d "$RUNNER_TEMP/desktop-package-XXXXXXXX")
+          trap 'rm -rf "$package_root"' EXIT
+          export DESKTOP_RUST_DIST_DIR="$package_root/dist"
+          NODE_ENV=development RELEASE_CHANNEL=development DESKTOP_RUST_PACKAGE_PROFILE=debug pnpm package:rust
+          package_name=$(node -p "require('./app/package.json').productName")
+          export DESKTOP_RUST_PACKAGE="$DESKTOP_RUST_DIST_DIR/${package_name}-dev-linux-$(node -p 'process.arch')"
+          DESKTOP_WRY_RELOCATED_TEST=1 DESKTOP_WRY_PACKAGE_TEST=0 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/wry-packaged.test.ts

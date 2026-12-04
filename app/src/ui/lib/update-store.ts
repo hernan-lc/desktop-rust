@@ -1,3 +1,4 @@
+import type { HostIpcEvent } from '../../lib/host-types'
 const lastSuccessfulCheckKey = 'last-successful-update-check'
 
 import { Emitter, Disposable } from 'event-kit'
@@ -96,7 +97,7 @@ class UpdateStore {
     setNumber(lastSuccessfulCheckKey, now.getTime())
   }
 
-  private onAutoUpdaterError = (e: Electron.IpcRendererEvent, error: Error) => {
+  private onAutoUpdaterError = (e: HostIpcEvent, error: Error) => {
     this.status = UpdateStatus.UpdateNotAvailable
 
     if (__WIN32__) {
@@ -120,14 +121,16 @@ class UpdateStore {
 
   private onUpdateNotAvailable = async () => {
     // This is so we can check for pretext changelog for showcasing a recent update
-    this.newReleases = await generateReleaseSummary()
+    const releases = await generateReleaseSummary()
+    this.newReleases = releases.length > 0 ? releases : null
     this.touchLastChecked()
     this.status = UpdateStatus.UpdateNotAvailable
     this.emitDidChange()
   }
 
   private onUpdateDownloaded = async () => {
-    this.newReleases = await generateReleaseSummary()
+    const releases = await generateReleaseSummary()
+    this.newReleases = releases.length > 0 ? releases : null
     // We know it's an "immediate" auto-update from x64 to arm64 if the app is
     // running on arm64 under x64 emulation and there is only one new release
     // and it's the same version we have right now (which means we spoofed
@@ -311,7 +314,8 @@ class UpdateStore {
     ) {
       // On prod or with test manual check for updates, we are doing this during
       // the automatic check for updates
-      this.newReleases = await generateReleaseSummary()
+      const releases = await generateReleaseSummary()
+      this.newReleases = releases.length > 0 ? releases : null
     }
 
     if (this.newReleases === null) {

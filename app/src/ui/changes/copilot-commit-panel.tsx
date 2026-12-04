@@ -1,9 +1,14 @@
 import * as React from 'react'
-import classNames from 'classnames'
-import {
-  CopilotAnimation,
-  CopilotAnimationKind,
-} from '../copilot-animation/copilot-animation'
+import { classNames } from '../../lib/classnames'
+import type { CopilotAnimationKind } from '../copilot-animation/copilot-animation'
+import { lazyComponent } from '../lib/lazy-component'
+
+// The sprite sheets are large and only play once the panel is on screen.
+const CopilotAnimation = lazyComponent(() =>
+  import('../copilot-animation/copilot-animation').then(m => ({
+    default: m.CopilotAnimation,
+  }))
+)
 import { Octicon } from '../octicons'
 import * as octicons from '../octicons/octicons.generated'
 import { AriaLiveContainer } from '../accessibility/aria-live-container'
@@ -192,7 +197,7 @@ export class CopilotCommitPanel extends React.Component<
 
   private getAnimation(): CopilotAnimationKind {
     const { isThinking, reaction } = this.state
-    return isThinking ? 'thinking' : reaction ?? 'idle'
+    return isThinking ? 'thinking' : (reaction ?? 'idle')
   }
 
   private renderSparkles() {
@@ -262,10 +267,10 @@ export class CopilotCommitPanel extends React.Component<
             {state.pushed
               ? 'Your commits were pushed, but Desktop could not finish refreshing.'
               : state.retry === 'recovery'
-              ? 'Recovery needs attention before you can continue.'
-              : state.retry === 'refresh'
-              ? 'Refresh the repository before continuing.'
-              : 'Open Details for more information.'}
+                ? 'Recovery needs attention before you can continue.'
+                : state.retry === 'refresh'
+                  ? 'Refresh the repository before continuing.'
+                  : 'Open Details for more information.'}
           </div>
           {state.settling && (
             <div className="description">Finishing repository refresh…</div>
@@ -276,24 +281,26 @@ export class CopilotCommitPanel extends React.Component<
             </div>
           )}
           <div className="assisted-commit-actions">
-            {state.retry !== null && this.props.onRetryRecovery !== undefined && (
-              <Button
-                onClick={this.props.onRetryRecovery}
-                disabled={state.settling}
-              >
-                {state.retry === 'recovery'
-                  ? 'Retry rollback'
-                  : 'Retry refresh'}
-              </Button>
-            )}
-            {state.retry === null && this.props.onDismissError !== undefined && (
-              <Button
-                onClick={this.props.onDismissError}
-                disabled={state.settling}
-              >
-                Dismiss
-              </Button>
-            )}
+            {state.retry !== null &&
+              this.props.onRetryRecovery !== undefined && (
+                <Button
+                  onClick={this.props.onRetryRecovery}
+                  disabled={state.settling}
+                >
+                  {state.retry === 'recovery'
+                    ? 'Retry rollback'
+                    : 'Retry refresh'}
+                </Button>
+              )}
+            {state.retry === null &&
+              this.props.onDismissError !== undefined && (
+                <Button
+                  onClick={this.props.onDismissError}
+                  disabled={state.settling}
+                >
+                  Dismiss
+                </Button>
+              )}
             {this.props.onErrorDetails !== undefined && (
               <Button onClick={this.props.onErrorDetails}>Details</Button>
             )}
@@ -427,11 +434,11 @@ export class CopilotCommitPanel extends React.Component<
             this.props.runState?.kind === 'push-error'
               ? null
               : this.props.runState !== undefined &&
-                this.props.runState.kind !== 'idle'
-              ? getRunStatus(this.props.runState)
-              : this.props.isWorking
-              ? 'Copilot is splitting your changes into commits'
-              : null
+                  this.props.runState.kind !== 'idle'
+                ? getRunStatus(this.props.runState)
+                : this.props.isWorking
+                  ? 'Copilot is splitting your changes into commits'
+                  : null
           }
         />
       </div>

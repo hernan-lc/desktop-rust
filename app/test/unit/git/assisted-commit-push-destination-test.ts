@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { describe, it } from 'node:test'
+import { afterEach, beforeEach, describe, it } from 'vitest'
 import { cp, mkdir, symlink, unlink, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { Repository } from '../../../src/models/repository'
@@ -13,8 +13,15 @@ import { addBareRemote } from '../../helpers/assisted-commit-push'
 import { rawGit, seed, tip } from '../../helpers/assisted-commit'
 import { createTempDirectory } from '../../helpers/temp'
 import { acquireAssistedCommitGitLease } from '../../../src/lib/git/repository-operation'
+import {
+  installNodeHostBridge,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 
 describe('frozen assisted push destination inputs', () => {
+  beforeEach(() => installNodeHostBridge())
+  afterEach(() => uninstallNodeHostBridge())
+
   it('round-trips Windows-shaped destination paths through native configuration serialization', async t => {
     const source = await seed(t, { file: 'before\n' })
     const target = join(await createTempDirectory(t), 'rewrite-config')
@@ -129,7 +136,7 @@ describe('frozen assisted push destination inputs', () => {
       { ref: remote.branchRef, sha: await tip(source) }
     )
     await writeFile(path, `${join(foreign.path, '.git', 'objects')}\n`)
-    assert.throws(enter, /changed/)
+    await assert.rejects(() => enter.verify(), /changed/)
     assert.strictEqual(await remote.tip(), remote.originalTip)
   })
 
@@ -148,10 +155,13 @@ describe('frozen assisted push destination inputs', () => {
       )
       assert.ok(destination.kind === 'configured')
       assert.ok(destination.routingPaths.includes(route))
-      verifyAssistedCommitPushOwner(destination)
+      await verifyAssistedCommitPushOwner(destination)
       await unlink(route)
       await symlink(join(foreign.path, '.git'), route, 'junction')
-      assert.throws(() => verifyAssistedCommitPushOwner(destination), /changed/)
+      await assert.rejects(
+        () => verifyAssistedCommitPushOwner(destination),
+        /changed/
+      )
     } finally {
       if (previous === undefined) {
         delete process.env.GIT_COMMON_DIR
@@ -178,10 +188,10 @@ describe('frozen assisted push destination inputs', () => {
       destination,
       { ref: remote.branchRef, sha: await tip(source) }
     )
-    enter()
+    await enter.verify()
     await unlink(route)
     await symlink(foreign.path, route, 'junction')
-    assert.throws(enter, /changed|alias/)
+    await assert.rejects(() => enter.verify(), /changed|alias/)
     assert.strictEqual(await remote.tip(), remote.originalTip)
   })
 
@@ -205,8 +215,8 @@ describe('frozen assisted push destination inputs', () => {
         prepareAssistedCommitPushDestination(requested, destination, head)
       )
       .then(
-        () => ({ kind: 'accepted' } as const),
-        error => ({ kind: 'refused', error } as const)
+        () => ({ kind: 'accepted' }) as const,
+        error => ({ kind: 'refused', error }) as const
       )
     try {
       const outcome = await Promise.race([
@@ -241,7 +251,7 @@ describe('frozen assisted push destination inputs', () => {
         { name: 'GIT_CONFIG_SYSTEM', value: process.env.GIT_CONFIG_SYSTEM },
         { name: 'GIT_CONFIG_NOSYSTEM', value: process.env.GIT_CONFIG_NOSYSTEM },
       ]
-      t.after(() => {
+      t.onTestFinished(() => {
         for (const { name, value } of previous) {
           if (value === undefined) {
             delete process.env[name]
@@ -280,7 +290,7 @@ describe('frozen assisted push destination inputs', () => {
         ]),
         remote.path
       )
-      assert.throws(enter, /changed/)
+      await assert.rejects(() => enter.verify(), /changed/)
       assert.strictEqual(await remote.tip(), remote.originalTip)
     })
   }
@@ -322,7 +332,7 @@ describe('frozen assisted push destination inputs', () => {
         ]),
         remote.path
       )
-      assert.throws(enter, /changed/)
+      await assert.rejects(() => enter.verify(), /changed/)
     })
   }
 
@@ -359,7 +369,7 @@ describe('frozen assisted push destination inputs', () => {
     const replacement = join(await createTempDirectory(t), 'copied-common')
     await cp(originalCommon, replacement, { recursive: true })
     await writeFile(join(directory, 'commondir'), `${replacement}\n`)
-    assert.throws(enter, /changed/)
+    await assert.rejects(() => enter.verify(), /changed/)
     assert.strictEqual(await remote.tip(), remote.originalTip)
   })
 })

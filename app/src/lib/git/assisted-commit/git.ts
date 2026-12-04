@@ -1,27 +1,6 @@
-import { Stats, lstatSync } from 'fs'
-import { exec } from 'dugite'
-import {
-  lstat,
-  mkdir,
-  readFile,
-  readlink,
-  realpath,
-  rename,
-  unlink,
-  writeFile,
-} from 'fs/promises'
-import { dirname, isAbsolute, join, resolve, win32 } from 'path'
 import { Repository } from '../../../models/repository'
 import { IAssistedCommitHead } from '../../../models/assisted-commit'
 import { AppFileStatusKind } from '../../../models/status'
-import { isErrnoException } from '../../errno-exception'
-import {
-  git,
-  IGitBufferExecutionOptions,
-  IGitBufferResult,
-  IGitStringExecutionOptions,
-  IGitStringResult,
-} from '../core'
 import { IRefLock } from '../update-ref'
 import {
   acquireOwnedFileLock,
@@ -36,115 +15,168 @@ import {
   IIndexState,
   ITreeEntry,
 } from './state'
+import { backend } from '../../../backend/client'
+import {
+  gitPathToHostPath,
+  isHostPathAbsolute,
+  joinRepositoryFilePath,
+  joinUserHostPath,
+} from '../../path-basename'
+import * as GitPerf from '../../../ui/lib/git-perf'
+
+export const assistedCommitGitRoutingEnvironmentNames = [
+  'LOCAL_GIT_DIRECTORY',
+  'GIT_DIR',
+  'GIT_COMMON_DIR',
+  'GIT_WORK_TREE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_INDEX_FILE',
+  'GIT_SHALLOW_FILE',
+  'GIT_GRAFT_FILE',
+  'GIT_REPLACE_REF_BASE',
+  'GIT_NO_REPLACE_OBJECTS',
+  'GIT_NAMESPACE',
+  'GIT_CONFIG_SYSTEM',
+  'GIT_CONFIG_GLOBAL',
+  'GIT_CONFIG_NOSYSTEM',
+  'GIT_CONFIG_PARAMETERS',
+  'GIT_CONFIG_COUNT',
+  'HOME',
+  'XDG_CONFIG_HOME',
+] as const
+
+export function assistedCommitGitRoutingEnvironment(): Record<
+  string,
+  string | undefined
+> {
+  const environment: Record<string, string | undefined> = {
+    GIT_CONFIG: undefined,
+  }
+  for (const name of assistedCommitGitRoutingEnvironmentNames) {
+    environment[name] = process.env[name]
+  }
+  for (const [name, value] of Object.entries(process.env)) {
+    if (
+      name.startsWith('GIT_CONFIG_KEY_') ||
+      name.startsWith('GIT_CONFIG_VALUE_')
+    ) {
+      environment[name] = value
+    }
+  }
+  return environment
+}
+
+interface IFileMetadata {
+  readonly size: number
+  readonly mode: number
+  readonly dev: number | bigint
+  readonly ino: number | bigint
+  readonly mtimeMs: number
+  readonly ctimeMs: number
+  readonly atimeMs: number
+  isFile(): boolean
+  isDirectory(): boolean
+  isSymbolicLink(): boolean
+}
+
+async function optionalHostStat(
+  repositoryPath: string,
+  path: string
+): Promise<IFileMetadata | null> {
+  const stat = await backend().repositoryAssistedCommitStat(
+    repositoryPath,
+    path
+  )
+  if (stat === null) {
+    return null
+  }
+  return {
+    size: stat.size,
+    mode: stat.mode,
+    dev: stat.dev,
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    atimeMs: 0,
+    isFile: () => stat.isFile,
+    isDirectory: () => stat.isDirectory,
+    isSymbolicLink: () => stat.isSymlink,
+  }
+}
 
 export function removeGitLineEnding(output: string): string {
   return output.replace(/\r?\n$/, '')
 }
 
-export async function readOptionalFile(path: string): Promise<Buffer | null> {
-  try {
-    return await readFile(path)
-  } catch (error) {
-    if (isErrnoException(error) && error.code === 'ENOENT') {
-      return null
-    }
-    throw error
-  }
+export async function readOptionalFile(
+  repository: Repository,
+  path: string
+): Promise<Buffer | null> {
+  return backend().repositoryAssistedCommitReadFile(
+    repository.path,
+    path,
+    2 * 1024 * 1024 * 1024
+  )
 }
 
-async function optionalStat(path: string): Promise<Stats | null> {
-  try {
-    return await lstat(path)
-  } catch (error) {
-    if (isErrnoException(error) && error.code === 'ENOENT') {
-      return null
-    }
-    throw error
+export async function readHeadContext(repository: Repository): Promise<{
+  readonly ref: string | null
+  readonly sha: string | null
+  readonly gitDir: string
+  readonly worktreeRoot: string
+  readonly canonicalGitDir: string
+  readonly canonicalWorktreeRoot: string
+  readonly headBytes: Buffer
+  readonly refFormat: string
+}> {
+  const context = await backend().repositoryAssistedCommitHead(
+    repository.path,
+    assistedCommitGitRoutingEnvironment()
+  )
+  if (context.kind === 'invalid') {
+    throw new AssistedCommitError('unsafe-selection', context.message)
+  }
+  return {
+    ref: context.ref,
+    sha: context.sha,
+    gitDir: context.gitDir,
+    worktreeRoot: context.worktreeRoot,
+    canonicalGitDir: context.canonicalGitDir,
+    canonicalWorktreeRoot: context.canonicalWorktreeRoot,
+    headBytes: Buffer.from(context.headBytesBase64, 'base64'),
+    refFormat: context.refFormat,
   }
 }
 
 export async function readHead(
   repository: Repository
 ): Promise<IAssistedCommitHead> {
-  const directory = await git(
-    ['rev-parse', '--absolute-git-dir'],
-    repository.path,
-    'assistedCommitHeadDirectory'
-  )
-  const headState = await optionalStat(
-    join(removeGitLineEnding(directory.stdout), 'HEAD')
-  )
-  if (headState !== null && !headState.isFile()) {
-    throw new AssistedCommitError(
-      'unsafe-selection',
-      'Assisted commits require a regular HEAD file; symlink HEAD is not supported'
-    )
-  }
-  const symbolic = await git(
-    ['symbolic-ref', '--quiet', '--no-recurse', 'HEAD'],
-    repository.path,
-    'assistedCommitReadHead',
-    { successExitCodes: new Set([0, 1]) }
-  )
-  const ref =
-    symbolic.exitCode === 0 ? removeGitLineEnding(symbolic.stdout) : null
-  if (ref !== null) {
-    if (!ref.startsWith('refs/heads/')) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        'Assisted commits require a branch or a detached commit'
-      )
-    }
-    const alias = await git(
-      ['symbolic-ref', '--quiet', '--no-recurse', ref],
-      repository.path,
-      'assistedCommitReadBranch',
-      { successExitCodes: new Set([0, 1]) }
-    )
-    if (alias.exitCode === 0) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        'Assisted commits do not support symbolic branch aliases'
-      )
-    }
-  }
-  const tip = await git(
-    ['rev-parse', '--verify', '--quiet', '--end-of-options', 'HEAD^{commit}'],
-    repository.path,
-    'assistedCommitReadTip',
-    { successExitCodes: new Set([0, 1]) }
-  )
-  const sha = tip.exitCode === 0 ? removeGitLineEnding(tip.stdout) : null
-  if (sha !== null && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) {
-    throw new AssistedCommitError(
-      'unsafe-selection',
-      'HEAD is not a full object ID'
-    )
-  }
-  if (ref === null && sha === null) {
-    throw new AssistedCommitError(
-      'unsafe-selection',
-      'An unborn detached HEAD cannot be committed'
-    )
-  }
+  const { ref, sha } = await readHeadContext(repository)
   return Object.freeze({ ref, sha })
 }
 
-export async function readIndexState(path: string): Promise<IIndexState> {
-  const stat = await optionalStat(path)
-  if (stat === null) {
+export async function readIndexState(
+  repository: Repository,
+  path: string
+): Promise<IIndexState> {
+  const result = await backend().repositoryAssistedCommitIndexState(
+    repository.path,
+    path
+  )
+  if (result.kind === 'invalid') {
+    throw new AssistedCommitError('index-changed', result.message)
+  }
+  if (result.state === null) {
     return { bytes: null, mode: 0o666 }
   }
-  if (!stat.isFile()) {
-    throw new AssistedCommitError(
-      'index-changed',
-      'The real Git index is not a regular file'
-    )
-  }
   return {
-    bytes: await readFile(path),
-    mode: stat.mode & 0o777,
-    timestamps: { atimeMs: stat.atimeMs, mtimeMs: stat.mtimeMs },
+    bytes: Buffer.from(result.state.bytesBase64, 'base64'),
+    mode: result.state.mode,
+    timestamps: {
+      atimeMs: result.state.atimeMs,
+      mtimeMs: result.state.mtimeMs,
+    },
   }
 }
 
@@ -161,7 +193,12 @@ export async function verifyIndex(
   data: IAssistedCommitData,
   expected: IIndexState = data.originalIndex
 ): Promise<void> {
-  if (!indexStatesEqual(expected, await readIndexState(data.indexPath))) {
+  if (
+    !indexStatesEqual(
+      expected,
+      await readIndexState(data.repository, data.indexPath)
+    )
+  ) {
     throw new AssistedCommitError(
       'index-changed',
       'The real Git index changed during the assisted commit run'
@@ -173,33 +210,18 @@ export async function verifyHead(
   data: IAssistedCommitData,
   expectedTip: string | null
 ): Promise<void> {
-  const head = await readHead(data.repository)
-  const root = await realpath(data.repository.path)
-  const directory = await git(
-    ['rev-parse', '--absolute-git-dir'],
-    data.repository.path,
-    'assistedCommitVerifyRepository'
-  )
+  const head = await readHeadContext(data.repository)
   if (
-    root !== data.snapshot.repositoryPath ||
-    (await realpath(removeGitLineEnding(directory.stdout))) !==
-      data.gitDirectory ||
+    head.canonicalWorktreeRoot !== data.snapshot.repositoryPath ||
+    head.canonicalGitDir !== data.gitDirectory ||
     head.ref !== data.snapshot.originalHead.ref ||
-    head.sha !== expectedTip
+    head.sha !== expectedTip ||
+    (data.snapshot.originalHead.ref !== null &&
+      !head.headBytes.equals(data.originalHeadBytes))
   ) {
     throw new AssistedCommitError(
       'repository-changed',
       'Repository, HEAD, or its full original ref changed during the run'
-    )
-  }
-  const bytes = await readFile(join(data.gitDirectory, 'HEAD'))
-  if (
-    data.snapshot.originalHead.ref !== null &&
-    !bytes.equals(data.originalHeadBytes)
-  ) {
-    throw new AssistedCommitError(
-      'repository-changed',
-      'The original symbolic HEAD changed during the run'
     )
   }
 }
@@ -209,8 +231,8 @@ export function validateSelectedPath(path: string): void {
   if (
     path.length === 0 ||
     path.includes('\0') ||
-    isAbsolute(path) ||
-    win32.isAbsolute(path) ||
+    isHostPathAbsolute(path, 'posix') ||
+    isHostPathAbsolute(path, 'win32') ||
     (__WIN32__ && path.includes('\\')) ||
     parts.some(
       p =>
@@ -224,76 +246,41 @@ export function validateSelectedPath(path: string): void {
   }
 }
 
-async function verifyPathParents(root: string, path: string): Promise<void> {
-  const parts = path.split('/')
-  let parent = root
-  for (const part of parts.slice(0, -1)) {
-    parent = join(parent, part)
-    const stat = await optionalStat(parent)
-    if (stat === null) {
-      return
-    }
-    if (!stat.isDirectory()) {
-      throw new AssistedCommitError(
-        'selection-changed',
-        `Selected path has a non-directory or symlink ancestor: ${JSON.stringify(
-          path
-        )}`
-      )
-    }
-  }
-}
-
-function sameFileIdentity(before: Stats, after: Stats): boolean {
-  return (
-    before.dev === after.dev &&
-    before.ino === after.ino &&
-    before.mode === after.mode &&
-    before.size === after.size &&
-    before.mtimeMs === after.mtimeMs &&
-    before.ctimeMs === after.ctimeMs
-  )
-}
-
 export async function readSelectedFileState(
   root: string,
   path: string
 ): Promise<CapturedFileState> {
-  await verifyPathParents(root, path)
-  const absolutePath = join(root, path)
-  const before = await optionalStat(absolutePath)
-  if (before === null) {
+  const state = await backend().repositoryAssistedCommitSelectedFileState(
+    root,
+    path
+  )
+  if (state.kind === 'unsafe' || state.kind === 'changed') {
+    throw new AssistedCommitError(
+      state.kind === 'unsafe' ? 'unsafe-selection' : 'selection-changed',
+      state.message
+    )
+  }
+  if (state.kind === 'missing') {
     return { kind: 'missing', mode: 0 }
   }
-  const mode = before.mode & 0o111
-  if (before.isDirectory()) {
-    return { kind: 'directory', mode }
+  if (state.kind === 'directory') {
+    return { kind: 'directory', mode: state.mode }
   }
-  if (!before.isFile() && !before.isSymbolicLink()) {
-    throw new AssistedCommitError(
-      'unsafe-selection',
-      `Selected path is not a regular file or symlink: ${JSON.stringify(path)}`
-    )
+  if (state.kind === 'file' || state.kind === 'symlink') {
+    return {
+      kind: state.kind,
+      mode: state.mode,
+      bytes: Buffer.from(state.bytesBase64, 'base64'),
+      dev: state.dev,
+      ino: state.ino,
+      mtimeMs: state.mtimeMs,
+      ctimeMs: state.ctimeMs,
+    }
   }
-  const bytes = before.isSymbolicLink()
-    ? await readlink(absolutePath, { encoding: 'buffer' })
-    : await readFile(absolutePath)
-  const after = await optionalStat(absolutePath)
-  if (after === null || !sameFileIdentity(before, after)) {
-    throw new AssistedCommitError(
-      'selection-changed',
-      `Selected file changed while being captured: ${JSON.stringify(path)}`
-    )
-  }
-  return {
-    kind: before.isSymbolicLink() ? 'symlink' : 'file',
-    mode,
-    bytes,
-    dev: after.dev,
-    ino: after.ino,
-    mtimeMs: after.mtimeMs,
-    ctimeMs: after.ctimeMs,
-  }
+  throw new AssistedCommitError(
+    'selection-changed',
+    `Selected file state was not captured: ${JSON.stringify(path)}`
+  )
 }
 
 function fileStatesEqual(a: CapturedFileState, b: CapturedFileState): boolean {
@@ -329,8 +316,9 @@ export async function verifySelectedFiles(
   }
   await Promise.all(
     data.files.map(async file => {
-      const current = await optionalStat(
-        join(data.snapshot.repositoryPath, file.file.path)
+      const current = await optionalHostStat(
+        data.repository.path,
+        joinRepositoryFilePath(data.snapshot.repositoryPath, file.file.path)
       )
       const expected = file.state
       const matches =
@@ -358,49 +346,36 @@ export async function verifySelectedFiles(
       }
     })
   )
-  verifySelectedFileVersionsSync(data)
+  await verifySelectedFileVersions(data)
 }
 
-/** Non-yielding final backing fence after all awaited selected content/metadata reads. */
-export function verifySelectedFileVersionsSync(
+/** Final backing fence after all awaited selected content/metadata reads. */
+export async function verifySelectedFileVersions(
   data: IAssistedCommitData
-): void {
-  for (const file of data.files) {
-    let current: Stats | null
-    try {
-      // eslint-disable-next-line no-sync
-      current = lstatSync(join(data.snapshot.repositoryPath, file.file.path))
-    } catch (error) {
-      if (isErrnoException(error) && error.code === 'ENOENT') {
-        current = null
-      } else {
-        throw error
-      }
-    }
-    const expected = file.state
-    const matches =
-      expected.kind === 'missing'
-        ? current === null
-        : current !== null &&
-          (current.mode & 0o111) === expected.mode &&
-          (expected.kind === 'directory'
-            ? current.isDirectory()
-            : (expected.kind === 'file' || expected.kind === 'symlink') &&
-              (expected.kind === 'symlink'
-                ? current.isSymbolicLink()
-                : current.isFile()) &&
-              current.dev === expected.dev &&
-              current.ino === expected.ino &&
-              current.mtimeMs === expected.mtimeMs &&
-              current.ctimeMs === expected.ctimeMs)
-    if (!matches) {
-      throw new AssistedCommitError(
-        'selection-changed',
-        `Selected file changed at final acceptance fence: ${JSON.stringify(
-          file.file.path
-        )}`
-      )
-    }
+): Promise<void> {
+  const result = await backend().repositoryAssistedCommitSelectedFilesVerify(
+    data.repository.path,
+    data.files.map(({ file, state }) => ({
+      path: file.path,
+      expected: {
+        kind: state.kind,
+        mode: state.mode,
+        dev: state.kind === 'file' || state.kind === 'symlink' ? state.dev : 0,
+        ino: state.kind === 'file' || state.kind === 'symlink' ? state.ino : 0,
+        mtimeMs:
+          state.kind === 'file' || state.kind === 'symlink' ? state.mtimeMs : 0,
+        ctimeMs:
+          state.kind === 'file' || state.kind === 'symlink' ? state.ctimeMs : 0,
+      },
+    }))
+  )
+  if (result.kind !== 'ok') {
+    throw new AssistedCommitError(
+      result.kind === 'unsafe' ? 'unsafe-selection' : 'selection-changed',
+      `Selected file changed at final acceptance fence: ${JSON.stringify(
+        result.path
+      )}`
+    )
   }
 }
 
@@ -427,146 +402,38 @@ export async function initializePrivateRepository(
   headBytes: Buffer,
   indexPath: string
 ): Promise<Record<string, string | undefined>> {
-  const config = await exec(
-    ['config', '--null', '--list', '--includes'],
-    repository.path,
-    { env: { GIT_CONFIG: undefined } }
-  )
-  if (config.exitCode !== 0) {
-    throw new Error(
-      `Could not capture underlying Git configuration: ${config.stderr}`
-    )
-  }
-  let text = ''
-  for (const item of config.stdout.split('\0')) {
-    if (item.length === 0) {
-      continue
-    }
-    const delimiter = item.indexOf('\n')
-    const key = delimiter === -1 ? item : item.slice(0, delimiter)
-    const value = delimiter === -1 ? null : item.slice(delimiter + 1)
-    const firstDot = key.indexOf('.')
-    const lastDot = key.lastIndexOf('.')
-    const section = key.slice(0, firstDot)
-    if (
-      section.toLowerCase() === 'include' ||
-      section.toLowerCase() === 'includeif'
-    ) {
-      continue
-    }
-    const subsection =
-      firstDot === lastDot ? null : key.slice(firstDot + 1, lastDot)
-    const name = key.slice(lastDot + 1)
-    if (
-      !/^[a-z][a-z0-9-]*$/i.test(section) ||
-      !/^[a-z][a-z0-9-]*$/i.test(name)
-    ) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        `Cannot snapshot Git configuration key: ${JSON.stringify(key)}`
-      )
-    }
-    text += `[${section}${
-      subsection === null ? '' : ` "${quoteConfig(subsection)}"`
-    }]\n`
-    text += `\t${name}${value === null ? '' : ` = "${quoteConfig(value)}"`}\n`
-  }
-  text +=
-    '[core]\n\tbare = false\n\tsplitIndex = false\n\tfsmonitor = false\n\tuntrackedCache = false\n'
-  text += '[extensions]\n\tworktreeConfig = false\n'
-  // The private ref view must never prune the original repository's objects.
-  text +=
-    '[gc]\n\tauto = 0\n\tautoDetach = false\n[maintenance]\n\tauto = false\n'
-
-  const refs = await git(
-    ['for-each-ref', '--format=%(objectname)%00%(refname)%00%(symref)'],
-    repository.path,
-    'assistedCommitCaptureRefs'
-  )
-  const objects = await git(
-    ['rev-parse', '--path-format=absolute', '--git-path', 'objects'],
-    repository.path,
-    'assistedCommitObjectDirectory'
-  )
-  const attributesPath = await git(
-    ['rev-parse', '--path-format=absolute', '--git-path', 'info/attributes'],
-    repository.path,
-    'assistedCommitAttributes'
-  )
-  const hooksPath = await gitPath(repository, 'hooks')
-  text += `[core]\n\thooksPath = "${quoteConfig(hooksPath)}"\n`
-  const attributes = await readOptionalFile(
-    removeGitLineEnding(attributesPath.stdout)
-  )
-  const shallow = await readOptionalFile(
-    process.env.GIT_SHALLOW_FILE ?? (await gitPath(repository, 'shallow'))
-  )
-  await mkdir(join(directory, 'refs'), { recursive: true })
-  await mkdir(join(directory, 'info'), { recursive: true })
-  await writeFile(join(directory, 'config'), text, { mode: 0o600 })
-  await writeFile(join(directory, 'HEAD'), headBytes, { mode: 0o600 })
-  let packedRefs = ''
-  for (const row of refs.stdout
-    .split(/\r?\n/)
-    .filter(line => line.length > 0)) {
-    const [sha, ref, target] = row.split('\0')
-    if (target === undefined || !ref.startsWith('refs/')) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        'Cannot snapshot malformed Git references'
-      )
-    }
-    const perWorktree = [
-      'refs/bisect/',
-      'refs/worktree/',
-      'refs/rewritten/',
-    ].some(prefix => ref.startsWith(prefix))
-    if (target.length === 0 && !perWorktree) {
-      packedRefs += `${sha} ${ref}\n`
-    } else {
-      const refPath = join(directory, ref)
-      await mkdir(dirname(refPath), { recursive: true })
-      await writeFile(
-        refPath,
-        target.length === 0 ? `${sha}\n` : `ref: ${target}\n`,
-        { mode: 0o600 }
-      )
-    }
-  }
-  await writeFile(join(directory, 'packed-refs'), packedRefs, { mode: 0o600 })
-  await writeFile(join(directory, 'empty-config'), '', { mode: 0o600 })
-  if (attributes !== null) {
-    await writeFile(join(directory, 'info', 'attributes'), attributes, {
-      mode: 0o600,
-    })
-  }
-  if (shallow !== null) {
-    await writeFile(join(directory, 'shallow'), shallow, { mode: 0o600 })
-  }
-  const environment: Record<string, string | undefined> = {
+  // Resolve external attribute sources under the private view before the
+  // private attributes file is wired in, matching the host order. The bytes
+  // are handed to the host so each `git var` lookup stays certifiable here.
+  const objects = await gitPath(repository, 'objects')
+  const sourceEnvironment: Record<string, string | undefined> = {
     GIT_DIR: directory,
     GIT_COMMON_DIR: directory,
     GIT_WORK_TREE: root,
     GIT_INDEX_FILE: indexPath,
-    GIT_OBJECT_DIRECTORY: removeGitLineEnding(objects.stdout),
-    GIT_CONFIG_GLOBAL: join(directory, 'empty-config'),
-    GIT_CONFIG_SYSTEM: join(directory, 'empty-config'),
+    GIT_OBJECT_DIRECTORY: objects,
+    GIT_CONFIG_GLOBAL: joinUserHostPath(directory, 'empty-config'),
+    GIT_CONFIG_SYSTEM: joinUserHostPath(directory, 'empty-config'),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG: undefined,
     GIT_CONFIG_COUNT: '0',
     GIT_CONFIG_PARAMETERS: '',
-    GIT_LITERAL_PATHSPECS: '1',
-    GIT_SHALLOW_FILE: join(directory, 'shallow'),
+    GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+    GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
+    GIT_AUTHOR_DATE: process.env.GIT_AUTHOR_DATE,
+    GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+    GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
+    GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE,
+    GIT_SHALLOW_FILE: joinUserHostPath(directory, 'shallow'),
     GIT_NO_REPLACE_OBJECTS: '1',
-    GIT_GRAFT_FILE: join(directory, 'info', 'grafts'),
+    GIT_GRAFT_FILE: joinUserHostPath(directory, 'info', 'grafts'),
   }
   const externalAttributes: Buffer[] = []
-  for (const source of ['GIT_ATTR_SYSTEM', 'GIT_ATTR_GLOBAL']) {
-    const result = await privateGit(
-      { repository, environment },
-      ['var', source],
-      'assistedCommitAttributeSource',
-      { successExitCodes: new Set([0, 1]) }
+  for (const source of ['GIT_ATTR_SYSTEM', 'GIT_ATTR_GLOBAL'] as const) {
+    const result = await backend().repositoryAssistedCommitAttributeSource(
+      repository.path,
+      source,
+      sourceEnvironment
     )
     // Git reports a disabled or absent attribute source with empty exit 1.
     if (result.exitCode === 1) {
@@ -581,51 +448,51 @@ export async function initializePrivateRepository(
     }
     const sourcePath = removeGitLineEnding(result.stdout)
     if (sourcePath.length > 0) {
-      const bytes = await readOptionalFile(resolve(root, sourcePath))
+      const bytes = await readOptionalFile(
+        repository,
+        isHostPathAbsolute(sourcePath)
+          ? sourcePath
+          : joinUserHostPath(root, gitPathToHostPath(sourcePath))
+      )
       if (bytes !== null) {
         externalAttributes.push(bytes, Buffer.from('\n'))
       }
     }
   }
   // Global rules follow system rules, preserving their per-attribute precedence.
-  const externalAttributesPath = join(directory, 'external-attributes')
-  await writeFile(externalAttributesPath, Buffer.concat(externalAttributes), {
-    mode: 0o600,
-  })
-  text += `[core]\n\tattributesFile = "${quoteConfig(
-    externalAttributesPath
-  )}"\n`
-  await writeFile(join(directory, 'config'), text, { mode: 0o600 })
-  environment.GIT_ATTR_NOSYSTEM = '1'
-  return environment
+  const result = await backend().repositoryAssistedCommitInitializePrivate(
+    repository.path,
+    {
+      directory,
+      workTree: root,
+      headBase64: headBytes.toString('base64'),
+      indexPath,
+      passthrough: {
+        GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME,
+        GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL,
+        GIT_AUTHOR_DATE: process.env.GIT_AUTHOR_DATE,
+        GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME,
+        GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL,
+        GIT_COMMITTER_DATE: process.env.GIT_COMMITTER_DATE,
+        GIT_SHALLOW_FILE: process.env.GIT_SHALLOW_FILE,
+      },
+      externalAttributesBase64:
+        Buffer.concat(externalAttributes).toString('base64'),
+    }
+  )
+  if (result.kind === 'invalid') {
+    throw new AssistedCommitError('unsafe-selection', result.message)
+  }
+  return result.environment
 }
 
-export function privateGit(
-  data: Pick<IAssistedCommitData, 'repository' | 'environment'>,
-  args: string[],
-  name: string,
-  options?: IGitStringExecutionOptions
-): Promise<IGitStringResult>
-export function privateGit(
-  data: Pick<IAssistedCommitData, 'repository' | 'environment'>,
-  args: string[],
-  name: string,
-  options: IGitBufferExecutionOptions
-): Promise<IGitBufferResult>
-export function privateGit(
-  data: Pick<IAssistedCommitData, 'repository' | 'environment'>,
-  args: string[],
-  name: string,
-  options?: IGitStringExecutionOptions | IGitBufferExecutionOptions
-): Promise<IGitStringResult | IGitBufferResult> {
-  const env = { ...data.environment, ...options?.env }
-  return options?.encoding === 'buffer'
-    ? git(args, data.repository.path, name, {
-        ...options,
-        env,
-        encoding: 'buffer',
-      })
-    : git(args, data.repository.path, name, { ...options, env })
+export function objectReadEnvironment(
+  environment: Record<string, string | undefined>
+): Record<string, string | undefined> {
+  const result = { ...environment }
+  delete result.GIT_ATTR_NOSYSTEM
+  delete result.GIT_ATTR_SOURCE
+  return result
 }
 
 export async function readTreeEntry(
@@ -633,29 +500,22 @@ export async function readTreeEntry(
   tree: string,
   path: string
 ): Promise<ITreeEntry | null> {
-  const result = await privateGit(
-    data,
-    ['ls-tree', '-z', '--full-tree', tree, '--', path],
-    'assistedCommitReadTreeEntry'
+  const result = await backend().repositoryAssistedCommitTreeEntry(
+    data.repository.path,
+    tree,
+    path,
+    objectReadEnvironment(data.environment)
   )
-  if (result.stdout.length === 0) {
+  if (result.kind === 'missing') {
     return null
   }
-  const records = result.stdout.split('\0').filter(x => x.length !== 0)
-  const tab = records[0].indexOf('\t')
-  const [mode, type, sha] = records[0].slice(0, tab).split(' ')
-  if (
-    records.length !== 1 ||
-    tab === -1 ||
-    records[0].slice(tab + 1) !== path ||
-    type !== 'blob'
-  ) {
+  if (result.kind === 'unsupported') {
     throw new AssistedCommitError(
       'unsafe-selection',
       `Selected trees or submodules are not supported: ${JSON.stringify(path)}`
     )
   }
-  return { path, mode, sha }
+  return { path, mode: result.mode, sha: result.sha }
 }
 
 export async function readBlob(
@@ -664,16 +524,11 @@ export async function readBlob(
 ): Promise<Buffer> {
   return entry === null
     ? Buffer.alloc(0)
-    : (
-        await privateGit(
-          data,
-          ['cat-file', 'blob', entry.sha],
-          'assistedCommitReadBlob',
-          {
-            encoding: 'buffer',
-          }
-        )
-      ).stdout
+    : backend().repositoryAssistedCommitBlob(
+        data.repository.path,
+        entry.sha,
+        objectReadEnvironment(data.environment)
+      )
 }
 
 export async function hashBlob(
@@ -681,69 +536,31 @@ export async function hashBlob(
   bytes: Buffer,
   path?: string
 ): Promise<string> {
-  const result = await privateGit(
-    data,
-    [
-      'hash-object',
-      '-w',
-      '--stdin',
-      ...(path === undefined ? ['--no-filters'] : [`--path=${path}`]),
-    ],
-    'assistedCommitHashBlob',
-    { stdin: bytes }
+  return backend().repositoryAssistedCommitHashBlob(
+    data.repository.path,
+    bytes,
+    path,
+    data.environment
   )
-  return removeGitLineEnding(result.stdout)
 }
 
 export async function writeTree(
-  data: Pick<
-    IAssistedCommitData,
-    'repository' | 'environment' | 'temporaryDirectory'
-  >,
+  data: Pick<IAssistedCommitData, 'repository' | 'environment'>,
   base: string,
   entries: ReadonlyArray<{
     readonly path: string
     readonly entry: ITreeEntry | null
-  }>,
-  indexPath: string
+  }>
 ): Promise<string> {
-  const env = { GIT_INDEX_FILE: indexPath }
-  const configuration = [
-    '-c',
-    `core.hooksPath=${join(data.temporaryDirectory, 'no-hooks')}`,
-  ]
-  await privateGit(
-    data,
-    [...configuration, 'read-tree', base],
-    'assistedCommitReadTree',
-    { env }
+  const result = await GitPerf.measure(
+    'assistedCommitWriteTree: git index-tree',
+    () =>
+      backend().repositoryAssistedCommitIndexTree(data.repository.path, base, {
+        entries,
+        environment: objectReadEnvironment(data.environment),
+      })
   )
-  const removals = entries
-    .map(x => `0 ${'0'.repeat(base.length)}\t${x.path}\0`)
-    .join('')
-  const additions = entries
-    .flatMap(x =>
-      x.entry === null ? [] : [`${x.entry.mode} ${x.entry.sha}\t${x.path}\0`]
-    )
-    .join('')
-  if (entries.length > 0) {
-    await privateGit(
-      data,
-      [...configuration, 'update-index', '-z', '--index-info'],
-      'assistedCommitWriteIndex',
-      { env, stdin: removals + additions }
-    )
-  }
-  return removeGitLineEnding(
-    (
-      await privateGit(
-        data,
-        [...configuration, 'write-tree'],
-        'assistedCommitWriteTree',
-        { env }
-      )
-    ).stdout
-  )
+  return result.tree
 }
 
 export function fileTreeUpdates(file: {
@@ -792,13 +609,14 @@ export async function lockIndex(
   const path = `${data.indexPath}.lock`
   return acquireOwnedFileLock(
     path,
+    data.repository.path,
     data.originalIndex.mode,
     onOwnershipAcquired
   )
 }
 
 async function verifyOwnedLock(lock: IOwnedIndexLock): Promise<void> {
-  const stat = await optionalStat(lock.path)
+  const stat = await optionalHostStat(lock.repositoryPath, lock.path)
   if (
     stat === null ||
     stat.dev !== lock.stat.dev ||
@@ -827,28 +645,22 @@ export async function installIndex(
   await verifyIndex(data, expected)
   guard.assertHeld()
   if (next.bytes === null) {
-    await unlink(data.indexPath)
+    await backend().repositoryAssistedCommitUnlink(
+      data.repository.path,
+      data.indexPath
+    )
     guard.assertHeld()
     return
   }
-  await lock.handle.writeFile(next.bytes)
+  await lock.handle.writeStaged(next.bytes, next.mode, next.timestamps)
   guard.assertHeld()
-  await lock.handle.chmod(next.mode)
-  if (next.timestamps !== undefined) {
-    await lock.handle.utimes(
-      next.timestamps.atimeMs / 1000,
-      next.timestamps.mtimeMs / 1000
-    )
-  }
-  await lock.handle.sync()
-  guard.assertHeld()
-  await verifyOwnedLock(lock)
+  // The renderer still byte-verifies the real index; the host then re-verifies
+  // the pinned lock identity, closes the descriptor and installs by rename in
+  // one operation, so no external writer can slip between close and rename.
   await verifyIndex(data, expected)
   guard.assertHeld()
-  await lock.handle.close()
+  await lock.handle.install(data.indexPath, 'may_exist')
   lock.closed = true
-  guard.assertHeld()
-  await rename(lock.path, data.indexPath)
   lock.consumed = true
   guard.assertHeld()
 }
@@ -857,58 +669,14 @@ export async function gitPath(
   repository: Repository,
   path: string
 ): Promise<string> {
-  const result = await git(
-    ['rev-parse', '--path-format=absolute', '--git-path', path],
-    repository.path,
-    'assistedCommitGitPath'
-  )
-  return resolve(repository.path, removeGitLineEnding(result.stdout))
+  return backend().repositoryAssistedCommitGitPath(repository.path, path)
 }
 
 export async function ensureNoRepositoryOperation(
   repository: Repository
 ): Promise<void> {
-  const replacements = await git(
-    ['replace', '--list'],
-    repository.path,
-    'assistedCommitCheckReplacementHistory'
-  )
-  if (
-    replacements.stdout.length > 0 ||
-    (await optionalStat(
-      process.env.GIT_GRAFT_FILE ?? (await gitPath(repository, 'info/grafts'))
-    )) !== null
-  ) {
-    throw new AssistedCommitError(
-      'unsafe-selection',
-      'Assisted commits do not support replacement refs or grafted history'
-    )
-  }
-  for (const name of [
-    'MERGE_HEAD',
-    'CHERRY_PICK_HEAD',
-    'REVERT_HEAD',
-    'rebase-merge',
-    'rebase-apply',
-    'sequencer',
-    'BISECT_LOG',
-  ]) {
-    if ((await optionalStat(await gitPath(repository, name))) !== null) {
-      throw new AssistedCommitError(
-        'unsafe-selection',
-        `Cannot create assisted commits during a Git operation (${name})`
-      )
-    }
-  }
-  const conflicts = await git(
-    ['ls-files', '--unmerged', '-z'],
-    repository.path,
-    'assistedCommitCheckConflicts'
-  )
-  if (conflicts.stdout.length > 0) {
-    throw new AssistedCommitError(
-      'unsafe-selection',
-      'The real index contains unresolved conflicts'
-    )
+  const safety = await backend().repositoryAssistedCommitSafety(repository.path)
+  if (safety.kind === 'invalid') {
+    throw new AssistedCommitError('unsafe-selection', safety.message)
   }
 }

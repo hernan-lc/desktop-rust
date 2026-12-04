@@ -1,16 +1,19 @@
-import type { CopilotClient, CopilotSession } from '@github/copilot-sdk'
 import type {
   AccountQuotaSnapshot,
   Model,
 } from '../../../src/lib/copilot/types'
 import assert from 'node:assert'
-import { after, before, describe, it } from 'node:test'
+import {
+  afterAll as after,
+  beforeAll as before,
+  describe,
+  it,
+  vi,
+} from 'vitest'
 import { getDotComAPIEndpoint } from '../../../src/lib/api'
 import { AccountsStore } from '../../../src/lib/stores/accounts-store'
 import {
   CommitMessageGenerationCancelledError,
-  CopilotConflictResolutionAbortError,
-  type CopilotModelRequest,
   CopilotStore,
   DefaultCopilotModel,
   getCopilotGHHost,
@@ -20,17 +23,13 @@ import {
   getLowestReasoningEffort,
   getPreferredDefaultModel,
   getSupportedReasoningEffort,
-  isCopilotConflictResolutionAbortError,
-  runConflictResolutionTurn,
 } from '../../../src/lib/stores/copilot-store'
 import { Account } from '../../../src/models/account'
-import {
-  CopilotConflictResolutionError,
-  type CopilotConflictResolutionFailureStage,
-  type CopilotConflictResolutionRetryState,
-} from '../../../src/lib/copilot-conflict-resolution-error'
-import type { IConflictResolutionContext } from '../../../src/lib/copilot-conflict-context'
 import { AsyncInMemoryStore, InMemoryStore } from '../../helpers/stores'
+import {
+  type BackendClient,
+  overrideBackendForTests,
+} from '../../../src/backend/client'
 
 const PreviewFeaturesEnv = 'GITHUB_DESKTOP_PREVIEW_FEATURES'
 
@@ -42,32 +41,14 @@ interface IAccountOverrides {
   readonly name?: string
 }
 
-interface ITestCopilotClient {
-  start(): Promise<void>
-  listModels(): Promise<ReadonlyArray<Model>>
-  stop(): Promise<void>
-}
-
 interface ITestableCopilotStore {
-  createClient(account: Account): Promise<ITestCopilotClient>
-}
-
-interface ITestableCommitMessageCopilotStore {
-  createClient(
-    account: Account,
-    repositoryPath?: string
-  ): Promise<CopilotClient>
+  fetchModelsFromBackend(account: Account): Promise<ReadonlyArray<Model>>
 }
 
 interface ITestableQuotaCopilotStore {
-  createClient(account: Account): Promise<CopilotClient>
-}
-
-interface ITestableConflictResolutionCopilotStore {
-  createClient(
-    account: Account,
-    repositoryPath?: string
-  ): Promise<CopilotClient>
+  fetchQuotaSnapshotsFromBackend(
+    account: Account
+  ): Promise<Record<string, Record<string, unknown>>>
 }
 
 type TestQuotaSnapshot = AccountQuotaSnapshot & {
@@ -117,66 +98,40 @@ function createCopilotStoreWithModels(
   readonly accountsStore: AccountsStore
   readonly store: CopilotStore
   readonly createClientAccounts: ReadonlyArray<Account>
-  readonly stopCount: () => number
 } {
   const accountsStore = createAccountsStore()
   const store = new CopilotStore(accountsStore)
   const createClientAccounts: Array<Account> = []
-  let stopCount = 0
   const testableStore = store as unknown as ITestableCopilotStore
 
-  testableStore.createClient = async account => {
+  testableStore.fetchModelsFromBackend = async account => {
     createClientAccounts.push(account)
-
-    return {
-      start: async () => {},
-      listModels: async () => getModels(account),
-      stop: async () => {
-        stopCount++
-      },
-    }
+    return getModels(account)
   }
 
-  return {
-    accountsStore,
-    store,
-    createClientAccounts,
-    stopCount: () => stopCount,
-  }
+  return { accountsStore, store, createClientAccounts }
 }
 
 function createCopilotStoreWithQuotaSnapshots(
   quotaSnapshots: Readonly<Record<string, TestQuotaSnapshot | undefined>>,
-  onStart: () => Promise<void> = async () => {}
+  onFetch: () => Promise<void> = async () => {}
 ): {
   readonly accountsStore: AccountsStore
   readonly store: CopilotStore
-  readonly quotaTokens: ReadonlyArray<string | undefined>
-  readonly stopCount: () => number
+  readonly fetchAccounts: ReadonlyArray<Account>
 } {
   const accountsStore = createAccountsStore()
   const store = new CopilotStore(accountsStore)
-  const quotaTokens: Array<string | undefined> = []
-  let stopCount = 0
+  const fetchAccounts: Array<Account> = []
   const testableStore = store as unknown as ITestableQuotaCopilotStore
 
-  testableStore.createClient = async () =>
-    ({
-      start: onStart,
-      stop: async () => {
-        stopCount++
-      },
-      rpc: {
-        account: {
-          getQuota: async (request: { gitHubToken?: string }) => {
-            quotaTokens.push(request.gitHubToken)
-            return { quotaSnapshots }
-          },
-        },
-      },
-    } as unknown as CopilotClient)
+  testableStore.fetchQuotaSnapshotsFromBackend = async account => {
+    fetchAccounts.push(account)
+    await onFetch()
+    return quotaSnapshots as unknown as Record<string, Record<string, unknown>>
+  }
 
-  return { accountsStore, store, quotaTokens, stopCount: () => stopCount }
+  return { accountsStore, store, fetchAccounts }
 }
 
 function makeQuotaSnapshot(): AccountQuotaSnapshot {
@@ -203,32 +158,33 @@ function makeModel(
   }
 }
 
-function createBYOKRequest(): CopilotModelRequest {
-  return {
-    kind: 'byok',
-    modelId: 'test-model',
-    provider: {
-      type: 'openai',
-      baseUrl: 'https://example.com',
-    },
-  }
-}
-
 function assertCommitMessageGenerationCancelled(error: unknown): boolean {
   assert.ok(error instanceof CommitMessageGenerationCancelledError)
   return true
 }
 
-function assertConflictResolutionFailure(
-  error: unknown,
-  stage: CopilotConflictResolutionFailureStage,
-  retryState: CopilotConflictResolutionRetryState
-): error is CopilotConflictResolutionError {
-  assert.ok(error instanceof CopilotConflictResolutionError)
-  assert.strictEqual(error.stage, stage)
-  assert.strictEqual(error.retryState, retryState)
-  return true
-}
+describe('Copilot runtime availability', () => {
+  it('uses the host runtime probe', async () => {
+    const capability = {
+      available: true,
+      reason: 'runtime at /runtime/copilot-runtime',
+      runtime_path: '/runtime/copilot-runtime',
+      sdk_version: '1.0.27-preview.1',
+      min_protocol_version: 3,
+    }
+    const copilotProbe = vi.fn().mockResolvedValue(capability)
+    overrideBackendForTests({ copilotProbe } as unknown as BackendClient)
+    try {
+      const store = new CopilotStore(createAccountsStore())
+      assert.strictEqual(await store.isAssistedCommitRuntimeAvailable(), true)
+      copilotProbe.mockResolvedValue({ ...capability, available: false })
+      assert.strictEqual(await store.isAssistedCommitRuntimeAvailable(), false)
+      assert.strictEqual(copilotProbe.mock.calls.length, 2)
+    } finally {
+      overrideBackendForTests(null)
+    }
+  })
+})
 
 describe('getCopilotModelCacheKey', () => {
   it('uses account id and endpoint', () => {
@@ -327,7 +283,7 @@ describe('CopilotStore model cache', () => {
   it('reuses cached models for the same account', async () => {
     const account = makeAccount()
     const models = [makeModel({ id: 'model-a', name: 'Model A' })]
-    const { accountsStore, store, createClientAccounts, stopCount } =
+    const { accountsStore, store, createClientAccounts } =
       createCopilotStoreWithModels(() => models)
 
     await accountsStore.addAccount(account)
@@ -336,7 +292,6 @@ describe('CopilotStore model cache', () => {
     assert.strictEqual(store.getCachedModelList(account), models)
     assert.strictEqual(await store.listModels(account), models)
     assert.strictEqual(createClientAccounts.length, 1)
-    assert.strictEqual(stopCount(), 1)
   })
 
   it('keeps separate model caches for different accounts', async () => {
@@ -491,48 +446,21 @@ describe('CopilotStore quota snapshots', () => {
     assert.strictEqual(snapshots?.has('missing'), false)
   })
 
-  it('requests quota with a renewed token for an expiring account', async () => {
-    const account = makeAccount({ token: 'old-access' })
-    const accountsStore = new AccountsStore(
-      new InMemoryStore(),
-      new AsyncInMemoryStore(),
-      async () => ({
-        accessToken: 'new-access',
-        refreshToken: 'new-refresh',
-        expiresAt: Date.now() + 8 * 60 * 60 * 1000,
-      })
-    )
-    const store = new CopilotStore(accountsStore)
-    const quotaTokens: Array<string | undefined> = []
-    const testableStore = store as unknown as ITestableQuotaCopilotStore
-    testableStore.createClient = async () =>
-      ({
-        start: async () => {},
-        stop: async () => {},
-        rpc: {
-          account: {
-            getQuota: async (request: { gitHubToken?: string }) => {
-              quotaTokens.push(request.gitHubToken)
-              return { quotaSnapshots: { chat: makeQuotaSnapshot() } }
-            },
-          },
-        },
-      } as unknown as CopilotClient)
+  it('fetches quota through the host metadata operation for the selected account', async () => {
+    const account = makeAccount()
+    const { accountsStore, store, fetchAccounts } =
+      createCopilotStoreWithQuotaSnapshots({ chat: makeQuotaSnapshot() })
 
-    await accountsStore.addAccount(account, {
-      accessToken: account.token,
-      refreshToken: 'old-refresh',
-      expiresAt: Date.now(),
-    })
+    await accountsStore.addAccount(account)
 
     const snapshots = await store.getQuotaSnapshots(account)
     assert.strictEqual(snapshots?.size, 1)
-    assert.deepStrictEqual(quotaTokens, ['new-access'])
+    assert.deepStrictEqual(fetchAccounts, [account])
   })
 
-  it('does not request quota under a replacement sign-in during client startup', async () => {
+  it('does not cache quota under a replacement sign-in while the host request is pending', async () => {
     const account = makeAccount()
-    const { accountsStore, store, quotaTokens, stopCount } =
+    const { accountsStore, store, fetchAccounts } =
       createCopilotStoreWithQuotaSnapshots(
         { chat: makeQuotaSnapshot() },
         async () => {
@@ -542,9 +470,10 @@ describe('CopilotStore quota snapshots', () => {
       )
     await accountsStore.addAccount(account)
 
-    assert.strictEqual(await store.getQuotaSnapshots(account), null)
-    assert.deepStrictEqual(quotaTokens, [])
-    assert.strictEqual(stopCount(), 1)
+    const snapshots = await store.getQuotaSnapshots(account)
+    assert.strictEqual(snapshots?.size, 1)
+    assert.strictEqual((await store.getQuotaSnapshots(account))?.size, 1)
+    assert.deepStrictEqual(fetchAccounts, [account, account])
   })
 })
 
@@ -590,7 +519,7 @@ describe('CopilotStore commit message generation cancellation', () => {
     const account = makeAccount()
     const models = [makeModel({ id: DefaultCopilotModel, name: 'Default' })]
     const deferred = createDeferred<ReadonlyArray<Model>>()
-    const { accountsStore, store, createClientAccounts, stopCount } =
+    const { accountsStore, store, createClientAccounts } =
       createCopilotStoreWithModels(() => deferred.promise)
 
     await accountsStore.addAccount(account)
@@ -616,7 +545,6 @@ describe('CopilotStore commit message generation cancellation', () => {
     try {
       await new Promise(resolve => setImmediate(resolve))
       assert.strictEqual(cancelled, true)
-      assert.strictEqual(stopCount(), 0)
     } finally {
       deferred.resolve(models)
       await cancellation
@@ -624,145 +552,6 @@ describe('CopilotStore commit message generation cancellation', () => {
 
     assert.strictEqual(await sharedDiscovery, models)
     assert.strictEqual(createClientAccounts.length, 1)
-    assert.strictEqual(stopCount(), 1)
-  })
-
-  it('stops the client without creating a session after cancellation before session creation', async () => {
-    const account = makeAccount()
-    const accountsStore = createAccountsStore()
-    await accountsStore.addAccount(account)
-    const store = new CopilotStore(accountsStore)
-    const controller = new AbortController()
-    let createSessionCount = 0
-    let stopCount = 0
-
-    const client = {
-      createSession: async () => {
-        createSessionCount++
-        throw new Error('Unexpected session creation')
-      },
-      stop: async () => {
-        stopCount++
-      },
-    } as unknown as CopilotClient
-    const testableStore = store as unknown as ITestableCommitMessageCopilotStore
-    testableStore.createClient = async () => {
-      controller.abort()
-      return client
-    }
-
-    const generation = store.generateCommitMessage(
-      account,
-      'diff --git a/file b/file',
-      '/path/to/repository',
-      createBYOKRequest(),
-      [],
-      controller.signal
-    )
-
-    await assert.rejects(generation, assertCommitMessageGenerationCancelled)
-
-    assert.strictEqual(createSessionCount, 0)
-    assert.strictEqual(stopCount, 1)
-  })
-
-  it('stops the client after cancellation during session creation', async () => {
-    const account = makeAccount()
-    const repositoryPath = '/path/to/repository'
-    const accountsStore = createAccountsStore()
-    await accountsStore.addAccount(account)
-    const store = new CopilotStore(accountsStore)
-    const createSessionStarted = createDeferred<void>()
-    const sessionCreation = createDeferred<CopilotSession>()
-    const controller = new AbortController()
-    let disconnectCount = 0
-    let stopCount = 0
-
-    const session = {
-      disconnect: async () => {
-        disconnectCount++
-      },
-    } as unknown as CopilotSession
-    const client = {
-      createSession: () => {
-        createSessionStarted.resolve(undefined)
-        return sessionCreation.promise
-      },
-      stop: async () => {
-        stopCount++
-      },
-    } as unknown as CopilotClient
-    const testableStore = store as unknown as ITestableCommitMessageCopilotStore
-    testableStore.createClient = async () => client
-
-    const generation = store.generateCommitMessage(
-      account,
-      'diff --git a/file b/file',
-      repositoryPath,
-      createBYOKRequest(),
-      [],
-      controller.signal
-    )
-
-    await createSessionStarted.promise
-    controller.abort()
-
-    await assert.rejects(generation, assertCommitMessageGenerationCancelled)
-    assert.strictEqual(stopCount, 1)
-    assert.strictEqual(disconnectCount, 0)
-
-    sessionCreation.resolve(session)
-    await Promise.resolve()
-
-    assert.strictEqual(disconnectCount, 1)
-  })
-
-  it('disconnects the session and stops the client after cancellation during generation', async () => {
-    const account = makeAccount()
-    const repositoryPath = '/path/to/repository'
-    const accountsStore = createAccountsStore()
-    await accountsStore.addAccount(account)
-    const store = new CopilotStore(accountsStore)
-    const sendStarted = createDeferred<void>()
-    const controller = new AbortController()
-    let disconnectCount = 0
-    let stopCount = 0
-
-    const session = {
-      on: () => () => {},
-      sendAndWait: () => {
-        sendStarted.resolve(undefined)
-        return new Promise<never>(() => {})
-      },
-      disconnect: async () => {
-        disconnectCount++
-      },
-    } as unknown as CopilotSession
-    const client = {
-      createSession: async () => session,
-      stop: async () => {
-        stopCount++
-      },
-    } as unknown as CopilotClient
-    const testableStore = store as unknown as ITestableCommitMessageCopilotStore
-    testableStore.createClient = async () => client
-
-    const generation = store.generateCommitMessage(
-      account,
-      'diff --git a/file b/file',
-      repositoryPath,
-      createBYOKRequest(),
-      [],
-      controller.signal
-    )
-
-    await sendStarted.promise
-    controller.abort()
-
-    await assert.rejects(generation, assertCommitMessageGenerationCancelled)
-
-    assert.strictEqual(disconnectCount, 1)
-    assert.strictEqual(stopCount, 1)
   })
 })
 
@@ -1036,386 +825,5 @@ describe('getPreferredDefaultModel', () => {
 
     const result = getPreferredDefaultModel([incomplete, complete])
     assert.strictEqual(result, complete)
-  })
-})
-
-/**
- * A minimal fake of the bits of `CopilotSession` that
- * `runConflictResolutionTurn` interacts with: event subscription (returning an
- * unsubscribe fn), `send`, and `disconnect`. Lets us drive the streaming turn
- * deterministically and assert teardown behaviour.
- */
-function createFakeSession(
-  sendResult: () => Promise<string> = () => new Promise(() => {})
-) {
-  const handlers: Record<string, Array<(event: unknown) => void>> = {}
-  let unsubCalls = 0
-  let disconnectCalls = 0
-  let sendCalls = 0
-
-  const session = {
-    on(event: string, handler: (event: unknown) => void) {
-      handlers[event] = handlers[event] ?? []
-      handlers[event].push(handler)
-      let unsubscribed = false
-      return () => {
-        if (!unsubscribed) {
-          unsubscribed = true
-          unsubCalls++
-        }
-      }
-    },
-    send() {
-      sendCalls++
-      // Never settles on its own — the turn completes via emitted events.
-      return sendResult()
-    },
-    disconnect() {
-      disconnectCalls++
-      return Promise.resolve()
-    },
-  }
-
-  const emit = (event: string, data: unknown) => {
-    for (const handler of handlers[event] ?? []) {
-      handler({ data })
-    }
-  }
-
-  return {
-    session: session as unknown as CopilotSession,
-    emit,
-    get unsubCalls() {
-      return unsubCalls
-    },
-    get disconnectCalls() {
-      return disconnectCalls
-    },
-    get sendCalls() {
-      return sendCalls
-    },
-  }
-}
-
-function createResponseSession(response: string): CopilotSession {
-  const handlers: Record<string, Array<(event: unknown) => void>> = {}
-
-  return {
-    on(event: string, handler: (event: unknown) => void) {
-      handlers[event] = handlers[event] ?? []
-      handlers[event].push(handler)
-      return () => {}
-    },
-    send() {
-      queueMicrotask(() => {
-        for (const handler of handlers['assistant.message'] ?? []) {
-          handler({ data: { content: response } })
-        }
-      })
-      return Promise.resolve()
-    },
-    disconnect() {
-      return Promise.resolve()
-    },
-  } as unknown as CopilotSession
-}
-
-function makeConflictResolutionContext(): IConflictResolutionContext {
-  return {
-    ourLabel: 'main',
-    theirLabel: 'feature',
-    files: [
-      {
-        path: 'conflicted.txt',
-        hunks: [
-          {
-            oursContent: 'ours',
-            theirsContent: 'theirs',
-            baseContent: null,
-            contextBefore: '',
-            contextAfter: '',
-          },
-        ],
-        rawContent: '<<<<<<< main\nours\n=======\ntheirs\n>>>>>>> feature\n',
-      },
-    ],
-    pullRequests: [],
-    ourCommits: [],
-    theirCommits: [],
-  }
-}
-
-describe('runConflictResolutionTurn', () => {
-  it('rejects as aborted and tears down the session when cancelled mid-turn', async () => {
-    const fake = createFakeSession()
-    const controller = new AbortController()
-
-    const promise = runConflictResolutionTurn(fake.session, 'prompt', {
-      timeoutMs: 60_000,
-      signal: controller.signal,
-    })
-
-    controller.abort()
-
-    await assert.rejects(promise, (err: unknown) =>
-      isCopilotConflictResolutionAbortError(err)
-    )
-    // The in-flight turn is torn down: session disconnected once, all four event
-    // listeners unsubscribed exactly once.
-    assert.strictEqual(fake.disconnectCalls, 1)
-    assert.strictEqual(fake.unsubCalls, 4)
-  })
-
-  it('rejects and disconnects the session for an already-aborted signal', async () => {
-    const fake = createFakeSession()
-    const controller = new AbortController()
-    controller.abort()
-
-    await assert.rejects(
-      runConflictResolutionTurn(fake.session, 'prompt', {
-        timeoutMs: 60_000,
-        signal: controller.signal,
-      }),
-      (err: unknown) => err instanceof CopilotConflictResolutionAbortError
-    )
-
-    // The session is still disconnected even though we bailed before sending.
-    assert.strictEqual(fake.disconnectCalls, 1)
-    assert.strictEqual(fake.sendCalls, 0)
-  })
-
-  it('resolves with the final message content and disconnects the session once', async () => {
-    const fake = createFakeSession()
-    const controller = new AbortController()
-
-    const promise = runConflictResolutionTurn(fake.session, 'prompt', {
-      timeoutMs: 60_000,
-      signal: controller.signal,
-    })
-
-    fake.emit('assistant.message', { content: 'RESOLVED' })
-
-    assert.strictEqual(await promise, 'RESOLVED')
-    assert.strictEqual(fake.disconnectCalls, 1)
-
-    // A late abort after completion must not re-tear-down or double-disconnect.
-    controller.abort()
-    assert.strictEqual(fake.disconnectCalls, 1)
-  })
-
-  it('streams reasoning snippets sentence-by-sentence', async () => {
-    const fake = createFakeSession()
-    const snippets: Array<string> = []
-
-    const promise = runConflictResolutionTurn(fake.session, 'prompt', {
-      timeoutMs: 60_000,
-      onReasoningSnippet: snippet => snippets.push(snippet),
-    })
-
-    fake.emit('assistant.reasoning_delta', {
-      deltaContent: 'Looking at both sides. Now comparing changes. ',
-    })
-    fake.emit('assistant.message', { content: 'RESOLVED' })
-
-    await promise
-
-    assert.deepStrictEqual(snippets, [
-      'Looking at both sides.',
-      'Now comparing changes.',
-    ])
-  })
-
-  it('flushes partial reasoning on message deltas and uses the final message, not deltas', async () => {
-    const fake = createFakeSession()
-    const snippets: string[] = []
-    const promise = runConflictResolutionTurn(fake.session, 'prompt', {
-      timeoutMs: 60_000,
-      onReasoningSnippet: snippet => snippets.push(snippet),
-    })
-    fake.emit('assistant.reasoning_delta', {
-      deltaContent: '1. Compare both sides. Remaining thought',
-    })
-    fake.emit('assistant.message_delta', { deltaContent: 'not final' })
-    fake.emit('assistant.message_delta', { deltaContent: 'still not final' })
-    fake.emit('assistant.message', { content: 'AUTHORITATIVE' })
-
-    assert.strictEqual(await promise, 'AUTHORITATIVE')
-    assert.deepStrictEqual(snippets, [
-      '1. Compare both sides.',
-      'Remaining thought',
-    ])
-    assert.strictEqual(fake.disconnectCalls, 1)
-    assert.strictEqual(fake.unsubCalls, 4)
-  })
-
-  it('times out, releases subscriptions, and disconnects once', async t => {
-    t.mock.timers.enable({ apis: ['setTimeout'] })
-    const fake = createFakeSession()
-    const controller = new AbortController()
-    const promise = runConflictResolutionTurn(fake.session, 'prompt', {
-      timeoutMs: 123,
-      signal: controller.signal,
-    })
-    t.mock.timers.tick(123)
-    await assert.rejects(promise, /Copilot conflict resolution timed out/)
-    controller.abort()
-    assert.strictEqual(fake.disconnectCalls, 1)
-    assert.strictEqual(fake.unsubCalls, 4)
-  })
-
-  for (const event of ['assistant.message', 'session.error']) {
-    it(`preserves ${event} failure policy and tears down once`, async () => {
-      const fake = createFakeSession()
-      const promise = runConflictResolutionTurn(fake.session, 'prompt', {
-        timeoutMs: 60_000,
-      })
-      fake.emit(event, {
-        content: '',
-        message: '402 Synthetic conflict failure',
-        statusCode: 402,
-      })
-      await assert.rejects(
-        promise,
-        event === 'assistant.message'
-          ? /No response from Copilot/
-          : /Copilot error: 402 Synthetic conflict failure/
-      )
-      assert.strictEqual(fake.disconnectCalls, 1)
-      assert.strictEqual(fake.unsubCalls, 4)
-    })
-  }
-
-  it('preserves send rejection and tears down once', async () => {
-    const failure = new Error('Synthetic transport failure')
-    const fake = createFakeSession(async () => {
-      throw failure
-    })
-    await assert.rejects(
-      runConflictResolutionTurn(fake.session, 'prompt', {
-        timeoutMs: 60_000,
-      }),
-      error => error === failure
-    )
-    assert.strictEqual(fake.disconnectCalls, 1)
-    assert.strictEqual(fake.unsubCalls, 4)
-  })
-})
-
-describe('CopilotStore conflict resolution', () => {
-  it('returns an empty result when every conflicted file was skipped', async () => {
-    const store = new CopilotStore(createAccountsStore())
-    const controller = new AbortController()
-    controller.abort()
-    const result = await store.resolveConflicts(
-      makeAccount(),
-      {
-        ourLabel: 'main',
-        theirLabel: 'feature',
-        files: [
-          {
-            path: 'large-file.txt',
-            hunks: [],
-            skippedReason: 'File too large to resolve automatically',
-          },
-        ],
-        pullRequests: [],
-        ourCommits: [],
-        theirCommits: [],
-      },
-      '/repository',
-      undefined,
-      undefined,
-      controller.signal
-    )
-
-    assert.deepStrictEqual(result, {
-      resolutions: [],
-      summary: null,
-      references: [],
-    })
-  })
-
-  it('reports session creation failures without retrying', async () => {
-    const store = new CopilotStore(createAccountsStore())
-    const sessionError = new Error('Session transport failed')
-    let createSessionCount = 0
-    const client = {
-      createSession: async () => {
-        createSessionCount++
-        throw sessionError
-      },
-      stop: async () => {},
-    } as unknown as CopilotClient
-    const testableStore =
-      store as unknown as ITestableConflictResolutionCopilotStore
-    testableStore.createClient = async () => client
-
-    await assert.rejects(
-      store.resolveConflicts(
-        makeAccount(),
-        makeConflictResolutionContext(),
-        '/repository',
-        createBYOKRequest()
-      ),
-      error => {
-        assert.ok(
-          assertConflictResolutionFailure(
-            error,
-            'create-session',
-            'not-retried'
-          )
-        )
-        assert.strictEqual(error.underlyingError, sessionError)
-        return true
-      }
-    )
-    assert.strictEqual(createSessionCount, 1)
-  })
-
-  it('reports the final validation stage after one retry', async () => {
-    const store = new CopilotStore(createAccountsStore())
-    const responses = [
-      'not valid JSON',
-      JSON.stringify({
-        resolutions: [
-          {
-            path: 'unexpected.txt',
-            hunks: [{ resolvedContent: 'resolved' }],
-            reasoning: 'test',
-          },
-        ],
-      }),
-    ]
-    let createSessionCount = 0
-    const client = {
-      createSession: async () => {
-        const response = responses[createSessionCount]
-        createSessionCount++
-        if (response === undefined) {
-          throw new Error('Unexpected extra validation retry')
-        }
-        return createResponseSession(response)
-      },
-      stop: async () => {},
-    } as unknown as CopilotClient
-    const testableStore =
-      store as unknown as ITestableConflictResolutionCopilotStore
-    testableStore.createClient = async () => client
-
-    await assert.rejects(
-      store.resolveConflicts(
-        makeAccount(),
-        makeConflictResolutionContext(),
-        '/repository',
-        createBYOKRequest()
-      ),
-      error =>
-        assertConflictResolutionFailure(
-          error,
-          'validate-response',
-          'failed-after-validation-retry'
-        )
-    )
-    assert.strictEqual(createSessionCount, 2)
   })
 })

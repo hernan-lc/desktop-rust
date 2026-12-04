@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test'
+import { describe, it } from 'vitest'
 import assert from 'node:assert'
 import {
   RequestChannels,
@@ -14,7 +14,7 @@ import {
 describe('IPC channel contract', () => {
   type AssertExactUnion<TExpected, TActual> = [
     Exclude<TExpected, TActual>,
-    Exclude<TActual, TExpected>
+    Exclude<TActual, TExpected>,
   ] extends [never, never]
     ? true
     : never
@@ -30,7 +30,6 @@ describe('IPC channel contract', () => {
     'update-preferred-app-menu-item-labels',
     'uncaught-exception',
     'send-error-report',
-    'unsafe-open-directory',
     'menu-event',
     'log',
     'will-quit',
@@ -77,15 +76,13 @@ describe('IPC channel contract', () => {
     'get-path',
     'get-app-architecture',
     'get-app-path',
-    'get-exec-path',
     'is-running-under-arm64-translation',
     'move-to-trash',
     'show-item-in-folder',
     'write-clipboard-text',
-    'confirm-reveal-directory',
-    'show-contextual-menu',
     'is-window-focused',
     'open-external',
+    'desktop.io.open-path',
     'is-in-application-folder',
     'move-to-applications-folder',
     'check-for-updates',
@@ -110,7 +107,7 @@ describe('IPC channel contract', () => {
         expectedRequestChannels
       const isExhaustive: AssertExactUnion<
         keyof RequestChannels,
-        typeof expectedRequestChannels[number]
+        (typeof expectedRequestChannels)[number]
       > = true
 
       assert.equal(isValid.length, expectedRequestChannels.length)
@@ -140,7 +137,7 @@ describe('IPC channel contract', () => {
         expectedResponseChannels
       const isExhaustive: AssertExactUnion<
         keyof RequestResponseChannels,
-        typeof expectedResponseChannels[number]
+        (typeof expectedResponseChannels)[number]
       > = true
 
       assert.equal(isValid.length, expectedResponseChannels.length)

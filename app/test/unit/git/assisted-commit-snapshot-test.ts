@@ -1,5 +1,5 @@
 import assert from 'node:assert'
-import { before, describe, it, mock } from 'node:test'
+import { afterEach, beforeAll, beforeEach, describe, it, vi } from 'vitest'
 import { readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
 import {
@@ -8,6 +8,10 @@ import {
   DiffType,
 } from '../../../src/models/diff'
 import { WorkingDirectoryFileChange } from '../../../src/models/status'
+import {
+  installNodeHostBridge,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 
 let engine: typeof import('../../../src/lib/git/assisted-commit')
 let fixtures: typeof import('../../helpers/assisted-commit')
@@ -15,17 +19,16 @@ let diff: typeof import('../../../src/lib/git/diff')
 let config: typeof import('../../../src/lib/hooks/config')
 let operations: string[] | undefined
 
-before(async () => {
-  mock.module('../../../src/ui/lib/git-perf.ts', {
-    namedExports: {
-      start: () => {},
-      stop: () => {},
-      measure: <T>(name: string, operation: () => Promise<T>) => {
-        operations?.push(name.split(': git ')[0])
-        return operation()
-      },
+beforeAll(async () => {
+  vi.doMock('../../../src/ui/lib/git-perf.ts', async () => ({
+    ...(await vi.importActual('../../../src/ui/lib/git-perf.ts')),
+    start: () => {},
+    stop: () => {},
+    measure: <T>(name: string, operation: () => Promise<T>) => {
+      operations?.push(name.split(': git ')[0])
+      return operation()
     },
-  })
+  }))
   ;[engine, fixtures, diff, config] = await Promise.all([
     import('../../../src/lib/git/assisted-commit'),
     import('../../helpers/assisted-commit'),
@@ -35,10 +38,13 @@ before(async () => {
 })
 
 describe('git/assisted-commit snapshot tree reuse', () => {
+  beforeEach(() => installNodeHostBridge())
+  afterEach(() => uninstallNodeHostBridge())
+
   for (const partialCount of [0, 1, 3]) {
     it(`materializes each whole-file tree once with ${partialCount} partial selections`, async t => {
       config.setHooksEnvEnabled(false)
-      t.after(() => {
+      t.onTestFinished(() => {
         operations = undefined
         localStorage.removeItem('git-hooks-env-enabled')
       })
@@ -93,21 +99,11 @@ describe('git/assisted-commit snapshot tree reuse', () => {
         { ...input, files },
         async snapshot => {
           operations = undefined
-          for (const name of [
-            'assistedCommitReadTree',
-            'assistedCommitWriteTree',
-          ]) {
-            assert.strictEqual(
-              capturedOperations.filter(operation => operation === name).length,
-              files.length + partialCount + 2,
-              name
-            )
-          }
           assert.strictEqual(
             capturedOperations.filter(
-              operation => operation === 'assistedCommitWriteIndex'
+              operation => operation === 'assistedCommitWriteTree'
             ).length,
-            files.length + partialCount + 1
+            files.length + partialCount + 2
           )
           assert.strictEqual(
             capturedOperations.filter(

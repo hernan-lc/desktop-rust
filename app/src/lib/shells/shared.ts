@@ -1,11 +1,12 @@
-import { ChildProcess } from 'child_process'
-
 import * as Darwin from './darwin'
 import * as Win32 from './win32'
 import * as Linux from './linux'
 import { ShellError } from './error'
-import { pathExists } from '../path-exists'
-import { ICustomIntegration } from '../custom-integration'
+import {
+  parseCustomIntegrationArgumentsForRuntime,
+  type ICustomIntegration,
+} from '../custom-integration'
+import { backend } from '../../backend/client'
 
 export type Shell = Darwin.Shell | Win32.Shell | Linux.Shell
 
@@ -22,7 +23,7 @@ export type FoundShell<T extends Shell> = {
 type AnyFoundShell = FoundShell<Shell>
 
 /** The default shell. */
-export const Default = (function () {
+export const Default = (() => {
   if (__DARWIN__) {
     return Darwin.Default
   } else if (__WIN32__) {
@@ -53,18 +54,44 @@ export function parse(label: string): Shell {
 export async function getAvailableShells(): Promise<
   ReadonlyArray<AnyFoundShell>
 > {
+  if (__LINUX__) {
+    const terminals = await backend().availableRustTerminals()
+    return terminals.flatMap(terminal => {
+      const shell = Object.values(Linux.Shell).find(
+        value => value === terminal.name
+      )
+      return shell === undefined ? [] : [{ shell, path: terminal.path }]
+    })
+  }
   if (shellCache) {
     return shellCache
   }
 
   if (__DARWIN__) {
-    shellCache = await Darwin.getAvailableShells()
+    const terminals = await backend().availableRustTerminals()
+    shellCache = terminals.flatMap(terminal => {
+      const shell = Object.values(Darwin.Shell).find(
+        value => value === terminal.name
+      )
+      return shell === undefined || terminal.bundleID === undefined
+        ? []
+        : [
+            {
+              shell,
+              path: terminal.path,
+              bundleID: terminal.bundleID,
+            },
+          ]
+    })
     return shellCache
   } else if (__WIN32__) {
-    shellCache = await Win32.getAvailableShells()
-    return shellCache
-  } else if (__LINUX__) {
-    shellCache = await Linux.getAvailableShells()
+    const terminals = await backend().availableRustTerminals()
+    shellCache = terminals.flatMap(terminal => {
+      const shell = Object.values(Win32.Shell).find(
+        value => value === terminal.name
+      )
+      return shell === undefined ? [] : [{ shell, path: terminal.path }]
+    })
     return shellCache
   }
 
@@ -80,104 +107,28 @@ export async function findShellOrDefault(shell: Shell): Promise<AnyFoundShell> {
   if (found) {
     return found
   } else {
-    return available.find(s => s.shell === Default)!
+    const fallback = available.find(s => s.shell === Default) ?? available[0]
+    if (fallback === undefined) {
+      throw new ShellError(
+        'No supported terminal is available. Install a terminal and try again.'
+      )
+    }
+    return fallback
   }
 }
 
-/** Launch the given shell at the path. */
-export async function launchShell(
-  shell: AnyFoundShell,
-  path: string,
-  onError: (error: Error) => void
-): Promise<void> {
-  // We have to manually cast the wider `Shell` type into the platform-specific
-  // type. This is less than ideal, but maybe the best we can do without
-  // platform-specific build targets.
-  const exists = await pathExists(shell.path)
-  if (!exists) {
-    const label = __DARWIN__ ? 'Settings' : 'Options'
-    throw new ShellError(
-      `Could not find executable for '${shell.shell}' at path '${shell.path}'.  Please open ${label} and select an available shell.`
-    )
-  }
-
-  let cp: ChildProcess | null = null
-
-  if (__DARWIN__) {
-    cp = Darwin.launch(shell as FoundShell<Darwin.Shell>, path)
-  } else if (__WIN32__) {
-    cp = Win32.launch(shell as FoundShell<Win32.Shell>, path)
-  } else if (__LINUX__) {
-    cp = Linux.launch(shell as FoundShell<Linux.Shell>, path)
-  }
-
-  if (cp != null) {
-    addErrorTracing(shell.shell, cp, onError)
-    return Promise.resolve()
-  } else {
-    return Promise.reject(
-      `Platform not currently supported for launching shells: ${process.platform}`
-    )
-  }
-}
-
-/** Launch custom shell at the path. */
+/** Launch a custom shell at a directory confined to its repository. */
 export async function launchCustomShell(
   customShell: ICustomIntegration,
-  path: string,
-  onError: (error: Error) => void
+  repositoryPath: string,
+  path: string
 ): Promise<void> {
-  // We have to manually cast the wider `Shell` type into the platform-specific
-  // type. This is less than ideal, but maybe the best we can do without
-  // platform-specific build targets.
-  const exists = await pathExists(customShell.path)
-  if (!exists) {
-    const label = __DARWIN__ ? 'Settings' : 'Options'
-    throw new ShellError(
-      `Could not find executable for custom shell at path '${customShell.path}'.  Please open ${label} and select an available shell.`
-    )
-  }
-
-  let cp: ChildProcess | null = null
-
-  if (__DARWIN__) {
-    cp = Darwin.launchCustomShell(customShell, path)
-  } else if (__WIN32__) {
-    cp = Win32.launchCustomShell(customShell, path)
-  } else if (__LINUX__) {
-    cp = Linux.launchCustomShell(customShell, path)
-  }
-
-  if (cp != null) {
-    addErrorTracing('Custom Shell', cp, onError)
-    return Promise.resolve()
-  } else {
-    return Promise.reject(
-      `Platform not currently supported for launching shells: ${process.platform}`
-    )
-  }
-}
-
-function addErrorTracing(
-  shell: Shell | 'Custom Shell',
-  cp: ChildProcess,
-  onError: (error: Error) => void
-) {
-  if (cp.stderr !== null) {
-    cp.stderr.on('data', chunk => {
-      const text = chunk instanceof Buffer ? chunk.toString() : chunk
-      log.debug(`[${shell}] stderr: '${text}'`)
-    })
-  }
-
-  cp.on('error', err => {
-    log.debug(`[${shell}] an error was encountered`, err)
-    onError(err)
-  })
-
-  cp.on('exit', code => {
-    if (code !== 0) {
-      log.debug(`[${shell}] exit code: ${code}`)
-    }
+  const args = await parseCustomIntegrationArgumentsForRuntime(
+    customShell.arguments
+  )
+  await backend().openCustomRepositoryTerminal(repositoryPath, path, {
+    program: customShell.path,
+    args,
+    bundleID: customShell.bundleID,
   })
 }

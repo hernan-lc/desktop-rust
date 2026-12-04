@@ -1,6 +1,5 @@
-import * as Path from 'path'
-
 import { getBlobContents } from './show'
+import { gitPathExtension, joinRepositoryFilePath } from '../path-basename'
 
 import { Repository } from '../../models/repository'
 import {
@@ -23,21 +22,18 @@ import {
 
 import { DiffParser } from '../diff-parser'
 import { getOldPathOrDefault } from '../get-old-path'
-import { readFile, writeFile, unlink } from 'fs/promises'
-import { getTempFilePath } from '../file-system'
 import { forceUnwrap } from '../fatal-error'
-import { git } from './core'
-import { NullTreeSHA } from './diff-index'
-import { GitError } from 'dugite'
 import { IChangesetData, parseRawLogWithNumstat } from './log'
-import { getConfigValue } from './config'
+import { backend } from '../../backend/client'
 import { getMergeBase } from './merge'
-import { IStatusEntry } from '../status-parser'
-import { createLogParser } from './git-delimiter-parser'
 import { enableImagePreviewsForDDSFiles } from '../feature-flag'
 import { unstageAll } from './reset'
-import { stageFiles } from './update-index'
-import { isAbsolute } from 'path'
+import { preparePartialStagingDiffs, stageFiles } from './update-index'
+import {
+  type IRepositoryGitScope,
+  withRepositoryGitOperation,
+} from './repository-operation'
+const NullTreeSHA = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 /**
  * V8 has a limit on the size of string it can create (~256MB), and unless we want to
@@ -47,6 +43,10 @@ import { isAbsolute } from 'path'
  * a string.
  */
 const MaxDiffBufferSize = 70e6 // 70MB in decimal
+
+// Parsing creates objects for individual lines. Bound their count before
+// decoding and parsing, since a small patch can contain millions of lines.
+const MaxDiffLineCount = 250_000
 
 /**
  * Where `MaxDiffBufferSize` is a hard limit, this is a suggested limit. Diffs
@@ -67,7 +67,12 @@ const MaxCharactersPerLine = 5000
  * @param buffer A buffer of binary text from a spawned process
  */
 function isValidBuffer(buffer: Buffer) {
-  return buffer.length <= MaxDiffBufferSize
+  if (buffer.length > MaxDiffBufferSize) return false
+  let lines = 0
+  for (const byte of buffer) {
+    if (byte === 10 && ++lines > MaxDiffLineCount) return false
+  }
+  return true
 }
 
 /** Is the buffer too large for us to reasonably represent? */
@@ -118,33 +123,42 @@ export async function getCommitDiff(
   commitish: string,
   hideWhitespaceInDiff: boolean = false
 ): Promise<IDiff> {
-  const args = [
-    'log',
-    commitish,
-    ...(hideWhitespaceInDiff ? ['-w'] : []),
-    '-m',
-    '-1',
-    '--first-parent',
-    '--patch-with-raw',
-    '--format=',
-    '-z',
-    '--no-color',
-    '--',
-    ensureRelativePath(file.path),
-  ]
-
-  if (
+  const oldPath =
     file.status.kind === AppFileStatusKind.Renamed ||
     file.status.kind === AppFileStatusKind.Copied
-  ) {
-    args.push(ensureRelativePath(file.status.oldPath))
+      ? file.status.oldPath
+      : undefined
+  const encoded = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () =>
+      backend().repositoryRendererCommitDiff(
+        repository.path,
+        commitish,
+        file.path,
+        oldPath,
+        hideWhitespaceInDiff
+      ),
+    true
+  )
+  if ('kind' in encoded) {
+    if (file.status.submoduleStatus === undefined)
+      return { kind: DiffType.Unrenderable }
+    return buildDiff(
+      Buffer.from(encoded.prefix),
+      repository,
+      file,
+      commitish,
+      commitish
+    )
   }
-
-  const { stdout } = await git(args, repository.path, 'getCommitDiff', {
-    encoding: 'buffer',
-  })
-
-  return buildDiff(stdout, repository, file, commitish, commitish)
+  return buildDiff(
+    Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength),
+    repository,
+    file,
+    commitish,
+    commitish
+  )
 }
 
 /**
@@ -159,32 +173,45 @@ export async function getBranchMergeBaseDiff(
   hideWhitespaceInDiff: boolean = false,
   latestCommit: string
 ): Promise<IDiff> {
-  const args = [
-    'diff',
-    '--merge-base',
-    ...(hideWhitespaceInDiff ? ['-w'] : []),
-    '--patch-with-raw',
-    '-z',
-    '--no-color',
-    '--end-of-options',
-    baseBranchName,
-    comparisonBranchName,
-    '--',
-    ensureRelativePath(file.path),
-  ]
-
-  if (
+  const oldPath =
     file.status.kind === AppFileStatusKind.Renamed ||
     file.status.kind === AppFileStatusKind.Copied
-  ) {
-    args.push(ensureRelativePath(file.status.oldPath))
+      ? file.status.oldPath
+      : undefined
+  const encoded = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () =>
+      backend().repositoryRendererCompareDiff(
+        repository.path,
+        baseBranchName,
+        comparisonBranchName,
+        true,
+        file.path,
+        oldPath,
+        hideWhitespaceInDiff
+      ),
+    true
+  )
+  if (encoded === null) throw new Error('Invalid comparison diff response')
+  if ('kind' in encoded) {
+    if (file.status.submoduleStatus === undefined)
+      return { kind: DiffType.Unrenderable }
+    return buildDiff(
+      Buffer.from(encoded.prefix),
+      repository,
+      file,
+      latestCommit,
+      latestCommit
+    )
   }
-
-  const result = await git(args, repository.path, 'getBranchMergeBaseDiff', {
-    encoding: 'buffer',
-  })
-
-  return buildDiff(result.stdout, repository, file, latestCommit, latestCommit)
+  return buildDiff(
+    Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength),
+    repository,
+    file,
+    latestCommit,
+    latestCommit
+  )
 }
 
 /**
@@ -204,46 +231,56 @@ export async function getCommitRangeDiff(
 
   const oldestCommit = useNullTreeSHA ? NullTreeSHA : commits[0]
   const oldestCommitRef = useNullTreeSHA ? NullTreeSHA : `${commits[0]}^`
-  const latestCommit = commits.at(-1) ?? '' // can't be undefined since commits.length > 0
-  const args = [
-    'diff',
-    oldestCommitRef,
-    latestCommit,
-    ...(hideWhitespaceInDiff ? ['-w'] : []),
-    '--patch-with-raw',
-    '--format=',
-    '-z',
-    '--no-color',
-    '--',
-    ensureRelativePath(file.path),
-  ]
-
-  if (
+  const latestCommit = commits.at(-1) ?? ''
+  const oldPath =
     file.status.kind === AppFileStatusKind.Renamed ||
     file.status.kind === AppFileStatusKind.Copied
-  ) {
-    args.push(ensureRelativePath(file.status.oldPath))
+      ? file.status.oldPath
+      : undefined
+  const encoded = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () =>
+      backend().repositoryRendererCompareDiff(
+        repository.path,
+        oldestCommitRef,
+        latestCommit,
+        false,
+        file.path,
+        oldPath,
+        hideWhitespaceInDiff
+      ),
+    true
+  )
+  if (encoded === null) {
+    if (!useNullTreeSHA)
+      return getCommitRangeDiff(
+        repository,
+        file,
+        commits,
+        hideWhitespaceInDiff,
+        true
+      )
+    throw new Error('Unable to compare the selected commits')
   }
-
-  const result = await git(args, repository.path, 'getCommitsDiff', {
-    encoding: 'buffer',
-    expectedErrors: new Set([GitError.BadRevision]),
-  })
-
-  // This should only happen if the oldest commit does not have a parent (ex:
-  // initial commit of a branch) and therefore `SHA^` is not a valid reference.
-  // In which case, we will retry with the null tree sha.
-  if (result.gitError === GitError.BadRevision && useNullTreeSHA === false) {
-    return getCommitRangeDiff(
+  if ('kind' in encoded) {
+    if (file.status.submoduleStatus === undefined)
+      return { kind: DiffType.Unrenderable }
+    return buildDiff(
+      Buffer.from(encoded.prefix),
       repository,
       file,
-      commits,
-      hideWhitespaceInDiff,
-      true
+      latestCommit,
+      oldestCommit
     )
   }
-
-  return buildDiff(result.stdout, repository, file, latestCommit, oldestCommit)
+  return buildDiff(
+    Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength),
+    repository,
+    file,
+    latestCommit,
+    oldestCommit
+  )
 }
 
 /**
@@ -256,38 +293,30 @@ export async function getBranchMergeBaseChangedFiles(
   comparisonBranchName: string,
   latestComparisonBranchCommitRef: string
 ): Promise<IChangesetData | null> {
-  const baseArgs = [
-    'diff',
-    '--merge-base',
-    '-C',
-    '-M',
-    '-z',
-    '--raw',
-    '--numstat',
-    '--end-of-options',
-    baseBranchName,
-    comparisonBranchName,
-    '--',
-  ]
-
   const mergeBaseCommit = await getMergeBase(
     repository,
     baseBranchName,
     comparisonBranchName
   )
-
   if (mergeBaseCommit === null) {
     return null
   }
 
-  const result = await git(
-    baseArgs,
+  const bytes = await withRepositoryGitOperation(
     repository.path,
-    'getBranchMergeBaseChangedFiles'
+    'read',
+    () =>
+      backend().repositoryRendererCompareChanges(
+        repository.path,
+        baseBranchName,
+        comparisonBranchName,
+        true
+      ),
+    true
   )
-
+  if (bytes === null) throw new Error('Invalid merge-base comparison')
   return parseRawLogWithNumstat(
-    result.stdout,
+    Buffer.from(bytes).toString('utf8'),
     `${latestComparisonBranchCommitRef}`,
     mergeBaseCommit
   )
@@ -296,44 +325,39 @@ export async function getBranchMergeBaseChangedFiles(
 export async function getCommitRangeChangedFiles(
   repository: Repository,
   shas: ReadonlyArray<string>,
-  useNullTreeSHA: boolean = false
+  useNullTreeSHA: boolean = false,
+  scope?: IRepositoryGitScope
 ): Promise<IChangesetData> {
   if (shas.length === 0) {
     throw new Error('No commits to diff...')
   }
 
   const oldestCommitRef = useNullTreeSHA ? NullTreeSHA : `${shas[0]}^`
-  const latestCommitRef = shas.at(-1) ?? '' // can't be undefined since shas.length > 0
-  const baseArgs = [
-    'diff',
-    oldestCommitRef,
-    latestCommitRef,
-    '-C',
-    '-M',
-    '-z',
-    '--raw',
-    '--numstat',
-    '--',
-  ]
-
-  const { stdout, gitError } = await git(
-    baseArgs,
+  const latestCommitRef = shas.at(-1) ?? ''
+  const bytes = await withRepositoryGitOperation(
     repository.path,
-    'getCommitRangeChangedFiles',
-    {
-      expectedErrors: new Set([GitError.BadRevision]),
-    }
+    'read',
+    () =>
+      backend().repositoryRendererCompareChanges(
+        repository.path,
+        oldestCommitRef,
+        latestCommitRef,
+        false
+      ),
+    true,
+    undefined,
+    scope
   )
-
-  // This should only happen if the oldest commit does not have a parent (ex:
-  // initial commit of a branch) and therefore `SHA^` is not a valid reference.
-  // In which case, we will retry with the null tree sha.
-  if (gitError === GitError.BadRevision && useNullTreeSHA === false) {
-    const useNullTreeSHA = true
-    return getCommitRangeChangedFiles(repository, shas, useNullTreeSHA)
+  if (bytes === null) {
+    if (!useNullTreeSHA)
+      return getCommitRangeChangedFiles(repository, shas, true, scope)
+    throw new Error('Invalid commit range comparison')
   }
-
-  return parseRawLogWithNumstat(stdout, latestCommitRef, oldestCommitRef)
+  return parseRawLogWithNumstat(
+    Buffer.from(bytes).toString('utf8'),
+    latestCommitRef,
+    oldestCommitRef
+  )
 }
 
 /**
@@ -345,63 +369,41 @@ export async function getWorkingDirectoryDiff(
   repository: Repository,
   file: WorkingDirectoryFileChange,
   hideWhitespaceInDiff: boolean = false,
-  options: { readonly noTextconv?: boolean } = {}
+  options: { readonly noTextconv?: boolean } = {},
+  scope?: IRepositoryGitScope
 ): Promise<IDiff> {
-  // `--no-ext-diff` should be provided wherever we invoke `git diff` so that any
-  // diff.external program configured by the user is ignored
-  const args = [
-    'diff',
-    ...(options.noTextconv === true ? ['--no-textconv'] : []),
-    ...(hideWhitespaceInDiff ? ['-w'] : []),
-    '--no-ext-diff',
-    '--patch-with-raw',
-    '-z',
-    '--no-color',
-  ]
-  const successExitCodes = new Set([0])
   const isSubmodule = file.status.submoduleStatus !== undefined
-
-  // For added submodules, we'll use the "default" parameters, which are able
-  // to output the submodule commit.
-  if (
+  const base =
     !isSubmodule &&
     (file.status.kind === AppFileStatusKind.New ||
       file.status.kind === AppFileStatusKind.Untracked)
-  ) {
-    // `git diff --no-index` seems to emulate the exit codes from `diff` irrespective of
-    // whether you set --exit-code
-    //
-    // this is the behavior:
-    // - 0 if no changes found
-    // - 1 if changes found
-    // -   and error otherwise
-    //
-    // citation in source:
-    // https://github.com/git/git/blob/1f66975deb8402131fbf7c14330d0c7cdebaeaa2/diff-no-index.c#L300
-    successExitCodes.add(1)
-    args.push('--no-index', '--', '/dev/null', file.path)
-  } else if (file.status.kind === AppFileStatusKind.Renamed) {
-    // NB: Technically this is incorrect, the best kind of incorrect.
-    // In order to show exactly what will end up in the commit we should
-    // perform a diff between the new file and the old file as it appears
-    // in HEAD. By diffing against the index we won't show any changes
-    // already staged to the renamed file which differs from our other diffs.
-    // The closest I got to that was running hash-object and then using
-    // git diff <blob> <blob> but that seems a bit excessive.
-    args.push('--', ensureRelativePath(file.path))
-  } else {
-    args.push('HEAD', '--', ensureRelativePath(file.path))
-  }
-
-  const { stdout, stderr } = await git(
-    args,
+      ? 'empty'
+      : file.status.kind === AppFileStatusKind.Renamed
+        ? 'index'
+        : 'head'
+  const result = await withRepositoryGitOperation(
     repository.path,
-    'getWorkingDirectoryDiff',
-    { successExitCodes, encoding: 'buffer' }
+    'read',
+    () =>
+      backend().repositoryRendererWorkingDiff(
+        repository.path,
+        file.path,
+        base,
+        hideWhitespaceInDiff,
+        options.noTextconv === true
+      ),
+    true,
+    undefined,
+    scope
   )
-  const lineEndingsChange = parseLineEndingsWarning(stderr)
-
-  return buildDiff(stdout, repository, file, 'HEAD', 'HEAD', lineEndingsChange)
+  return buildDiff(
+    Buffer.from(result.stdout, 'base64'),
+    repository,
+    file,
+    'HEAD',
+    'HEAD',
+    parseLineEndingsWarning(Buffer.from(result.stderr, 'base64'))
+  )
 }
 
 /**
@@ -454,104 +456,43 @@ export async function getResolutionDiff(
   options: { content: string } | { stage: 'ours' | 'theirs' },
   hideWhitespaceInDiff: boolean = false
 ): Promise<IResolutionDiff> {
-  const gitStage =
-    'stage' in options ? (options.stage === 'ours' ? ':2' : ':3') : undefined
-
-  // Always diff against the working-tree file (which still has conflict
-  // markers). This gives a consistent baseline for all three resolution
-  // choices (Copilot, current, incoming) so the user sees exactly what each
-  // option changes relative to the file's current state on disk.
-  const baseContent = await readFile(
-    Path.join(repository.path, filePath),
-    'utf8'
+  const result = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () =>
+      backend().repositoryResolutionDiff(
+        repository.path,
+        filePath,
+        options,
+        hideWhitespaceInDiff
+      ),
+    true
   )
-  let targetContent: string
+  return buildResolutionDiff(
+    Buffer.from(result.raw),
+    result.oldContents,
+    result.newContents
+  )
+}
 
-  if (gitStage === undefined) {
-    // Direct content mode (e.g. Copilot's resolved text).
-    if (!('content' in options)) {
-      return {
-        diff: { kind: DiffType.Unrenderable },
-        oldContents: baseContent,
-        newContents: '',
-      }
-    }
-    targetContent = options.content
-  } else {
-    // Stage mode — read the chosen side from the merge index.
-    // If the blob doesn't exist (e.g. file deleted on that side in a
-    // modify/delete conflict), use empty content to show full deletion.
-    try {
-      const buffer = await getBlobContents(repository, gitStage, filePath)
-      targetContent = buffer.toString('utf-8')
-    } catch {
-      targetContent = ''
-    }
-  }
-
-  const tempBase = getTempFilePath('resolution-diff-base')
-  const tempTarget = getTempFilePath('resolution-diff-target')
-
-  try {
-    await writeFile(tempBase, baseContent, 'utf8')
-    await writeFile(tempTarget, targetContent, 'utf8')
-
-    const args = [
-      'diff',
-      ...(hideWhitespaceInDiff ? ['-w'] : []),
-      '--no-ext-diff',
-      '--patch-with-raw',
-      '-z',
-      '--no-color',
-      '--no-index',
-      '--',
-      tempBase,
-      tempTarget,
-    ]
-
-    const { stdout } = await git(args, repository.path, 'getResolutionDiff', {
-      successExitCodes: new Set([0, 1]),
-      encoding: 'buffer',
-    })
-
-    if (!isValidBuffer(stdout)) {
-      return {
-        diff: { kind: DiffType.Unrenderable },
-        oldContents: baseContent,
-        newContents: targetContent,
-      }
-    }
-
-    const diff = diffFromRawDiffOutput(stdout)
-
-    if (isDiffTooLarge(diff)) {
-      return {
-        diff: {
-          kind: DiffType.LargeText,
-          text: diff.contents,
-          hunks: diff.hunks,
-          maxLineNumber: diff.maxLineNumber,
-          hasHiddenBidiChars: diff.hasHiddenBidiChars,
-        },
-        oldContents: baseContent,
-        newContents: targetContent,
-      }
-    }
-
-    return {
-      diff: {
-        kind: DiffType.Text,
-        text: diff.contents,
-        hunks: diff.hunks,
-        maxLineNumber: diff.maxLineNumber,
-        hasHiddenBidiChars: diff.hasHiddenBidiChars,
-      },
-      oldContents: baseContent,
-      newContents: targetContent,
-    }
-  } finally {
-    await unlink(tempBase).catch(() => {})
-    await unlink(tempTarget).catch(() => {})
+function buildResolutionDiff(
+  stdout: Buffer,
+  oldContents: string,
+  newContents: string
+): IResolutionDiff {
+  if (!isValidBuffer(stdout))
+    return { diff: { kind: DiffType.Unrenderable }, oldContents, newContents }
+  const diff = diffFromRawDiffOutput(stdout)
+  return {
+    diff: {
+      kind: isDiffTooLarge(diff) ? DiffType.LargeText : DiffType.Text,
+      text: diff.contents,
+      hunks: diff.hunks,
+      maxLineNumber: diff.maxLineNumber,
+      hasHiddenBidiChars: diff.hasHiddenBidiChars,
+    },
+    oldContents,
+    newContents,
   }
 }
 
@@ -575,40 +516,40 @@ export async function getFilesDiffText(
   files: ReadonlyArray<WorkingDirectoryFileChange>,
   commitish?: string
 ): Promise<string> {
+  if (
+    commitish !== undefined &&
+    !/^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})\^$/.test(commitish)
+  ) {
+    throw new Error('Native staged diffs require a commit object ID revision')
+  }
+
   // Clear the staging area, our diffs reflect the difference between the
   // working directory and the last commit (if any) so our commits should
   // do the same thing.
+  const partialDiffs = await preparePartialStagingDiffs(repository, files)
   await unstageAll(repository)
+  await stageFiles(repository, files, partialDiffs)
 
-  await stageFiles(repository, files)
-
-  // `--no-ext-diff` should be provided wherever we invoke `git diff` so that any
-  // diff.external program configured by the user is ignored
-  const args = [
-    'diff',
-    '--no-ext-diff',
-    '--patch-with-raw',
-    '--no-color',
-    '--staged',
-    ...(commitish ? [commitish] : []),
-  ]
-  const successExitCodes = new Set([0])
-
-  const { stdout } = await git(args, repository.path, 'getFilesDiffText', {
-    successExitCodes,
-    encoding: 'buffer',
-  })
-
+  const bytes = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () =>
+      backend().repositoryReadSnapshot(
+        repository.path,
+        'renderer_staged_diff',
+        {
+          amend_head: commitish === undefined ? null : commitish.slice(0, -1),
+        }
+      ),
+    true
+  )
   await unstageAll(repository)
-
-  // No more than 10MB
-  if (stdout.length > 10 * 1024 * 1024) {
+  if (bytes === null) throw new Error('Unable to read staged diff')
+  const output = Buffer.from(bytes).toString('utf8')
+  if (output.length > 10 * 1024 * 1024) {
     throw new Error('Diff is too large to render')
   }
-
-  // `.toString()` in a promise in case its a large buffer
-  const outputString = await (async () => stdout.toString('utf8'))()
-  return outputString
+  return output
 }
 
 async function getImageDiff(
@@ -696,7 +637,7 @@ export async function convertDiff(
   oldestCommitish: string,
   lineEndingsChange?: LineEndingsChange
 ): Promise<IDiff> {
-  const extension = Path.extname(file.path).toLowerCase()
+  const extension = gitPathExtension(file.path).toLowerCase()
 
   if (diff.isBinary) {
     // some extension we don't know how to parse, never mind
@@ -806,8 +747,11 @@ async function buildSubmoduleDiff(
   status: SubmoduleStatus
 ): Promise<IDiff> {
   const path = file.path
-  const fullPath = Path.join(repository.path, path)
-  const url = await getConfigValue(repository, `submodule.${path}.url`, true)
+  const fullPath = joinRepositoryFilePath(repository.path, path)
+  const url = await backend().repositorySubmoduleDisplayUrl(
+    repository.path,
+    path
+  )
 
   let oldSHA = null
   let newSHA = null
@@ -818,20 +762,9 @@ async function buildSubmoduleDiff(
     file.status.kind === AppFileStatusKind.Deleted
   ) {
     const diff = buffer.toString('utf-8')
-    const lines = diff.split('\n')
-    const baseRegex = 'Subproject commit ([^-]+)(-dirty)?$'
-    const oldSHARegex = new RegExp('-' + baseRegex)
-    const newSHARegex = new RegExp('\\+' + baseRegex)
-    const lineMatch = (regex: RegExp) =>
-      lines
-        .flatMap(line => {
-          const match = line.match(regex)
-          return match ? match[1] : []
-        })
-        .at(0) ?? null
-
-    oldSHA = lineMatch(oldSHARegex)
-    newSHA = lineMatch(newSHARegex)
+    const baseRegex = 'Subproject commit ([^\\n-]+)(-dirty)?$'
+    oldSHA = diff.match(new RegExp('-' + baseRegex, 'm'))?.[1] ?? null
+    newSHA = diff.match(new RegExp('\\+' + baseRegex, 'm'))?.[1] ?? null
   }
 
   return {
@@ -909,10 +842,10 @@ export async function getBlobImage(
   path: string,
   commitish: string
 ): Promise<Image> {
-  const extension = Path.extname(path)
+  const extension = gitPathExtension(path).toLowerCase()
   const contents = await getBlobContents(repository, commitish, path)
   return new Image(
-    contents.buffer,
+    Uint8Array.from(contents).buffer,
     contents.toString('base64'),
     getMediaType(extension),
     contents.length
@@ -931,77 +864,27 @@ export async function getWorkingDirectoryImage(
   repository: Repository,
   file: FileChange
 ): Promise<Image> {
-  const contents = await readFile(Path.join(repository.path, file.path))
+  const bytes = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    () =>
+      backend().repositoryReadSnapshot(
+        repository.path,
+        'renderer_working_file',
+        { path: file.path }
+      ),
+    true
+  )
+  if (bytes === null) throw new Error('Working image is unavailable')
+  const contents = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const rawContents =
+    bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+      ? bytes.buffer
+      : bytes.slice().buffer
   return new Image(
-    contents.buffer,
+    rawContents,
     contents.toString('base64'),
-    getMediaType(Path.extname(file.path)),
+    getMediaType(gitPathExtension(file.path).toLowerCase()),
     contents.length
   )
 }
-
-/**
- * List the modified binary files' paths in the given repository
- *
- * @param repository to run git operation in
- * @param ref ref (sha, branch, etc) to compare the working index against
- *
- * if you're mid-merge pass `'MERGE_HEAD'` to ref to get a diff of `HEAD` vs `MERGE_HEAD`,
- * otherwise you should probably pass `'HEAD'` to get a diff of the working tree vs `HEAD`
- */
-export async function getBinaryPaths(
-  repository: Repository,
-  ref: string,
-  conflictedFilesInIndex: ReadonlyArray<IStatusEntry>
-): Promise<ReadonlyArray<string>> {
-  const [detectedBinaryFiles, conflictedFilesUsingBinaryMergeDriver] =
-    await Promise.all([
-      getDetectedBinaryFiles(repository, ref),
-      getFilesUsingBinaryMergeDriver(repository, conflictedFilesInIndex),
-    ])
-
-  return Array.from(
-    new Set([...detectedBinaryFiles, ...conflictedFilesUsingBinaryMergeDriver])
-  )
-}
-
-/**
- * Runs diff --numstat to get the list of files that have changed and which
- * Git have detected as binary files
- */
-async function getDetectedBinaryFiles(repository: Repository, ref: string) {
-  const { stdout } = await git(
-    ['diff', '--numstat', '-z', ref],
-    repository.path,
-    'getBinaryPaths'
-  )
-
-  return Array.from(stdout.matchAll(binaryListRegex), m => m[1])
-}
-
-const binaryListRegex = /-\t-\t(?:\0.+\0)?([^\0]*)/gi
-
-async function getFilesUsingBinaryMergeDriver(
-  repository: Repository,
-  files: ReadonlyArray<IStatusEntry>
-) {
-  const { stdout } = await git(
-    ['check-attr', '--stdin', '-z', 'merge'],
-    repository.path,
-    'getConflictedFilesUsingBinaryMergeDriver',
-    {
-      stdin: files.map(f => f.path).join('\0'),
-    }
-  )
-
-  return createLogParser({ path: '', attr: '', value: '' })
-    .parse(stdout)
-    .filter(x => x.attr === 'merge' && x.value === 'binary')
-    .map(x => x.path)
-}
-
-// Treat filenames literally, retaining the top prefix for paths that appear
-// absolute on some platforms and not others. See
-// https://git-scm.com/docs/gitglossary#Documentation/gitglossary.txt-top
-const ensureRelativePath = (path: string) =>
-  isAbsolute(path) ? `:(top,literal)${path}` : `:(literal)${path}`

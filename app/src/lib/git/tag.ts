@@ -1,7 +1,9 @@
-import { git } from './core'
-import { Repository } from '../../models/repository'
-import { IRemote } from '../../models/remote'
-import { envForRemoteOperation } from './environment'
+import type { Repository } from '../../models/repository'
+import { backend } from '../../backend/client'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 /**
  * Create a new tag on the given target commit.
@@ -15,9 +17,17 @@ export async function createTag(
   name: string,
   targetCommitSha: string
 ): Promise<void> {
-  const args = ['tag', '-a', '-m', '', name, targetCommitSha]
-
-  await git(args, repository.path, 'createTag')
+  return withRepositoryGitOperation(
+    repository.path,
+    'mutation',
+    () =>
+      backend().mutateRepositoryTag(repository.path, {
+        method: 'tag_create_annotated',
+        name,
+        target: targetCommitSha,
+      }),
+    true
+  )
 }
 
 /**
@@ -30,9 +40,16 @@ export async function deleteTag(
   repository: Repository,
   name: string
 ): Promise<void> {
-  const args = ['tag', '-d', name]
-
-  await git(args, repository.path, 'deleteTag')
+  return withRepositoryGitOperation(
+    repository.path,
+    'mutation',
+    () =>
+      backend().mutateRepositoryTag(repository.path, {
+        method: 'tag_delete',
+        name,
+      }),
+    true
+  )
 }
 
 /**
@@ -41,15 +58,20 @@ export async function deleteTag(
  * @param repository    The repository in which to get all the tags from.
  */
 export async function getAllTags(
-  repository: Repository
+  repository: Repository,
+  scope?: IRepositoryGitScope
 ): Promise<Map<string, string>> {
-  const args = ['show-ref', '--tags', '-d']
+  const read = () => backend().repositoryRendererTagRefs(repository.path)
+  const stdout: string = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    read,
+    true,
+    undefined,
+    scope
+  )
 
-  const tags = await git(args, repository.path, 'getAllTags', {
-    successExitCodes: new Set([0, 1]), // when there are no tags, git exits with 1.
-  })
-
-  const tagsArray: Array<[string, string]> = tags.stdout
+  const tagsArray: Array<[string, string]> = stdout
     .split('\n')
     .filter(line => line !== '')
     .map(line => {
@@ -73,63 +95,4 @@ export async function getAllTags(
     })
 
   return new Map(tagsArray)
-}
-
-/**
- * Fetches the tags that will get pushed to the remote repository (it does a network request).
- *
- * @param repository  - The repository in which to check for unpushed tags
- * @param account     - The account to use when authenticating with the remote
- * @param remote      - The remote to check for unpushed tags
- * @param branchName  - The branch that will be used on the push command
- */
-export async function fetchTagsToPush(
-  repository: Repository,
-  remote: IRemote,
-  branchName: string
-): Promise<ReadonlyArray<string>> {
-  const args = [
-    'push',
-    '--follow-tags',
-    '--dry-run',
-    '--no-verify',
-    '--porcelain',
-    '--',
-    remote.name,
-    branchName,
-  ]
-
-  const result = await git(args, repository.path, 'fetchTagsToPush', {
-    env: await envForRemoteOperation(remote.url),
-    successExitCodes: new Set([0, 1, 128]),
-  })
-
-  if (result.exitCode !== 0 && result.exitCode !== 1) {
-    // Only when the exit code of git is 0 or 1, its stdout is parseable.
-    // In other cases, we just rethrow the error so our memoization layer
-    // doesn't cache it indefinitely.
-    throw result.gitError
-  }
-
-  const lines = result.stdout.split('\n')
-  let currentLine = 1
-  const unpushedTags = []
-
-  // the last line of this porcelain command is always 'Done'
-  while (currentLine < lines.length && lines[currentLine] !== 'Done') {
-    const line = lines[currentLine]
-    const parts = line.split('\t')
-
-    if (parts[0] === '*' && parts[2] === '[new tag]') {
-      const [tagName] = parts[1].split(':')
-
-      if (tagName !== undefined) {
-        unpushedTags.push(tagName.replace(/^refs\/tags\//, ''))
-      }
-    }
-
-    currentLine++
-  }
-
-  return unpushedTags
 }

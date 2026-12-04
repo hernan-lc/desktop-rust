@@ -1,9 +1,7 @@
-import { join } from 'path'
-import { git, HookCallbackOptions } from './core'
-import { GitError } from 'dugite'
+import type { HookCallbackOptions } from './core'
 import { Repository } from '../../models/repository'
-import { pathExists } from '../path-exists'
-import { createMultiOperationTerminalOutputCallback } from './multi-operation-terminal-output'
+import { backend } from '../../backend/client'
+import { withRepositoryGitOperation } from './repository-operation'
 
 export enum MergeResult {
   /** The merge completed successfully */
@@ -30,67 +28,37 @@ export type MergeOptions = {
 export async function merge(
   repository: Repository,
   branch: string,
-  options?: MergeOptions
+  _options?: MergeOptions,
+  expected?: {
+    readonly sourceRef: string
+    readonly sourceHead: string
+    readonly currentRef: string
+    readonly currentHead: string
+  }
 ): Promise<MergeResult> {
-  const onTerminalOutputAvailable = options?.onTerminalOutputAvailable
-    ? createMultiOperationTerminalOutputCallback(
-        options?.onTerminalOutputAvailable
-      )
-    : undefined
-
-  const args = ['merge']
-
-  if (options?.squash) {
-    args.push('--squash')
+  if (expected === undefined) {
+    throw new Error('Refresh the current and source branches before merging')
   }
-
-  if (options?.noVerify) {
-    args.push('--no-verify')
+  const request = {
+    source_ref: expected.sourceRef,
+    source_head: expected.sourceHead,
+    current_ref: expected.currentRef,
+    current_head: expected.currentHead,
+    squash: _options?.squash === true,
+    no_verify: _options?.noVerify === true,
   }
-
-  args.push('--', branch)
-
-  const { exitCode, stdout } = await git(args, repository.path, 'merge', {
-    expectedErrors: new Set([GitError.MergeConflicts]),
-    interceptHooks: ['pre-merge-commit', 'post-merge', 'commit-msg'],
-    onHookProgress: options?.onHookProgress,
-    onHookFailure: options?.onHookFailure,
-    onTerminalOutputAvailable,
-  })
-
-  if (exitCode !== 0) {
-    return MergeResult.Failed
-  }
-
-  if (options?.squash) {
-    const { exitCode } = await git(
-      ['commit', '--no-edit'],
-      repository.path,
-      'createSquashMergeCommit',
-      {
-        interceptHooks: [
-          'pre-merge-commit',
-          'prepare-commit-msg',
-          'commit-msg',
-          'post-commit',
-          'pre-auto-gc',
-        ],
-        onHookProgress: options?.onHookProgress,
-        onHookFailure: options?.onHookFailure,
-        onTerminalOutputAvailable,
-      }
-    )
-    if (exitCode !== 0) {
-      return MergeResult.Failed
-    }
-  }
-
-  return stdout === noopMergeMessage
-    ? MergeResult.AlreadyUpToDate
-    : MergeResult.Success
+  const result = await withRepositoryGitOperation(
+    repository.path,
+    'mutation',
+    () => backend().startRepositoryMerge(repository.path, request),
+    true
+  )
+  return result === 'conflict'
+    ? MergeResult.Failed
+    : result === 'up_to_date'
+      ? MergeResult.AlreadyUpToDate
+      : MergeResult.Success
 }
-
-const noopMergeMessage = 'Already up to date.\n'
 
 /**
  * Find the base commit between two commit-ish identifiers
@@ -103,52 +71,21 @@ export async function getMergeBase(
   firstCommitish: string,
   secondCommitish: string
 ): Promise<string | null> {
-  const process = await git(
-    ['merge-base', '--', firstCommitish, secondCommitish],
-    repository.path,
-    'merge-base',
-    {
-      // - 1 is returned if a common ancestor cannot be resolved
-      // - 128 is returned if a ref cannot be found
-      //   "warning: ignoring broken ref refs/remotes/origin/main."
-      successExitCodes: new Set([0, 1, 128]),
-    }
-  )
-
-  if (process.exitCode === 1 || process.exitCode === 128) {
-    return null
-  }
-
-  return process.stdout.trim()
+  const read = () =>
+    backend().repositoryMergeBase(
+      repository.path,
+      firstCommitish,
+      secondCommitish
+    )
+  return withRepositoryGitOperation(repository.path, 'read', read, true)
 }
 
-/**
- * Abort a mid-flight (conflicted) merge
- *
- * @param repository where to abort the merge
- */
+/** Abort a mid-flight (conflicted) merge. */
 export async function abortMerge(repository: Repository): Promise<void> {
-  await git(['merge', '--abort'], repository.path, 'abortMerge')
-}
-
-/**
- * Check the `.git/MERGE_HEAD` file exists in a repository to confirm
- * that it is in a conflicted state.
- */
-export async function isMergeHeadSet(repository: Repository): Promise<boolean> {
-  const path = join(repository.resolvedGitDir, 'MERGE_HEAD')
-  return await pathExists(path)
-}
-
-/**
- * Check the `.git/SQUASH_MSG` file exists in a repository
- * This would indicate we did a merge --squash and have not committed.. indicating
- * we have detected a conflict.
- *
- * Note: If we abort the merge, this doesn't get cleared automatically which
- * could lead to this being erroneously available in a non merge --squashing scenario.
- */
-export async function isSquashMsgSet(repository: Repository): Promise<boolean> {
-  const path = join(repository.resolvedGitDir, 'SQUASH_MSG')
-  return await pathExists(path)
+  await withRepositoryGitOperation(
+    repository.path,
+    'mutation',
+    () => backend().abortRepositoryGitOperation(repository.path, 'merge'),
+    true
+  )
 }

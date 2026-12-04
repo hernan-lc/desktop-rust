@@ -1,4 +1,3 @@
-import { git } from './core'
 import {
   CommittedFileChange,
   AppFileStatusKind,
@@ -14,7 +13,11 @@ import { CommitIdentity } from '../../models/commit-identity'
 import { parseRawUnfoldedTrailers } from './interpret-trailers'
 import { createLogParser } from './git-delimiter-parser'
 import { forceUnwrap } from '../fatal-error'
-import assert from 'assert'
+import { backend } from '../../backend/client'
+import {
+  withRepositoryGitOperation,
+  type IRepositoryGitScope,
+} from './repository-operation'
 
 // File mode 160000 is used by git specifically for submodules:
 // https://github.com/git/git/blob/v2.37.3/cache.h#L62-L69
@@ -34,13 +37,13 @@ function mapSubmoduleStatusFileModes(
         modifiedChanges: false,
       }
     : (srcMode === SubmoduleFileMode && status === 'D') ||
-      (dstMode === SubmoduleFileMode && status === 'A')
-    ? {
-        commitChanged: false,
-        untrackedChanges: false,
-        modifiedChanges: false,
-      }
-    : undefined
+        (dstMode === SubmoduleFileMode && status === 'A')
+      ? {
+          commitChanged: false,
+          untrackedChanges: false,
+          modifiedChanges: false,
+        }
+      : undefined
 }
 
 /**
@@ -117,70 +120,59 @@ const isCopyOrRename = (
 /**
  * Get the repository's commits using `revisionRange` and limited to `limit`
  */
+const commitLogParser = createLogParser({
+  sha: '%H', // SHA
+  shortSha: '%h', // short SHA
+  summary: '%s', // summary
+  body: '%b', // body
+  // author identity string, matching format of GIT_AUTHOR_IDENT.
+  //   author name <author email> <author date>
+  // author date format dependent on --date arg, should be raw
+  author: '%an <%ae> %ad',
+  committer: '%cn <%ce> %cd',
+  parents: '%P', // parent SHAs,
+  trailers: '%(trailers:unfold,only)',
+  refs: '%D',
+})
+
 export async function getCommits(
   repository: Repository,
   revisionRange?: string,
   limit?: number,
   skip?: number,
-  additionalArgs: ReadonlyArray<string> = []
+  additionalArgs: ReadonlyArray<string> = [],
+  scope?: IRepositoryGitScope
 ): Promise<ReadonlyArray<Commit>> {
-  const { formatArgs, parse } = createLogParser({
-    sha: '%H', // SHA
-    shortSha: '%h', // short SHA
-    summary: '%s', // summary
-    body: '%b', // body
-    // author identity string, matching format of GIT_AUTHOR_IDENT.
-    //   author name <author email> <author date>
-    // author date format dependent on --date arg, should be raw
-    author: '%an <%ae> %ad',
-    committer: '%cn <%ce> %cd',
-    parents: '%P', // parent SHAs,
-    trailers: '%(trailers:unfold,only)',
-    refs: '%D',
-  })
-
-  const args = ['log', '--date=raw']
-
-  if (limit !== undefined) {
-    args.push(`--max-count=${limit}`)
+  const firstParent =
+    additionalArgs.length === 1 && additionalArgs[0] === '--first-parent'
+  const excludeRemotes =
+    additionalArgs.length === 2 &&
+    additionalArgs[0] === '--not' &&
+    additionalArgs[1] === '--remotes'
+  if (additionalArgs.length !== 0 && !firstParent && !excludeRemotes) {
+    throw new Error('Unsupported history options for the Rust backend')
   }
-
-  if (skip !== undefined) {
-    args.push(`--skip=${skip}`)
-  }
-
-  args.push(
-    ...formatArgs,
-    '--no-show-signature',
-    '--no-color',
-    ...additionalArgs
+  const read = () =>
+    backend().repositoryRendererHistory(
+      repository.path,
+      revisionRange,
+      limit,
+      skip,
+      firstParent,
+      excludeRemotes
+    )
+  const encoded = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    read,
+    true,
+    undefined,
+    scope
   )
-
-  // The explicit revision originally preceded additionalArgs, so it must not
-  // inherit an exclusion toggle left active by options such as --not --remotes.
-  if (revisionRange !== undefined) {
-    const isExcludingRevisions =
-      additionalArgs.filter(arg => arg === '--not').length % 2 === 1
-    if (isExcludingRevisions) {
-      args.push('--not')
-    }
-
-    args.push('--end-of-options', revisionRange)
-  }
-
-  args.push('--')
-  const result = await git(args, repository.path, 'getCommits', {
-    successExitCodes: new Set([0, 128]),
-    encoding: 'buffer',
-  })
-
-  // if the repository has an unborn HEAD, return an empty history of commits
-  if (result.exitCode === 128) {
-    return new Array<Commit>()
-  }
-
-  const parsed = parse(result.stdout)
-
+  return encoded === null ? [] : parseCommitLog(Buffer.from(encoded, 'base64'))
+}
+function parseCommitLog(stdout: Buffer): ReadonlyArray<Commit> {
+  const parsed = commitLogParser.parse(stdout)
   return parsed.map(commit => {
     // Ref is of the format: (HEAD -> master, tag: some-tag-name, tag: some-other-tag,with-a-comma, origin/master, origin/HEAD)
     // Refs are comma separated, but some like tags can also contain commas in the name, so we split on the pattern ", " and then
@@ -226,28 +218,19 @@ export interface IChangesetData {
 /** Get the files that were changed in the given commit. */
 export async function getChangedFiles(
   repository: Repository,
-  sha: string
+  sha: string,
+  scope?: IRepositoryGitScope
 ): Promise<IChangesetData> {
-  // opt-in for rename detection (-M) and copies detection (-C)
-  // this is equivalent to the user configuring 'diff.renames' to 'copies'
-  // NOTE: order here matters - doing -M before -C means copies aren't detected
-  const args = [
-    'log',
-    sha,
-    '-C',
-    '-M',
-    '-m',
-    '-1',
-    '--no-show-signature',
-    '--first-parent',
-    '--raw',
-    '--format=format:',
-    '--numstat',
-    '-z',
-    '--',
-  ]
-
-  const { stdout } = await git(args, repository.path, 'getChangesFiles')
+  const read = () =>
+    backend().repositoryRendererCommitChanges(repository.path, sha)
+  const stdout = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    read,
+    true,
+    undefined,
+    scope
+  )
   return parseRawLogWithNumstat(stdout, sha, `${sha}^`)
 }
 
@@ -343,14 +326,20 @@ export function parseRawLogWithNumstat(
 /** Get the commit for the given ref. */
 export async function getCommit(
   repository: Repository,
-  ref: string
+  ref: string,
+  scope?: IRepositoryGitScope
 ): Promise<Commit | null> {
-  const commits = await getCommits(repository, ref, 1)
-  if (commits.length < 1) {
-    return null
-  }
-
-  return commits[0]
+  const read = () => backend().repositoryRendererCommit(repository.path, ref)
+  const encoded = await withRepositoryGitOperation(
+    repository.path,
+    'read',
+    read,
+    true,
+    undefined,
+    scope
+  )
+  if (encoded === null) return null
+  return parseCommitLog(Buffer.from(encoded, 'base64'))[0] ?? null
 }
 
 /** Get the author identity for the given shas */
@@ -359,25 +348,40 @@ export async function getAuthors(repository: Repository, shas: string[]) {
     return []
   }
 
-  const { stdout } = await git(
-    [
-      'log',
-      '--format=format:%an <%ae> %ad',
-      '--no-walk=unsorted',
-      '--date=raw',
-      '-z',
-      '--stdin',
-    ],
-    repository.path,
-    'getAuthors',
-    { stdin: shas.join('\n') }
-  )
-
-  const authors = stdout.split('\0').map(CommitIdentity.parseIdentity)
-
-  // This can happen if there are duplicate shas in the input, git log will only
-  // return the author once for each sha.
-  assert.equal(authors.length, shas.length, 'Commit to author mismatch')
-
+  const authors: CommitIdentity[] = []
+  const seen = new Set<string>()
+  const encoder = new TextEncoder()
+  let batch: string[] = []
+  let size = 0
+  const flush = async () => {
+    if (batch.length === 0) return
+    const revisions = batch
+    batch = []
+    size = 0
+    const read = () => backend().repositoryAuthors(repository.path, revisions)
+    const entries = await withRepositoryGitOperation(
+      repository.path,
+      'read',
+      read,
+      true
+    )
+    for (const entry of entries) {
+      if (!seen.has(entry.oid)) {
+        seen.add(entry.oid)
+        authors.push(CommitIdentity.parseIdentity(entry.identity))
+      }
+    }
+  }
+  for (const sha of shas) {
+    const bytes = encoder.encode(JSON.stringify(sha)).length + 1
+    if (bytes > 32768) throw new Error('Invalid author revision')
+    if (batch.length >= 500 || size + bytes > 32768) await flush()
+    batch.push(sha)
+    size += bytes
+  }
+  await flush()
+  if (authors.length !== shas.length) {
+    throw new Error('Commit to author mismatch')
+  }
   return authors
 }

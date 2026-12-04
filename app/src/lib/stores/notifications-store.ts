@@ -1,4 +1,4 @@
-import { NotificationCallback } from 'desktop-notifications/dist/notification-callback'
+import type { NotificationCallback } from '../notifications/notification-types'
 import { Commit, shortenSHA } from '../../models/commit'
 import { PullRequest, getPullRequestCommitRef } from '../../models/pull-request'
 import {
@@ -166,9 +166,8 @@ export class NotificationsStore {
       return
     }
 
-    const pullRequests = await this.pullRequestCoordinator.getAllPullRequests(
-      repository
-    )
+    const pullRequests =
+      await this.pullRequestCoordinator.getAllPullRequests(repository)
     const pullRequest = pullRequests.find(
       pr => pr.pullRequestNumber === event.pull_request_number
     )
@@ -251,9 +250,8 @@ export class NotificationsStore {
       return
     }
 
-    const pullRequests = await this.pullRequestCoordinator.getAllPullRequests(
-      repository
-    )
+    const pullRequests =
+      await this.pullRequestCoordinator.getAllPullRequests(repository)
     const pullRequest = pullRequests.find(
       pr => pr.pullRequestNumber === event.pull_request_number
     )
@@ -339,9 +337,8 @@ export class NotificationsStore {
       return
     }
 
-    const pullRequests = await this.pullRequestCoordinator.getAllPullRequests(
-      repository
-    )
+    const pullRequests =
+      await this.pullRequestCoordinator.getAllPullRequests(repository)
     const pullRequest = pullRequests.find(
       pr => pr.pullRequestNumber === event.pull_request_number
     )

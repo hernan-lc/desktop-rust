@@ -1,12 +1,15 @@
 import assert from 'node:assert'
-import { afterEach, before, beforeEach, describe, it, mock } from 'node:test'
+import { afterEach, beforeAll, beforeEach, describe, it, vi } from 'vitest'
 import * as FileSystem from 'fs/promises'
-import type { CopyOptions } from 'fs'
-import * as Dugite from 'dugite'
-import { basename, join } from 'path'
-import { getProxyCommandPath } from 'process-proxy'
+import * as Dugite from '../../helpers/host-git-exec'
+import { join } from 'path'
+import { backend } from '../../../src/backend/client'
 import type { HookProgress } from '../../../src/lib/git/core'
 import { DiffSelection, DiffSelectionType } from '../../../src/models/diff'
+import {
+  installNodeHostBridge,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 
 let engine: typeof import('../../../src/lib/git/assisted-commit')
 let fixtures: typeof import('../../helpers/assisted-commit')
@@ -19,55 +22,26 @@ let nativeExecFault:
     ) => Promise<Dugite.IGitResult> | undefined)
   | undefined
 let nativeExec: typeof Dugite.exec
-let loginGitParameters: string | undefined
 
-before(async () => {
-  // Unit tests do not have webpack's packaged binary assets. Resolve only those
+beforeAll(async () => {
+  // Unit tests do not have the packaged binary assets. Resolve only those
   // assets and the login-shell environment; all Git, hooks and proxy IPC are real.
-  const copy = FileSystem.cp
-  const resolveBinary = Dugite.resolveGitBinary
-  const resolveExecPath = Dugite.resolveGitExecPath
   const originalExec = Dugite.exec
   nativeExec = originalExec
-  mock.module('fs/promises', {
-    namedExports: {
-      ...FileSystem,
-      cp: (source: string, destination: string, options?: CopyOptions) =>
-        copy(
-          ['process-proxy', 'process-proxy.exe'].includes(basename(source))
-            ? getProxyCommandPath()
-            : source,
-          destination,
-          options
-        ),
-    },
-  })
-  mock.module('dugite', {
-    namedExports: {
-      ...Dugite,
+  vi.doMock('../../helpers/host-git-exec.ts', async () => {
+    const actual = await vi.importActual<
+      typeof import('../../helpers/host-git-exec')
+    >('../../helpers/host-git-exec.ts')
+    return {
+      ...actual,
       exec: (
         args: string[],
         cwd: string,
         options?: Dugite.IGitExecutionOptions
       ) =>
         nativeExecFault?.(args, cwd, options) ??
-        originalExec(args, cwd, options),
-      resolveGitBinary: () => resolveBinary(),
-    },
-  })
-  mock.module('../../../src/lib/hooks/get-shell-env.ts', {
-    namedExports: {
-      getShellEnv: async () => ({
-        kind: 'success',
-        env: {
-          ...process.env,
-          GIT_EXEC_PATH: resolveExecPath(),
-          ...(loginGitParameters === undefined
-            ? {}
-            : { GIT_CONFIG_PARAMETERS: loginGitParameters }),
-        },
-      }),
-    },
+        actual.exec(args, cwd, options),
+    }
   })
   ;[engine, fixtures, config] = await Promise.all([
     import('../../../src/lib/git/assisted-commit'),
@@ -77,10 +51,13 @@ before(async () => {
 })
 
 describe('git/assisted-commit real hook interception', () => {
-  beforeEach(() => config.setHooksEnvEnabled(true))
+  beforeEach(() => {
+    installNodeHostBridge()
+    config.setHooksEnvEnabled(true)
+  })
   afterEach(() => {
+    uninstallNodeHostBridge()
     nativeExecFault = undefined
-    loginGitParameters = undefined
     localStorage.removeItem('git-hooks-env-enabled')
   })
 
@@ -96,19 +73,17 @@ describe('git/assisted-commit real hook interception', () => {
         allowEmptyCommit: empty,
       })
       let absentSources = 0
-      nativeExecFault = async (args, cwd, options) => {
-        const result = await nativeExec(args, cwd, {
-          ...options,
-          env: { ...options?.env, GIT_ATTR_NOSYSTEM: '1' },
+      const attributeSource = backend().repositoryAssistedCommitAttributeSource
+      const attributeSourceSpy = vi
+        .spyOn(backend(), 'repositoryAssistedCommitAttributeSource')
+        .mockImplementation(async (path, variable, environment) => {
+          if (variable === 'GIT_ATTR_SYSTEM') {
+            absentSources++
+            return { exitCode: 1, stdout: '', stderr: '' }
+          }
+          return attributeSource.call(backend(), path, variable, environment)
         })
-        if (args.includes('GIT_ATTR_SYSTEM')) {
-          assert.strictEqual(result.exitCode, 1)
-          assert.strictEqual(result.stdout.length, 0)
-          assert.strictEqual(result.stderr.length, 0)
-          absentSources++
-        }
-        return result
-      }
+      t.onTestFinished(() => attributeSourceSpy.mockRestore())
       const result = await fixtures.single(repository, input)
       assert.strictEqual(result.commits.length, 1)
       assert.strictEqual(await fixtures.count(repository), 2)
@@ -129,17 +104,20 @@ describe('git/assisted-commit real hook interception', () => {
     const originalIndex = await FileSystem.readFile(
       await fixtures.indexPath(repository)
     )
-    nativeExecFault = async (args, cwd, options) => {
-      const result = await nativeExec(args, cwd, options)
-      return args.includes('GIT_ATTR_SYSTEM')
-        ? {
-            ...result,
+    const attributeSource = backend().repositoryAssistedCommitAttributeSource
+    const attributeSourceSpy = vi
+      .spyOn(backend(), 'repositoryAssistedCommitAttributeSource')
+      .mockImplementation(async (path, variable, environment) => {
+        if (variable === 'GIT_ATTR_SYSTEM') {
+          return {
             exitCode: 1,
             stdout: '',
             stderr: 'Injected attribute source lookup EIO',
           }
-        : result
-    }
+        }
+        return attributeSource.call(backend(), path, variable, environment)
+      })
+    t.onTestFinished(() => attributeSourceSpy.mockRestore())
     await assert.rejects(fixtures.single(repository, input), error => {
       assert.ok(error instanceof engine.AssistedCommitError)
       return error.code === 'unsafe-selection'
@@ -489,110 +467,99 @@ describe('git/assisted-commit real hook interception', () => {
     assert.strictEqual(await fixtures.count(repository), 1)
   })
 
-  it(
-    'retains attempted publication ownership when its first HEAD observation also fails',
-    { skip: process.platform === 'win32' },
-    async t => {
-      config.setHooksEnvEnabled(false)
-      const repository = await fixtures.seed(t, { file: 'old\n' })
-      const original = await fixtures.tip(repository)
-      await FileSystem.writeFile(join(repository.path, 'file'), 'selected\n')
-      const input = await fixtures.request(repository)
-      await fixtures.writeHook(
-        repository,
-        'reference-transaction',
-        [
-          'if test "$1" != committed || test -f publish-observation-fault; then exit 0; fi',
-          'case "${GIT_DIR-}" in *desktop-assisted-commit-*) exit 0 ;; esac',
-          'printf ready > publish-observation-fault',
-          'kill -TERM "$PPID"',
-        ].join('\n')
-      )
-      let injected = false
-      nativeExecFault = (args, cwd, options) => {
-        if (
-          !injected &&
-          cwd === repository.path &&
-          options?.env?.GIT_DIR === undefined &&
-          args[0] === 'symbolic-ref' &&
-          args.at(-1) === 'HEAD'
-        ) {
-          return FileSystem.access(
-            join(repository.path, 'publish-observation-fault')
-          ).then(
-            () => {
-              injected = true
-              throw new Error('Injected one-shot HEAD observation failure')
-            },
-            () => nativeExec(args, cwd, options)
-          )
-        }
-        return undefined
-      }
-      await assert.rejects(
-        fixtures.single(repository, input),
-        error =>
-          error instanceof engine.AssistedCommitError &&
-          error.recovery?.history === 'restored'
-      )
-      assert.ok(injected)
-      assert.strictEqual(await fixtures.tip(repository), original)
-      assert.strictEqual(await fixtures.count(repository), 1)
-    }
-  )
-
-  it(
-    'does not launch another native formatter after a failed formatter settles',
-    { skip: process.platform === 'win32' },
-    async t => {
-      config.setHooksEnvEnabled(false)
-      const repository = await fixtures.seed(t, { a: 'a\n', b: 'b\n' })
-      const original = await fixtures.tip(repository)
-      await FileSystem.writeFile(join(repository.path, 'a'), 'A\n')
-      await FileSystem.writeFile(join(repository.path, 'b'), 'B\n')
-      await fixtures.rawGit(repository, ['config', 'trailer.peer.key', 'Peer'])
-      await fixtures.rawGit(repository, [
-        'config',
-        'trailer.peer.cmd',
-        'sleep 0.5; printf peer',
-      ])
-      const input = await fixtures.request(repository, ['a', 'b'], {
-        trailers: [{ token: 'Peer', value: 'peer' }],
-      })
-      let launched = 0
-      nativeExecFault = (args, cwd, options) => {
-        if (cwd !== repository.path || args[0] !== 'interpret-trailers') {
-          return undefined
-        }
-        const index = ++launched
-        return nativeExec(args, cwd, {
-          ...options,
-          processCallback: child => {
-            options?.processCallback?.(child)
-            if (index === 1) {
-              setTimeout(() => {
-                if (child.pid !== undefined && child.exitCode === null) {
-                  process.kill(child.pid, 'SIGTERM')
-                }
-              }, 50)
+  it('retains attempted publication ownership when its first HEAD observation also fails', {
+    skip: process.platform === 'win32',
+  }, async t => {
+    config.setHooksEnvEnabled(false)
+    const repository = await fixtures.seed(t, { file: 'old\n' })
+    const original = await fixtures.tip(repository)
+    await FileSystem.writeFile(join(repository.path, 'file'), 'selected\n')
+    const input = await fixtures.request(repository)
+    await fixtures.writeHook(
+      repository,
+      'reference-transaction',
+      [
+        'if test "$1" != committed || test -f publish-observation-fault; then exit 0; fi',
+        'case "${GIT_DIR-}" in *desktop-assisted-commit-*) exit 0 ;; esac',
+        'printf ready > publish-observation-fault',
+        'kill -TERM "$PPID"',
+      ].join('\n')
+    )
+    let injected = false
+    const readHead = backend().repositoryAssistedCommitHead
+    const headSpy = vi
+      .spyOn(backend(), 'repositoryAssistedCommitHead')
+      .mockImplementation(async path => {
+        if (!injected && path === repository.path) {
+          try {
+            await FileSystem.access(
+              join(repository.path, 'publish-observation-fault')
+            )
+            injected = true
+            throw new Error('Injected one-shot HEAD observation failure')
+          } catch (error) {
+            if (injected) {
+              throw error
             }
-          },
-        })
-      }
-      await assert.rejects(
-        engine.withAssistedCommitSnapshot(repository, input, async snapshot => {
-          const checked = await engine.validateAssistedCommitPlan(
-            snapshot,
-            fixtures.splitPlan(snapshot)
-          )
-          return engine.executeAssistedCommitPlan(snapshot, checked)
-        }),
-        error => error instanceof engine.AssistedCommitError
-      )
-      assert.strictEqual(launched, 1)
-      assert.strictEqual(await fixtures.tip(repository), original)
-    }
-  )
+          }
+        }
+        return readHead.call(backend(), path)
+      })
+    t.onTestFinished(() => headSpy.mockRestore())
+    await assert.rejects(
+      fixtures.single(repository, input),
+      error =>
+        error instanceof engine.AssistedCommitError &&
+        error.recovery?.history === 'restored'
+    )
+    assert.ok(injected)
+    assert.strictEqual(await fixtures.tip(repository), original)
+    assert.strictEqual(await fixtures.count(repository), 1)
+  })
+
+  it('does not launch another native formatter after a failed formatter settles', {
+    skip: process.platform === 'win32',
+  }, async t => {
+    config.setHooksEnvEnabled(false)
+    const repository = await fixtures.seed(t, { a: 'a\n', b: 'b\n' })
+    const original = await fixtures.tip(repository)
+    await FileSystem.writeFile(join(repository.path, 'a'), 'A\n')
+    await FileSystem.writeFile(join(repository.path, 'b'), 'B\n')
+    await fixtures.rawGit(repository, ['config', 'trailer.peer.key', 'Peer'])
+    await fixtures.rawGit(repository, [
+      'config',
+      'trailer.peer.cmd',
+      'sleep 0.5; printf peer',
+    ])
+    const input = await fixtures.request(repository, ['a', 'b'], {
+      trailers: [{ token: 'Peer', value: 'peer' }],
+    })
+    let launched = 0
+    const interpretTrailers = backend().repositoryInterpretTrailers
+    const trailersSpy = vi
+      .spyOn(backend(), 'repositoryInterpretTrailers')
+      .mockImplementation(async (...args) => {
+        launched++
+        await new Promise(resolve => setTimeout(resolve, 50))
+        if (launched === 1) {
+          throw new Error('Injected formatter failure')
+        }
+        return interpretTrailers.call(backend(), ...args)
+      })
+    t.onTestFinished(() => trailersSpy.mockRestore())
+    await assert.rejects(
+      engine.withAssistedCommitSnapshot(repository, input, async snapshot => {
+        const checked = await engine.validateAssistedCommitPlan(
+          snapshot,
+          fixtures.splitPlan(snapshot)
+        )
+        return engine.executeAssistedCommitPlan(snapshot, checked)
+      }),
+      error => error instanceof engine.AssistedCommitError
+    )
+    assert.strictEqual(launched, 1)
+    assert.strictEqual(await fixtures.tip(repository), original)
+  })
 
   it('recovers the confirmed prefix when the next publication and its observation both fail', async t => {
     config.setHooksEnvEnabled(false)
@@ -613,26 +580,26 @@ describe('git/assisted-commit real hook interception', () => {
       ].join('\n')
     )
     let injected = false
-    nativeExecFault = (args, cwd, options) => {
-      if (
-        !injected &&
-        cwd === repository.path &&
-        options?.env?.GIT_DIR === undefined &&
-        args[0] === 'symbolic-ref' &&
-        args.at(-1) === 'HEAD'
-      ) {
-        return FileSystem.access(
-          join(repository.path, 'rejected-observation-fault')
-        ).then(
-          () => {
+    const readHead = backend().repositoryAssistedCommitHead
+    const headSpy = vi
+      .spyOn(backend(), 'repositoryAssistedCommitHead')
+      .mockImplementation(async path => {
+        if (!injected && path === repository.path) {
+          try {
+            await FileSystem.access(
+              join(repository.path, 'rejected-observation-fault')
+            )
             injected = true
             throw new Error('Injected failed-publication observation')
-          },
-          () => nativeExec(args, cwd, options)
-        )
-      }
-      return undefined
-    }
+          } catch (error) {
+            if (injected) {
+              throw error
+            }
+          }
+        }
+        return readHead.call(backend(), path)
+      })
+    t.onTestFinished(() => headSpy.mockRestore())
     await assert.rejects(
       engine.withAssistedCommitSnapshot(repository, input, async snapshot => {
         const checked = await engine.validateAssistedCommitPlan(
@@ -667,7 +634,6 @@ describe('git/assisted-commit real hook interception', () => {
       '#!/bin/sh\nexit 0\n'
     )
     await FileSystem.chmod(join(second, 'pre-commit'), 0o755)
-    loginGitParameters = `'core.hooksPath=${second}'`
     const input = await fixtures.request(repository, ['file'])
     let rejected = false
     await assert.rejects(

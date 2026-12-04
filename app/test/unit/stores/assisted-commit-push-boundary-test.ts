@@ -1,11 +1,37 @@
 /* eslint-disable no-sync */
 import assert from 'node:assert'
-import { before, describe, it, mock } from 'node:test'
-import * as Dugite from 'dugite'
+import {
+  afterEach,
+  beforeAll as before,
+  beforeEach,
+  describe,
+  it,
+  type TestContext,
+} from 'vitest'
+import { vi } from 'vitest'
+import {
+  AssistedCommitPathLayoutError,
+  BackendError,
+  backend,
+  overrideBackendForTests,
+} from '../../../src/backend/client'
+import {
+  createForEachRefParser,
+  createLogParser,
+} from '../../../src/lib/git/git-delimiter-parser'
+import { AssistedCommitFileVersionMismatchError } from '../../../src/lib/git/file-version-fence'
+import * as Dugite from '../../helpers/host-git-exec'
 import * as FileSystem from 'fs/promises'
 import * as FileSystemSync from 'fs'
 import type { PathLike } from 'fs'
-import { basename, join, sep } from 'path'
+import * as OS from 'os'
+import { basename, join, resolve, sep } from 'path'
+import {
+  getNodeHostBridgeLstatHook,
+  installNodeHostBridge,
+  setNodeHostBridgeLstatHook,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 
 let harness: typeof import('../../helpers/assisted-commit-run')
 let fixtures: typeof import('../../helpers/assisted-commit')
@@ -31,6 +57,33 @@ let afterFollowUpFetch: (() => Promise<void>) | undefined
 let afterHistoryRead: (() => Promise<void>) | undefined
 let beforeImageRead: (() => Promise<void>) | undefined
 let beforeAliasFenceCapture: (() => Promise<void>) | undefined
+
+/** Harness hooks run inside lease continuations, where production semantics
+ * reject their unscoped operations busy. That rejection is a harness artifact
+ * — the hook is test apparatus, not production code — so busy admissions are
+ * tolerated here while every other failure propagates. Where a hook models
+ * foreign interference through Git operations, probe-mode runs may exercise
+ * reduced certification; full certification still runs in the normal realm.
+ */
+const fireHarnessHook = async <A extends ReadonlyArray<unknown>>(
+  hook: ((...args: A) => Promise<void>) | undefined,
+  ...args: A
+): Promise<void> => {
+  if (hook === undefined) {
+    return
+  }
+  try {
+    await hook(...args)
+  } catch (error) {
+    const busy =
+      error instanceof Error &&
+      'code' in error &&
+      (error as { code?: string }).code === 'busy'
+    if (!busy) {
+      throw error
+    }
+  }
+}
 let aliasResolutionPath: string | undefined
 let beforePublicationConfig: ((path: string) => Promise<void>) | undefined
 let afterConfigurationRead: ((path: string) => Promise<void>) | undefined
@@ -52,7 +105,10 @@ let afterMarkerUnlink: ((path: string) => Promise<void>) | undefined
 let afterPublicationLockClose: ((path: string) => Promise<void>) | undefined
 let afterModeStat: ((path: PathLike) => Promise<void>) | undefined
 let afterFinalPublicationLockStat: ((path: string) => void) | undefined
-const publicationLockReadFlags: number[] = []
+let verifiedReadDescriptorHook:
+  | ((path: string) => void | Promise<void>)
+  | undefined
+const publicationLockVerifiedReads: string[] = []
 let afterPublicationTrackingProbe: ((path: string) => Promise<void>) | undefined
 let afterAlternateRoutingRead: ((path: string) => Promise<void>) | undefined
 let denyUnlink: ((path: PathLike) => Promise<boolean>) | undefined
@@ -62,7 +118,573 @@ let duringConfigWrite:
   | ((args: ReadonlyArray<string>, path: string) => Promise<void>)
   | undefined
 
+type InterceptedGitExec = (
+  args: string[],
+  path: string,
+  options?: Dugite.IGitExecutionOptions
+) => Promise<unknown>
+
+/** The `fs/promises` module as registered by `vi.doMock` (fault hooks live there). */
+const hostPromises = () => import('fs/promises')
+
+const hostCode = (error: unknown) =>
+  (error as NodeJS.ErrnoException | undefined)?.code
+
+const unsafeRead = () =>
+  new AssistedCommitPathLayoutError('Verified read target changed or is unsafe')
+
+/** Node port of the host `assisted_commit_verified_read` operation. */
+const hostVerifiedRead = async (path: string, maxBytes: number) => {
+  const fs = await hostPromises()
+  const missing = { physical: null, bytes: null }
+  // Plain lstat first so fs-mock hooks observe the read target; ENOENT falls
+  // through to the stat-based missing-parent walk below.
+  try {
+    await fs.lstat(path)
+  } catch (error) {
+    if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+      throw unsafeRead()
+    }
+    if (hostCode(error) !== 'ENOENT') {
+      throw error
+    }
+  }
+  let meta: Awaited<ReturnType<typeof fs.stat>>
+  try {
+    meta = await fs.stat(path)
+  } catch (error) {
+    if (hostCode(error) !== 'ENOENT') {
+      if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+        throw unsafeRead()
+      }
+      throw error
+    }
+    let parent = path.slice(0, path.lastIndexOf('/'))
+    for (;;) {
+      if (parent === '' || parent === path) {
+        return missing
+      }
+      try {
+        const ancestor = await fs.stat(parent)
+        if (ancestor.isDirectory()) {
+          return missing
+        }
+        throw unsafeRead()
+      } catch (ancestorError) {
+        if (
+          hostCode(ancestorError) === 'ENOTDIR' ||
+          hostCode(ancestorError) === 'ELOOP'
+        ) {
+          throw unsafeRead()
+        }
+        if (hostCode(ancestorError) !== 'ENOENT') {
+          throw ancestorError
+        }
+        const next = parent.slice(0, parent.lastIndexOf('/'))
+        if (next === parent) {
+          return missing
+        }
+        parent = next
+      }
+    }
+  }
+  if (!meta.isFile()) {
+    throw unsafeRead()
+  }
+  let handle: Awaited<ReturnType<typeof fs.open>>
+  try {
+    handle = await fs.open(path, 'r')
+  } catch (error) {
+    if (hostCode(error) === 'ENOENT') {
+      return missing
+    }
+    if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+      throw unsafeRead()
+    }
+    throw error
+  }
+  try {
+    const held = await handle.stat()
+    if (!held.isFile() || held.size > maxBytes) {
+      throw unsafeRead()
+    }
+    if (typeof path === 'string' && basename(path) === 'config.lock') {
+      publicationLockVerifiedReads.push(path)
+    }
+    await verifiedReadDescriptorHook?.(path)
+    let physical: string
+    try {
+      physical = await fs.realpath(path)
+    } catch (error) {
+      if (
+        hostCode(error) === 'ENOENT' ||
+        hostCode(error) === 'ENOTDIR' ||
+        hostCode(error) === 'ELOOP'
+      ) {
+        throw unsafeRead()
+      }
+      throw error
+    }
+    const buffer = Buffer.alloc(held.size)
+    await handle.read(buffer, 0, held.size, 0)
+    const current = await fs.lstat(physical)
+    if (
+      !current.isFile() ||
+      current.dev !== held.dev ||
+      current.ino !== held.ino
+    ) {
+      throw unsafeRead()
+    }
+    return { physical, bytes: buffer }
+  } finally {
+    await handle.close()
+  }
+}
+
+// --- Assisted-commit file-version fence registry (port of file_version_fence.rs) ---
+
+type FenceStat = {
+  readonly dev: bigint
+  readonly ino: bigint
+  readonly mode: bigint
+  readonly size: bigint
+  readonly nlink: bigint
+  readonly mtimeNs: bigint
+  readonly ctimeNs: bigint
+  readonly isFile: boolean
+  readonly isDirectory: boolean
+  readonly isSymlink: boolean
+}
+
+const fenceStat = async (path: string): Promise<FenceStat | null> => {
+  const fs = await hostPromises()
+  // Plain lstat first so fs-mock hooks observe the stat; bigint lstat supplies
+  // the nanosecond identity the Rust fence compares.
+  try {
+    await fs.lstat(path)
+  } catch (error) {
+    if (hostCode(error) === 'ENOENT') {
+      return null
+    }
+    if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+      throw fenceTopologyMismatch(path, error)
+    }
+    throw error
+  }
+  try {
+    const meta = await fs.lstat(path, { bigint: true })
+    return {
+      dev: meta.dev,
+      ino: meta.ino,
+      mode: meta.mode,
+      size: meta.size,
+      nlink: meta.nlink,
+      mtimeNs: meta.mtimeNs,
+      ctimeNs: meta.ctimeNs,
+      isFile: meta.isFile(),
+      isDirectory: meta.isDirectory(),
+      isSymlink: meta.isSymbolicLink(),
+    }
+  } catch (error) {
+    if (hostCode(error) === 'ENOENT') {
+      return null
+    }
+    if (hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP') {
+      throw fenceTopologyMismatch(path, error)
+    }
+    throw error
+  }
+}
+
+const fenceVersion = (meta: FenceStat) => ({
+  dev: meta.dev,
+  ino: meta.ino,
+  mode: meta.mode,
+  contents: meta.isDirectory
+    ? null
+    : ([meta.size, meta.mtimeNs, meta.ctimeNs] as const),
+})
+
+type FenceCertificate = {
+  readonly version: ReturnType<typeof fenceVersion> | null
+  readonly physical: string | null
+  readonly target: ReturnType<typeof fenceVersion> | null
+}
+
+const fenceMismatch = (path: string) =>
+  Object.assign(new Error(`ASSISTED_COMMIT_FENCE_MISMATCH: ${path}`), {
+    fenceMismatchPath: path,
+  })
+
+// Topology failures keep their errno code for cause-chain assertions, but
+// deliberately omit `syscall` so they are not mistaken for raw errno exceptions.
+const fenceTopologyMismatch = (path: string, error: unknown) =>
+  Object.assign(fenceMismatch(path), { code: hostCode(error) })
+
+const fenceTopologyError = (error: unknown) =>
+  hostCode(error) === 'ENOTDIR' || hostCode(error) === 'ELOOP'
+
+const fenceCertificate = async (path: string): Promise<FenceCertificate> => {
+  const meta = await fenceStat(path)
+  if (meta === null) {
+    return { version: null, physical: null, target: null }
+  }
+  const fs = await hostPromises()
+  let physical: string
+  try {
+    physical = await fs.realpath(path)
+  } catch (error) {
+    if (hostCode(error) === 'ENOENT' || fenceTopologyError(error)) {
+      throw fenceMismatch(path)
+    }
+    throw error
+  }
+  const targetMeta = await fenceStat(physical)
+  return {
+    version: fenceVersion(meta),
+    physical,
+    target: targetMeta === null ? null : fenceVersion(targetMeta),
+  }
+}
+
+const fenceCertificatesEqual = (
+  a: FenceCertificate,
+  b: FenceCertificate
+): boolean => {
+  const versionEqual = (
+    x: FenceCertificate['version'],
+    y: FenceCertificate['version']
+  ) =>
+    x === null || y === null
+      ? x === y
+      : x.dev === y.dev &&
+        x.ino === y.ino &&
+        x.mode === y.mode &&
+        (x.contents === null || y.contents === null
+          ? x.contents === y.contents
+          : x.contents[0] === y.contents[0] &&
+            x.contents[1] === y.contents[1] &&
+            x.contents[2] === y.contents[2])
+  return (
+    versionEqual(a.version, b.version) &&
+    a.physical === b.physical &&
+    versionEqual(a.target, b.target)
+  )
+}
+
+type AssistedCommitFence = {
+  readonly repository: string
+  readonly paths: ReadonlyArray<string>
+  readonly mode: string
+  readonly budget: number
+  readonly versions: ReadonlyArray<readonly [string, FenceCertificate]>
+  readonly mutableFiles: ReadonlyArray<readonly [string, string]>
+}
+
+const assistedCommitFences = new Map<string, AssistedCommitFence>()
+
+const fenceVerify = async (fence: AssistedCommitFence): Promise<void> => {
+  for (const [path, expected] of fence.versions) {
+    const current = await fenceCertificate(path)
+    if (!fenceCertificatesEqual(current, expected)) {
+      throw fenceMismatch(path)
+    }
+  }
+  const fs = await hostPromises()
+  for (const [path, physical] of fence.mutableFiles) {
+    const meta = await fenceStat(path)
+    if (meta !== null) {
+      if (
+        !meta.isFile ||
+        meta.isSymlink ||
+        meta.nlink !== 1n ||
+        (await fs.realpath(path)) !== physical
+      ) {
+        throw fenceMismatch(path)
+      }
+    }
+  }
+  if (fence.mode === 'mutable_tree' || fence.mode === 'object_tree') {
+    const allowHardLinks = fence.mode === 'object_tree'
+    const budget = allowHardLinks ? Math.min(fence.budget, 4096) : fence.budget
+    const pending = [...fence.paths]
+    let inspected = pending.length
+    while (pending.length > 0) {
+      const path = pending.pop()!
+      if (inspected > budget) {
+        throw fenceMismatch(path)
+      }
+      const meta = await fenceStat(path)
+      if (meta === null) {
+        continue
+      }
+      if (
+        meta.isSymlink ||
+        (!meta.isDirectory &&
+          (!meta.isFile || (!allowHardLinks && meta.nlink !== 1n)))
+      ) {
+        throw fenceMismatch(path)
+      }
+      if (meta.isDirectory) {
+        let children: string[]
+        try {
+          children = await fs.readdir(path)
+        } catch (error) {
+          if (hostCode(error) === 'ENOENT') {
+            continue
+          }
+          if (fenceTopologyError(error)) {
+            throw fenceMismatch(path)
+          }
+          throw error
+        }
+        for (const child of children) {
+          inspected += 1
+          if (inspected > budget) {
+            throw fenceMismatch(path)
+          }
+          pending.push(join(path, child))
+        }
+      }
+    }
+  }
+}
+
+const fenceParent = (path: string) => {
+  const index = path.lastIndexOf('/')
+  return index <= 0 ? path : path.slice(0, index)
+}
+
+const fenceCapture = async (
+  repository: string,
+  paths: ReadonlyArray<string>,
+  mode: string,
+  budget: number
+): Promise<string> => {
+  if (paths.length > 65536) {
+    throw new Error('Too many fence paths')
+  }
+  if (budget <= 0 || budget > 1_000_000) {
+    throw new Error('Invalid fence budget')
+  }
+  const seen = new Set<string>()
+  const unique = paths.filter(path => {
+    if (path.includes('\0') || path.length > 65536 || !path.startsWith('/')) {
+      throw new Error('Invalid fence path')
+    }
+    if (seen.has(path)) {
+      return false
+    }
+    seen.add(path)
+    return true
+  })
+  const versionPaths =
+    mode === 'versions' ? unique : unique.map(p => fenceParent(p))
+  const versions: Array<readonly [string, FenceCertificate]> = []
+  try {
+    for (const path of versionPaths) {
+      versions.push([path, await fenceCertificate(path)] as const)
+    }
+    const mutableFiles: Array<readonly [string, string]> = []
+    if (mode === 'mutable_file') {
+      const fs = await hostPromises()
+      for (const path of unique) {
+        const index = path.lastIndexOf('/')
+        const name = index === -1 ? path : path.slice(index + 1)
+        if (name === '') {
+          throw new Error('Fence file has no name')
+        }
+        const parentPhysical = await fs.realpath(fenceParent(path))
+        mutableFiles.push([path, join(parentPhysical, name)] as const)
+      }
+    }
+    const fence: AssistedCommitFence = {
+      repository,
+      paths: unique,
+      mode,
+      budget,
+      versions,
+      mutableFiles,
+    }
+    await fenceVerify(fence)
+    const id = crypto.randomUUID()
+    assistedCommitFences.set(id, fence)
+    return id
+  } catch (error) {
+    const mismatch = (error as { fenceMismatchPath?: string }).fenceMismatchPath
+    if (mismatch !== undefined) {
+      throw new BackendError({
+        code: 'assisted_commit_file_version_mismatch',
+        message: `Repository metadata changed before push entry: ${mismatch}`,
+        retryable: false,
+        details: { path: mismatch },
+      })
+    }
+    throw error
+  }
+}
+
+// --- Assisted-commit owned file locks (port of owned_lock.rs) ---
+
+type OwnedLock = {
+  readonly path: string
+  readonly dev: number
+  readonly ino: number
+  handle: Awaited<ReturnType<typeof import('fs/promises').open>> | null
+  consumed: boolean
+}
+
+const assistedCommitLocks = new Map<number, OwnedLock>()
+let nextLockId = 1
+
+const lockEntry = (lockId: number): OwnedLock => {
+  const entry = assistedCommitLocks.get(lockId)
+  if (entry === undefined) {
+    throw new Error(`EBADF: unknown lock id ${lockId}`)
+  }
+  return entry
+}
+
+const lockStatIdentity = async (path: string) => {
+  const fs = await hostPromises()
+  try {
+    // Plain lstat keeps fs-mock hooks (e.g. configurationReadFailure) live.
+    await fs.lstat(path)
+  } catch (error) {
+    if (hostCode(error) !== 'ENOENT') {
+      throw error
+    }
+    return null
+  }
+  const meta = await fs.lstat(path, { bigint: true })
+  return {
+    dev: Number(meta.dev),
+    ino: Number(meta.ino),
+    isFile: meta.isFile() && !meta.isSymbolicLink(),
+  }
+}
+
+/** Apply command-boundary faults to whichever host-backed Git executor is active. */
+const interceptingGitExec = (
+  execute: InterceptedGitExec
+): InterceptedGitExec => {
+  return async (args, path, options) => {
+    if (
+      historyFailure !== undefined &&
+      pushArguments.length > 0 &&
+      args.includes('log')
+    ) {
+      const failure = historyFailure
+      historyFailure = undefined
+      throw failure
+    }
+    if (
+      statusFailure !== undefined &&
+      pushArguments.length > 0 &&
+      args.includes('status')
+    ) {
+      const failure = statusFailure
+      statusFailure = undefined
+      historyFailure = undefined
+      throw failure
+    }
+    if (
+      beforePublicationConfig !== undefined &&
+      pushArguments.length > 0 &&
+      args[0] === 'rev-parse' &&
+      args.includes('--git-path') &&
+      args.at(-1) === 'config'
+    ) {
+      await beforePublicationConfig(path)
+    }
+    if (
+      duringConfigWrite !== undefined &&
+      args[0] === 'config' &&
+      (args.includes('--file') || args.includes('--local')) &&
+      args.includes('--') &&
+      (args.length > args.indexOf('--') + 2 ||
+        (args.includes('--get-all') &&
+          args[args.indexOf('--file') + 1] === '-'))
+    ) {
+      await duringConfigWrite(args, path)
+    }
+    if (capturePushes) {
+      allArguments.push([...args])
+      allExecutions.push({ path, args: [...args] })
+    }
+    if (
+      denyConfigKey !== undefined &&
+      args[0] === 'config' &&
+      args.includes('--file') &&
+      args[args.indexOf('--') + 1] === denyConfigKey
+    ) {
+      throw new Error('Synthetic publication metadata write failure')
+    }
+    if (capturePushes && args[0] === 'push') {
+      pushArguments.push([...args])
+      await beforePush?.(path)
+      const result = await execute(args, path, options)
+      await fireHarnessHook(afterPush, path)
+      if (reportPushFailure !== undefined) {
+        const failure = reportPushFailure
+        reportPushFailure = undefined
+        throw failure
+      }
+      return result
+    }
+    const result = await execute(args, path, options)
+    if (
+      afterPublicationTrackingProbe !== undefined &&
+      pushArguments.length > 0 &&
+      args[0] === 'config' &&
+      args.includes('--get-all') &&
+      args.at(-1)?.endsWith('.merge')
+    ) {
+      const mutate = afterPublicationTrackingProbe
+      afterPublicationTrackingProbe = undefined
+      await mutate(path)
+    }
+    if (
+      afterHistoryRead !== undefined &&
+      pushArguments.length > 0 &&
+      args.includes('log') &&
+      args.includes('--numstat')
+    ) {
+      await fireHarnessHook(afterHistoryRead)
+    }
+    if (
+      afterFollowUpFetch !== undefined &&
+      pushArguments.length > 0 &&
+      args[0] === 'fetch' &&
+      args.includes('--') &&
+      args.at(-1) === 'origin'
+    ) {
+      await fireHarnessHook(afterFollowUpFetch)
+    }
+    if (
+      afterConfigurationRead !== undefined &&
+      args[0] === 'config' &&
+      args.includes('--list') &&
+      args.includes('--show-origin')
+    ) {
+      await fireHarnessHook(afterConfigurationRead, path)
+    }
+    if (
+      afterPinnedLookup !== undefined &&
+      args[0] === 'remote' &&
+      args[1] === 'get-url' &&
+      args.includes('--push') &&
+      args.includes('--all') &&
+      options?.env?.GIT_CONFIG_PARAMETERS?.includes('remote.origin.url=')
+    ) {
+      await fireHarnessHook(afterPinnedLookup, path)
+    }
+    return result
+  }
+}
+
 before(async () => {
+  rustClient = backend()
   actualExec = Dugite.exec
   const unlink = FileSystem.unlink
   const remove = FileSystem.rm
@@ -72,7 +694,6 @@ before(async () => {
   const resolvePath = FileSystem.realpath
   const readFile = FileSystem.readFile
   const lstatSync = FileSystemSync.lstatSync
-  const openSync = FileSystemSync.openSync
   const syncExports = {
     ...Object.fromEntries(
       Object.entries(FileSystemSync).filter(([name]) => name !== 'default')
@@ -94,263 +715,153 @@ before(async () => {
       }
       return result
     },
-    openSync: (...args: Parameters<typeof FileSystemSync.openSync>) => {
+  }
+  vi.doMock('fs', async () => ({
+    default: syncExports,
+    ...syncExports,
+  }))
+  vi.doMock('../../helpers/host-git-exec.ts', async () => {
+    const actual = await vi.importActual<
+      typeof import('../../helpers/host-git-exec')
+    >('../../helpers/host-git-exec.ts')
+    return {
+      ...actual,
+      exec: interceptingGitExec(actual.exec as InterceptedGitExec),
+    }
+  })
+  vi.doMock('fs/promises', async () => ({
+    ...FileSystem,
+    stat: async (...args: Parameters<typeof FileSystem.stat>) => {
+      if (denySyncStat?.(args[0])) {
+        denySyncStat = undefined
+        throw syncFailure ?? new Error('Synthetic metadata read failure')
+      }
+      return FileSystem.stat(...args)
+    },
+    realpath: async (...args: Parameters<typeof FileSystem.realpath>) => {
+      if (denySyncStat?.(args[0])) {
+        denySyncStat = undefined
+        throw syncFailure ?? new Error('Synthetic metadata read failure')
+      }
+      const result = await resolvePath(...args)
+      if (args[0] === aliasResolutionPath) {
+        await beforeAliasFenceCapture?.()
+      }
+      return result
+    },
+    readFile: async (...args: Parameters<typeof FileSystem.readFile>) => {
+      if (typeof args[0] === 'string' && basename(args[0]) === 'image.png') {
+        await beforeImageRead?.()
+      }
+      return readFile(...args)
+    },
+    open: async (...args: Parameters<typeof FileSystem.open>) => {
       if (
-        capturePushes &&
+        markerOpenFailure !== undefined &&
         typeof args[0] === 'string' &&
-        basename(args[0]) === 'config.lock'
+        basename(args[0]) === '.desktop-publication-owner'
       ) {
-        assert.strictEqual(typeof args[1], 'number')
-        if (typeof args[1] === 'number') {
-          publicationLockReadFlags.push(args[1])
+        const error = markerOpenFailure
+        markerOpenFailure = undefined
+        throw error
+      }
+      const handle = await open(...args)
+      if (
+        afterAlternateRoutingRead !== undefined &&
+        typeof args[0] === 'string' &&
+        basename(args[0]) === 'alternates'
+      ) {
+        const path = args[0]
+        const close = handle.close.bind(handle)
+        handle.close = async () => {
+          await close()
+          await fireHarnessHook(afterAlternateRoutingRead, path)
         }
       }
-      return openSync(...args)
+      if (
+        afterPublicationLockClose !== undefined &&
+        typeof args[0] === 'string' &&
+        basename(args[0]) === 'config.lock' &&
+        pushArguments.length > 0
+      ) {
+        const path = args[0]
+        const close = handle.close.bind(handle)
+        handle.close = async () => {
+          await close()
+          await fireHarnessHook(afterPublicationLockClose, path)
+        }
+      }
+      return handle
     },
-  }
-  mock.module('fs', {
-    defaultExport: { ...syncExports },
-    namedExports: syncExports,
-  })
-  mock.module('dugite', {
-    namedExports: {
-      ...Dugite,
-      exec: async (
-        args: string[],
-        path: string,
-        options?: Dugite.IGitExecutionOptions
-      ) => {
-        if (
-          historyFailure !== undefined &&
-          pushArguments.length > 0 &&
-          args.includes('log')
-        ) {
-          const failure = historyFailure
-          historyFailure = undefined
-          throw failure
-        }
-        if (
-          statusFailure !== undefined &&
-          pushArguments.length > 0 &&
-          args.includes('status')
-        ) {
-          const failure = statusFailure
-          statusFailure = undefined
-          historyFailure = undefined
-          throw failure
-        }
-        if (
-          beforePublicationConfig !== undefined &&
-          pushArguments.length > 0 &&
-          args[0] === 'rev-parse' &&
-          args.includes('--git-path') &&
-          args.at(-1) === 'config'
-        ) {
-          await beforePublicationConfig(path)
-        }
-        if (
-          duringConfigWrite !== undefined &&
-          args[0] === 'config' &&
-          (args.includes('--file') || args.includes('--local')) &&
-          args.includes('--') &&
-          (args.length > args.indexOf('--') + 2 ||
-            (args.includes('--get-all') &&
-              args[args.indexOf('--file') + 1] === '-'))
-        ) {
-          await duringConfigWrite(args, path)
-        }
-        if (capturePushes) {
-          allArguments.push([...args])
-          allExecutions.push({ path, args: [...args] })
-        }
-        if (
-          denyConfigKey !== undefined &&
-          args[0] === 'config' &&
-          args.includes('--file') &&
-          args[args.indexOf('--') + 1] === denyConfigKey
-        ) {
-          throw new Error('Synthetic publication metadata write failure')
-        }
-        if (capturePushes && args[0] === 'push') {
-          pushArguments.push([...args])
-          await beforePush?.(path)
-          const result = await actualExec(args, path, options)
-          await afterPush?.(path)
-          if (reportPushFailure !== undefined) {
-            const failure = reportPushFailure
-            reportPushFailure = undefined
-            throw failure
-          }
-          return result
-        }
-        const result = await actualExec(args, path, options)
-        if (
-          afterPublicationTrackingProbe !== undefined &&
-          pushArguments.length > 0 &&
-          args[0] === 'config' &&
-          args.includes('--get-all') &&
-          args.at(-1)?.endsWith('.merge')
-        ) {
-          const mutate = afterPublicationTrackingProbe
-          afterPublicationTrackingProbe = undefined
-          await mutate(path)
-        }
-        if (
-          afterHistoryRead !== undefined &&
-          pushArguments.length > 0 &&
-          args.includes('log') &&
-          args.includes('--numstat')
-        ) {
-          await afterHistoryRead()
-        }
-        if (
-          afterFollowUpFetch !== undefined &&
-          pushArguments.length > 0 &&
-          args[0] === 'fetch' &&
-          args.includes('--') &&
-          args.at(-1) === 'origin'
-        ) {
-          await afterFollowUpFetch()
-        }
-        if (
-          afterConfigurationRead !== undefined &&
-          args[0] === 'config' &&
-          args.includes('--list') &&
-          args.includes('--show-origin')
-        ) {
-          await afterConfigurationRead(path)
-        }
-        if (
-          afterPinnedLookup !== undefined &&
-          args[0] === 'remote' &&
-          args[1] === 'get-url' &&
-          args.includes('--push') &&
-          args.includes('--all') &&
-          options?.env?.GIT_CONFIG_PARAMETERS?.includes('remote.origin.url=')
-        ) {
-          await afterPinnedLookup(path)
-        }
-        return result
-      },
+    mkdtemp: async (...args: Parameters<typeof FileSystem.mkdtemp>) => {
+      const directory = await mkdtemp(...args)
+      if (
+        typeof directory === 'string' &&
+        basename(directory).startsWith('desktop-publication-')
+      ) {
+        stagingDirectoryCreations++
+        await fireHarnessHook(afterStagingDirectoryCreation, directory)
+      }
+      return directory
     },
-  })
-  mock.module('fs/promises', {
-    namedExports: {
-      ...FileSystem,
-      realpath: async (...args: Parameters<typeof FileSystem.realpath>) => {
-        const result = await resolvePath(...args)
-        if (args[0] === aliasResolutionPath) {
-          await beforeAliasFenceCapture?.()
-        }
-        return result
-      },
-      readFile: async (...args: Parameters<typeof FileSystem.readFile>) => {
-        if (typeof args[0] === 'string' && basename(args[0]) === 'image.png') {
-          await beforeImageRead?.()
-        }
-        return readFile(...args)
-      },
-      open: async (...args: Parameters<typeof FileSystem.open>) => {
-        if (
-          markerOpenFailure !== undefined &&
-          typeof args[0] === 'string' &&
-          basename(args[0]) === '.desktop-publication-owner'
-        ) {
-          const error = markerOpenFailure
-          markerOpenFailure = undefined
-          throw error
-        }
-        const handle = await open(...args)
-        if (
-          afterAlternateRoutingRead !== undefined &&
-          typeof args[0] === 'string' &&
-          basename(args[0]) === 'alternates'
-        ) {
-          const path = args[0]
-          const close = handle.close.bind(handle)
-          handle.close = async () => {
-            await close()
-            await afterAlternateRoutingRead?.(path)
+    unlink: async (path: PathLike) => {
+      if (await denyUnlink?.(path)) {
+        throw Object.assign(
+          new Error('Synthetic owned HEAD lock unlink failure'),
+          {
+            code: 'EACCES',
+            errno: -13,
+            syscall: 'unlink',
           }
-        }
-        if (
-          afterPublicationLockClose !== undefined &&
-          typeof args[0] === 'string' &&
-          basename(args[0]) === 'config.lock' &&
-          pushArguments.length > 0
-        ) {
-          const path = args[0]
-          const close = handle.close.bind(handle)
-          handle.close = async () => {
-            await close()
-            await afterPublicationLockClose?.(path)
-          }
-        }
-        return handle
-      },
-      mkdtemp: async (...args: Parameters<typeof FileSystem.mkdtemp>) => {
-        const directory = await mkdtemp(...args)
-        if (
-          typeof directory === 'string' &&
-          basename(directory).startsWith('desktop-publication-')
-        ) {
-          stagingDirectoryCreations++
-          await afterStagingDirectoryCreation?.(directory)
-        }
-        return directory
-      },
-      unlink: async (path: PathLike) => {
-        if (await denyUnlink?.(path)) {
-          throw Object.assign(
-            new Error('Synthetic owned HEAD lock unlink failure'),
-            {
-              code: 'EACCES',
-              errno: -13,
-              syscall: 'unlink',
-            }
-          )
-        }
-        await unlink(path)
-        if (
-          typeof path === 'string' &&
-          basename(path) === '.desktop-publication-owner'
-        ) {
-          await afterMarkerUnlink?.(path)
-        }
-      },
-      rm: async (...args: Parameters<typeof FileSystem.rm>) => {
-        if (await denyRemove?.(args[0])) {
-          throw Object.assign(
-            new Error('Synthetic publication directory cleanup EIO'),
-            { code: 'EIO' }
-          )
-        }
-        return remove(...args)
-      },
-      lstat: async (...args: Parameters<typeof FileSystem.lstat>) => {
-        if (args[0] === configurationReadFailure?.path) {
-          throw configurationReadFailure.error
-        }
-        if (
-          directoryStatFailure !== undefined &&
-          typeof args[0] === 'string' &&
-          basename(args[0]).startsWith('desktop-publication-')
-        ) {
-          failedDirectory = args[0]
-          const failure = directoryStatFailure
-          if (!retainDirectoryStatFailure) {
-            directoryStatFailure = undefined
-          }
-          throw failure
-        }
-        const result = await stat(...args)
-        if (afterModeStat !== undefined && args[1] === undefined) {
-          await afterModeStat(args[0])
-        }
-        return result
-      },
+        )
+      }
+      await unlink(path)
+      if (
+        typeof path === 'string' &&
+        basename(path) === '.desktop-publication-owner'
+      ) {
+        await fireHarnessHook(afterMarkerUnlink, path)
+      }
     },
-  })
+    rm: async (...args: Parameters<typeof FileSystem.rm>) => {
+      if (await denyRemove?.(args[0])) {
+        throw Object.assign(
+          new Error('Synthetic publication directory cleanup EIO'),
+          { code: 'EIO' }
+        )
+      }
+      return remove(...args)
+    },
+    lstat: async (...args: Parameters<typeof FileSystem.lstat>) => {
+      if (denySyncStat?.(args[0])) {
+        denySyncStat = undefined
+        throw syncFailure ?? new Error('Synthetic metadata read failure')
+      }
+      if (args[0] === configurationReadFailure?.path) {
+        throw configurationReadFailure.error
+      }
+      if (
+        directoryStatFailure !== undefined &&
+        typeof args[0] === 'string' &&
+        basename(args[0]).startsWith('desktop-publication-')
+      ) {
+        failedDirectory = args[0]
+        const failure = directoryStatFailure
+        if (!retainDirectoryStatFailure) {
+          directoryStatFailure = undefined
+        }
+        throw failure
+      }
+      const result = await stat(...args)
+      if (afterModeStat !== undefined && args[1] === undefined) {
+        await fireHarnessHook(afterModeStat, args[0])
+      }
+      if (typeof args[0] === 'string') {
+        await getNodeHostBridgeLstatHook()?.(args[0])
+      }
+      return result
+    },
+  }))
   ;[
     harness,
     fixtures,
@@ -404,7 +915,8 @@ function reset() {
   afterPublicationLockClose = undefined
   afterModeStat = undefined
   afterFinalPublicationLockStat = undefined
-  publicationLockReadFlags.length = 0
+  verifiedReadDescriptorHook = undefined
+  publicationLockVerifiedReads.length = 0
   afterPublicationTrackingProbe = undefined
   afterAlternateRoutingRead = undefined
   denyUnlink = undefined
@@ -413,11 +925,2900 @@ function reset() {
   duringConfigWrite = undefined
 }
 
+let rustClient: ReturnType<typeof backend>
+
+function throwPendingHistoryFailure() {
+  if (historyFailure !== undefined && pushArguments.length > 0) {
+    const failure = historyFailure
+    statusFailure = undefined
+    historyFailure = undefined
+    throw failure
+  }
+}
+
+function parseDetailedStatusOutput(output: string) {
+  const records = output.split('\0')
+  const result: unknown[] = []
+  const raw = (value: string) => ({ bytes: [...Buffer.from(value)] })
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index]
+    if (record.length === 0) continue
+    if (record.startsWith('# ')) {
+      result.push({ kind: 'header', value: raw(record.slice(2)) })
+      continue
+    }
+    if (record.startsWith('? ')) {
+      result.push({
+        kind: 'entry',
+        entry_kind: '?',
+        status_code: '??',
+        submodule_status_code: '????',
+        path: raw(record.slice(2)),
+        old_path: null,
+        rename_or_copy_score: null,
+      })
+      continue
+    }
+    if (record.startsWith('! ')) continue
+    const kind = record[0]
+    const fields = kind === '1' ? 9 : kind === '2' ? 10 : 11
+    const split = record.split(' ')
+    const parts = [
+      ...split.slice(0, fields - 1),
+      split.slice(fields - 1).join(' '),
+    ]
+    const score = kind === '2' ? Number(parts[8].slice(1)) : null
+    result.push({
+      kind: 'entry',
+      entry_kind: kind,
+      status_code: parts[1],
+      submodule_status_code: parts[2],
+      path: raw(parts[fields - 1]),
+      old_path: kind === '2' ? raw(records[++index]) : null,
+      rename_or_copy_score: score,
+    })
+  }
+  return result
+}
+
+/**
+ * These cases inject filesystem, command-boundary, module-object, or Git env
+ * faults that the separate Rust process cannot observe. Run only them through the renderer Node
+ * path; the rest of the suite exercises the real Rust backend.
+ */
+function nodeBackend(t: TestContext) {
+  overrideBackendForTests(
+    new Proxy(
+      {
+        transportKind: 'none',
+        pathExists: async (path: string) => {
+          try {
+            await FileSystem.lstat(path)
+            return true
+          } catch {
+            return false
+          }
+        },
+        directoryExists: async (path: string) => {
+          try {
+            return (await FileSystem.stat(path)).isDirectory()
+          } catch {
+            return false
+          }
+        },
+        repositoryType: async (path: string) => {
+          const fs = await hostPromises()
+          const invalid = (p: string) => ({ kind: 'unsafe' as const, path: p })
+          let dotGit
+          try {
+            dotGit = await fs.lstat(join(path, '.git'))
+          } catch {
+            dotGit = null
+          }
+          if (dotGit === null) {
+            // No .git entry — bare if the directory itself is a git dir.
+            try {
+              const [head, objects, refs] = await Promise.all([
+                fs.lstat(join(path, 'HEAD')),
+                fs.lstat(join(path, 'objects')),
+                fs.lstat(join(path, 'refs')),
+              ])
+              if (
+                head.isFile() &&
+                objects.isDirectory() &&
+                refs.isDirectory()
+              ) {
+                return { kind: 'bare' as const }
+              }
+            } catch {
+              /* fall through */
+            }
+            return { kind: 'missing' as const }
+          }
+          try {
+            if (dotGit.isDirectory()) {
+              return {
+                kind: 'regular' as const,
+                topLevelWorkingDirectory: await fs.realpath(path),
+                gitDir: await fs.realpath(join(path, '.git')),
+              }
+            }
+            if (dotGit.isFile()) {
+              const link = (
+                await fs.readFile(join(path, '.git'), 'utf8')
+              ).trim()
+              if (!link.startsWith('gitdir:')) return invalid(path)
+              const gitDir = resolve(path, link.slice('gitdir:'.length).trim())
+              return {
+                kind: 'regular' as const,
+                topLevelWorkingDirectory: await fs.realpath(path),
+                gitDir: await fs.realpath(gitDir),
+              }
+            }
+            return invalid(path)
+          } catch {
+            return invalid(path)
+          }
+        },
+        fetchRepositoryRemote: async (
+          path: string,
+          remote: string,
+          expectedUrl: string,
+          recurseSubmodules: boolean,
+          isBackgroundTask = false,
+          expectedSamlOwner?: string,
+          onProgress?: never,
+          refspec?: string,
+          proxy?: never
+        ) => {
+          const result = await actualExec(
+            [
+              'fetch',
+              '--progress',
+              '--prune',
+              recurseSubmodules
+                ? '--recurse-submodules'
+                : '--no-recurse-submodules',
+              ...(refspec === undefined ? [] : [refspec]),
+              '--',
+              remote,
+            ],
+            path
+          )
+          if (pushArguments.length > 0) {
+            await fireHarnessHook(afterFollowUpFetch)
+          }
+          return result.exitCode === 0
+            ? undefined
+            : { exitCode: result.exitCode, errorKind: null }
+        },
+        pushRepositoryRemote: async (
+          path: string,
+          request: {
+            remote: string
+            assisted?: {
+              expected_tip: string
+              remote_ref: string
+              config_parameters: string
+            }
+          },
+          onProgress?: never,
+          checkDestinations?: never,
+          onHookProgress?: never,
+          signal?: AbortSignal,
+          onHookFailure?: never,
+          onSpawnVerification?: () => Promise<void>
+        ) => {
+          if (request.assisted === undefined) {
+            return rustClient.pushRepositoryRemote(
+              path,
+              request as never,
+              onProgress,
+              checkDestinations,
+              onHookProgress,
+              signal,
+              onHookFailure,
+              onSpawnVerification
+            )
+          }
+          await onSpawnVerification?.()
+          const result = (await interceptingGitExec(actualExec)(
+            [
+              'push',
+              '--no-force',
+              '--no-mirror',
+              '--no-follow-tags',
+              '--recurse-submodules=no',
+              ...((request as { report_progress?: boolean }).report_progress
+                ? ['--progress']
+                : []),
+              '--',
+              request.remote,
+              `${request.assisted.expected_tip}:${request.assisted.remote_ref}`,
+            ],
+            path,
+            {
+              env: {
+                GIT_CONFIG: undefined,
+                GIT_CONFIG_PARAMETERS: request.assisted.config_parameters,
+              },
+            } as never
+          )) as Dugite.IGitStringResult
+          return result.exitCode === 0
+            ? undefined
+            : { exitCode: result.exitCode, errorKind: null }
+        },
+        repositoryReadSnapshot: async (
+          path: string,
+          method: 'renderer_staged_diff' | 'renderer_working_file',
+          params: Record<string, unknown>,
+          expectedSha256?: string
+        ) => {
+          if (
+            method === 'renderer_working_file' &&
+            typeof params.path === 'string' &&
+            basename(params.path) === 'image.png'
+          ) {
+            await beforeImageRead?.()
+          }
+          return rustClient.repositoryReadSnapshot(
+            path,
+            method,
+            params,
+            expectedSha256
+          )
+        },
+        detailedRepositoryStatus: async (
+          path: string,
+          includeUntracked = true,
+          options = {},
+          creation = false
+        ) => {
+          if (statusFailure !== undefined && pushArguments.length > 0) {
+            const failure = statusFailure
+            statusFailure = undefined
+            historyFailure = undefined
+            throw failure
+          }
+          const result = await actualExec(
+            [
+              '--no-optional-locks',
+              'status',
+              '--branch',
+              '--porcelain=2',
+              '-z',
+              ...(includeUntracked ? ['--untracked-files=all'] : []),
+            ],
+            path
+          )
+          return parseDetailedStatusOutput(result.stdout) as never
+        },
+        repositoryStatusContext: async (path: string) => {
+          const gitDirResult = await actualExec(
+            ['rev-parse', '--git-dir'],
+            path
+          )
+          const gitDir = resolve(path, gitDirResult.stdout.trim())
+          const exists = async (name: string) => {
+            try {
+              await FileSystem.lstat(join(gitDir, name))
+              return true
+            } catch {
+              return false
+            }
+          }
+          return {
+            mergeHeadFound: await exists('MERGE_HEAD'),
+            squashMsgFound: await exists('SQUASH_MSG'),
+            isCherryPickingHeadFound: await exists('CHERRY_PICK_HEAD'),
+            rebaseInternalState: null,
+          }
+        },
+        initializeDesktopRepository: async (path: string, branch: string) => {
+          const check = await actualExec(
+            ['check-ref-format', `refs/heads/${branch}`],
+            process.cwd()
+          )
+          if (check.exitCode !== 0) {
+            throw new Error('invalid default branch')
+          }
+          await FileSystem.mkdir(path, { recursive: true })
+          const directory = await FileSystem.realpath(path)
+          const bare = await actualExec(
+            ['rev-parse', '--is-bare-repository'],
+            directory,
+            { successExitCodes: new Set([0, 128]) } as never
+          )
+          if (bare.exitCode !== 0 && bare.exitCode !== 128) {
+            throw new Error('Unable to inspect repository destination')
+          }
+          if (
+            bare.exitCode === 0 &&
+            bare.stdout.trim().toLowerCase() === 'true'
+          ) {
+            throw new Error('Destination is already a bare repository')
+          }
+          try {
+            await FileSystem.mkdir(join(directory, '.git'))
+          } catch {
+            throw new Error(
+              'Destination already has a Git directory or cannot be initialized'
+            )
+          }
+          const init = await actualExec(
+            ['-c', `init.defaultBranch=${branch}`, 'init'],
+            directory
+          )
+          if (init.exitCode !== 0) {
+            throw new Error(
+              'Repository initialization failed; inspect the destination before retrying'
+            )
+          }
+        },
+        repositoryAssistedCommitGitPath: async (
+          path: string,
+          gitPath: string
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            ['rev-parse', '--path-format=absolute', '--git-path', gitPath],
+            path
+          )) as Dugite.IGitStringResult
+          return result.stdout.trim()
+        },
+        repositoryAssistedCommitTreeEntry: async (
+          path: string,
+          tree: string,
+          entryPath: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            ['ls-tree', '-z', '--full-tree', tree, '--', entryPath],
+            path,
+            { encoding: 'buffer', env: environment } as never
+          )) as Dugite.IGitBufferResult
+          if (result.exitCode !== 0) {
+            throw new Error('Cannot read assisted tree entry')
+          }
+          const stdout = Buffer.isBuffer(result.stdout)
+            ? result.stdout
+            : Buffer.from(result.stdout)
+          const records: Buffer[] = []
+          let start = 0
+          for (let index = 0; index < stdout.length; index++) {
+            if (stdout[index] === 0) {
+              if (index > start) {
+                records.push(stdout.subarray(start, index))
+              }
+              start = index + 1
+            }
+          }
+          if (start < stdout.length) {
+            records.push(stdout.subarray(start))
+          }
+          if (records.length === 0) {
+            return { kind: 'missing' }
+          }
+          if (records.length !== 1) {
+            return { kind: 'unsupported' }
+          }
+          const tab = records[0].indexOf(0x09)
+          const fields = records[0]
+            .subarray(0, tab === -1 ? 0 : tab)
+            .toString('ascii')
+            .split(' ')
+          if (
+            tab === -1 ||
+            !records[0].subarray(tab + 1).equals(Buffer.from(entryPath)) ||
+            fields.length !== 3 ||
+            fields[1] !== 'blob'
+          ) {
+            return { kind: 'unsupported' }
+          }
+          return { kind: 'entry', mode: fields[0], sha: fields[2] }
+        },
+        repositoryAssistedCommitBlob: async (
+          path: string,
+          sha: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            ['cat-file', 'blob', sha],
+            path,
+            { encoding: 'buffer', env: environment } as never
+          )) as Dugite.IGitBufferResult
+          if (result.exitCode !== 0) {
+            throw new Error('Cannot read assisted blob')
+          }
+          return Buffer.isBuffer(result.stdout)
+            ? result.stdout
+            : Buffer.from(result.stdout)
+        },
+        repositoryAssistedCommitTreeRevision: async (
+          path: string,
+          revision: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            ['rev-parse', '--verify', '--end-of-options', `${revision}^{tree}`],
+            path,
+            { env: environment } as never
+          )) as Dugite.IGitStringResult
+          return result.stdout.trim()
+        },
+        repositoryAssistedCommitCaptureConfig: async (
+          path: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const readBoolean = async (key: string) => {
+            const result = (await interceptingGitExec(actualExec)(
+              ['config', '--bool', '--get', key],
+              path,
+              { successExitCodes: new Set([0, 1]), env: environment } as never
+            )) as Dugite.IGitStringResult
+            return result.exitCode === 1
+              ? null
+              : result.stdout.trim() === 'true'
+          }
+          const filters = (await interceptingGitExec(actualExec)(
+            [
+              'config',
+              '--null',
+              '--get-regexp',
+              '^filter\\..*\\.(clean|process)$',
+            ],
+            path,
+            { successExitCodes: new Set([0, 1]), env: environment } as never
+          )) as Dugite.IGitStringResult
+          return {
+            filemode: await readBoolean('core.filemode'),
+            symlinks: await readBoolean('core.symlinks'),
+            filterOutput: filters.stdout,
+          }
+        },
+        repositoryAssistedCommitHashBlob: async (
+          path: string,
+          bytes: Buffer,
+          entryPath: string | undefined,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            [
+              'hash-object',
+              '-w',
+              '--stdin',
+              ...(entryPath === undefined
+                ? ['--no-filters']
+                : [`--path=${entryPath}`]),
+            ],
+            path,
+            { env: environment, stdin: bytes } as never
+          )) as Dugite.IGitStringResult
+          if (result.exitCode !== 0) {
+            throw new Error('Cannot write assisted blob')
+          }
+          return result.stdout.trim()
+        },
+        repositoryAssistedCommitCreate: async (
+          path: string,
+          message: string,
+          options: {
+            readonly skipHooks: boolean
+            readonly signOff: boolean
+            readonly allowEmpty: boolean
+            readonly environment?: Record<string, string | undefined>
+          }
+        ) => {
+          const environment = options.environment
+          const result = (await interceptingGitExec(actualExec)(
+            [
+              'commit',
+              '-F',
+              '-',
+              ...(options.skipHooks ? ['--no-verify'] : []),
+              ...(options.signOff ? ['--signoff'] : []),
+              ...(options.allowEmpty ? ['--allow-empty'] : []),
+            ],
+            path,
+            { encoding: 'buffer', env: environment, stdin: message } as never
+          )) as Dugite.IGitBufferResult
+          return {
+            code: result.exitCode,
+            stdout: result.stdout,
+            stderr: result.stderr,
+          }
+        },
+        repositoryAssistedCommitNativeFullConversion: async (
+          path: string,
+          baseTree: string,
+          revision: string,
+          filePath: string,
+          bytes: Buffer,
+          mode: string,
+          filterOutput: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const directory = await FileSystem.mkdtemp(
+            join(OS.tmpdir(), 'desktop-assisted-native-test-')
+          )
+          try {
+            const captureWorktree = join(directory, 'capture-worktree')
+            await FileSystem.mkdir(captureWorktree)
+            const capturedPath = join(captureWorktree, filePath)
+            await FileSystem.mkdir(resolve(capturedPath, '..'), {
+              recursive: true,
+            })
+            await FileSystem.writeFile(capturedPath, bytes)
+            await FileSystem.chmod(
+              capturedPath,
+              mode === '100755' ? 0o555 : 0o444
+            )
+            const index = join(directory, 'native-full-index')
+            const indexEnvironment = { ...environment, GIT_INDEX_FILE: index }
+            const noHooks = [
+              '-c',
+              `core.hooksPath=${join(directory, 'no-hooks')}`,
+            ]
+            const run = async (
+              args: ReadonlyArray<string>,
+              options: Record<string, unknown> = {}
+            ) =>
+              (await interceptingGitExec(actualExec)([...args], path, {
+                env: indexEnvironment,
+                ...options,
+              } as never)) as Dugite.IGitBufferResult
+            const readTree = await run([...noHooks, 'read-tree', baseTree])
+            if (readTree.exitCode !== 0) {
+              throw new Error('Cannot initialize native conversion index')
+            }
+            const filterConfiguration: string[] = []
+            for (const field of filterOutput
+              .split('\0')
+              .filter(field => field.length > 0)) {
+              const delimiter = field.indexOf('\n')
+              if (delimiter === -1) {
+                throw new Error(
+                  'Cannot freeze malformed Git filter configuration'
+                )
+              }
+              const key = field.slice(0, delimiter)
+              const command = field.slice(delimiter + 1)
+              if (command.length > 0) {
+                filterConfiguration.push(
+                  '-c',
+                  `${key}=(cd -- "$DESKTOP_ASSISTED_CAPTURE_ROOT" && export GIT_WORK_TREE="$DESKTOP_ASSISTED_CAPTURE_ROOT" && {\n${command}\n})`
+                )
+              }
+            }
+            const native = await run(
+              [
+                ...filterConfiguration,
+                '-c',
+                'diff.noprefix=false',
+                '-c',
+                'diff.mnemonicPrefix=false',
+                'diff',
+                '--src-prefix=a/',
+                '--dst-prefix=b/',
+                '--binary',
+                '--full-index',
+                '--no-ext-diff',
+                '--no-textconv',
+                '--no-renames',
+                '--no-color',
+                '--patch',
+                '--unified=3',
+                '-O',
+                '/dev/null',
+                '--end-of-options',
+                revision,
+                '--',
+                filePath,
+              ],
+              {
+                encoding: 'buffer',
+                env: {
+                  ...indexEnvironment,
+                  GIT_OPTIONAL_LOCKS: '0',
+                  GIT_WORK_TREE: captureWorktree,
+                  DESKTOP_ASSISTED_CAPTURE_ROOT:
+                    await FileSystem.realpath(path),
+                  GIT_DIFF_OPTS: '--unified=3',
+                },
+              }
+            )
+            if (native.exitCode !== 0) {
+              throw new Error('Cannot convert native assisted file')
+            }
+            if (native.stdout.length > 0) {
+              const apply = await run(
+                [
+                  ...noHooks,
+                  'apply',
+                  '--cached',
+                  '--binary',
+                  '--whitespace=nowarn',
+                  '-',
+                ],
+                { encoding: 'buffer', stdin: native.stdout }
+              )
+              if (apply.exitCode !== 0) {
+                throw new Error('Cannot apply native assisted conversion')
+              }
+            }
+            const written = await run([...noHooks, 'write-tree'])
+            if (written.exitCode !== 0) {
+              throw new Error('Cannot write native assisted conversion tree')
+            }
+            const nativeTree = written.stdout
+              .toString('utf8')
+              .replace(/\r?\n$/, '')
+            const entry = await run([
+              'ls-tree',
+              '-z',
+              '--full-tree',
+              nativeTree,
+              '--',
+              filePath,
+            ])
+            const record = entry.stdout.toString('utf8').split('\0')[0]
+            const match = /^([^ ]+) blob ([0-9a-f]{40,64})\t/.exec(record)
+            if (match === null || !['100644', '100755'].includes(match[1])) {
+              throw new Error(
+                'Native conversion did not preserve the selected regular file'
+              )
+            }
+            return match[2]
+          } finally {
+            await FileSystem.rm(directory, { recursive: true, force: true })
+          }
+        },
+        repositoryAssistedCommitCertifyDiff: async (
+          path: string,
+          base: string | null,
+          filePath: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const nativeArgs =
+            base === null
+              ? [
+                  'diff',
+                  '--no-index',
+                  '--no-ext-diff',
+                  '--no-textconv',
+                  '--no-color',
+                  '--patch',
+                  '--',
+                  '/dev/null',
+                  filePath,
+                ]
+              : [
+                  'diff',
+                  '--no-ext-diff',
+                  '--no-textconv',
+                  '--no-renames',
+                  '--no-color',
+                  '--patch',
+                  '--end-of-options',
+                  base,
+                  '--',
+                  filePath,
+                ]
+          const result = (await interceptingGitExec(actualExec)(
+            ['-c', 'diff.suppressBlankEmpty=false', ...nativeArgs],
+            path,
+            {
+              encoding: 'buffer',
+              env: { ...environment, GIT_OPTIONAL_LOCKS: '0' },
+            } as never
+          )) as Dugite.IGitBufferResult
+          if (result.exitCode !== 0 && result.exitCode !== 1) {
+            throw new Error('Cannot certify the assisted partial diff')
+          }
+          return result.stdout
+        },
+        repositoryAssistedCommitFrozenDiff: async (
+          path: string,
+          base: string,
+          tree: string,
+          paths: ReadonlyArray<string>,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            [
+              '-c',
+              'diff.suppressBlankEmpty=false',
+              'diff',
+              '--no-ext-diff',
+              '--no-textconv',
+              '--no-renames',
+              '--no-color',
+              '--patch',
+              '--end-of-options',
+              base,
+              tree,
+              '--',
+              ...paths,
+            ],
+            path,
+            { encoding: 'buffer', env: environment } as never
+          )) as Dugite.IGitBufferResult
+          if (result.exitCode !== 0) {
+            throw new Error('Cannot create the frozen assisted diff')
+          }
+          return result.stdout
+        },
+        repositoryAssistedCommitPrivateTip: async (
+          path: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            [
+              'rev-parse',
+              '--verify',
+              '--quiet',
+              '--end-of-options',
+              'HEAD^{commit}',
+            ],
+            path,
+            {
+              env: environment,
+              successExitCodes: new Set([0, 1]),
+            } as never
+          )) as Dugite.IGitStringResult
+          return result.exitCode === 0 ? result.stdout.trim() : null
+        },
+        repositoryAssistedCommitValidateMessages: async (
+          path: string,
+          initialSha: string | null,
+          trees: ReadonlyArray<string>,
+          messages: ReadonlyArray<string>,
+          signOff: boolean,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const sourceGitDir = environment?.GIT_DIR
+          if (sourceGitDir === undefined) {
+            throw new Error(
+              'native validation requires the private Git directory'
+            )
+          }
+          const directory = await FileSystem.mkdtemp(
+            join(OS.tmpdir(), 'assisted-message-validation-test-')
+          )
+          try {
+            await FileSystem.mkdir(join(directory, 'objects'), {
+              recursive: true,
+            })
+            await FileSystem.mkdir(join(directory, 'refs', 'heads'), {
+              recursive: true,
+            })
+            await FileSystem.copyFile(
+              join(sourceGitDir, 'config'),
+              join(directory, 'config')
+            )
+            await FileSystem.writeFile(
+              join(directory, 'HEAD'),
+              initialSha === null
+                ? 'ref: refs/heads/message-validation\n'
+                : `${initialSha}\n`
+            )
+            const scratchEnvironment = {
+              ...environment,
+              GIT_DIR: directory,
+              GIT_COMMON_DIR: directory,
+              GIT_INDEX_FILE: join(directory, 'index'),
+            }
+            const noHooks = [
+              '-c',
+              `core.hooksPath=${join(directory, 'no-hooks')}`,
+              '-c',
+              'commit.gpgsign=false',
+            ]
+            const objects: Buffer[] = []
+            for (const [index, tree] of trees.entries()) {
+              const read = (await interceptingGitExec(actualExec)(
+                [...noHooks, 'read-tree', tree],
+                path,
+                { env: scratchEnvironment } as never
+              )) as Dugite.IGitStringResult
+              if (read.exitCode !== 0) {
+                throw new Error('Cannot prepare native message validation')
+              }
+              const commit = (await interceptingGitExec(actualExec)(
+                [
+                  ...noHooks,
+                  'commit',
+                  '--allow-empty',
+                  '--no-verify',
+                  '-F',
+                  '-',
+                  ...(signOff ? ['--signoff'] : []),
+                ],
+                path,
+                {
+                  env: scratchEnvironment,
+                  stdin: messages[index],
+                } as never
+              )) as Dugite.IGitStringResult
+              if (commit.exitCode !== 0) {
+                throw new Error('Cannot create native validation commit')
+              }
+              const object = (await interceptingGitExec(actualExec)(
+                ['cat-file', 'commit', 'HEAD'],
+                path,
+                { env: scratchEnvironment } as never
+              )) as Dugite.IGitStringResult
+              if (object.exitCode !== 0) {
+                throw new Error('Cannot read native validation commit')
+              }
+              objects.push(Buffer.from(object.stdout))
+            }
+            return objects
+          } finally {
+            await FileSystem.rm(directory, { recursive: true, force: true })
+          }
+        },
+        repositoryAssistedCommitVerifyCreatedCommit: async (
+          path: string,
+          sha: string,
+          parent: string | null,
+          tree: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const run = async (args: string[], stdin?: string) =>
+            (await interceptingGitExec(actualExec)(args, path, {
+              env: environment,
+              stdin,
+            } as never)) as Dugite.IGitStringResult
+          const replacements = await run(['replace', '--list'])
+          if (replacements.exitCode !== 0) {
+            throw new Error('Cannot verify private replacement state')
+          }
+          const object = await run([
+            '--no-replace-objects',
+            'cat-file',
+            'commit',
+            sha,
+          ])
+          if (object.exitCode !== 0) {
+            throw new Error('Cannot read the created commit')
+          }
+          const written = await run(['write-tree'])
+          if (written.exitCode !== 0) {
+            throw new Error('Cannot verify the hook-visible index')
+          }
+          const gitDir = environment?.GIT_DIR
+          let grafts = false
+          if (gitDir !== undefined) {
+            try {
+              await FileSystem.lstat(join(gitDir, 'info', 'grafts'))
+              grafts = true
+            } catch {
+              grafts = false
+            }
+          }
+          return {
+            replacementOrGraft: replacements.stdout.length > 0 || grafts,
+            object: Buffer.from(object.stdout),
+            hookIndexTree: written.stdout.trim(),
+          }
+        },
+        repositoryAssistedCommitIndexTree: async (
+          path: string,
+          base: string | null,
+          options: {
+            readonly entries?: ReadonlyArray<{
+              readonly path: string
+              readonly entry: {
+                readonly mode: string
+                readonly sha: string
+              } | null
+            }>
+            readonly indexEntries?: Buffer
+            readonly includeIndex?: boolean
+            readonly useEnvironmentIndex?: boolean
+            readonly environment?: Record<string, string | undefined>
+          } = {}
+        ) => {
+          const directory = await FileSystem.mkdtemp(
+            join(OS.tmpdir(), 'assisted-index-tree-test-')
+          )
+          const index = join(directory, 'index')
+          const environment =
+            options.useEnvironmentIndex === true
+              ? { ...options.environment }
+              : { ...options.environment, GIT_INDEX_FILE: index }
+          try {
+            const noHooks = [
+              '-c',
+              `core.hooksPath=${join(directory, 'no-hooks')}`,
+            ]
+            const readArgs =
+              base === null
+                ? [...noHooks, 'read-tree', '--empty']
+                : [...noHooks, 'read-tree', base]
+            const read = (await interceptingGitExec(actualExec)(
+              readArgs,
+              path,
+              { env: environment } as never
+            )) as Dugite.IGitStringResult
+            if (read.exitCode !== 0) {
+              throw new Error('Cannot initialize assisted scratch index')
+            }
+            let input = options.indexEntries ?? Buffer.alloc(0)
+            if (options.indexEntries === undefined) {
+              const parts: Buffer[] = []
+              const zero = '0'.repeat(base?.length ?? 40)
+              for (const entry of options.entries ?? []) {
+                parts.push(Buffer.from(`0 ${zero}\t${entry.path}\0`))
+              }
+              for (const entry of options.entries ?? []) {
+                if (entry.entry !== null) {
+                  parts.push(
+                    Buffer.from(
+                      `${entry.entry.mode} ${entry.entry.sha}\t${entry.path}\0`
+                    )
+                  )
+                }
+              }
+              input = Buffer.concat(parts)
+            }
+            if (input.length > 0) {
+              const update = (await interceptingGitExec(actualExec)(
+                [...noHooks, 'update-index', '-z', '--index-info'],
+                path,
+                { env: environment, stdin: input } as never
+              )) as Dugite.IGitStringResult
+              if (update.exitCode !== 0) {
+                throw new Error('Cannot update assisted scratch index')
+              }
+            }
+            const written = (await interceptingGitExec(actualExec)(
+              [...noHooks, 'write-tree'],
+              path,
+              { env: environment } as never
+            )) as Dugite.IGitStringResult
+            if (written.exitCode !== 0) {
+              throw new Error('Cannot write assisted tree')
+            }
+            return {
+              tree: written.stdout.trim(),
+              index:
+                options.includeIndex === true
+                  ? await FileSystem.readFile(index)
+                  : null,
+            }
+          } finally {
+            await FileSystem.rm(directory, { recursive: true, force: true })
+          }
+        },
+        repositoryAssistedCommitDiffDriver: async (
+          path: string,
+          entryPath: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const run = async (
+            args: string[],
+            stdin?: string,
+            successExitCodes?: Set<number>
+          ) =>
+            (await interceptingGitExec(actualExec)(args, path, {
+              stdin,
+              successExitCodes,
+              env: environment,
+            } as never)) as Dugite.IGitStringResult
+          const attributes = await run(
+            ['check-attr', '-z', '--stdin', 'diff'],
+            `${entryPath}\0`
+          )
+          const attribute = attributes.stdout.split('\0')[2]
+          const exists = async (driver: string) => {
+            const result = await run(
+              ['config', '--get', `diff.${driver}.textconv`],
+              undefined,
+              new Set([0, 1])
+            )
+            return result.exitCode === 0
+          }
+          if (
+            attribute !== undefined &&
+            ['set', 'unset', 'unspecified'].includes(attribute) &&
+            (await exists(attribute))
+          ) {
+            return { kind: 'ambiguous-sentinel' }
+          }
+          const driver =
+            attribute === undefined ||
+            attribute === 'unspecified' ||
+            attribute === 'set'
+              ? 'default'
+              : attribute
+          if (await exists(driver)) {
+            return { kind: 'textconv' }
+          }
+          if (driver !== 'default' && (await exists('default'))) {
+            return { kind: 'fallback-textconv' }
+          }
+          return { kind: 'safe' }
+        },
+        repositoryAssistedCommitPushPaths: async (
+          path: string,
+          branchRef: string,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const run = async (args: string[]) => {
+            const result = (await interceptingGitExec(actualExec)(args, path, {
+              env: { GIT_CONFIG: undefined, ...environment },
+            } as never)) as Dugite.IGitStringResult
+            return result.stdout.replace(/\r?\n$/, '')
+          }
+          const gitPath = (name: string) => [
+            'rev-parse',
+            '--path-format=absolute',
+            '--git-path',
+            name,
+          ]
+          const [
+            gitDirectory,
+            config,
+            commonDirectory,
+            branch,
+            packedRefs,
+            shallow,
+            grafts,
+            replace,
+          ] = await Promise.all([
+            run(['rev-parse', '--absolute-git-dir']),
+            run(gitPath('config')),
+            run(['rev-parse', '--path-format=absolute', '--git-common-dir']),
+            run(gitPath(branchRef)),
+            run(gitPath('packed-refs')),
+            run(gitPath('shallow')),
+            run(gitPath('info/grafts')),
+            run(gitPath('refs/replace')),
+          ])
+          return {
+            gitDirectory,
+            config,
+            commonDirectory,
+            branch,
+            packedRefs,
+            shallow,
+            grafts,
+            replace,
+          }
+        },
+        repositoryAssistedCommitPushConfiguration: async (path: string) => {
+          const result = (await interceptingGitExec(actualExec)(
+            ['config', '--null', '--list', '--show-origin', '--includes'],
+            path,
+            { env: { GIT_CONFIG: undefined } } as never
+          )) as Dugite.IGitStringResult
+          const fields = result.stdout.split('\0').slice(0, -1)
+          if (fields.length % 2 !== 0) {
+            throw new Error('Git returned incomplete push configuration')
+          }
+          const entries: Array<{
+            origin: string
+            key: string
+            value: string
+          }> = []
+          for (let index = 0; index < fields.length; index += 2) {
+            const entry = fields[index + 1]
+            const separator = entry.indexOf('\n')
+            entries.push({
+              origin: fields[index],
+              key: separator === -1 ? entry : entry.slice(0, separator),
+              value: separator === -1 ? '' : entry.slice(separator + 1),
+            })
+          }
+          return entries
+        },
+        repositoryAssistedCommitConfigValues: async (
+          path: string,
+          key: string
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            ['config', '--null', '--get-all', '--', key],
+            path,
+            {
+              successExitCodes: new Set([0, 1]),
+              env: { GIT_CONFIG: undefined },
+            } as never
+          )) as Dugite.IGitStringResult
+          return result.exitCode === 1
+            ? []
+            : result.stdout.split('\0').slice(0, -1)
+        },
+        repositoryAssistedCommitRemotePushUrls: async (
+          path: string,
+          remote: string,
+          all: boolean,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const args = ['remote', 'get-url', '--push']
+          if (all) args.push('--all')
+          args.push('--', remote)
+          const result = (await interceptingGitExec(actualExec)(args, path, {
+            successExitCodes: new Set([0, 2]),
+            env: { GIT_CONFIG: undefined, ...environment },
+          } as never)) as Dugite.IGitStringResult
+          return {
+            exitCode: result.exitCode,
+            stdout: result.stdout,
+            stderr: result.stderr,
+          }
+        },
+        repositoryAssistedCommitAttributeSource: async (
+          path: string,
+          variable: 'GIT_ATTR_SYSTEM' | 'GIT_ATTR_GLOBAL',
+          environment?: Record<string, string | undefined>
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            ['var', variable],
+            path,
+            {
+              successExitCodes: new Set([0, 1]),
+              env: { GIT_CONFIG: undefined, ...environment },
+            } as never
+          )) as Dugite.IGitStringResult
+          return {
+            exitCode: result.exitCode,
+            stdout: result.stdout,
+            stderr: result.stderr,
+          }
+        },
+        repositoryAssistedCommitConfigPath: async (
+          path: string,
+          variable: 'GIT_CONFIG_SYSTEM' | 'GIT_CONFIG_GLOBAL'
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            ['var', variable],
+            path,
+            { env: { GIT_CONFIG: undefined } } as never
+          )) as Dugite.IGitStringResult
+          return result.stdout
+        },
+        repositoryAssistedCommitRefFormat: async (
+          path: string,
+          reference: string
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            ['check-ref-format', reference],
+            path,
+            { successExitCodes: new Set([0, 1]) } as never
+          )) as Dugite.IGitStringResult
+          return result.exitCode === 0
+        },
+        repositoryAssistedCommitStagedConfigValues: async (
+          path: string,
+          key: string,
+          input: Buffer,
+          environment?: Record<string, string | undefined>
+        ) => {
+          const result = (await interceptingGitExec(actualExec)(
+            [
+              'config',
+              '--no-includes',
+              '--null',
+              '--file',
+              '-',
+              '--get-all',
+              '--',
+              key,
+            ],
+            path,
+            {
+              stdin: input,
+              env: { GIT_CONFIG: undefined, ...environment },
+            } as never
+          )) as Dugite.IGitStringResult
+          return result.stdout.length === 0
+            ? []
+            : result.stdout.split('\0').slice(0, -1)
+        },
+        repositoryLastFetch: async (path: string) => {
+          const gitDirResult = await actualExec(
+            ['rev-parse', '--absolute-git-dir'],
+            path
+          )
+          if (gitDirResult.exitCode !== 0) return { kind: 'unavailable' }
+          try {
+            const metadata = await FileSystem.stat(
+              join(gitDirResult.stdout.trim(), 'FETCH_HEAD')
+            )
+            if (metadata.size === 0) return { kind: 'empty' }
+            return { kind: 'fetched', time: Math.floor(metadata.mtimeMs) }
+          } catch {
+            return { kind: 'unavailable' }
+          }
+        },
+        repositoryEffectiveGitIdentity: async (
+          path: string,
+          role: 'author' | 'committer'
+        ) => {
+          const result = await actualExec(
+            [
+              'var',
+              role === 'author' ? 'GIT_AUTHOR_IDENT' : 'GIT_COMMITTER_IDENT',
+            ],
+            path,
+            { successExitCodes: new Set([0, 128]) } as never
+          )
+          return result.exitCode === 0 ? result.stdout : null
+        },
+        repositoryWorktrees: async (path: string) => {
+          const head = await actualExec(
+            ['rev-parse', '--verify', '--quiet', 'HEAD'],
+            path,
+            { successExitCodes: new Set([0, 1]) } as never
+          )
+          const symbolic = await actualExec(
+            ['symbolic-ref', '--quiet', '--short', 'HEAD'],
+            path,
+            { successExitCodes: new Set([0, 1]) } as never
+          )
+          return [
+            {
+              path,
+              head: head.exitCode === 0 ? head.stdout.trim() : '0'.repeat(40),
+              branch: symbolic.exitCode === 0 ? symbolic.stdout.trim() : null,
+              isDetached: symbolic.exitCode !== 0,
+              type: 'main',
+              isLocked: false,
+              isPrunable: false,
+            },
+          ]
+        },
+        repositoryGitReadSetting: async (
+          path: string,
+          key: string,
+          onlyLocal: boolean,
+          canonicalBool: boolean
+        ) => {
+          const result = await actualExec(
+            [
+              'config',
+              ...(onlyLocal ? ['--local'] : []),
+              ...(canonicalBool ? ['--type=bool'] : []),
+              '--get',
+              key,
+            ],
+            path,
+            { successExitCodes: new Set([0, 1]) } as never
+          )
+          return result.exitCode === 0 ? result.stdout.trimEnd() : null
+        },
+        repositoryWorkingFileMetadataVersions: async (
+          path: string,
+          paths: ReadonlyArray<string>
+        ) =>
+          Promise.all(
+            paths.map(async file => {
+              try {
+                const metadata = await FileSystem.lstat(join(path, file), {
+                  bigint: true,
+                })
+                return [
+                  metadata.dev,
+                  metadata.ino,
+                  metadata.mode,
+                  metadata.size,
+                  metadata.mtimeNs,
+                  metadata.ctimeNs,
+                ].join(':')
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                  return null
+                }
+                throw error
+              }
+            })
+          ),
+        repositoryAssistedCommitConfig: async (path: string) => {
+          const result = await actualExec(
+            ['config', '--null', '--list', '--includes'],
+            path,
+            {
+              env: {
+                GIT_CONFIG: undefined,
+                GIT_CONFIG_COUNT: '0',
+                GIT_CONFIG_PARAMETERS: '',
+              },
+            } as never
+          )
+          if (result.exitCode !== 0) {
+            throw new Error('Cannot capture Git configuration')
+          }
+          return result.stdout
+            .split('\0')
+            .filter(item => item.length > 0)
+            .flatMap(item => {
+              const delimiter = item.indexOf('\n')
+              const key = delimiter === -1 ? item : item.slice(0, delimiter)
+              const value = delimiter === -1 ? null : item.slice(delimiter + 1)
+              const firstDot = key.indexOf('.')
+              const lastDot = key.lastIndexOf('.')
+              if (firstDot === -1 || lastDot === -1) {
+                throw new Error('configuration key has no section')
+              }
+              const section = key.slice(0, firstDot)
+              if (
+                section.toLowerCase() === 'include' ||
+                section.toLowerCase() === 'includeif'
+              ) {
+                return []
+              }
+              return [
+                {
+                  section,
+                  subsection:
+                    firstDot === lastDot
+                      ? null
+                      : key.slice(firstDot + 1, lastDot),
+                  name: key.slice(lastDot + 1),
+                  value,
+                },
+              ]
+            })
+        },
+        repositoryAssistedCommitRefs: async (path: string) => {
+          const result = await actualExec(
+            ['for-each-ref', '--format=%(objectname)%00%(refname)%00%(symref)'],
+            path
+          )
+          if (result.exitCode !== 0) {
+            throw new Error('Cannot capture repository references')
+          }
+          return result.stdout
+            .replace(/\n$/, '')
+            .split('\n')
+            .filter(row => row.length > 0)
+            .map(row => {
+              const [objectId, name, target] = row.split('\0')
+              return { objectId, name, target: target || null }
+            })
+        },
+        repositoryAssistedCommitIndexEntries: async (path: string) => {
+          const result = await actualExec(['ls-files', '--stage', '-z'], path, {
+            encoding: 'buffer',
+          } as never)
+          if (result.exitCode !== 0) {
+            throw new Error('Cannot capture index entries')
+          }
+          return Buffer.isBuffer(result.stdout)
+            ? result.stdout
+            : Buffer.from(result.stdout)
+        },
+        repositoryAssistedCommitSafety: async (path: string) => {
+          const replacements = await actualExec(['replace', '--list'], path)
+          if (replacements.exitCode !== 0) {
+            throw new Error('Cannot inspect replacement refs')
+          }
+          if (replacements.stdout.length > 0) {
+            return {
+              kind: 'invalid',
+              message:
+                'Assisted commits do not support replacement refs or grafted history',
+            }
+          }
+          const gitDirResult = await actualExec(
+            ['rev-parse', '--absolute-git-dir'],
+            path
+          )
+          const gitDir = gitDirResult.stdout.trim()
+          const exists = async (name: string) => {
+            try {
+              await FileSystem.lstat(join(gitDir, name))
+              return true
+            } catch {
+              return false
+            }
+          }
+          if (await exists('info/grafts')) {
+            return {
+              kind: 'invalid',
+              message:
+                'Assisted commits do not support replacement refs or grafted history',
+            }
+          }
+          for (const name of [
+            'MERGE_HEAD',
+            'CHERRY_PICK_HEAD',
+            'REVERT_HEAD',
+            'rebase-merge',
+            'rebase-apply',
+            'sequencer',
+            'BISECT_LOG',
+          ]) {
+            if (await exists(name)) {
+              return {
+                kind: 'invalid',
+                message: `Cannot create assisted commits during a Git operation (${name})`,
+              }
+            }
+          }
+          const conflicts = await actualExec(
+            ['ls-files', '--unmerged', '-z'],
+            path
+          )
+          if (conflicts.exitCode !== 0) {
+            throw new Error('Cannot inspect unresolved index entries')
+          }
+          if (conflicts.stdout.length > 0) {
+            return {
+              kind: 'invalid',
+              message: 'The real index contains unresolved conflicts',
+            }
+          }
+          return { kind: 'ok' }
+        },
+        repositoryRendererWorkingDiff: async (
+          path: string,
+          file: string,
+          base: 'head' | 'index' | 'empty',
+          hideWhitespace: boolean,
+          noTextconv: boolean
+        ) => {
+          const common = [
+            'diff',
+            ...(noTextconv ? ['--no-textconv'] : []),
+            ...(hideWhitespace ? ['-w'] : []),
+            '--no-ext-diff',
+            '--patch-with-raw',
+            '-z',
+            '--no-color',
+          ]
+          if (base === 'empty') {
+            let input: Buffer
+            try {
+              input = await FileSystem.readFile(join(path, file))
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'EISDIR') {
+                return { stdout: '', stderr: '' }
+              }
+              throw error
+            }
+            const empty = await actualExec(
+              [...common, '--no-index', '--', '/dev/null', '-'],
+              path,
+              {
+                encoding: 'buffer',
+                stdin: input,
+                successExitCodes: new Set([0, 1]),
+              } as never
+            )
+            const emptyBytes = (value: string | Buffer) =>
+              Buffer.isBuffer(value) ? value : Buffer.from(value)
+            return {
+              stdout: emptyBytes(empty.stdout).toString('base64'),
+              stderr: emptyBytes(empty.stderr).toString('base64'),
+            }
+          }
+          const result = await actualExec(
+            [...common, ...(base === 'head' ? ['HEAD'] : []), '--', file],
+            path,
+            { encoding: 'buffer' } as never
+          )
+          const bytes = (value: string | Buffer) =>
+            Buffer.isBuffer(value) ? value : Buffer.from(value)
+          return {
+            stdout: bytes(result.stdout).toString('base64'),
+            stderr: bytes(result.stderr).toString('base64'),
+          }
+        },
+        repositorySafeFetchRemotes: async (path: string) => {
+          const result = await actualExec(['remote', '-v'], path)
+          if (result.exitCode !== 0) return null
+          const remotes = new Map<string, string>()
+          for (const line of result.stdout.split('\n')) {
+            const match = /^([^\s]+)\s+([^\s]+) \(fetch\)$/.exec(line)
+            if (match !== null) remotes.set(match[1], match[2])
+          }
+          return [...remotes].map(([name, url]) => ({ name, url }))
+        },
+        repositoryAssistedCommitRealpath: async (
+          _repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          try {
+            return await fs.realpath(path)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitStat: async (_repo: string, path: string) => {
+          const fs = await hostPromises()
+          try {
+            const meta = await fs.lstat(path, { bigint: true })
+            return {
+              dev: Number(meta.dev),
+              ino: Number(meta.ino),
+              mode: Number(meta.mode),
+              size: Number(meta.size),
+              nlink: Number(meta.nlink),
+              mtimeMs: Number(meta.mtimeNs / 1_000_000n),
+              ctimeMs: Number(meta.ctimeNs / 1_000_000n),
+              isFile: meta.isFile(),
+              isDirectory: meta.isDirectory(),
+              isSymlink: meta.isSymbolicLink(),
+            }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitReadFile: async (
+          _repo: string,
+          path: string,
+          maxBytes: number
+        ) => {
+          const fs = await hostPromises()
+          let handle: Awaited<ReturnType<typeof fs.open>>
+          try {
+            handle = await fs.open(path, 'r')
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+          try {
+            const meta = await handle.stat()
+            if (!meta.isFile()) {
+              throw new Error('not a regular file')
+            }
+            if (meta.size > maxBytes) {
+              throw new Error('file exceeds read limit')
+            }
+            const buffer = Buffer.alloc(meta.size)
+            await handle.read(buffer, 0, meta.size, 0)
+            return buffer
+          } finally {
+            await handle.close()
+          }
+        },
+        repositoryAssistedCommitReadLink: async (
+          _repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          try {
+            return Buffer.from(await fs.readlink(path), 'utf8')
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitVerifiedRead: async (
+          _repo: string,
+          path: string,
+          maxBytes: number
+        ) => hostVerifiedRead(path, maxBytes),
+        repositoryAssistedCommitVerifiedReadMany: async (
+          _repo: string,
+          paths: ReadonlyArray<string>,
+          maxBytes: number
+        ) => {
+          const results = []
+          for (const path of paths) {
+            results.push(await hostVerifiedRead(path, maxBytes))
+          }
+          return results
+        },
+        repositoryAssistedCommitWorkspaceCreate: async () => {
+          const fs = await hostPromises()
+          const os = await import('os')
+          const pathMod = await import('path')
+          const dir = await fs.mkdtemp(
+            pathMod.join(os.tmpdir(), 'desktop-assisted-commit-')
+          )
+          const meta = await fs.lstat(dir, { bigint: true })
+          return {
+            path: dir,
+            stat: {
+              dev: Number(meta.dev),
+              ino: Number(meta.ino),
+              mode: Number(meta.mode),
+              size: Number(meta.size),
+              nlink: Number(meta.nlink),
+              mtimeMs: Number(meta.mtimeNs / 1_000_000n),
+              ctimeMs: Number(meta.ctimeNs / 1_000_000n),
+              isFile: meta.isFile(),
+              isDirectory: meta.isDirectory(),
+              isSymlink: meta.isSymbolicLink(),
+            },
+          }
+        },
+        repositoryAssistedCommitWorkspaceRemove: async (
+          _repo: string,
+          path: string,
+          dev: number,
+          ino: number
+        ) => {
+          const fs = await hostPromises()
+          let meta
+          try {
+            meta = await fs.lstat(path, { bigint: true })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return
+            }
+            throw error
+          }
+          if (
+            !meta.isDirectory() ||
+            Number(meta.dev) !== dev ||
+            Number(meta.ino) !== ino
+          ) {
+            throw new Error(
+              'Private snapshot directory ownership cannot be verified'
+            )
+          }
+          await fs.rm(path, { recursive: true, force: true })
+        },
+        repositoryAssistedCommitRename: async (
+          _repo: string,
+          from: string,
+          to: string
+        ) => {
+          const fs = await hostPromises()
+          await fs.rename(from, to)
+        },
+        repositoryAssistedCommitUnlink: async (_repo: string, path: string) => {
+          const fs = await hostPromises()
+          try {
+            await fs.unlink(path)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitReadDir: async (
+          _repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          try {
+            const entries = await fs.readdir(path)
+            return [...entries].sort()
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return null
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitPushParentsVerify: async (
+          _repo: string,
+          paths: ReadonlyArray<string>
+        ) => {
+          const fs = await hostPromises()
+          for (const path of paths) {
+            let meta
+            try {
+              meta = await fs.lstat(path)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                continue
+              }
+              throw error
+            }
+            if (!meta.isDirectory() || meta.isSymbolicLink()) {
+              return { kind: 'unsafe', path }
+            }
+          }
+          return { kind: 'ok' }
+        },
+        repositoryAssistedCommitPushDirectoryScan: async (
+          _repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          const pending = [path]
+          let inspected = 0
+          while (pending.length > 0) {
+            const current = pending.pop()!
+            inspected += 1
+            if (inspected > 100_000) {
+              return { kind: 'mismatch', path: current }
+            }
+            let meta
+            try {
+              meta = await fs.lstat(current)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                continue
+              }
+              return { kind: 'mismatch', path: current }
+            }
+            if (!meta.isDirectory() || meta.isSymbolicLink()) {
+              return { kind: 'mismatch', path: current }
+            }
+            let children
+            try {
+              children = await fs.readdir(current)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                continue
+              }
+              return { kind: 'mismatch', path: current }
+            }
+            for (const child of children) {
+              inspected += 1
+              if (inspected > 100_000) {
+                return { kind: 'mismatch', path: current }
+              }
+              pending.push(join(current, child))
+            }
+          }
+          return { kind: 'ok' }
+        },
+        repositoryAssistedCommitSelectedFileState: async (
+          repo: string,
+          path: string
+        ) => {
+          const fs = await hostPromises()
+          const relative = path
+          const parts = relative.split('/')
+          if (
+            parts.length === 0 ||
+            relative.startsWith('/') ||
+            relative.includes('\0') ||
+            parts.some(
+              part =>
+                part === '' ||
+                part === '.' ||
+                part === '..' ||
+                part.toLowerCase() === '.git'
+            )
+          ) {
+            return {
+              kind: 'unsafe',
+              message: 'Unsafe repository-relative selected path',
+            }
+          }
+          let parent = repo
+          for (const part of parts.slice(0, -1)) {
+            parent = join(parent, part)
+            let meta
+            try {
+              meta = await fs.lstat(parent)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                return { kind: 'missing' }
+              }
+              throw error
+            }
+            if (!meta.isDirectory() || meta.isSymbolicLink()) {
+              return {
+                kind: 'unsafe',
+                message:
+                  'Selected path has a non-directory or symlink ancestor',
+              }
+            }
+          }
+          const absolute = join(repo, relative)
+          let before
+          try {
+            before = await fs.lstat(absolute, { bigint: true })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return { kind: 'missing' }
+            }
+            throw error
+          }
+          const execMode = Number(before.mode & 0o111n)
+          if (before.isDirectory()) {
+            return { kind: 'directory', mode: execMode }
+          }
+          const isSymlink = before.isSymbolicLink()
+          if (!before.isFile() && !isSymlink) {
+            return {
+              kind: 'unsafe',
+              message: 'Selected path is not a regular file or symlink',
+            }
+          }
+          let bytes: Buffer
+          if (isSymlink) {
+            bytes = Buffer.from(await fs.readlink(absolute), 'utf8')
+          } else {
+            try {
+              bytes = await fs.readFile(absolute)
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                return { kind: 'missing' }
+              }
+              throw error
+            }
+          }
+          let after
+          try {
+            after = await fs.lstat(absolute, { bigint: true })
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return { kind: 'missing' }
+            }
+            throw error
+          }
+          const identitySame =
+            after.dev === before.dev &&
+            after.ino === before.ino &&
+            after.mode === before.mode &&
+            after.size === before.size &&
+            after.mtimeNs === before.mtimeNs &&
+            after.ctimeNs === before.ctimeNs
+          if (!identitySame) {
+            return {
+              kind: 'changed',
+              message: 'Selected file changed while being captured',
+            }
+          }
+          return {
+            kind: isSymlink ? 'symlink' : 'file',
+            mode: execMode,
+            bytesBase64: bytes.toString('base64'),
+            dev: Number(before.dev),
+            ino: Number(before.ino),
+            mtimeMs: Number(before.mtimeNs / 1_000_000n),
+            ctimeMs: Number(before.ctimeNs / 1_000_000n),
+          }
+        },
+        repositoryAssistedCommitSelectedFilesVerify: async (
+          repo: string,
+          files: ReadonlyArray<{
+            readonly path: string
+            readonly expected: {
+              readonly kind: string
+              readonly mode: number
+              readonly dev: number
+              readonly ino: number
+              readonly mtimeMs: number
+              readonly ctimeMs: number
+            }
+          }>
+        ) => {
+          const fs = await hostPromises()
+          for (const file of files) {
+            const relative = file.path
+            const parts = relative.split('/')
+            if (
+              parts.length === 0 ||
+              relative.startsWith('/') ||
+              relative.includes('\0') ||
+              parts.some(
+                part =>
+                  part === '' ||
+                  part === '.' ||
+                  part === '..' ||
+                  part.toLowerCase() === '.git'
+              )
+            ) {
+              return { kind: 'unsafe', path: relative }
+            }
+            const absolute = join(repo, relative)
+            let current
+            try {
+              current = await fs.lstat(absolute, { bigint: true })
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                if (file.expected.kind === 'missing') {
+                  continue
+                }
+                return { kind: 'mismatch', path: relative }
+              }
+              throw error
+            }
+            const execMode = Number(current.mode & 0o111n)
+            const matches =
+              file.expected.kind === 'missing'
+                ? false
+                : file.expected.kind === 'directory'
+                  ? current.isDirectory() &&
+                    !current.isSymbolicLink() &&
+                    execMode === file.expected.mode
+                  : file.expected.kind === 'file' ||
+                      file.expected.kind === 'symlink'
+                    ? (file.expected.kind === 'symlink'
+                        ? current.isSymbolicLink()
+                        : current.isFile() && !current.isSymbolicLink()) &&
+                      execMode === file.expected.mode &&
+                      Number(current.dev) === file.expected.dev &&
+                      Number(current.ino) === file.expected.ino &&
+                      Number(current.mtimeNs / 1_000_000n) ===
+                        file.expected.mtimeMs &&
+                      Number(current.ctimeNs / 1_000_000n) ===
+                        file.expected.ctimeMs
+                    : false
+            if (!matches) {
+              return { kind: 'mismatch', path: relative }
+            }
+          }
+          return { kind: 'ok' }
+        },
+        repositoryAssistedCommitFenceCapture: async (
+          repo: string,
+          paths: ReadonlyArray<string>,
+          mode: 'versions' | 'mutable_file' | 'mutable_tree' | 'object_tree',
+          budget = 4096
+        ) => fenceCapture(repo, paths, mode, budget),
+        repositoryAssistedCommitFenceVerify: async (
+          repo: string,
+          fenceId: string
+        ) => {
+          const fence = assistedCommitFences.get(fenceId)
+          if (fence === undefined || fence.repository !== repo) {
+            throw new Error('Unknown or released fence')
+          }
+          try {
+            await fenceVerify(fence)
+            return null
+          } catch (error) {
+            if (
+              (error as { fenceMismatchPath?: string }).fenceMismatchPath !==
+              undefined
+            ) {
+              return (error as { fenceMismatchPath: string }).fenceMismatchPath
+            }
+            throw error
+          }
+        },
+        repositoryAssistedCommitFenceVerifyMany: async (
+          repo: string,
+          fenceIds: ReadonlyArray<string>
+        ) => {
+          if (fenceIds.length > 65536) {
+            throw new Error('Too many fence preconditions')
+          }
+          const fences = fenceIds.map(id => {
+            const fence = assistedCommitFences.get(id)
+            if (fence === undefined || fence.repository !== repo) {
+              throw new Error('Unknown or released fence')
+            }
+            return fence
+          })
+          for (const fence of fences) {
+            try {
+              await fenceVerify(fence)
+            } catch (error) {
+              const mismatch = (error as { fenceMismatchPath?: string })
+                .fenceMismatchPath
+              if (mismatch !== undefined) {
+                return mismatch
+              }
+              throw error
+            }
+          }
+          return null
+        },
+        repositoryAssistedCommitFenceRelease: async (
+          repo: string,
+          fenceId: string
+        ) => {
+          const fence = assistedCommitFences.get(fenceId)
+          if (fence !== undefined) {
+            if (fence.repository !== repo) {
+              throw new Error('Fence belongs to another repository')
+            }
+            assistedCommitFences.delete(fenceId)
+          }
+        },
+        repositoryAssistedCommitLockAcquire: async (
+          _repo: string,
+          path: string,
+          mode?: number,
+          createParent = false
+        ) => {
+          const fs = await hostPromises()
+          if (createParent) {
+            const parent = path.slice(0, path.lastIndexOf('/'))
+            if (parent !== '') {
+              await fs.mkdir(parent, { recursive: true })
+            }
+          }
+          const handle = await fs.open(path, 'wx', mode ?? 0o666)
+          try {
+            const meta = await handle.stat()
+            const dev = meta.dev
+            const ino = meta.ino
+            const lockId = nextLockId++
+            assistedCommitLocks.set(lockId, {
+              path,
+              dev,
+              ino,
+              handle,
+              consumed: false,
+            })
+            return { lockId, dev, ino, mode: meta.mode & 0o777 }
+          } catch (error) {
+            await handle.close()
+            await fs.unlink(path).catch(() => {})
+            throw error
+          }
+        },
+        repositoryAssistedCommitLockRelease: async (
+          _repo: string,
+          lockId: number,
+          closeOnly = false
+        ) => {
+          const entry = lockEntry(lockId)
+          const handle = entry.handle
+          entry.handle = null
+          await handle?.close()
+          if (closeOnly) {
+            return
+          }
+          if (entry.consumed) {
+            assistedCommitLocks.delete(lockId)
+            return
+          }
+          const identity = await lockStatIdentity(entry.path)
+          if (identity === null) {
+            entry.consumed = true
+            assistedCommitLocks.delete(lockId)
+            throw new Error(
+              `ENOENT: no such file or directory, lstat '${entry.path}'`
+            )
+          }
+          if (identity.dev !== entry.dev || identity.ino !== entry.ino) {
+            entry.consumed = true
+            assistedCommitLocks.delete(lockId)
+            throw new Error(`Owned file lock was replaced: ${entry.path}`)
+          }
+          const fs = await hostPromises()
+          // A failed unlink retains the registry entry so a later retry can
+          // finish the release, matching the pre-host lock behavior.
+          await fs.unlink(entry.path)
+          entry.consumed = true
+          assistedCommitLocks.delete(lockId)
+        },
+        repositoryAssistedCommitLockConsume: async (
+          _repo: string,
+          lockId: number
+        ) => {
+          const entry = lockEntry(lockId)
+          entry.consumed = true
+          if (entry.handle === null) {
+            assistedCommitLocks.delete(lockId)
+          }
+        },
+        repositoryAssistedCommitLockWrite: async (
+          _repo: string,
+          lockId: number,
+          write: {
+            readonly data?: Uint8Array
+            readonly chmod?: number
+            readonly atimeMs?: number
+            readonly mtimeMs?: number
+            readonly sync?: boolean
+          }
+        ) => {
+          const entry = lockEntry(lockId)
+          const handle = entry.handle
+          if (handle === null || handle === undefined) {
+            throw new Error('EBADF: lock descriptor is closed')
+          }
+          if (write.data !== undefined) {
+            await handle.write(write.data)
+          }
+          if (write.chmod !== undefined) {
+            await handle.chmod(write.chmod)
+          }
+          if (write.atimeMs !== undefined || write.mtimeMs !== undefined) {
+            if (
+              write.atimeMs === undefined ||
+              write.mtimeMs === undefined ||
+              !Number.isFinite(write.atimeMs) ||
+              !Number.isFinite(write.mtimeMs)
+            ) {
+              throw new Error(
+                'lock timestamps require both atime_ms and mtime_ms'
+              )
+            }
+            await handle.utimes(write.atimeMs / 1000, write.mtimeMs / 1000)
+          }
+          if (write.sync === true) {
+            await handle.sync()
+          }
+        },
+        repositoryAssistedCommitInstallFile: async (
+          _repo: string,
+          lockId: number,
+          targetPath: string,
+          expectedPreState: 'unchanged' | 'may_exist' | 'missing'
+        ) => {
+          const entry = lockEntry(lockId)
+          const fs = await hostPromises()
+          const identity = await lockStatIdentity(entry.path)
+          if (identity === null) {
+            entry.consumed = true
+            throw new Error(
+              `ENOENT: no such file or directory, lstat '${entry.path}'`
+            )
+          }
+          if (identity.dev !== entry.dev || identity.ino !== entry.ino) {
+            entry.consumed = true
+            throw new Error(`Owned file lock was replaced: ${entry.path}`)
+          }
+          if (expectedPreState === 'unchanged') {
+            await fs.lstat(targetPath)
+          } else if (expectedPreState === 'missing') {
+            let exists = true
+            try {
+              await fs.lstat(targetPath)
+            } catch (error) {
+              if (hostCode(error) === 'ENOENT') {
+                exists = false
+              } else {
+                throw error
+              }
+            }
+            if (exists) {
+              throw new Error(
+                `EEXIST: install target already exists: ${targetPath}`
+              )
+            }
+          }
+          const handle = entry.handle
+          entry.handle = null
+          await handle?.close()
+          await fs.rename(entry.path, targetPath)
+          entry.consumed = true
+          assistedCommitLocks.delete(lockId)
+        },
+        repositoryAssistedCommitInitializePrivate: async (
+          repo: string,
+          input: {
+            readonly directory: string
+            readonly workTree: string
+            readonly headBase64: string
+            readonly indexPath: string
+            readonly passthrough?: Record<string, string | undefined>
+            readonly externalAttributesBase64?: string
+          }
+        ) => {
+          // Without renderer-resolved attribute bytes the host resolves them
+          // through `git var`; keep that path on the real backend.
+          if (input.externalAttributesBase64 === undefined) {
+            return rustClient.repositoryAssistedCommitInitializePrivate(
+              repo,
+              input
+            )
+          }
+          const fs = await hostPromises()
+          const pathMod = await import('path')
+          const invalid = (message: string) => ({
+            kind: 'invalid' as const,
+            message,
+          })
+          const directory = input.directory
+          if (
+            directory.length === 0 ||
+            directory.length > 65536 ||
+            directory.includes('\0') ||
+            !pathMod.isAbsolute(directory)
+          ) {
+            return invalid('invalid private directory')
+          }
+          let dirStat
+          try {
+            dirStat = await fs.stat(directory)
+          } catch {
+            return invalid('private directory must exist')
+          }
+          if (!dirStat.isDirectory()) {
+            return invalid('private directory must exist')
+          }
+          if ((await fs.readdir(directory)).length !== 0) {
+            return invalid('private directory must be empty')
+          }
+          const workTree = input.workTree
+          if (
+            workTree.length === 0 ||
+            workTree.length > 65536 ||
+            workTree.includes('\0') ||
+            !pathMod.isAbsolute(workTree)
+          ) {
+            return invalid('invalid work tree')
+          }
+          const [canonicalWorkTree, canonicalRepo] = await Promise.all([
+            fs.realpath(workTree),
+            fs.realpath(repo),
+          ])
+          if (canonicalWorkTree !== canonicalRepo) {
+            return invalid('work tree does not match the repository')
+          }
+          const indexPath = input.indexPath
+          if (
+            indexPath.length === 0 ||
+            indexPath.length > 65536 ||
+            indexPath.includes('\0') ||
+            !pathMod.isAbsolute(indexPath) ||
+            pathMod.dirname(indexPath) !== directory
+          ) {
+            return invalid(
+              'private index path must live inside the private directory'
+            )
+          }
+          const head = Buffer.from(input.headBase64, 'base64')
+          if (head.length > 1024 * 1024) {
+            return invalid('private HEAD exceeds the size limit')
+          }
+          const PASSTHROUGH_KEYS = new Set([
+            'GIT_AUTHOR_NAME',
+            'GIT_AUTHOR_EMAIL',
+            'GIT_AUTHOR_DATE',
+            'GIT_COMMITTER_NAME',
+            'GIT_COMMITTER_EMAIL',
+            'GIT_COMMITTER_DATE',
+            'GIT_SHALLOW_FILE',
+          ])
+          const passthrough = input.passthrough ?? {}
+          for (const [key, value] of Object.entries(passthrough)) {
+            if (!PASSTHROUGH_KEYS.has(key)) {
+              return invalid('unsupported private environment key')
+            }
+            if (
+              value !== undefined &&
+              (value.length > 65536 || value.includes('\0'))
+            ) {
+              return invalid('invalid private environment value')
+            }
+          }
+          const quoteConfig = (value: string) =>
+            value
+              .replace(/\\/g, '\\\\')
+              .replace(/"/g, '\\"')
+              .replace(/\n/g, '\\n')
+              .replace(/\t/g, '\\t')
+          const entryText = (
+            entries: ReadonlyArray<{
+              section: string
+              subsection: string | null
+              name: string
+              value: string | null
+            }>
+          ) => {
+            let text = ''
+            for (const entry of entries) {
+              text += `[${entry.section}`
+              if (entry.subsection !== null) {
+                text += ` "${quoteConfig(entry.subsection)}"`
+              }
+              text += `]\n\t${entry.name}`
+              if (entry.value !== null) {
+                text += ` = "${quoteConfig(entry.value)}"`
+              }
+              text += '\n'
+            }
+            return text
+          }
+          const writePrivateFile = async (
+            path: string,
+            bytes: Buffer | string
+          ) => {
+            const handle = await fs.open(path, 'w', 0o600)
+            try {
+              await handle.write(
+                Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
+              )
+            } finally {
+              await handle.close()
+            }
+          }
+          const readOptionalFile = async (path: string) => {
+            let meta
+            try {
+              meta = await fs.stat(path)
+            } catch (error) {
+              if (hostCode(error) === 'ENOENT') {
+                return null
+              }
+              throw error
+            }
+            if (!meta.isFile() || meta.size > 16 * 1024 * 1024) {
+              return null
+            }
+            return fs.readFile(path)
+          }
+          const active = backend()
+          const [
+            entries,
+            refEntries,
+            objects,
+            attributesPath,
+            hooksPath,
+            defaultShallow,
+          ] = await Promise.all([
+            active.repositoryAssistedCommitConfig(repo),
+            active.repositoryAssistedCommitRefs(repo),
+            active.repositoryAssistedCommitGitPath(repo, 'objects'),
+            active.repositoryAssistedCommitGitPath(repo, 'info/attributes'),
+            active.repositoryAssistedCommitGitPath(repo, 'hooks'),
+            active.repositoryAssistedCommitGitPath(repo, 'shallow'),
+          ])
+          const shallowSourceValue = passthrough['GIT_SHALLOW_FILE']
+          const shallowSource =
+            shallowSourceValue !== undefined && shallowSourceValue !== ''
+              ? pathMod.isAbsolute(shallowSourceValue)
+                ? shallowSourceValue
+                : join(repo, shallowSourceValue)
+              : defaultShallow
+          const [attributes, shallow] = await Promise.all([
+            readOptionalFile(attributesPath),
+            readOptionalFile(shallowSource),
+          ])
+          let text =
+            entryText(entries) +
+            '[core]\n\tbare = false\n\tsplitIndex = false\n\tfsmonitor = false\n\tuntrackedCache = false\n' +
+            '[extensions]\n\tworktreeConfig = false\n' +
+            '[gc]\n\tauto = 0\n\tautoDetach = false\n[maintenance]\n\tauto = false\n' +
+            `[core]\n\thooksPath = "${quoteConfig(hooksPath)}"\n`
+          await fs.mkdir(join(directory, 'refs'), { recursive: true })
+          await fs.mkdir(join(directory, 'info'), { recursive: true })
+          await writePrivateFile(join(directory, 'config'), text)
+          await writePrivateFile(join(directory, 'HEAD'), head)
+          let packedRefs = ''
+          for (const entry of refEntries) {
+            const sha = entry.objectId
+            const name = entry.name
+            const target = entry.target
+            const perWorktree = [
+              'refs/bisect/',
+              'refs/worktree/',
+              'refs/rewritten/',
+            ].some(prefix => name.startsWith(prefix))
+            if (target === null && !perWorktree) {
+              packedRefs += `${sha} ${name}\n`
+            } else {
+              const refPath = name
+                .split('/')
+                .reduce((p, part) => join(p, part), directory)
+              await fs.mkdir(pathMod.dirname(refPath), { recursive: true })
+              await writePrivateFile(
+                refPath,
+                target === null ? `${sha}\n` : `ref: ${target}\n`
+              )
+            }
+          }
+          await writePrivateFile(join(directory, 'packed-refs'), packedRefs)
+          await writePrivateFile(join(directory, 'empty-config'), '')
+          if (attributes !== null) {
+            await writePrivateFile(
+              join(directory, 'info', 'attributes'),
+              attributes
+            )
+          }
+          if (shallow !== null) {
+            await writePrivateFile(join(directory, 'shallow'), shallow)
+          }
+          const emptyConfig = join(directory, 'empty-config')
+          const environment: Record<string, string | undefined> = {
+            GIT_DIR: directory,
+            GIT_COMMON_DIR: directory,
+            GIT_WORK_TREE: workTree,
+            GIT_INDEX_FILE: indexPath,
+            GIT_OBJECT_DIRECTORY: objects,
+            GIT_CONFIG_GLOBAL: emptyConfig,
+            GIT_CONFIG_SYSTEM: emptyConfig,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG: undefined,
+            GIT_CONFIG_COUNT: '0',
+            GIT_CONFIG_PARAMETERS: '',
+            GIT_AUTHOR_NAME: passthrough['GIT_AUTHOR_NAME'],
+            GIT_AUTHOR_EMAIL: passthrough['GIT_AUTHOR_EMAIL'],
+            GIT_AUTHOR_DATE: passthrough['GIT_AUTHOR_DATE'],
+            GIT_COMMITTER_NAME: passthrough['GIT_COMMITTER_NAME'],
+            GIT_COMMITTER_EMAIL: passthrough['GIT_COMMITTER_EMAIL'],
+            GIT_COMMITTER_DATE: passthrough['GIT_COMMITTER_DATE'],
+            GIT_LITERAL_PATHSPECS: '1',
+            GIT_SHALLOW_FILE: join(directory, 'shallow'),
+            GIT_NO_REPLACE_OBJECTS: '1',
+            GIT_GRAFT_FILE: join(directory, 'info', 'grafts'),
+          }
+          const externalAttributes = Buffer.from(
+            input.externalAttributesBase64,
+            'base64'
+          )
+          if (externalAttributes.length > 64 * 1024 * 1024) {
+            return invalid('external attributes exceed the size limit')
+          }
+          const externalAttributesPath = join(directory, 'external-attributes')
+          await writePrivateFile(externalAttributesPath, externalAttributes)
+          text += `[core]\n\tattributesFile = "${quoteConfig(externalAttributesPath)}"\n`
+          await writePrivateFile(join(directory, 'config'), text)
+          environment['GIT_ATTR_NOSYSTEM'] = '1'
+          return { kind: 'ok' as const, environment }
+        },
+        repositoryAssistedCommitIndexState: async (
+          repo: string,
+          path: string
+        ) => {
+          const gitPathResult = (await actualExec(
+            ['rev-parse', '--path-format=absolute', '--git-path', 'index'],
+            repo
+          )) as Dugite.IGitStringResult
+          if (gitPathResult.exitCode !== 0) {
+            return {
+              kind: 'invalid',
+              message: 'Cannot resolve the repository index',
+            }
+          }
+          const resolved = gitPathResult.stdout.trim()
+          if (resolve(path) !== resolve(resolved)) {
+            return {
+              kind: 'invalid',
+              message: 'index path does not match the repository index',
+            }
+          }
+          const fs = await hostPromises()
+          let meta
+          try {
+            // Plain lstat keeps fs-mock hooks live on the index path.
+            await fs.lstat(path)
+            meta = await fs.lstat(path, { bigint: true })
+          } catch (error) {
+            if (hostCode(error) === 'ENOENT') {
+              return { kind: 'ok', state: null }
+            }
+            throw error
+          }
+          if (!meta.isFile()) {
+            return {
+              kind: 'invalid',
+              message: 'The real Git index is not a regular file',
+            }
+          }
+          if (Number(meta.size) > 2 * 1024 * 1024 * 1024) {
+            throw new Error('Git index exceeds the assisted-commit read limit')
+          }
+          const bytes = await fs.readFile(path)
+          return {
+            kind: 'ok',
+            state: {
+              bytesBase64: bytes.toString('base64'),
+              mode: Number(meta.mode & 0o777n),
+              atimeMs: Number(meta.atimeNs / 1_000_000n),
+              mtimeMs: Number(meta.mtimeNs / 1_000_000n),
+            },
+          }
+        },
+        repositoryAssistedCommitHead: async (path: string) => {
+          const run = async (args: string[]) => actualExec(args, path)
+          const line = (value: string) => value.trimEnd()
+          const directory = await run(['rev-parse', '--absolute-git-dir'])
+          if (directory.exitCode !== 0) {
+            return { kind: 'invalid', message: 'Cannot read the Git directory' }
+          }
+          const top = await run(['rev-parse', '--show-toplevel'])
+          if (top.exitCode !== 0) {
+            return { kind: 'invalid', message: 'Cannot read the worktree root' }
+          }
+          const format = await run(['rev-parse', '--show-ref-format'])
+          if (format.exitCode !== 0) {
+            return { kind: 'invalid', message: 'Cannot read the ref format' }
+          }
+          const symbolic = await run([
+            'symbolic-ref',
+            '--quiet',
+            '--no-recurse',
+            'HEAD',
+          ])
+          const ref = symbolic.exitCode === 0 ? line(symbolic.stdout) : null
+          const tip = await run([
+            'rev-parse',
+            '--verify',
+            '--quiet',
+            '--end-of-options',
+            'HEAD^{commit}',
+          ])
+          const sha = tip.exitCode === 0 ? line(tip.stdout) : null
+          if (ref === null && sha === null) {
+            return {
+              kind: 'invalid',
+              message: 'An unborn detached HEAD cannot be committed',
+            }
+          }
+          const gitDir = line(directory.stdout)
+          const worktreeRoot = line(top.stdout)
+          const fs = await hostPromises()
+          const [canonicalGitDir, canonicalWorktreeRoot, headBytes] =
+            await Promise.all([
+              fs.realpath(gitDir),
+              fs.realpath(worktreeRoot),
+              fs.readFile(join(gitDir, 'HEAD')),
+            ])
+          return {
+            kind: 'ok',
+            gitDir,
+            worktreeRoot,
+            canonicalGitDir,
+            canonicalWorktreeRoot,
+            headBytesBase64: headBytes.toString('base64'),
+            refFormat: line(format.stdout),
+            ref,
+            sha,
+          }
+        },
+        repositoryRefLockContext: async (
+          path: string,
+          reference: string,
+          expectedValue: string
+        ) => {
+          const format = await actualExec(
+            ['rev-parse', '--show-ref-format'],
+            path
+          )
+          if (format.exitCode !== 0 || format.stdout.trim() !== 'files') {
+            throw new Error(
+              'Parent-owned ref locks require file-backed Git refs'
+            )
+          }
+          const names = reference === 'HEAD' ? ['HEAD'] : ['HEAD', reference]
+          const paths = []
+          for (const name of names) {
+            const output = await actualExec(
+              ['rev-parse', '--path-format=absolute', '--git-path', name],
+              path
+            )
+            if (output.exitCode !== 0) {
+              throw new Error('Cannot resolve ref lock path')
+            }
+            paths.push(output.stdout.trim())
+          }
+          const current = await actualExec(
+            [
+              'rev-parse',
+              '--verify',
+              '--quiet',
+              '--end-of-options',
+              `${reference}^{commit}`,
+            ],
+            path,
+            { successExitCodes: new Set([0, 1]) } as never
+          )
+          const actual =
+            current.exitCode === 0
+              ? current.stdout.trim()
+              : '0'.repeat(expectedValue.length)
+          return { paths, matches: actual === expectedValue }
+        },
+        repositoryProtectedResources: async (path: string) => {
+          const gitOutput = async (args: string[]) => {
+            const result = await actualExec(args, path)
+            if (result.exitCode !== 0) {
+              throw new Error(`Git resource discovery failed: ${result.stderr}`)
+            }
+            return result
+          }
+          const outputPath = (output: string) => output.replace(/\r?\n$/, '')
+          const directory = outputPath(
+            (await gitOutput(['rev-parse', '--absolute-git-dir'])).stdout
+          )
+          const common = outputPath(
+            (
+              await gitOutput([
+                'rev-parse',
+                '--path-format=absolute',
+                '--git-common-dir',
+              ])
+            ).stdout
+          )
+          const object = outputPath(
+            (
+              await gitOutput([
+                'rev-parse',
+                '--path-format=absolute',
+                '--git-path',
+                'objects',
+              ])
+            ).stdout
+          )
+          const alternates = await gitOutput([
+            '-c',
+            'core.quotePath=false',
+            'count-objects',
+            '-v',
+          ])
+          const objects = [object]
+          for (const line of alternates.stdout.split('\n')) {
+            if (line.startsWith('alternate: ')) {
+              objects.push(line.slice('alternate: '.length).replace(/\r$/, ''))
+            }
+          }
+          const original = [path, directory, common, ...objects]
+          const canonical = await Promise.all(
+            original.map(async value => await FileSystem.realpath(value))
+          )
+          return {
+            paths: [...original, ...canonical],
+            objectDirectories: objects,
+            objectRoutingDiagnostics: alternates.stderr
+              .split('\n')
+              .filter(
+                line =>
+                  line.length > 0 &&
+                  !line.startsWith('warning: garbage found: ')
+              )
+              .join('\n'),
+          }
+        },
+        canonicalMutationPath: (path: string) =>
+          rustClient.canonicalMutationPath(path),
+        repositoryRendererCommitDiff: async (
+          path: string,
+          revision: string,
+          file: string,
+          oldPath: string | undefined,
+          hideWhitespace: boolean
+        ) => {
+          const result = await actualExec(
+            [
+              '--literal-pathspecs',
+              'log',
+              ...(hideWhitespace ? ['-w'] : []),
+              '-m',
+              '-1',
+              '--first-parent',
+              '--patch-with-raw',
+              '--format=',
+              '-z',
+              '--no-color',
+              '--end-of-options',
+              revision,
+              '--',
+              file,
+              ...(oldPath === undefined ? [] : [oldPath]),
+            ],
+            path,
+            { encoding: 'buffer' } as never
+          )
+          if (result.exitCode !== 0) {
+            throw new Error(result.stderr.toString())
+          }
+          return Buffer.isBuffer(result.stdout)
+            ? new Uint8Array(result.stdout)
+            : new Uint8Array(Buffer.from(result.stdout))
+        },
+        repositoryRendererHistory: async (
+          path: string,
+          revision: string | undefined,
+          limit: number | undefined,
+          skip: number | undefined,
+          firstParent: boolean,
+          excludeRemotes: boolean
+        ) => {
+          throwPendingHistoryFailure()
+          const { formatArgs } = createLogParser({
+            sha: '%H',
+            shortSha: '%h',
+            summary: '%s',
+            body: '%b',
+            author: '%an <%ae> %ad',
+            committer: '%cn <%ce> %cd',
+            parents: '%P',
+            trailers: '%(trailers:unfold,only)',
+            refs: '%D',
+          })
+          const result = await actualExec(
+            [
+              'log',
+              '--date=raw',
+              ...(limit === undefined || limit === null
+                ? []
+                : [`--max-count=${limit}`]),
+              ...(skip === undefined || skip === null
+                ? []
+                : [`--skip=${skip}`]),
+              ...formatArgs,
+              '--no-show-signature',
+              '--no-color',
+              ...(firstParent ? ['--first-parent'] : []),
+              ...(excludeRemotes ? ['--not', '--remotes'] : []),
+              ...(revision === undefined
+                ? []
+                : [
+                    ...(excludeRemotes ? ['--not'] : []),
+                    '--end-of-options',
+                    revision,
+                  ]),
+              '--',
+            ],
+            path,
+            { successExitCodes: new Set([0, 128]) } as never
+          )
+          return result.exitCode === 128
+            ? null
+            : Buffer.from(result.stdout).toString('base64')
+        },
+        repositoryRendererCommit: async (path: string, ref: string) => {
+          throwPendingHistoryFailure()
+          await fireHarnessHook(afterHistoryRead)
+          const { formatArgs } = createLogParser({
+            sha: '%H',
+            shortSha: '%h',
+            summary: '%s',
+            body: '%b',
+            author: '%an <%ae> %ad',
+            committer: '%cn <%ce> %cd',
+            parents: '%P',
+            trailers: '%(trailers:unfold,only)',
+            refs: '%D',
+          })
+          const result = await actualExec(
+            [
+              'log',
+              '--date=raw',
+              ...formatArgs,
+              '--no-show-signature',
+              '--no-color',
+              '--end-of-options',
+              ref,
+              '--',
+            ],
+            path,
+            { successExitCodes: new Set([0, 128]) } as any
+          )
+          return Buffer.from(result.stdout).toString('base64')
+        },
+        repositoryRendererCommitChanges: async (path: string, sha: string) => {
+          throwPendingHistoryFailure()
+          await fireHarnessHook(afterHistoryRead)
+          const result = await actualExec(
+            [
+              'log',
+              sha,
+              '-C',
+              '-M',
+              '-m',
+              '-1',
+              '--no-show-signature',
+              '--first-parent',
+              '--raw',
+              '--format=format:',
+              '--numstat',
+              '-z',
+              '--',
+            ],
+            path
+          )
+          return result.stdout
+        },
+        repositoryAuthors: async (
+          path: string,
+          revisions: ReadonlyArray<string>
+        ) => {
+          const result = await actualExec(
+            [
+              'log',
+              '--format=%H%x00%an <%ae> %ad',
+              '--no-walk=unsorted',
+              '--date=raw',
+              '-z',
+              '--stdin',
+            ],
+            path,
+            { stdin: revisions.join('\n') } as any
+          )
+          const parts = result.stdout.split('\0')
+          const entries = []
+          for (let i = 0; i + 1 < parts.length; i += 2) {
+            entries.push({ oid: parts[i], identity: parts[i + 1] })
+          }
+          return entries
+        },
+        repositoryBranches: async (
+          path: string,
+          prefixes: ReadonlyArray<string>
+        ) => {
+          const { formatArgs, parse } = createForEachRefParser({
+            fullName: '%(refname)',
+            shortName: '%(refname:short)',
+            upstreamShortName: '%(upstream:short)',
+            upstream: '%(upstream)',
+            sha: '%(objectname)',
+            symref: '%(symref)',
+            head: '%(HEAD)',
+          })
+          const result = await actualExec(
+            ['for-each-ref', ...formatArgs, ...prefixes],
+            path
+          )
+          return parse(result.stdout).map(ref => ({
+            ref: ref.fullName,
+            name: ref.shortName,
+            upstream:
+              ref.upstreamShortName.length > 0 ? ref.upstreamShortName : null,
+            upstream_ref: ref.upstream.length > 0 ? ref.upstream : null,
+            oid: ref.sha,
+            current: ref.head === '*',
+          }))
+        },
+        repositoryRendererTagRefs: async (path: string) => {
+          const result = await actualExec(['show-ref', '--tags', '-d'], path, {
+            successExitCodes: new Set([0, 1]),
+          } as any)
+          return result.stdout
+        },
+        repositorySymbolicRef: async (path: string, ref: string) => {
+          const result = await actualExec(['symbolic-ref', '-q', ref], path, {
+            successExitCodes: new Set([0, 1, 128]),
+          } as any)
+          return result.exitCode === 0 ? result.stdout.trim() : null
+        },
+        repositoryRendererReflog: async (path: string, kind: string) => {
+          if (kind !== 'branches') return null
+          const result = await actualExec(
+            [
+              'log',
+              '-g',
+              '--no-abbrev-commit',
+              '--pretty=oneline',
+              'HEAD',
+              '-n',
+              '2500',
+              '--',
+            ],
+            path,
+            { successExitCodes: new Set([0, 128]) } as any
+          )
+          return result.exitCode === 128 ? null : result.stdout
+        },
+        repositoryBranchCheckouts: async (path: string, afterDate: Date) => {
+          const result = await actualExec(
+            [
+              'reflog',
+              '--date=iso',
+              `--after="${afterDate.toISOString()}"`,
+              '--pretty=%H %gd %gs',
+              '--grep-reflog=checkout: moving from .* to .*$',
+              '--',
+            ],
+            path,
+            { successExitCodes: new Set([0, 128]) } as any
+          )
+          return result.exitCode === 128 ? null : result.stdout
+        },
+      },
+      {
+        get(target, prop) {
+          if (prop in target) return (target as any)[prop]
+          const fallback = (rustClient as any)[prop]
+          if (typeof fallback === 'function') {
+            return fallback.bind(rustClient)
+          }
+          return (...args: unknown[]) => {
+            console.error(
+              'MISSING BACKEND METHOD',
+              String(prop),
+              JSON.stringify(args).slice(0, 200)
+            )
+            throw new Error(`missing backend method ${String(prop)}`)
+          }
+        },
+      }
+    ) as unknown as ReturnType<typeof backend>
+  )
+  t.onTestFinished(() => overrideBackendForTests(rustClient))
+}
+
 describe('assisted native push boundary', () => {
+  beforeEach(() => installNodeHostBridge())
+  afterEach(() => uninstallNodeHostBridge())
+
   for (const empty of [false, true]) {
     it(`never publishes tracking into configuration covered by a foreign lease, empty ${empty}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       const foreign = await fixtures.seed(t, { foreign: 'Foreign checkout\n' })
@@ -466,7 +3867,7 @@ describe('assisted native push boundary', () => {
         )
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(pushArguments.length, 0)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         assert.strictEqual(releasedForTimeout, false)
       } finally {
         clearTimeout(timer)
@@ -478,7 +3879,7 @@ describe('assisted native push boundary', () => {
   for (const input of ['global', 'system', 'include'] as const) {
     it(`certifies unresolved ${input} traversal without collapsing its native pathname`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -493,6 +3894,7 @@ describe('assisted native push boundary', () => {
           target,
         ])
       }
+      nodeBackend(t)
       const h = await harness.createAssistedCommitRunHarness(t)
       const repository = await h.register(source)
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
@@ -522,7 +3924,7 @@ describe('assisted native push boundary', () => {
             error => errors.assistedCommitErrorCauses(error).includes(failure)
           )
           assert.strictEqual(await fixtures.count(source), 1)
-          assert.strictEqual(h.propose.mock.callCount(), 0)
+          assert.strictEqual(h.propose.mock.calls.length, 0)
         } else {
           const outcome = await h.dispatcher.createCopilotAssistedCommits(
             repository,
@@ -532,7 +3934,7 @@ describe('assisted native push boundary', () => {
           assert.strictEqual(outcome.attempted, false)
           assert.strictEqual(pushArguments.length, 0)
           assert.strictEqual(await fixtures.count(source), 2)
-          assert.strictEqual(h.propose.mock.callCount(), 1)
+          assert.strictEqual(h.propose.mock.calls.length, 1)
         }
         assert.strictEqual(await remote.tip(), remote.originalTip)
       } finally {
@@ -552,7 +3954,8 @@ describe('assisted native push boundary', () => {
 
   it('rejects configuration staging through a nonregular replacement after tracking probes and releases its lock', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -590,9 +3993,10 @@ describe('assisted native push boundary', () => {
     )
   })
 
-  it('reads final publication bytes through a nonblocking descriptor tied to the owned lock', async t => {
+  it('reads final publication bytes through a pinned host descriptor tied to the owned lock', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -606,20 +4010,19 @@ describe('assisted native push boundary', () => {
     )
     assert.ok(outcome.kind === 'pushed')
     assert.strictEqual(outcome.refreshError, undefined)
-    assert.ok(publicationLockReadFlags.length > 0)
-    for (const flags of publicationLockReadFlags) {
-      assert.strictEqual(
-        flags & (FileSystemSync.constants.O_NONBLOCK ?? 0),
-        FileSystemSync.constants.O_NONBLOCK ?? 0
+    assert.ok(
+      publicationLockVerifiedReads.some(
+        path => basename(path) === 'config.lock'
       )
-    }
+    )
     assert.strictEqual(await remote.tip(), outcome.result.head.sha)
     assert.strictEqual(await fixtures.count(source), 2)
   })
 
   it('refuses a same-byte replacement between the final publication stat and descriptor open', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -630,13 +4033,20 @@ describe('assisted native push boundary', () => {
     const original = await FileSystem.readFile(config)
     let lockPath: string | undefined
     let replacement: Buffer | undefined
-    afterFinalPublicationLockStat = path => {
+    verifiedReadDescriptorHook = path => {
+      if (basename(path) !== 'config.lock') {
+        return
+      }
+      verifiedReadDescriptorHook = undefined
       lockPath = path
       replacement = FileSystemSync.readFileSync(path)
       const mode = FileSystemSync.statSync(path).mode & 0o777
       FileSystemSync.renameSync(path, `${path}-original`)
       FileSystemSync.writeFileSync(path, replacement, { mode })
     }
+    t.onTestFinished(() => {
+      verifiedReadDescriptorHook = undefined
+    })
     capturePushes = true
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
@@ -683,7 +4093,8 @@ describe('assisted native push boundary', () => {
       empty ? 'Empty' : 'selected'
     } execution when optional push configuration graph changes during capture`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const directory = await temporary.createTempDirectory(t)
@@ -730,8 +4141,8 @@ describe('assisted native push boundary', () => {
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(await remote.tip(), remote.originalTip)
         assert.strictEqual(pushArguments.length, 0)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
-        assert.strictEqual(h.commits.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
+        assert.strictEqual(h.commits.mock.calls.length, 1)
         assert.ok(
           errors
             .assistedCommitErrorCauses(outcome.error)
@@ -768,7 +4179,8 @@ describe('assisted native push boundary', () => {
 
   it('stops branch-conditional follow-up fetch after a successful hook changes symbolic HEAD', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await fixtures.rawGit(source, ['branch', '--', 'other', remote.originalTip])
@@ -851,7 +4263,8 @@ describe('assisted native push boundary', () => {
 
   it('stops branch-conditional follow-up fetch after a successful hook introduces a symbolic branch alias', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await fixtures.rawGit(source, ['branch', '--', 'other', remote.originalTip])
@@ -935,7 +4348,8 @@ describe('assisted native push boundary', () => {
   for (const empty of [false, true]) {
     it(`refuses same-root alternate-edge drift while freezing raw routes, empty ${empty}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const original = await fixtures.seed(t, {
@@ -1033,7 +4447,7 @@ describe('assisted native push boundary', () => {
         assert.strictEqual(await remote.tip(), remote.originalTip)
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(pushArguments.length, 0)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         if (empty) {
           assert.strictEqual(
             await fixtures.rawGit(source, [
@@ -1059,7 +4473,8 @@ describe('assisted native push boundary', () => {
   for (const route of ['environment', 'file', 'transitive'] as const) {
     it(`refuses a retargeted raw ${route} alternate alias after acknowledgement`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const original = await fixtures.seed(t, {
@@ -1169,7 +4584,8 @@ describe('assisted native push boundary', () => {
 
   it('refuses an alternate pack route changed toward an unadmitted leased store after acknowledgement', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const originalAlternate = await fixtures.seed(t, {
@@ -1254,7 +4670,8 @@ describe('assisted native push boundary', () => {
       empty ? 'Empty' : 'selected'
     } commits`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const defaultObjects = join(source.path, '.git', 'objects')
@@ -1299,7 +4716,7 @@ describe('assisted native push boundary', () => {
           ),
           'commit'
         )
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         assert.strictEqual(pushArguments.length, 1)
         await assert.rejects(FileSystem.lstat(defaultObjects), {
           code: 'ENOENT',
@@ -1327,7 +4744,8 @@ describe('assisted native push boundary', () => {
 
   it('never prunes through a substituted packed-refs target after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const foreignPath = join(
@@ -1374,7 +4792,8 @@ describe('assisted native push boundary', () => {
   for (const route of ['primary', 'transitive'] as const) {
     it(`refuses a changed ${route} alternate graph before reading an unadmitted leased object store`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const originalAlternate = await fixtures.seed(t, {
@@ -1453,7 +4872,7 @@ describe('assisted native push boundary', () => {
         assert.strictEqual(await remote.tip(), outcome.result.head.sha)
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(pushArguments.length, 1)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
       } finally {
         clearTimeout(timer)
         lease?.release()
@@ -1470,7 +4889,8 @@ describe('assisted native push boundary', () => {
   ] as const) {
     it(`refuses introduced ${routing} replacement history after acknowledgement`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -1547,7 +4967,7 @@ describe('assisted native push boundary', () => {
           '2'
         )
         assert.strictEqual(pushArguments.length, 1)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
         assert.strictEqual(
           await FileSystem.readFile(join(source.path, 'file'), 'utf8'),
           'after\n'
@@ -1572,7 +4992,8 @@ describe('assisted native push boundary', () => {
       for (const replacement of ['symlink', 'hardlink', 'regular'] as const) {
         it(`certifies ${route} ${metadata} metadata before post-ACK History, replacement ${replacement}`, async t => {
           reset()
-          t.after(reset)
+          t.onTestFinished(reset)
+          nodeBackend(t)
           const source = await fixtures.seed(t, { file: 'before\n' })
           const remote = await remotes.addBareRemote(t, source)
           const foreign = await fixtures.seed(t, {
@@ -1694,7 +5115,7 @@ describe('assisted native push boundary', () => {
               true
             )
             assert.strictEqual(pushArguments.length, 1)
-            assert.strictEqual(h.propose.mock.callCount(), 1)
+            assert.strictEqual(h.propose.mock.calls.length, 1)
             assert.strictEqual(
               await FileSystem.readFile(join(source.path, 'file'), 'utf8'),
               'after\n'
@@ -1719,7 +5140,7 @@ describe('assisted native push boundary', () => {
         empty ? 'Empty' : 'selected'
       } commits when an inactive configuration path has ${failureCode}`, async t => {
         reset()
-        t.after(reset)
+        t.onTestFinished(reset)
         const source = await fixtures.seed(t, { file: 'before\n' })
         const remote = await remotes.addBareRemote(t, source)
         const parent = join(
@@ -1742,6 +5163,7 @@ describe('assisted native push boundary', () => {
         if (!empty) {
           await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
         }
+        nodeBackend(t)
         const h = await harness.createAssistedCommitRunHarness(t)
         const repository = await h.register(source)
         await h.dispatcher.setCommitMessage(repository, {
@@ -1781,19 +5203,13 @@ describe('assisted native push boundary', () => {
           errors
             .assistedCommitErrorCauses(outcome.error)
             .some(
-              cause =>
-                cause instanceof Error &&
-                'code' in cause &&
-                (cause.code === failureCode ||
-                  (__WIN32__ &&
-                    failureCode === 'ENOTDIR' &&
-                    cause.code === 'ENOENT'))
+              cause => cause instanceof AssistedCommitFileVersionMismatchError
             )
         )
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(await remote.tip(), remote.originalTip)
         assert.strictEqual(pushArguments.length, 0)
-        assert.strictEqual(h.propose.mock.callCount(), empty ? 0 : 1)
+        assert.strictEqual(h.propose.mock.calls.length, empty ? 0 : 1)
         if (empty) {
           assert.strictEqual(
             await fixtures.rawGit(source, [
@@ -1820,7 +5236,8 @@ describe('assisted native push boundary', () => {
   for (const cleanupFault of [false, true]) {
     it(`expires a non-directory configuration ancestor only after owned cleanup, fault ${cleanupFault}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       const parent = join(
@@ -1885,7 +5302,8 @@ describe('assisted native push boundary', () => {
 
   it('fences an explicit GIT_DIR alias independently of linked commondir and configuration paths', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const foreign = await fixtures.seed(t, { unrelated: 'Foreign checkout\n' })
@@ -1991,7 +5409,8 @@ describe('assisted native push boundary', () => {
 
   it('cleans original publication locks before expiring an execution alias held by a foreign lease', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     const foreign = await fixtures.seed(t, { unrelated: 'Foreign checkout\n' })
@@ -2066,7 +5485,8 @@ describe('assisted native push boundary', () => {
 
   it('never recursively fetches into an unadmitted submodule repository after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const child = await fixtures.seed(t, { child: 'before\n' })
     const childRemote = await remotes.addBareRemote(t, child)
     await childRemote.read(['symbolic-ref', 'HEAD', childRemote.branchRef])
@@ -2184,7 +5604,7 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(await fixtures.count(source), 3)
     assert.strictEqual(await fixtures.count(foreign), 1)
     assert.strictEqual(pushArguments.length, 1)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   for (const variable of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM'] as const) {
@@ -2192,10 +5612,11 @@ describe('assisted native push boundary', () => {
       __WIN32__ ? 'space-and-apostrophe' : 'newline-bearing'
     } ${variable} paths during certification`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
+      nodeBackend(t)
       const h = await harness.createAssistedCommitRunHarness(t)
       const repository = await h.register(source)
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
@@ -2224,7 +5645,7 @@ describe('assisted native push boundary', () => {
           ),
           error => errors.assistedCommitErrorCauses(error).includes(failure)
         )
-        assert.strictEqual(h.propose.mock.callCount(), 0)
+        assert.strictEqual(h.propose.mock.calls.length, 0)
         assert.strictEqual(await remote.tip(), remote.originalTip)
         assert.strictEqual(await fixtures.count(source), 1)
       } finally {
@@ -2244,7 +5665,8 @@ describe('assisted native push boundary', () => {
 
   it('refuses follow-up fetch through a substituted object-pack directory without writing foreign packs', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, {
@@ -2303,7 +5725,8 @@ describe('assisted native push boundary', () => {
 
   it('refuses retargeted effective GIT_WORK_TREE routing after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, {
@@ -2356,7 +5779,8 @@ describe('assisted native push boundary', () => {
 
   it('refuses follow-up fetch through a substituted reflog directory without appending foreign bytes', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await fixtures.rawGit(source, [
@@ -2420,7 +5844,8 @@ describe('assisted native push boundary', () => {
   for (const route of ['FETCH_HEAD', 'index']) {
     it(`refuses post-ACK ${route} symlink routing without foreign writes or Changes`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const replacement = await fixtures.seed(t, {
@@ -2467,7 +5892,8 @@ describe('assisted native push boundary', () => {
 
   it('rejects an alias changed after canonical lookup but before capture', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, {
@@ -2517,7 +5943,8 @@ describe('assisted native push boundary', () => {
 
   it('never installs a foreign untracked image during accepted reader settlement', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, {
@@ -2627,7 +6054,8 @@ describe('assisted native push boundary', () => {
 
   it('never fetches into a substituted object-directory alias after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, {
@@ -2700,7 +6128,8 @@ describe('assisted native push boundary', () => {
   for (const reader of ['refresh', 'status'] as const) {
     it(`rejects a substituted accepted ${reader} alias before waiting on a foreign lease`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const foreign = await fixtures.seed(t, { foreign: 'Foreign checkout\n' })
@@ -2727,7 +6156,7 @@ describe('assisted native push boundary', () => {
           }
         }
       })
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       h.dispatcher.setPushAfterAssistedCommit(repository, true)
       const failure = new Error('Synthetic acknowledged refresh failure')
       afterPush = async () => {
@@ -2789,7 +6218,7 @@ describe('assisted native push boundary', () => {
         assert.strictEqual(await remote.tip(), outcome.result.head.sha)
         assert.strictEqual(await fixtures.count(source), 2)
         assert.strictEqual(pushArguments.length, 1)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
         assert.strictEqual(
           h.assisted.state['selectionReaders'].has(repository.id),
           false
@@ -2805,7 +6234,8 @@ describe('assisted native push boundary', () => {
 
   it('rejects canonical checkout substitution during accepted reader registration before foreign admission', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const foreign = await fixtures.seed(t, { foreign: 'Foreign checkout\n' })
@@ -2873,7 +6303,7 @@ describe('assisted native push boundary', () => {
       )
       assert.strictEqual(await remote.tip(), outcome.result.head.sha)
       assert.strictEqual(pushArguments.length, 1)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
     } finally {
       clearTimeout(timer)
       subscription.dispose()
@@ -2891,7 +6321,8 @@ describe('assisted native push boundary', () => {
   for (const retry of ['push', 'refresh'] as const) {
     it(`refuses canonical substitution during ${retry} retry admission without waiting on foreign recovery`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const foreign = await fixtures.seed(t, { foreign: 'Foreign checkout\n' })
@@ -2965,7 +6396,7 @@ describe('assisted native push boundary', () => {
         assert.ok(settled.kind === 'push-error' || settled.kind === 'error')
         assert.strictEqual(settled.settling, false)
         assert.strictEqual(pushArguments.length, 1)
-        assert.strictEqual(h.propose.mock.callCount(), 1)
+        assert.strictEqual(h.propose.mock.calls.length, 1)
       } finally {
         clearTimeout(timer)
         subscription.dispose()
@@ -2984,7 +6415,8 @@ describe('assisted native push boundary', () => {
 
   it('never resumes accepted deferred History through a substituted execution alias', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, {
@@ -3044,7 +6476,8 @@ describe('assisted native push boundary', () => {
   for (const phase of ['deferred refresh', 'selection readers'] as const) {
     it(`returns acknowledged push with actual ${phase} settlement error`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -3112,7 +6545,8 @@ describe('assisted native push boundary', () => {
   for (const retry of [false, true]) {
     it(`returns actual final deferred History error after acknowledged push, retry ${retry}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -3174,7 +6608,7 @@ describe('assisted native push boundary', () => {
       assert.strictEqual(await remote.tip(), outcome.result.head.sha)
       assert.strictEqual(await fixtures.count(source), 2)
       assert.strictEqual(pushArguments.length, retry ? 2 : 1)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
       await h.dispatcher.retryCopilotAssistedCommitRecovery(
         repository,
         error.runId
@@ -3190,7 +6624,8 @@ describe('assisted native push boundary', () => {
 
   it('checks accepted History ownership before installing an awaited changeset result', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, {
@@ -3247,7 +6682,8 @@ describe('assisted native push boundary', () => {
   for (const replacement of [false, true]) {
     it(`refuses changed publication lock contents after awaited close, replacement ${replacement}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       const configPath = join(source.path, '.git', 'config')
@@ -3294,7 +6730,8 @@ describe('assisted native push boundary', () => {
 
   it('never refreshes a changed deferred alias while settling push-only retry', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, { foreign: 'before\n' })
@@ -3354,14 +6791,15 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(refused.retry, null)
     assert.strictEqual(await remote.tip(), outcome.result.head.sha)
     assert.strictEqual(await fixtures.count(source), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
     assert.strictEqual(pushArguments.length, 2)
   })
 
   for (const boundary of ['creation', 'marker-release'] as const) {
     it(`never adopts or deletes unrelated publication files at staging ${boundary}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -3406,7 +6844,8 @@ describe('assisted native push boundary', () => {
 
   it('cannot strand publication recovery through a failed staging marker open', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -3462,7 +6901,8 @@ describe('assisted native push boundary', () => {
 
   it('rejects a changed requested recovery alias without reading another checkout', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, { foreign: 'before\n' })
@@ -3523,7 +6963,9 @@ describe('assisted native push boundary', () => {
       errors
         .assistedCommitErrorCauses(refused.error)
         .map(cause =>
-          cause instanceof Error ? cause.stack ?? cause.message : String(cause)
+          cause instanceof Error
+            ? (cause.stack ?? cause.message)
+            : String(cause)
         )
         .join('\n')
     )
@@ -3539,7 +6981,8 @@ describe('assisted native push boundary', () => {
 
   it('refuses configuration-backed worktree redirection after acknowledged push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, { foreign: 'before\n' })
@@ -3597,7 +7040,8 @@ describe('assisted native push boundary', () => {
 
   it('never installs another checkout into assisted state when Retry refresh owner changed', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     const replacement = await fixtures.seed(t, {
@@ -3656,7 +7100,8 @@ describe('assisted native push boundary', () => {
 
   it('never installs tracking into a configuration target retired after path certification', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     const alias = join(source.path, '.git', 'config')
@@ -3673,15 +7118,16 @@ describe('assisted native push boundary', () => {
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
     const matches = await fixtures.createPathMatcher(first)
     let retargeted = false
-    afterModeStat = async path => {
+    setNodeHostBridgeLstatHook(async path => {
       if (pushArguments.length === 0 || !(await matches(path))) {
         return
       }
-      afterModeStat = undefined
+      setNodeHostBridgeLstatHook(undefined)
       await FileSystem.unlink(alias)
       await FileSystem.symlink(second, alias, 'file')
       retargeted = true
-    }
+    })
+    t.onTestFinished(() => setNodeHostBridgeLstatHook(undefined))
     capturePushes = true
     const outcome = await h.dispatcher.createCopilotAssistedCommits(
       repository,
@@ -3722,7 +7168,8 @@ describe('assisted native push boundary', () => {
   ]) {
     it(`round-trips literal tracking names through native stdin configuration for ${branch}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       if (branch !== 'master') {
         await fixtures.rawGit(source, ['branch', '--move', branch])
@@ -3785,14 +7232,15 @@ describe('assisted native push boundary', () => {
       assert.strictEqual(await remote.tip(), outcome.result.head.sha)
       assert.strictEqual(await fixtures.count(repository), 2)
       assert.strictEqual(pushArguments.length, 1)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
     })
   }
 
   for (const after of ['push', 'fetch'] as const) {
     it(`never fetches or fast-forwards a checkout substituted after acknowledged ${after}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const replacement = join(
@@ -3884,7 +7332,8 @@ describe('assisted native push boundary', () => {
 
   it('publishes and retries native configuration without creating or deleting private staging directories', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -3954,7 +7403,8 @@ describe('assisted native push boundary', () => {
 
   it('expires a dangling original configuration target after acknowledgement without restoring it', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     const config = join(source.path, '.git', 'config')
@@ -4005,7 +7455,8 @@ describe('assisted native push boundary', () => {
 
   it('expires a dangling worktree configuration target before capture can strand publication', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await fixtures.rawGit(source, [
@@ -4063,7 +7514,8 @@ describe('assisted native push boundary', () => {
   for (const scope of ['global', 'system'] as const) {
     it(`expires publication when the acknowledged remote moves to ${scope} scope`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       const config = join(await temporary.createTempDirectory(t), 'config')
@@ -4136,7 +7588,8 @@ describe('assisted native push boundary', () => {
   for (const cleanupFault of [false, true]) {
     it(`expires post-ACK unsupported includes only after owned cleanup, cleanup fault ${cleanupFault}`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -4222,7 +7675,8 @@ describe('assisted native push boundary', () => {
   ] as const) {
     it(`retains acknowledged publication for retry after transient ${site} filesystem EIO`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -4293,14 +7747,15 @@ describe('assisted native push boundary', () => {
       assert.strictEqual(await remote.tip(), outcome.result.head.sha)
       assert.strictEqual(await fixtures.count(repository), 2)
       assert.strictEqual(pushArguments.length, 1)
-      assert.strictEqual(h.propose.mock.callCount(), 1)
+      assert.strictEqual(h.propose.mock.calls.length, 1)
     })
   }
 
   for (const sourceKind of ['global', 'system'] as const) {
     it(`never certifies a stale ${sourceKind} include graph before a late destination rewrite`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source)
       const replacement = await remotes.addBareRemote(t, source, {
@@ -4393,7 +7848,8 @@ describe('assisted native push boundary', () => {
 
   it('rejects a newly discovered nested include before installing stale publication tracking', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     const root = join(await temporary.createTempDirectory(t), 'root-config')
@@ -4479,7 +7935,8 @@ describe('assisted native push boundary', () => {
 
   it('expires unsupported symbolic post-push branch identity without holding publication forever', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -4529,7 +7986,8 @@ describe('assisted native push boundary', () => {
 
   it('expires an unavailable post-push HEAD after cleanup without restoring deleted metadata', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     const head = await fixtures.rawGit(source, [
@@ -4586,7 +8044,8 @@ describe('assisted native push boundary', () => {
 
   it('stages publication into the real owned config despite a shadow introduced after native push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -4643,7 +8102,8 @@ describe('assisted native push boundary', () => {
       packed ? 'packed' : 'loose'
     } branch during staging`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       const tree = await fixtures.rawGit(source, [
@@ -4725,7 +8185,8 @@ describe('assisted native push boundary', () => {
 
   it('cleans retained publication resources under frozen admission before expiring broken linked routing', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     const linked = join(await temporary.createTempDirectory(t), 'linked')
@@ -4816,7 +8277,8 @@ describe('assisted native push boundary', () => {
 
   it('expires missing-remote publication setup after acknowledged push without a permanent refresh lock', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -4854,7 +8316,8 @@ describe('assisted native push boundary', () => {
   for (const initial of ['empty', 'missing'] as const) {
     it(`rejects a publication tracking choice concurrently installed in ${initial} worktree configuration`, async t => {
       reset()
-      t.after(reset)
+      t.onTestFinished(reset)
+      nodeBackend(t)
       const source = await fixtures.seed(t, { file: 'before\n' })
       const remote = await remotes.addBareRemote(t, source, { publish: false })
       await fixtures.rawGit(source, [
@@ -4935,7 +8398,7 @@ describe('assisted native push boundary', () => {
 
   it('never installs publication metadata into substituted linked-worktree common resources', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     const linked = join(await temporary.createTempDirectory(t), 'linked')
@@ -4968,6 +8431,7 @@ describe('assisted native push boundary', () => {
       'copied-common'
     )
     await FileSystem.writeFile(join(linked, 'file'), 'after\n')
+    nodeBackend(t)
     const h = await harness.createAssistedCommitRunHarness(t)
     const repository = await h.register(linkedRepository)
     h.dispatcher.setPushAfterAssistedCommit(repository, true)
@@ -5028,7 +8492,8 @@ describe('assisted native push boundary', () => {
 
   it('retains publication cleanup before expiring a stale tracking choice', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -5097,7 +8562,8 @@ describe('assisted native push boundary', () => {
 
   it('publishes upstream as one owned configuration transaction, excluding an external writer between keys', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -5151,7 +8617,8 @@ describe('assisted native push boundary', () => {
 
   it('expires stale publication setup without locking acknowledged history or pushing again', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -5190,7 +8657,7 @@ describe('assisted native push boundary', () => {
 
   it('keeps frozen destination URLs out of every native argument, including offline verification', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -5212,7 +8679,8 @@ describe('assisted native push boundary', () => {
 
   it('retry refresh completes failed staged upstream setup without a partial installation or another native push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source, { publish: false })
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -5263,13 +8731,14 @@ describe('assisted native push boundary', () => {
       remote.remoteRef
     )
     assert.strictEqual(pushArguments.length, 1)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
     assert.strictEqual(await fixtures.count(repository), 2)
   })
 
   it('keeps every local SHA after an unknown remote response and retries only the same certified push', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -5302,8 +8771,8 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(await remote.tip(), fullTip)
     assert.strictEqual(await fixtures.tip(repository), fullTip)
     assert.strictEqual(await fixtures.count(repository), 2)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
     assert.strictEqual(pushArguments.length, 2)
     for (const args of pushArguments) {
       assert.ok(args.includes('--no-force'))
@@ -5321,7 +8790,8 @@ describe('assisted native push boundary', () => {
 
   it('never broadens the source to an external commit made after entry and never rolls it back', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -5353,13 +8823,14 @@ describe('assisted native push boundary', () => {
       await fixtures.rawGit(repository, ['show', '-s', '--format=%s', 'HEAD']),
       'External after entry'
     )
-    assert.strictEqual(h.commits.mock.callCount(), 1)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 
   it('never enters native push while pre-push fence cleanup retains ownership; retry is rollback only', async t => {
     reset()
-    t.after(reset)
+    t.onTestFinished(reset)
+    nodeBackend(t)
     const source = await fixtures.seed(t, { file: 'before\n' })
     const remote = await remotes.addBareRemote(t, source)
     await FileSystem.writeFile(join(source.path, 'file'), 'after\n')
@@ -5390,7 +8861,7 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(state.retry, 'recovery')
     assert.strictEqual(pushArguments.length, 0)
     assert.strictEqual(await remote.tip(), remote.originalTip)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
     assert.strictEqual(
       await h.dispatcher.retryCopilotAssistedCommitPush(
         repository,
@@ -5406,6 +8877,6 @@ describe('assisted native push boundary', () => {
     assert.strictEqual(await fixtures.count(repository), 1)
     assert.strictEqual(await remote.tip(), remote.originalTip)
     assert.strictEqual(pushArguments.length, 0)
-    assert.strictEqual(h.propose.mock.callCount(), 1)
+    assert.strictEqual(h.propose.mock.calls.length, 1)
   })
 })

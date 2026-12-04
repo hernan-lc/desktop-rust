@@ -1,12 +1,19 @@
 import { writeFile } from 'fs/promises'
 import assert from 'node:assert'
-import { before, describe, it, mock } from 'node:test'
+import {
+  afterEach,
+  beforeAll as before,
+  beforeEach,
+  describe,
+  it,
+} from 'vitest'
 import * as FileSystem from 'fs/promises'
-import type { CopyOptions } from 'fs'
-import * as Dugite from 'dugite'
-import { basename, join } from 'path'
-import { getProxyCommandPath } from 'process-proxy'
+import { join } from 'path'
 import type { createAssistedCommitRunHarness } from '../../helpers/assisted-commit-run'
+import {
+  installNodeHostBridge,
+  uninstallNodeHostBridge,
+} from '../../helpers/node-host-bridge'
 import { Repository } from '../../../src/models/repository'
 import { GitHubRepository } from '../../../src/models/github-repository'
 import { Owner } from '../../../src/models/owner'
@@ -20,33 +27,6 @@ let hooks: typeof import('../../../src/lib/hooks/config')
 let popupTypes: typeof import('../../../src/models/popup')
 
 before(async () => {
-  const copy = FileSystem.cp
-  const resolveBinary = Dugite.resolveGitBinary
-  const resolveExecPath = Dugite.resolveGitExecPath
-  mock.module('fs/promises', {
-    namedExports: {
-      ...FileSystem,
-      cp: (source: string, destination: string, options?: CopyOptions) =>
-        copy(
-          ['process-proxy', 'process-proxy.exe'].includes(basename(source))
-            ? getProxyCommandPath()
-            : source,
-          destination,
-          options
-        ),
-    },
-  })
-  mock.module('dugite', {
-    namedExports: { ...Dugite, resolveGitBinary: () => resolveBinary() },
-  })
-  mock.module('../../../src/lib/hooks/get-shell-env.ts', {
-    namedExports: {
-      getShellEnv: async () => ({
-        kind: 'success',
-        env: { ...process.env, GIT_EXEC_PATH: resolveExecPath() },
-      }),
-    },
-  })
   ;[harness, fixtures, models, hooks, popupTypes] = await Promise.all([
     import('../../helpers/assisted-commit-run'),
     import('../../helpers/assisted-commit'),
@@ -82,6 +62,9 @@ function resolveHookPopups(
 }
 
 describe('AppStore assisted runs with real hook interception', () => {
+  beforeEach(() => installNodeHostBridge())
+  afterEach(() => uninstallNodeHostBridge())
+
   for (const action of ['ignore', 'decline', 'cancel'] as const) {
     it(`${action} settles the native hook failure and never skips later hooks or leaves run commits behind`, async t => {
       const source = await fixtures.seed(t, { one: 'one\n', two: 'two\n' })
@@ -99,17 +82,17 @@ describe('AppStore assisted runs with real hook interception', () => {
         'pre-commit',
         'n=0; if test -f hook-count; then n=$(cat hook-count); fi\nn=$((n + 1)); printf "%s" "$n" > hook-count\necho "failure $n" >&2\nexit 1'
       )
-      h.propose.mock.mockImplementation(async (_account, analysis) =>
+      h.propose.mockImplementation(async (_account, analysis) =>
         models.splitResponse(analysis)
       )
       const subscription = resolveHookPopups(h, index =>
         action === 'ignore' || index === 0
           ? 'ignore'
           : action === 'decline'
-          ? 'abort'
-          : 'cancel'
+            ? 'abort'
+            : 'cancel'
       )
-      t.after(() => subscription.dispose())
+      t.onTestFinished(() => subscription.dispose())
       const outcome = await h.dispatcher.createCopilotAssistedCommits(
         repository,
         h.request(repository)
@@ -131,19 +114,19 @@ describe('AppStore assisted runs with real hook interception', () => {
         action === 'ignore'
           ? 'local-ready'
           : action === 'cancel'
-          ? 'cancelled'
-          : 'error'
+            ? 'cancelled'
+            : 'error'
       )
       if (action === 'ignore') {
         assert.strictEqual(await fixtures.count(repository), 3)
-        assert.strictEqual(h.commits.mock.callCount(), 2)
+        assert.strictEqual(h.commits.mock.calls.length, 2)
       } else {
         assert.strictEqual(await fixtures.tip(repository), originalHead)
         assert.deepStrictEqual(
           await fixtures.optionalBytes(await fixtures.indexPath(repository)),
           originalIndex
         )
-        assert.strictEqual(h.commits.mock.callCount(), 0)
+        assert.strictEqual(h.commits.mock.calls.length, 0)
       }
     })
   }
@@ -231,8 +214,8 @@ describe('AppStore assisted runs with real hook interception', () => {
     assert.strictEqual(result.kind, 'error')
     assert.strictEqual(await fixtures.tip(repository), original)
     assert.strictEqual(h.state(repository).allowEmptyCommit, true)
-    assert.strictEqual(h.propose.mock.callCount(), 0)
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.propose.mock.calls.length, 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('checks actual native committer-email rules after a hook changes the private commit', async t => {
@@ -294,7 +277,7 @@ describe('AppStore assisted runs with real hook interception', () => {
       await fixtures.optionalBytes(await fixtures.indexPath(repository)),
       index
     )
-    assert.strictEqual(h.commits.mock.callCount(), 0)
+    assert.strictEqual(h.commits.mock.calls.length, 0)
   })
 
   it('does not invalidate restored partial masks while a successful Manual post-commit hook is still running', async t => {
@@ -322,7 +305,7 @@ describe('AppStore assisted runs with real hook interception', () => {
       }
     }
     await h.dispatcher.changeFileLineSelection(repository, file, selection)
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       h.cancel(repository)
       return models.wholeSelectionResponse(analysis)
     })
@@ -350,7 +333,7 @@ describe('AppStore assisted runs with real hook interception', () => {
       }
     })
     const errorSubscription = h.appStore.onDidError(error => errors.push(error))
-    t.after(() => {
+    t.onTestFinished(() => {
       subscription.dispose()
       errorSubscription.dispose()
     })
@@ -376,11 +359,14 @@ describe('AppStore assisted runs with real hook interception', () => {
     }
     assert.deepStrictEqual(errors, [])
     assert.strictEqual(await fixtures.count(repository), 2)
-    assert.strictEqual(h.commits.mock.callCount(), 1)
+    assert.strictEqual(h.commits.mock.calls.length, 1)
   })
 })
 
 describe('assisted and ordinary hook prompt ownership', () => {
+  beforeEach(() => installNodeHostBridge())
+  afterEach(() => uninstallNodeHostBridge())
+
   it('queues ordinary hook failures behind an assisted prompt without losing their resolver', async t => {
     const source = await fixtures.seed(t, { file: 'before\n' })
     await writeFile(join(source.path, 'file'), 'after\n')
@@ -388,7 +374,7 @@ describe('assisted and ordinary hook prompt ownership', () => {
     const repository = await h.register(source)
     const analyzing = models.deferred<void>()
     const finish = models.deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return models.wholeSelectionResponse(analysis)
@@ -435,7 +421,7 @@ describe('assisted and ordinary hook prompt ownership', () => {
     const repository = await h.register(source)
     const analyzing = models.deferred<void>()
     const finish = models.deferred<void>()
-    h.propose.mock.mockImplementation(async (_account, analysis) => {
+    h.propose.mockImplementation(async (_account, analysis) => {
       analyzing.resolve()
       await finish.promise
       return models.wholeSelectionResponse(analysis)
