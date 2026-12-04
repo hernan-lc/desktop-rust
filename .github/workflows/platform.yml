@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-26]
+        os: [windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-26]
+        os: [windows-2022]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -97,10 +97,53 @@ jobs:
         working-directory: rust
         run: cargo check -p desktop-app --locked
 
+
+  macos-compile:
+    # GitHub-hosted macOS arm64 capacity is constrained. Validate headless and
+    # shell compilation in one job so each workflow run needs only one macOS runner.
+    name: macos-26 compile
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Set up Rust
+        shell: bash
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: . -> rust/target
+          shared-key: macos-26-combined
+          cache-on-failure: true
+      - name: Install renderer dependencies
+        shell: bash
+        run: |
+          npm install --global pnpm@11.17.0
+          pnpm install --frozen-lockfile --ignore-scripts
+      - name: Check headless crates compile
+        working-directory: rust
+        run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
+      - name: Compile headless tests without running platform-specific suites
+        working-directory: rust
+        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --no-run --locked
+      - name: Build renderer assets
+        shell: bash
+        run: pnpm vite:build
+      - name: Check desktop shell compiles
+        working-directory: rust
+        run: cargo check -p desktop-app --locked
+
   dev-package:
     if: github.event_name != 'pull_request'
     name: ${{ matrix.os }} unsigned development package
-    needs: shell-compile
+    needs: [shell-compile, macos-compile]
     strategy:
       fail-fast: false
       matrix:
