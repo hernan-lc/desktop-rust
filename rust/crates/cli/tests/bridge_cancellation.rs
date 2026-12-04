@@ -36,6 +36,7 @@ impl Fixture {
         let root =
             std::env::temp_dir().join(format!("desktop-bridge-cancel-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
+        let root = desktop_core::display_canonical(root.canonicalize().unwrap());
         let repo = root.join("repo");
         let log = root.join("processes");
         let fixture = Self { root, repo, log };

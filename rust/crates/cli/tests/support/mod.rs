@@ -6,10 +6,10 @@ pub fn copilot_prebuild_dir() -> String {
         "windows" => "win32",
         os => os,
     };
-    let arch = if std::env::consts::ARCH == "x86_64" {
-        "x64"
-    } else {
-        std::env::consts::ARCH
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        arch => arch,
     };
     format!("{os}-{arch}")
 }
