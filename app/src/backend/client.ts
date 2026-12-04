@@ -82,6 +82,8 @@ import { RendererBackend } from './client-renderer'
 import { CommitBackend } from './client-commit'
 import { HostIntegrationBackend } from './client-host-integration'
 import { RepositoryInfoBackend } from './client-repository-info'
+import { RepositoryMutationBackend } from './client-repository-mutations'
+import { OperationStateBackend } from './client-operation-state'
 import { ComparisonSession } from './client-comparison-session'
 import { RemoteBackend } from './client-remote'
 import { RebaseBackend } from './client-rebase'
@@ -3428,6 +3430,17 @@ export class BackendClient {
     return this.repositoryClearIndex(repositoryPath, true)
   }
 
+  // Guarded repository mutation domain — ref transactions, index reset/checkout,
+  // initial HEAD deletion and submodules.
+  private readonly repositoryMutationBackend = new RepositoryMutationBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options),
+    (requestId, decisionId, ignore) =>
+      this.respondHookDecision(requestId, decisionId, ignore)
+  )
+
   /** Run a prepared ref transaction while the owning renderer verifies state. */
   async repositoryUpdateRefWithVerification(
     repositoryPath: string,
@@ -3441,181 +3454,22 @@ export class BackendClient {
     verify: () => Promise<void>,
     options: BackendRequestOptions = {}
   ): Promise<void> {
-    const validOid = (value: string) =>
-      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value)
-    const validReference = (value: string) =>
-      value === 'HEAD' ||
-      (value.startsWith('refs/') &&
-        value.length <= 4096 &&
-        value.split('/').every(
-          part =>
-            part.length > 0 &&
-            !part.startsWith('.') &&
-            !part.endsWith('.') &&
-            !part.endsWith('.lock') &&
-            !part.includes('..') &&
-            [...part].every(character => {
-              const code = character.charCodeAt(0)
-              return (
-                code > 0x20 && code !== 0x7f && !'~^:?*[\\'.includes(character)
-              )
-            })
-        ))
-    if (
-      !validReference(input.reference) ||
-      !validOid(input.old_value) ||
-      (input.new_value !== null && !validOid(input.new_value)) ||
-      (input.reason !== undefined &&
-        (input.reason.length === 0 ||
-          input.reason.length > 4096 ||
-          [...input.reason].some(
-            character =>
-              character.charCodeAt(0) < 0x20 || character.charCodeAt(0) === 0x7f
-          )))
-    ) {
-      throw backendFailure('invalid_request', 'Invalid guarded ref transaction')
-    }
-
-    let verification: Promise<void> | undefined
-    let verificationError: unknown
-    let verificationFailed = false
-    const onCommitEvent = (event: unknown) => {
-      if (
-        !isRecord(event) ||
-        event.event !== 'hook_decision' ||
-        typeof event.decision_id !== 'string' ||
-        !/^[0-9a-f-]{36}$/.test(event.decision_id)
-      ) {
-        return
-      }
-      const decisionId = event.decision_id
-      const requestId = event.request_id
-      const respond = (verified: boolean) => {
-        this.respondHookDecision(requestId, decisionId, verified)
-      }
-      if (verification !== undefined) {
-        respond(false)
-        return
-      }
-      verification = (async () => {
-        try {
-          await verify()
-          respond(true)
-        } catch (error) {
-          verificationError = error
-          verificationFailed = true
-          respond(false)
-        }
-      })()
-    }
-
-    const operation = {
-      method: 'renderer_update_ref_transaction',
-      reference: input.reference,
-      old_value: input.old_value,
-      new_value: input.new_value,
-      ...(input.reason === undefined ? {} : { reason: input.reason }),
-      environment: serializeGitEnvironment(input.environment),
-    }
-    const requestOptions: BackendRequestOptions = {
-      ...options,
-      deadlineMs: 125_000,
-      onCommitEvent,
-    }
-    let operationError: unknown
-    try {
-      if (this.transport === 'wry') {
-        await this.request(
-          'git_info',
-          {
-            operation: {
-              type: 'update_ref_transaction',
-              repository_path: repositoryPath,
-              operation,
-            },
-          },
-          requestOptions
-        )
-      } else {
-        await this.repositoryRead(
-          repositoryPath,
-          operation.method,
-          operation,
-          requestOptions
-        )
-      }
-    } catch (error) {
-      operationError = toBackendError(error)
-    }
-    await verification
-    if (operationError !== undefined) {
-      if (verificationFailed) {
-        throw new AggregateError(
-          [operationError, verificationError],
-          'Git ref guard and guarded work failed'
-        )
-      }
-      throw operationError
-    }
-    if (verificationFailed) {
-      throw verificationError
-    }
-    if (verification === undefined) {
-      throw invalidResponse('Git ref transaction did not prepare')
-    }
+    return this.repositoryMutationBackend.repositoryUpdateRefWithVerification(
+      repositoryPath,
+      input,
+      verify,
+      options
+    )
   }
 
   async repositoryDeleteInitialHead(
     repositoryPath: string,
     expectedOid: string
   ): Promise<void> {
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(expectedOid))
-      throw backendFailure('invalid_request', 'Invalid expected commit ID')
-    const operation = {
-      method: 'renderer_delete_initial_head',
-      expected_oid: expectedOid,
-    }
-    let value: unknown
-    try {
-      value =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: 'delete_initial_head',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect HEAD and the index before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(value) ||
-      !Number.isSafeInteger(value.code) ||
-      typeof value.stdout !== 'string' ||
-      typeof value.stderr !== 'string'
+    return this.repositoryMutationBackend.repositoryDeleteInitialHead(
+      repositoryPath,
+      expectedOid
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'HEAD deletion outcome is uncertain; inspect HEAD and the index',
-        retryable: false,
-      })
-    if (value.code !== 0)
-      throw backendFailure(
-        'git_error',
-        `${value.stderr || 'Unable to delete HEAD'}; inspect HEAD and the index`
-      )
   }
 
   private async repositoryMutateIndex(
@@ -3623,135 +3477,27 @@ export class BackendClient {
     paths: ReadonlyArray<string>,
     action: 'checkout' | 'reset' | 'head'
   ): Promise<void> {
-    if ((paths.length === 0 && action !== 'head') || paths.length > 4096)
-      throw backendFailure('invalid_request', 'Invalid index selection')
-    const operation = {
-      method:
-        action === 'checkout'
-          ? 'renderer_checkout_index'
-          : action === 'head'
-            ? 'renderer_checkout_head_paths'
-            : 'renderer_reset_index',
+    return this.repositoryMutationBackend.repositoryMutateIndex(
+      repositoryPath,
       paths,
-    }
-    const size = new TextEncoder().encode(
-      JSON.stringify({
-        ...operation,
-        id: Number.MAX_SAFE_INTEGER,
-        repository_id: 'f'.repeat(64),
-      })
-    ).length
-    if (size > (this.transport === 'ws' ? 65_536 : 1_048_576))
-      throw backendFailure(
-        'invalid_request',
-        'Index selection exceeds the request limit'
-      )
-    let value: unknown
-    try {
-      value =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: action === 'reset' ? 'reset_index' : 'checkout_index',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect the selected files before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(value) ||
-      !Number.isSafeInteger(value.code) ||
-      typeof value.stdout !== 'string' ||
-      typeof value.stderr !== 'string'
+      action
     )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Index operation outcome is uncertain; inspect the selected files',
-        retryable: false,
-      })
-    if (value.code !== 0 && (action !== 'checkout' || value.code !== 1))
-      throw backendFailure(
-        'git_error',
-        `${value.stderr || 'Index operation failed'}; inspect the selected files`
-      )
   }
 
   async repositorySubmoduleStatus(repositoryPath: string): Promise<string> {
-    const operation = { method: 'renderer_submodule_status' }
-    const value =
-      this.transport === 'wry'
-        ? await this.request('git_info', {
-            operation: {
-              type: 'submodule_status',
-              repository_path: repositoryPath,
-              operation,
-            },
-          })
-        : await this.repositoryRead(repositoryPath, operation.method, operation)
-    if (typeof value !== 'string' || value.length > 2 * 1024 * 1024)
-      throw invalidResponse('Invalid submodule status response')
-    return value
+    return this.repositoryMutationBackend.repositorySubmoduleStatus(
+      repositoryPath
+    )
   }
 
   async repositoryUpdateSubmodules(
     repositoryPath: string,
     allowFileProtocol: boolean
   ): Promise<void> {
-    const operation = {
-      method: 'renderer_update_submodules',
-      allow_file_protocol: allowFileProtocol,
-    }
-    let value: unknown
-    try {
-      value =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: 'update_submodules',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect submodules before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(value) ||
-      !Number.isSafeInteger(value.code) ||
-      typeof value.stdout !== 'string' ||
-      typeof value.stderr !== 'string'
+    return this.repositoryMutationBackend.repositoryUpdateSubmodules(
+      repositoryPath,
+      allowFileProtocol
     )
-      throw invalidResponse(
-        'Submodule update outcome is uncertain; inspect submodules'
-      )
-    if (value.code !== 0)
-      throw backendFailure(
-        'git_error',
-        `${value.stderr || 'Submodule update failed'}; inspect submodules`
-      )
   }
 
   // Merge domain — delegated to the extracted MergeBackend module.
@@ -4396,6 +4142,14 @@ export class BackendClient {
 
   /** Start a reviewed rebase without replaying an uncertain result. */
   /** Continue a reviewed rebase without replaying an uncertain result. */
+  // Cherry-pick operation state and repository status domain.
+  private readonly operationStateBackend = new OperationStateBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
   /** Start a reviewed cherry-pick without replaying an uncertain result. */
   async startRepositoryCherryPick(
     repositoryPath: string,
@@ -4403,95 +4157,11 @@ export class BackendClient {
     expected: { readonly head: string; readonly branch: string | null },
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict'> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (
-      !oid.test(expected.head) ||
-      commits.length === 0 ||
-      commits.length > 4096 ||
-      commits.some(id => !oid.test(id) || id.length !== expected.head.length) ||
-      (expected.branch !== null && !expected.branch.startsWith('refs/heads/'))
-    )
-      throw backendFailure(
-        'invalid_request',
-        'Reviewed commit IDs and current branch are required'
-      )
-    const call = (
-      method:
-        | 'renderer_cherry_pick_start_preview'
-        | 'renderer_cherry_pick_start',
-      extra: Record<string, unknown> = {}
-    ) => {
-      const options =
-        method === 'renderer_cherry_pick_start' ? { onProgress } : {}
-      return this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'start_cherry_pick',
-                repository_path: repositoryPath,
-                operation: {
-                  method,
-                  commits,
-                  expected_head: expected.head,
-                  expected_branch: expected.branch,
-                  ...extra,
-                },
-              },
-            },
-            options
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            {
-              commits,
-              expected_head: expected.head,
-              expected_branch: expected.branch,
-              ...extra,
-            },
-            options
-          )
-    }
-    const preview = await call('renderer_cherry_pick_start_preview')
-    if (
-      !isRecord(preview) ||
-      preview.head !== expected.head ||
-      preview.branch !== expected.branch ||
-      !Array.isArray(preview.commits) ||
-      preview.commits.length !== commits.length ||
-      preview.commits.some((id, i) => id !== commits[i]) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid cherry-pick review')
-    let result: unknown
-    try {
-      result = await call('renderer_cherry_pick_start', {
-        basis: preview.basis,
-      })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect cherry-pick state and history before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse(
-        'Cherry-pick outcome is uncertain; inspect the repository'
-      )
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure(
-      'git_error',
-      `${result.stderr || 'Unable to start cherry-pick'}; inspect the repository`
+    return this.operationStateBackend.startRepositoryCherryPick(
+      repositoryPath,
+      commits,
+      expected,
+      onProgress
     )
   }
 
@@ -4502,74 +4172,11 @@ export class BackendClient {
     empty: boolean,
     onProgress?: (chunk: FetchProgressChunk) => void
   ): Promise<'complete' | 'conflict'> {
-    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(expected))
-      throw backendFailure(
-        'invalid_request',
-        'A reviewed cherry-pick is required'
-      )
-    const call = (
-      method:
-        | 'renderer_cherry_pick_continue_preview'
-        | 'renderer_cherry_pick_continue',
-      extra: Record<string, unknown> = {}
-    ) => {
-      const options =
-        method === 'renderer_cherry_pick_continue' ? { onProgress } : {}
-      return this.transport === 'wry'
-        ? this.request(
-            'git_info',
-            {
-              operation: {
-                type: 'continue_cherry_pick',
-                repository_path: repositoryPath,
-                operation: { method, expected, ...extra },
-              },
-            },
-            options
-          )
-        : this.repositoryRead(
-            repositoryPath,
-            method,
-            { expected, ...extra },
-            options
-          )
-    }
-    const preview = await call('renderer_cherry_pick_continue_preview')
-    if (
-      !isRecord(preview) ||
-      preview.head !== expected ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid cherry-pick review')
-    let result: unknown
-    try {
-      result = await call('renderer_cherry_pick_continue', {
-        basis: preview.basis,
-        empty,
-      })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect cherry-pick state and history before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse(
-        'Cherry-pick outcome is uncertain; inspect the repository'
-      )
-    if (result.code === 0 && result.outcome === 'complete') return 'complete'
-    if (result.code !== 0 && result.outcome === 'conflict') return 'conflict'
-    throw backendFailure(
-      'git_error',
-      `${result.stderr || 'Unable to continue cherry-pick'}; inspect the repository`
+    return this.operationStateBackend.continueRepositoryCherryPick(
+      repositoryPath,
+      expected,
+      empty,
+      onProgress
     )
   }
 
@@ -4578,48 +4185,12 @@ export class BackendClient {
     repositoryPath: string,
     kind: 'merge' | 'rebase' | 'cherry_pick'
   ): Promise<void> {
-    const operation = { method: 'recover', kind, action: 'abort' }
-    let result: unknown
-    try {
-      result =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: 'abort_git_operation',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect the repository before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
+    return this.operationStateBackend.abortRepositoryGitOperation(
+      repositoryPath,
+      kind
     )
-      throw invalidResponse(
-        'Abort outcome is uncertain; inspect the repository'
-      )
-    if (result.code !== 0)
-      throw backendFailure(
-        'git_error',
-        `${result.stderr || 'Unable to abort the Git operation'}; inspect the repository`
-      )
   }
 
-  /** Read the active rebase and its fixed progress files from the Rust host. */
   /** Read the active cherry-pick sequencer from its repository-owned Git directory. */
   async repositoryCherryPickState(repositoryPath: string): Promise<{
     readonly head: string
@@ -4629,37 +4200,7 @@ export class BackendClient {
       readonly todo: string
     } | null
   } | null> {
-    const value = await this.repositoryRead(
-      repositoryPath,
-      'renderer_cherry_pick_state',
-      {}
-    )
-    if (value === null) return null
-    if (
-      !isRecord(value) ||
-      typeof value.head !== 'string' ||
-      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value.head)
-    )
-      throw invalidResponse('Invalid cherry-pick state')
-    if (value.sequence === null) return { head: value.head, sequence: null }
-    if (
-      !isRecord(value.sequence) ||
-      typeof value.sequence.head !== 'string' ||
-      value.sequence.head.length > 128 ||
-      typeof value.sequence.abort_safety !== 'string' ||
-      value.sequence.abort_safety.length > 128 ||
-      typeof value.sequence.todo !== 'string' ||
-      value.sequence.todo.length > 1_048_576
-    )
-      throw invalidResponse('Invalid cherry-pick sequence')
-    return {
-      head: value.head,
-      sequence: {
-        head: value.sequence.head,
-        abortSafety: value.sequence.abort_safety,
-        todo: value.sequence.todo,
-      },
-    }
+    return this.operationStateBackend.repositoryCherryPickState(repositoryPath)
   }
 
   async repositoryLastFetch(
@@ -4668,24 +4209,7 @@ export class BackendClient {
     | { readonly kind: 'empty' | 'unavailable' }
     | { readonly kind: 'fetched'; readonly time: number }
   > {
-    const value = await this.repositoryRead(
-      repositoryPath,
-      'renderer_last_fetch',
-      {}
-    )
-    if (
-      isRecord(value) &&
-      (value.kind === 'empty' || value.kind === 'unavailable')
-    )
-      return { kind: value.kind }
-    if (
-      isRecord(value) &&
-      value.kind === 'fetched' &&
-      Number.isSafeInteger(value.time) &&
-      Math.abs(value.time as number) <= 8_640_000_000_000_000
-    )
-      return { kind: 'fetched', time: value.time as number }
-    throw invalidResponse('Invalid last fetch time')
+    return this.operationStateBackend.repositoryLastFetch(repositoryPath)
   }
 
   async repositoryStatusContext(
@@ -4701,44 +4225,10 @@ export class BackendClient {
       readonly baseBranchTip: string
     } | null
   }> {
-    const value =
-      creation && this.transport === 'ws'
-        ? await this.request('read_repository_creation_status', {
-            path: repositoryPath,
-            action: { type: 'context' },
-          })
-        : await this.repositoryRead(repositoryPath, 'status_context', {})
-    if (
-      !isRecord(value) ||
-      typeof value.mergeHeadFound !== 'boolean' ||
-      typeof value.squashMsgFound !== 'boolean' ||
-      typeof value.isCherryPickingHeadFound !== 'boolean'
-    ) {
-      throw invalidResponse('Invalid repository status context response')
-    }
-    const rebase = value.rebaseInternalState
-    let rebaseInternalState = null
-    if (rebase !== null) {
-      if (
-        !isRecord(rebase) ||
-        typeof rebase.originalBranchTip !== 'string' ||
-        typeof rebase.targetBranch !== 'string' ||
-        typeof rebase.baseBranchTip !== 'string'
-      ) {
-        throw invalidResponse('Invalid repository rebase context response')
-      }
-      rebaseInternalState = {
-        originalBranchTip: rebase.originalBranchTip,
-        targetBranch: rebase.targetBranch,
-        baseBranchTip: rebase.baseBranchTip,
-      }
-    }
-    return {
-      mergeHeadFound: value.mergeHeadFound,
-      squashMsgFound: value.squashMsgFound,
-      isCherryPickingHeadFound: value.isCherryPickingHeadFound,
-      rebaseInternalState,
-    }
+    return this.operationStateBackend.repositoryStatusContext(
+      repositoryPath,
+      creation
+    )
   }
 
   async repositoryConflictDetails(
@@ -4750,28 +4240,11 @@ export class BackendClient {
     readonly numstat: string
     readonly attributes: string
   }> {
-    const value =
-      creation && this.transport === 'ws'
-        ? await this.request('read_repository_creation_status', {
-            path: repositoryPath,
-            action: { type: 'conflict_details', kind },
-          })
-        : await this.repositoryRead(repositoryPath, 'status_conflict_details', {
-            kind,
-          })
-    if (
-      !isRecord(value) ||
-      typeof value.check !== 'string' ||
-      typeof value.numstat !== 'string' ||
-      typeof value.attributes !== 'string'
-    ) {
-      throw invalidResponse('Invalid conflict details response')
-    }
-    return {
-      check: value.check,
-      numstat: value.numstat,
-      attributes: value.attributes,
-    }
+    return this.operationStateBackend.repositoryConflictDetails(
+      repositoryPath,
+      kind,
+      creation
+    )
   }
 
   /** Fetch byte-preserving status records for one explicit repository. */
@@ -4781,24 +4254,12 @@ export class BackendClient {
     options: BackendRequestOptions = {},
     creation = false
   ): Promise<ReadonlyArray<DetailedStatusRecord>> {
-    if (creation && this.transport === 'ws') {
-      return this.request(
-        'read_repository_creation_status',
-        {
-          path: repositoryPath,
-          action: { type: 'detailed', include_untracked: includeUntracked },
-        },
-        options
-      ) as Promise<ReadonlyArray<DetailedStatusRecord>>
-    }
-    return this.repositoryRead(
+    return this.operationStateBackend.detailedRepositoryStatus(
       repositoryPath,
-      'status_detailed',
-      {
-        include_untracked: includeUntracked,
-      },
-      options
-    ) as Promise<ReadonlyArray<DetailedStatusRecord>>
+      includeUntracked,
+      options,
+      creation
+    )
   }
 
   // ---------------------------------------------------------------------------

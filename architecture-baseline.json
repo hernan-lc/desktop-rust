@@ -3,7 +3,7 @@
   "files": {
     "app/src/backend/client-commit.ts": 2865,
     "app/src/backend/client-support.ts": 1842,
-    "app/src/backend/client.ts": 4939,
+    "app/src/backend/client.ts": 4400,
     "app/src/lib/api.ts": 2552,
     "app/src/lib/app-state.ts": 1241,
     "app/src/lib/copilot-conflict-resolution.ts": 1040,
