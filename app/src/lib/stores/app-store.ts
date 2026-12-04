@@ -38,6 +38,14 @@ import { CopilotModelsProjection } from './copilot-models-projection'
 import { CopilotSelectionsState } from './copilot-selections-state'
 import { CopilotByokState } from './copilot-byok-state'
 import { ResizableWidthsState } from './resizable-widths-state'
+import { createPersistedBooleanSetting } from './persisted-boolean-setting'
+import {
+  getDeletedSideFromStatus,
+  getInitialAction,
+  getRepositoryAssociation,
+  isLocalChangesOverwrittenError,
+  userIsStartingMultiCommitOperation,
+} from './app-store-utils'
 import {
   CommitMessageGenerationCancelledError,
   getCopilotAccountCacheKey,
@@ -129,7 +137,6 @@ import {
   WorkingDirectoryStatus,
   AppFileStatusKind,
   isConflictedFileStatus,
-  GitStatusEntry,
 } from '../../models/status'
 import { TipState, tipEquals, IValidBranch } from '../../models/tip'
 import {
@@ -401,7 +408,6 @@ import { WorkflowPreferences } from '../../models/workflow-preferences'
 import { RepositoryIndicatorUpdater } from './helpers/repository-indicator-updater'
 import { isAttributableEmailFor } from '../email'
 import { TrashNameLabel } from '../../ui/lib/context-menu'
-import { GitErrorKind } from '../git/error-kind'
 import { ErrorWithMetadata, CheckoutError } from '../error-with-metadata'
 import {
   ShowSideBySideDiffDefault,
@@ -672,6 +678,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private appIsFocused: boolean = false
 
   private readonly resizableWidths: ResizableWidthsState
+
+  private readonly persistBooleanSetting = createPersistedBooleanSetting(() =>
+    this.emitUpdate()
+  )
 
   private windowState: WindowState | null = null
   private windowZoomFactor: number = 1
@@ -9714,112 +9724,99 @@ export class AppStore extends TypedBaseStore<IAppState> {
   public _setAskToMoveToApplicationsFolderSetting(
     value: boolean
   ): Promise<void> {
-    this.askToMoveToApplicationsFolderSetting = value
-
-    setBoolean(askToMoveToApplicationsFolderKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      askToMoveToApplicationsFolderKey,
+      value,
+      next => (this.askToMoveToApplicationsFolderSetting = next)
+    )
   }
 
   public _setConfirmRepositoryRemovalSetting(
     confirmRepoRemoval: boolean
   ): Promise<void> {
-    this.askForConfirmationOnRepositoryRemoval = confirmRepoRemoval
-    setBoolean(confirmRepoRemovalKey, confirmRepoRemoval)
-
-    this.updateMenuLabelsForSelectedRepository()
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmRepoRemovalKey,
+      confirmRepoRemoval,
+      next => (this.askForConfirmationOnRepositoryRemoval = next),
+      () => this.updateMenuLabelsForSelectedRepository()
+    )
   }
 
   public _setConfirmDiscardChangesSetting(value: boolean): Promise<void> {
-    this.confirmDiscardChanges = value
-
-    setBoolean(confirmDiscardChangesKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmDiscardChangesKey,
+      value,
+      next => (this.confirmDiscardChanges = next)
+    )
   }
 
   public _setConfirmDiscardChangesPermanentlySetting(
     value: boolean
   ): Promise<void> {
-    this.confirmDiscardChangesPermanently = value
-
-    setBoolean(confirmDiscardChangesPermanentlyKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmDiscardChangesPermanentlyKey,
+      value,
+      next => (this.confirmDiscardChangesPermanently = next)
+    )
   }
 
   public _setConfirmDiscardStashSetting(value: boolean): Promise<void> {
-    this.confirmDiscardStash = value
-
-    setBoolean(confirmDiscardStashKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmDiscardStashKey,
+      value,
+      next => (this.confirmDiscardStash = next)
+    )
   }
 
   public _setConfirmCheckoutCommitSetting(value: boolean): Promise<void> {
-    this.confirmCheckoutCommit = value
-
-    setBoolean(confirmCheckoutCommitKey, value)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmCheckoutCommitKey,
+      value,
+      next => (this.confirmCheckoutCommit = next)
+    )
   }
 
   public _setConfirmForcePushSetting(value: boolean): Promise<void> {
-    this.askForConfirmationOnForcePush = value
-    setBoolean(confirmForcePushKey, value)
-
-    this.updateMenuLabelsForSelectedRepository()
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmForcePushKey,
+      value,
+      next => (this.askForConfirmationOnForcePush = next),
+      () => this.updateMenuLabelsForSelectedRepository()
+    )
   }
 
   public _setConfirmUndoCommitSetting(value: boolean): Promise<void> {
-    this.confirmUndoCommit = value
-    setBoolean(confirmUndoCommitKey, value)
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmUndoCommitKey,
+      value,
+      next => (this.confirmUndoCommit = next)
+    )
   }
 
   public _setConfirmCommitFilteredChanges(value: boolean): Promise<void> {
-    this.confirmCommitFilteredChanges = value
-    setBoolean(confirmCommitFilteredChangesKey, value)
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmCommitFilteredChangesKey,
+      value,
+      next => (this.confirmCommitFilteredChanges = next)
+    )
   }
 
   public _setConfirmCommitMessageOverrideSetting(
     value: boolean
   ): Promise<void> {
-    this.confirmCommitMessageOverride = value
-    setBoolean(confirmCommitMessageOverrideKey, value)
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmCommitMessageOverrideKey,
+      value,
+      next => (this.confirmCommitMessageOverride = next)
+    )
   }
 
   public _setConfirmWorktreeRemovalSetting(value: boolean): Promise<void> {
-    this.confirmWorktreeRemoval = value
-    setBoolean(confirmWorktreeRemovalKey, value)
-
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.persistBooleanSetting(
+      confirmWorktreeRemovalKey,
+      value,
+      next => (this.confirmWorktreeRemoval = next)
+    )
   }
 
   public _setUncommittedChangesStrategySetting(
@@ -13160,99 +13157,4 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.updateMenuLabelsForSelectedRepository()
     this.emitUpdate()
   }
-}
-
-/**
- * Map the cached state of the compare view to an action
- * to perform which is then used to compute the compare
- * view contents.
- */
-function getInitialAction(
-  cachedState: IDisplayHistory | ICompareBranch
-): CompareAction {
-  if (cachedState.kind === HistoryTabMode.History) {
-    return {
-      kind: HistoryTabMode.History,
-    }
-  }
-
-  const { comparisonMode, comparisonBranch } = cachedState
-
-  return {
-    kind: HistoryTabMode.Compare,
-    comparisonMode,
-    branch: comparisonBranch,
-  }
-}
-
-function userIsStartingMultiCommitOperation(
-  currentPopup: Popup | null,
-  state: IMultiCommitOperationState | null
-) {
-  if (currentPopup === null || state === null) {
-    return false
-  }
-
-  if (currentPopup.type !== PopupType.MultiCommitOperation) {
-    return false
-  }
-
-  if (
-    state.step.kind === MultiCommitOperationStepKind.ChooseBranch ||
-    state.step.kind === MultiCommitOperationStepKind.WarnForcePush ||
-    state.step.kind === MultiCommitOperationStepKind.ShowProgress
-  ) {
-    return true
-  }
-
-  return false
-}
-
-function isLocalChangesOverwrittenError(error: Error): boolean {
-  if (error instanceof ErrorWithMetadata) {
-    return isLocalChangesOverwrittenError(error.underlyingError)
-  }
-
-  return (
-    error instanceof GitError &&
-    error.result.gitError === GitErrorKind.LocalChangesOverwritten
-  )
-}
-
-/**
- * For a conflicted file, determine which side deleted the file (if any).
- * Returns `'ours'` or `'theirs'` for delete-vs-modify conflicts, or
- * `undefined` for other conflict types.
- */
-function getDeletedSideFromStatus(
-  file: WorkingDirectoryFileChange
-): 'ours' | 'theirs' | undefined {
-  if (!isConflictedFileStatus(file.status)) {
-    return undefined
-  }
-  const { entry } = file.status
-  if (
-    entry.us === GitStatusEntry.Deleted &&
-    entry.them !== GitStatusEntry.Deleted
-  ) {
-    return 'ours'
-  }
-  if (
-    entry.them === GitStatusEntry.Deleted &&
-    entry.us !== GitStatusEntry.Deleted
-  ) {
-    return 'theirs'
-  }
-  return undefined
-}
-
-/**
- * Identifies the account and GitHub repository whose data the repository's
- * network operations load.
- */
-function getRepositoryAssociation(repository: Repository) {
-  return JSON.stringify([
-    repository.login?.toLowerCase() ?? null,
-    repository.gitHubRepository?.dbID ?? null,
-  ])
 }
