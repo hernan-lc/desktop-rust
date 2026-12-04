@@ -49,6 +49,23 @@ import { ManualConflictResolution } from '../../src/models/manual-conflict-resol
 import { MultiCommitOperationStepKind } from '../../src/models/multi-commit-operation'
 
 const enabled = process.env.DESKTOP_TEST_BRIDGE === '1'
+const canSandboxXdgOpen =
+  process.platform === 'linux' &&
+  existsSync('/usr/bin/xdg-open') &&
+  spawnSync(
+    'unshare',
+    [
+      '--user',
+      '--map-root-user',
+      '--mount',
+      '--propagation',
+      'private',
+      'sh',
+      '-c',
+      'mount --bind /usr/bin/xdg-open /usr/bin/xdg-open',
+    ],
+    { stdio: 'ignore' }
+  ).status === 0
 const route = vi.hoisted(() => ({
   client: undefined as BackendClient | undefined,
 }))
@@ -141,7 +158,7 @@ async function connectHooksShell(
     })
   )
   dom = new JSDOM('', {
-    url: line.startsWith('Open ') ? line.slice(5) : '',
+    url: line.slice(5),
   })
   vi.stubGlobal('window', dom.window)
   vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
@@ -482,7 +499,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
               })
             )
             dom = new JSDOM('', {
-              url: line.startsWith('Open ') ? line.slice(5) : '',
+              url: line.slice(5),
             })
             const bridgeSockets: WebSocket[] = []
             const NativeSocket = dom.window.WebSocket
@@ -613,7 +630,13 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         const lines = createInterface({ input: server.stderr! })
         const line = await bounded(
           new Promise<string>((resolve, reject) => {
-            lines.once('line', resolve)
+            const onLine = (candidate: string) => {
+              if (candidate.startsWith('Open ')) {
+                lines.off('line', onLine)
+                resolve(candidate)
+              }
+            }
+            lines.on('line', onLine)
             server!.once('error', reject)
             server!.once('exit', code =>
               reject(new Error(`bridge exited before startup: ${code}`))
@@ -621,7 +644,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           })
         )
         dom = new JSDOM('', {
-          url: line.startsWith('Open ') ? line.slice(5) : '',
+          url: line.slice(5),
         })
         vi.stubGlobal('window', dom.window)
         vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
@@ -681,7 +704,13 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         const lines = createInterface({ input: server.stderr! })
         const line = await bounded(
           new Promise<string>((resolve, reject) => {
-            lines.once('line', resolve)
+            const onLine = (candidate: string) => {
+              if (candidate.startsWith('Open ')) {
+                lines.off('line', onLine)
+                resolve(candidate)
+              }
+            }
+            lines.on('line', onLine)
             server!.once('error', reject)
             server!.once('exit', code =>
               reject(new Error(`bridge exited: ${code}`))
@@ -689,7 +718,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           })
         )
         dom = new JSDOM('', {
-          url: line.startsWith('Open ') ? line.slice(5) : '',
+          url: line.slice(5),
         })
         const sockets: WebSocket[] = []
         const NativeSocket = dom.window.WebSocket
@@ -769,7 +798,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         })
       )
       dom = new JSDOM('', {
-        url: line.startsWith('Open ') ? line.slice(5) : '',
+        url: line.slice(5),
       })
       vi.stubGlobal('window', dom.window)
       vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
@@ -828,7 +857,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       expect(await readFile(file, 'utf8')).toBe('original')
     }, 60_000)
 
-    it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/xdg-open'))(
+    it.skipIf(!canSandboxXdgOpen)(
       'reveals a saved repository without changing selection or trusting PATH',
       async () => {
         directory = await mkdtemp(path.join(tmpdir(), 'desktop-reveal-bridge-'))
@@ -892,7 +921,13 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         const lines = createInterface({ input: server.stderr! })
         const line = await bounded(
           new Promise<string>((resolve, reject) => {
-            lines.once('line', resolve)
+            const onLine = (candidate: string) => {
+              if (candidate.startsWith('Open ')) {
+                lines.off('line', onLine)
+                resolve(candidate)
+              }
+            }
+            lines.on('line', onLine)
             server!.once('error', reject)
             server!.once('exit', code =>
               reject(new Error(`bridge exited before startup: ${code}`))
@@ -900,7 +935,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           })
         )
         dom = new JSDOM('', {
-          url: line.startsWith('Open ') ? line.slice(5) : '',
+          url: line.slice(5),
         })
         vi.stubGlobal('window', dom.window)
         vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
@@ -1014,7 +1049,13 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         const lines = createInterface({ input: server.stderr! })
         const line = await bounded(
           new Promise<string>((resolve, reject) => {
-            lines.once('line', resolve)
+            const onLine = (candidate: string) => {
+              if (candidate.startsWith('Open ')) {
+                lines.off('line', onLine)
+                resolve(candidate)
+              }
+            }
+            lines.on('line', onLine)
             server!.once('error', reject)
             server!.once('exit', code =>
               reject(new Error(`bridge exited before startup: ${code}`))
@@ -1022,7 +1063,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           })
         )
         dom = new JSDOM('', {
-          url: line.startsWith('Open ') ? line.slice(5) : '',
+          url: line.slice(5),
         })
         vi.stubGlobal('window', dom.window)
         vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
@@ -1119,7 +1160,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         })
       )
       dom = new JSDOM('', {
-        url: line.startsWith('Open ') ? line.slice(5) : '',
+        url: line.slice(5),
       })
       vi.stubGlobal('window', dom.window)
       vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
@@ -1263,7 +1304,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         })
       )
       dom = new JSDOM('', {
-        url: line.startsWith('Open ') ? line.slice(5) : '',
+        url: line.slice(5),
       })
       vi.stubGlobal('window', dom.window)
       vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
@@ -1352,7 +1393,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         })
       )
       dom = new JSDOM('', {
-        url: line.startsWith('Open ') ? line.slice(5) : '',
+        url: line.slice(5),
       })
       vi.stubGlobal('window', dom.window)
       vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
@@ -1447,7 +1488,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         })
       )
       dom = new JSDOM('', {
-        url: line.startsWith('Open ') ? line.slice(5) : '',
+        url: line.slice(5),
       })
       vi.stubGlobal('window', dom.window)
       vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
@@ -2357,7 +2398,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         })
       )
       dom = new JSDOM('', {
-        url: line.startsWith('Open ') ? line.slice(5) : '',
+        url: line.slice(5),
       })
       vi.stubGlobal('window', dom.window)
       vi.stubGlobal('sessionStorage', dom.window.sessionStorage)

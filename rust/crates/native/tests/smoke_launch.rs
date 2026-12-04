@@ -14,7 +14,6 @@ fn linux_smoke_launch_has_required_dependencies_environment_and_order() {
         "at-spi2-core",
         "libgl1-mesa-dri",
         "mesa-utils",
-        "libegl1-mesa",
         "libegl1",
     ] {
         assert!(WORKFLOW.contains(package), "missing apt package {package}");

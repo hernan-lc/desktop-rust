@@ -1,13 +1,36 @@
-name: Rust migration
+name: Linux CI
 on:
   push:
+    branches: [development]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/**'
+      - '!.github/workflows/rust.yml'
   pull_request:
+    branches: [development]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/**'
+      - '!.github/workflows/rust.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
+
+env:
+  # The repository defaults Cargo to one job for low-memory devices; CI runners
+  # have enough memory to compile dependencies in parallel.
+  CARGO_BUILD_JOBS: '4'
+
 jobs:
   headless:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,6 +46,12 @@ jobs:
           rustup update stable --no-self-update
           rustup default stable
           rustup component add rustfmt clippy
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          workspaces: . -> rust/target
+          shared-key: linux
+          cache-on-failure: true
       - name: Install the renderer and build its bundle
         # The renderer is the React app built by Vite. The root package.json
         # dependency install scripts are not run here.
@@ -40,16 +69,18 @@ jobs:
       - name: Check migrated frontend tooling and tests
         run: |
           pnpm lint
+          pnpm validate-changelog
           pnpm lint:security
           pnpm check:types
           pnpm compile:script
           pnpm exec tsc -p rust/tests/tsconfig.json
-          node node_modules/vitest/vitest.mjs run --config vitest.config.ts
+          pnpm test
           npm ci --prefix rust/tests/branch-rules-oracle --ignore-scripts --no-audit --no-fund
           npm run typecheck --prefix rust/tests/branch-rules-oracle
           node --import @oxc-node/core/register rust/tests/branch-rules-oracle/oracle.mts --check
           node --import @oxc-node/core/register rust/tests/branch-rules-oracle/oracle.mts --check --current-re2js
           node --import @oxc-node/core/register rust/tests/branch-rules-oracle/build-engine.mts --check
+          git diff --name-status --exit-code
       - name: Check Rust (headless workspace)
         env:
           DESKTOP_TEST_REQUIRE_LFS: '1'
@@ -93,7 +124,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -102,12 +133,18 @@ jobs:
       - name: Install Linux webview dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1-mesa libegl1 xauth
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth
       - name: Set up Rust
         run: |
           rustup update stable --no-self-update
           rustup default stable
           rustup component add clippy
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          workspaces: . -> rust/target
+          shared-key: linux
+          cache-on-failure: true
       - name: Build renderer before shell embedding
         run: |
           git submodule update --init --recursive
@@ -158,9 +195,10 @@ jobs:
           NO_AT_BRIDGE: '1'
         run: xvfb-run -a cargo test -p desktop-app --test app_smoke --locked -- --ignored
   packaged-linux:
+    if: github.event_name != 'pull_request'
     # Packaging uses its own Cargo target; isolate its disk usage from the
     # native matrix and run this check concurrently with the other jobs.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
         with:
@@ -168,11 +206,17 @@ jobs:
       - name: Install Linux webview dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1-mesa libegl1 xauth
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev xvfb dbus-x11 xdg-desktop-portal xdg-desktop-portal-gtk at-spi2-core libgl1-mesa-dri mesa-utils libegl1 xauth
       - name: Set up Rust
         run: |
           rustup update stable --no-self-update
           rustup default stable
+      - name: Cache Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@401aff9a7a08acb9d27b64936a90db81024cff97 # v2.8.2
+        with:
+          workspaces: . -> rust/target
+          shared-key: linux
+          cache-on-failure: true
       - name: Install renderer dependencies
         run: |
           npm install --global pnpm@11.17.0
