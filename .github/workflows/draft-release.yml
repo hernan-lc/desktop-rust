@@ -139,6 +139,7 @@ jobs:
           echo "📝 Parsed $COUNT changelog entries"
 
       - name: Create release branch and commit
+        id: release
         if: ${{ inputs.dry-run == false }}
         env:
           CHANNEL: ${{ inputs.channel }}
@@ -185,4 +186,21 @@ jobs:
           git add app/package.json changelog.json
           git commit -m "Draft release $NEXT_VERSION"
           git push origin "$BRANCH"
-          echo "✅ Pushed $BRANCH — release-pr.yml will create the draft PR"
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "✅ Pushed $BRANCH"
+
+      - name: Create draft release pull request
+        if: ${{ inputs.dry-run == false }}
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          BRANCH: ${{ steps.release.outputs.branch }}
+        run: |
+          PR_TITLE=$(./script/draft-release/release-pr-content.sh title "$BRANCH")
+          ./script/draft-release/release-pr-content.sh body "$BRANCH" > "$RUNNER_TEMP/release-pr-body.md"
+
+          gh pr create \
+            --head "$BRANCH" \
+            --base development \
+            --title "$PR_TITLE" \
+            --body-file "$RUNNER_TEMP/release-pr-body.md" \
+            --draft
