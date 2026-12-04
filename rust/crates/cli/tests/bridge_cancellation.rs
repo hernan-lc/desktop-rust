@@ -129,14 +129,14 @@ fn signal(pid: u32, name: &str) -> bool {
 }
 
 fn alive(pid: u32) -> bool {
-    if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status"))
-        && status
-            .lines()
-            .any(|line| line.starts_with("State:") && line.contains('Z'))
-    {
+    if !signal(pid, "0") {
         return false;
     }
-    signal(pid, "0")
+    let pid_text = pid.to_string();
+    !std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid_text.as_str()])
+        .output()
+        .is_ok_and(|output| output.stdout.starts_with(b"Z"))
 }
 
 async fn wait_for(label: &str, mut predicate: impl FnMut() -> bool) {
@@ -1299,13 +1299,13 @@ fn editor_cli_uses_literal_raw_arguments_and_preserves_terminal_status() {
     symlink("/bin/sh", &alias).unwrap();
     let native = f
         .command(alias.to_str().unwrap())
-        .args(["-c", "tr '\\000' '\\n' </proc/$$/cmdline | head -n 1"])
+        .args(["-c", r#"printf '%s\\n' "$0""#])
         .output()
         .unwrap();
     assert!(native.status.success());
     editor_preference(
         &f,
-        json!({"kind":"command","program":alias,"args":["-c","tr '\\000' '\\n' </proc/$$/cmdline | head -n 1"],"terminal":false}),
+        json!({"kind":"command","program":alias,"args":["-c",r#"printf '%s\\n' "$0""#],"terminal":false}),
     );
     let via_editor = editor_command(&f)
         .args(["editor", "file"])

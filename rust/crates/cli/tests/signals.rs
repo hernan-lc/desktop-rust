@@ -171,14 +171,14 @@ fn signal(pid: u32, name: &str) -> bool {
 }
 
 fn alive(pid: u32) -> bool {
-    if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status"))
-        && status
-            .lines()
-            .any(|line| line.starts_with("State:") && line.contains('Z'))
-    {
+    if !signal(pid, "0") {
         return false;
     }
-    signal(pid, "0")
+    let pid_text = pid.to_string();
+    !Command::new("ps")
+        .args(["-o", "stat=", "-p", pid_text.as_str()])
+        .output()
+        .is_ok_and(|output| output.stdout.starts_with(b"Z"))
 }
 
 fn wait_for(label: &str, seconds: u64, mut predicate: impl FnMut() -> bool) {
