@@ -36,6 +36,7 @@ impl Fixture {
         let root =
             std::env::temp_dir().join(format!("desktop-management-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
+        let root = desktop_core::display_canonical(root.canonicalize().unwrap());
         let repo = root.join("repo");
         let registry = root.join("config/repositories.json");
         let gitconfig = root.join("global.gitconfig");
