@@ -2168,15 +2168,19 @@ impl IndexTransaction {
             .write(true)
             .open(&lock_path)
             .context("Git index is locked; wait for the other Git operation to finish")?;
-        if let Ok(metadata) = fs::metadata(path) {
-            lock.set_permissions(metadata.permissions())?;
-        }
         let transaction = Self {
             path: path.to_owned(),
             lock_path,
             lock: Some(lock),
             committed: false,
         };
+        if let Ok(metadata) = fs::metadata(path) {
+            transaction
+                .lock
+                .as_ref()
+                .expect("index lock is open")
+                .set_permissions(metadata.permissions())?;
+        }
         Ok(transaction)
     }
     pub(crate) fn commit(&mut self, bytes: &[u8]) -> Result<()> {
