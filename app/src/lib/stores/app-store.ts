@@ -37,7 +37,10 @@ import { CopilotQuotaProjection } from './copilot-quota-projection'
 import { CopilotModelsProjection } from './copilot-models-projection'
 import { CopilotSelectionsState } from './copilot-selections-state'
 import { CopilotByokState } from './copilot-byok-state'
-import { ResizableWidthsState } from './resizable-widths-state'
+import {
+  ResizableWidthsState,
+  type ResizableWidthKey,
+} from './resizable-widths-state'
 import { createPersistedBooleanSetting } from './persisted-boolean-setting'
 import {
   getDeletedSideFromStatus,
@@ -7232,32 +7235,37 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
   }
 
-  public _setSidebarWidth(width: number): Promise<void> {
-    this.resizableWidths.setWidth('sidebar', width)
+  private setResizableWidth(
+    key: ResizableWidthKey,
+    width: number
+  ): Promise<void> {
+    this.resizableWidths.setWidth(key, width)
     this.emitUpdate()
 
     return Promise.resolve()
+  }
+
+  private resetResizableWidth(key: ResizableWidthKey): Promise<void> {
+    this.resizableWidths.resetWidth(key)
+    this.emitUpdate()
+
+    return Promise.resolve()
+  }
+
+  public _setSidebarWidth(width: number): Promise<void> {
+    return this.setResizableWidth('sidebar', width)
   }
 
   public _resetSidebarWidth(): Promise<void> {
-    this.resizableWidths.resetWidth('sidebar')
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.resetResizableWidth('sidebar')
   }
 
   public _setBranchDropdownWidth(width: number): Promise<void> {
-    this.resizableWidths.setWidth('branchDropdown', width)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.setResizableWidth('branchDropdown', width)
   }
 
   public _resetBranchDropdownWidth(): Promise<void> {
-    this.resizableWidths.resetWidth('branchDropdown')
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.resetResizableWidth('branchDropdown')
   }
 
   /**
@@ -7683,45 +7691,27 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setWorktreeDropdownWidth(width: number): Promise<void> {
-    this.resizableWidths.setWidth('worktreeDropdown', width)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.setResizableWidth('worktreeDropdown', width)
   }
 
   public _resetWorktreeDropdownWidth(): Promise<void> {
-    this.resizableWidths.resetWidth('worktreeDropdown')
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.resetResizableWidth('worktreeDropdown')
   }
 
   public _setPushPullButtonWidth(width: number): Promise<void> {
-    this.resizableWidths.setWidth('pushPullButton', width)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.setResizableWidth('pushPullButton', width)
   }
 
   public _resetPushPullButtonWidth(): Promise<void> {
-    this.resizableWidths.resetWidth('pushPullButton')
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.resetResizableWidth('pushPullButton')
   }
 
   public _setCommitSummaryWidth(width: number): Promise<void> {
-    this.resizableWidths.setWidth('commitSummary', width)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.setResizableWidth('commitSummary', width)
   }
 
   public _resetCommitSummaryWidth(): Promise<void> {
-    this.resizableWidths.resetWidth('commitSummary')
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.resetResizableWidth('commitSummary')
   }
 
   public _setCommitMessage(
@@ -11443,17 +11433,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public _setStashedFilesWidth(width: number): Promise<void> {
-    this.resizableWidths.setWidth('stashedFiles', width)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.setResizableWidth('stashedFiles', width)
   }
 
   public _resetStashedFilesWidth(): Promise<void> {
-    this.resizableWidths.resetWidth('stashedFiles')
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.resetResizableWidth('stashedFiles')
   }
 
   public async _testPruneBranches() {
@@ -12799,17 +12783,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setPullRequestFileListWidth(width: number): Promise<void> {
-    this.resizableWidths.setWidth('pullRequestFileList', width)
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.setResizableWidth('pullRequestFileList', width)
   }
 
   public _resetPullRequestFileListWidth(): Promise<void> {
-    this.resizableWidths.resetWidth('pullRequestFileList')
-    this.emitUpdate()
-
-    return Promise.resolve()
+    return this.resetResizableWidth('pullRequestFileList')
   }
 
   public _updatePullRequestBaseBranch(
