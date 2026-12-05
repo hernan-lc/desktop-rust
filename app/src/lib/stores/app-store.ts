@@ -324,7 +324,6 @@ import {
   Shell,
 } from '../shells'
 import { ILaunchStats, StatsStore } from '../stats'
-import { hasShownWelcomeFlow, markWelcomeFlowComplete } from '../welcome'
 import { WindowState } from '../window-state'
 import { TypedBaseStore } from './base-store'
 import { MergeTreeResult } from '../../models/merge'
@@ -577,7 +576,6 @@ const InitialRepositoryIndicatorTimeout = 2 * 60 * 1000
 
 const MaxInvalidFoldersToDisplay = 3
 
-const lastThankYouKey = 'version-and-users-of-last-thank-you'
 const pullRequestSuggestedNextActionKey =
   'pull-request-suggested-next-action-key'
 
@@ -647,7 +645,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private readonly repositoryIndicatorUpdater: RepositoryIndicatorUpdater
 
-  private showWelcomeFlow = false
   private emitQueued = false
 
   private readonly localRepositoryStateLookup = new Map<
@@ -744,8 +741,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private currentOnboardingTutorialStep = TutorialStep.NotApplicable
   private readonly tutorialAssessor: OnboardingTutorialAssessor
 
-  private lastThankYou: ILastThankYou | undefined
-
   private useCustomEditor: boolean = false
   private customEditor: ICustomIntegration | null = null
   private copilotAppPath: string | null = null
@@ -762,7 +757,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
     () => this.emitUpdate(),
     () => this.updateResizableConstraints(),
     () => this.repositoryIndicatorUpdater.start(),
-    () => this.repositoryIndicatorsEnabled
+    () => this.repositoryIndicatorsEnabled,
+    () => this.statsStore.recordWelcomeWizardTerminated()
   )
 
   private pullRequestSuggestedNextAction:
@@ -907,7 +903,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       }
     )
 
-    this.showWelcomeFlow = !hasShownWelcomeFlow()
+    this.uiChrome.initializeWelcomeFlow()
 
     if (__WIN32__) {
       const useWindowsOpenSSH = getBoolean(UseWindowsOpenSSHKey)
@@ -915,7 +911,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       // If the user never selected whether to use Windows OpenSSH or not, use it
       // by default if we have to show the welcome flow (i.e. if it's a new install)
       if (useWindowsOpenSSH === undefined) {
-        this._setUseWindowsOpenSSH(this.showWelcomeFlow)
+        this._setUseWindowsOpenSSH(this.uiChrome.showWelcomeFlow)
       } else {
         this.useWindowsOpenSSH = useWindowsOpenSSH
       }
@@ -1364,7 +1360,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       allPopups: this.popupManager.allPopups,
       currentFoldout: this.uiChrome.currentFoldout,
       errorCount: this.popupManager.getPopupsOfType(PopupType.Error).length,
-      showWelcomeFlow: this.showWelcomeFlow,
+      showWelcomeFlow: this.uiChrome.showWelcomeFlow,
       focusCommitMessage: this.uiChrome.focusCommitMessage,
       emoji: this.emoji,
       sidebarWidth: this.resizableWidths.sidebar,
@@ -1423,7 +1419,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       repositoryIndicatorsEnabled: this.repositoryIndicatorsEnabled,
       commitSpellcheckEnabled: this.commitSpellcheckEnabled,
       currentDragElement: this.uiChrome.currentDragElement,
-      lastThankYou: this.lastThankYou,
+      lastThankYou: this.uiChrome.lastThankYou,
       useCustomEditor: this.useCustomEditor,
       customEditor: this.customEditor,
       useCustomShell: this.useCustomShell,
@@ -2837,7 +2833,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       this.emitUpdate()
     })
 
-    this.lastThankYou = getObject<ILastThankYou>(lastThankYouKey)
+    this.uiChrome.loadLastThankYou()
 
     this.useCustomEditor =
       enableCustomIntegration() && getBoolean(useCustomEditorKey, false)
@@ -7163,14 +7159,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _endWelcomeFlow(): Promise<void> {
-    this.showWelcomeFlow = false
-    this.emitUpdate()
-
-    markWelcomeFlowComplete()
-
-    this.statsStore.recordWelcomeWizardTerminated()
-
-    return Promise.resolve()
+    return this.uiChrome.endWelcomeFlow()
   }
 
   public _setCommitMessageFocus(focus: boolean) {
@@ -10210,7 +10199,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // a refresh of the repositories available for cloning straight away
     // in order to have the list of repositories ready for them when they
     // get to the blankslate.
-    if (this.showWelcomeFlow) {
+    if (this.uiChrome.showWelcomeFlow) {
       this.apiRepositoriesStore.loadRepositories(account)
     }
   }
@@ -11843,24 +11832,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setLastThankYou(lastThankYou: ILastThankYou) {
-    // don't update if same length and same version (assumption
-    // is that update will be either adding a user or updating version)
-    const sameVersion =
-      this.lastThankYou !== undefined &&
-      this.lastThankYou.version === lastThankYou.version
-
-    const sameNumCheckedUsers =
-      this.lastThankYou !== undefined &&
-      this.lastThankYou.checkedUsers.length === lastThankYou.checkedUsers.length
-
-    if (sameVersion && sameNumCheckedUsers) {
-      return
-    }
-
-    setObject(lastThankYouKey, lastThankYou)
-    this.lastThankYou = lastThankYou
-
-    this.emitUpdate()
+    this.uiChrome.setLastThankYou(lastThankYou)
   }
 
   public _setUseCustomEditor(useCustomEditor: boolean) {

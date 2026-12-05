@@ -11,12 +11,14 @@ function createChrome(repositoryIndicatorsEnabled = false) {
     updates: 0,
     constraints: 0,
     repositoryIndicators: 0,
+    welcomeTerminated: 0,
   }
   const chrome = new UiChromeState(
     () => events.updates++,
     () => events.constraints++,
     () => events.repositoryIndicators++,
-    () => repositoryIndicatorsEnabled
+    () => repositoryIndicatorsEnabled,
+    () => events.welcomeTerminated++
   )
   return { chrome, events }
 }
@@ -74,6 +76,43 @@ describe('UiChromeState', () => {
 
     chrome.clearBanner(BannerType.BranchAlreadyUpToDate)
     assert.equal(chrome.currentBanner, null)
+  })
+
+  it('initializes and ends the welcome flow with the existing persistence', async () => {
+    localStorage.clear()
+    const { chrome, events } = createChrome()
+
+    chrome.initializeWelcomeFlow()
+    assert.equal(chrome.showWelcomeFlow, true)
+
+    await chrome.endWelcomeFlow()
+
+    assert.equal(chrome.showWelcomeFlow, false)
+    assert.equal(localStorage.getItem('has-shown-welcome-flow'), '1')
+    assert.equal(events.updates, 1)
+    assert.equal(events.welcomeTerminated, 1)
+  })
+
+  it('loads and persists last-thank-you state using the unchanged guard', () => {
+    localStorage.clear()
+    const { chrome, events } = createChrome()
+    const value = { version: '1.0', checkedUsers: ['mona'] }
+
+    chrome.setLastThankYou(value)
+
+    assert.equal(chrome.lastThankYou, value)
+    assert.equal(
+      localStorage.getItem('version-and-users-of-last-thank-you'),
+      JSON.stringify(value)
+    )
+    assert.equal(events.updates, 1)
+
+    chrome.setLastThankYou({ version: '1.0', checkedUsers: ['mona'] })
+    assert.equal(events.updates, 1)
+
+    const reloaded = createChrome().chrome
+    reloaded.loadLastThankYou()
+    assert.deepEqual(reloaded.lastThankYou, value)
   })
 
   it('tracks commit-message focus and drag element state', async () => {
