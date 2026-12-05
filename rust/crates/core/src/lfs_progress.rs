@@ -225,7 +225,9 @@ fn verify_private_acl(path: &Path, protected: bool) -> Result<()> {
             .iter()
             .any(|access| acl.contains(&format!(";{access};;;{sid})")))
     };
-    let has_user = has_full_access(&user) || (user == "S-1-5-18" && has_full_access("SY"));
+    let has_user = has_full_access(&user)
+        || (user == "S-1-5-18" && has_full_access("SY"))
+        || (user.ends_with("-500") && has_full_access("LA"));
     let has_system = has_full_access("SY") || has_full_access("S-1-5-18");
     anyhow::ensure!(
         (!protected || acl.starts_with("d:p"))
@@ -233,14 +235,9 @@ fn verify_private_acl(path: &Path, protected: bool) -> Result<()> {
             && acl.matches('(').count() == 2
             && has_user
             && has_system,
-        "LFS progress directory does not have a private ACL (aces={}, protected={}{})",
+        "LFS progress directory does not have a private ACL (aces={}, protected={})",
         acl.matches("(a;").count(),
-        acl.starts_with("d:p"),
-        if cfg!(test) {
-            format!(", user={user}, acl={acl}")
-        } else {
-            String::new()
-        }
+        acl.starts_with("d:p")
     );
     Ok(())
 }
