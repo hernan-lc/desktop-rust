@@ -698,7 +698,11 @@ async fn settings_worktrees_submodules_byte_paths_and_bridge_events() {
                 .stdout,
         )
         .unwrap();
-        assert_eq!(saved["selected"]["bytes"], json!(bytes));
+        if cfg!(target_os = "macos") {
+            assert_eq!(saved["selected"], json!(String::from_utf8(bytes).unwrap()));
+        } else {
+            assert_eq!(saved["selected"]["bytes"], json!(bytes));
+        }
         let selected = f
             .setup(env!("CARGO_BIN_EXE_desktop-rs"))
             .arg("--config")
