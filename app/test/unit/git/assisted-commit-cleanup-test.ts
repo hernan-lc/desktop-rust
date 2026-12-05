@@ -1,41 +1,9 @@
 import assert from 'node:assert'
-import {
-  afterEach,
-  beforeAll as before,
-  beforeEach,
-  describe,
-  it,
-  TestContext,
-} from 'vitest'
+import { afterEach, beforeEach, describe, it, TestContext } from 'vitest'
 import { vi } from 'vitest'
 import { promises as FileSystem } from 'fs'
 
-// Under Vitest the ESM namespace of `fs/promises` cannot be patched in place
-// with `t.mock.method`, so route the four methods the fault injection needs
-// through spies that delegate to the real functions by default.
-const fsSpies = vi.hoisted(() => ({
-  mkdtemp: vi.fn(),
-  writeFile: vi.fn(),
-  rm: vi.fn(),
-  lstat: vi.fn(),
-}))
-let realFs: typeof import('fs/promises')
-vi.mock('fs/promises', async importOriginal => {
-  const actual = await importOriginal<typeof import('fs/promises')>()
-  fsSpies.mkdtemp.mockImplementation(actual.mkdtemp)
-  fsSpies.writeFile.mockImplementation(actual.writeFile)
-  fsSpies.rm.mockImplementation(actual.rm)
-  fsSpies.lstat.mockImplementation(actual.lstat)
-  return {
-    ...actual,
-    mkdtemp: (...args: Parameters<typeof actual.mkdtemp>) =>
-      fsSpies.mkdtemp(...args),
-    writeFile: (...args: Parameters<typeof actual.writeFile>) =>
-      fsSpies.writeFile(...args),
-    rm: (...args: Parameters<typeof actual.rm>) => fsSpies.rm(...args),
-    lstat: (...args: Parameters<typeof actual.lstat>) => fsSpies.lstat(...args),
-  }
-})
+import { lstat, rm } from 'fs/promises'
 import { basename, join } from 'path'
 import { backend, type BackendClient } from '../../../src/backend/client'
 import {
@@ -131,7 +99,7 @@ async function fixture(t: TestContext) {
   const original = await tip(repository)
   const index = await indexPath(repository)
   const originalIndex = await FileSystem.readFile(index)
-  const remove = realFs.rm
+  const remove = rm
   const state: ICleanupFaultState = {
     directory: '',
     fail: true,
@@ -171,7 +139,7 @@ async function fixture(t: TestContext) {
     // directory; an unowned or missing root must not count as an rm attempt.
     let owned = false
     try {
-      const current = await realFs.lstat(path)
+      const current = await lstat(path)
       owned =
         current.isDirectory() &&
         Number(current.dev) === dev &&
@@ -228,17 +196,9 @@ async function fixture(t: TestContext) {
 }
 
 describe('git/assisted-commit cleanup-only retry', () => {
-  before(async () => {
-    realFs = await vi.importActual('fs/promises')
-  })
-
   beforeEach(() => {
     installNodeHostBridge()
     setHooksEnvEnabled(false)
-    fsSpies.mkdtemp.mockReset().mockImplementation(realFs.mkdtemp)
-    fsSpies.writeFile.mockReset().mockImplementation(realFs.writeFile)
-    fsSpies.rm.mockReset().mockImplementation(realFs.rm)
-    fsSpies.lstat.mockReset().mockImplementation(realFs.lstat)
   })
   afterEach(() => {
     uninstallNodeHostBridge()

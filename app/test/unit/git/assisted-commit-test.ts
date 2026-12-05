@@ -3,50 +3,15 @@ import { createHash } from 'crypto'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { pathToFileURL } from 'url'
-import {
-  afterEach,
-  beforeAll as before,
-  beforeEach,
-  describe,
-  it,
-} from 'vitest'
+import { afterEach, beforeEach, describe, it } from 'vitest'
 import { vi } from 'vitest'
 import { exec, IGitResult } from '../../helpers/host-git-exec'
 import { promises as FileSystem } from 'fs'
 
-// `t.mock.method` cannot patch the ESM namespace of `fs/promises` under Vitest.
-// Route the fault-injected methods through spies that delegate to the real
-// functions by default.
-const fsSpies = vi.hoisted(() => ({
-  rename: vi.fn(),
-  open: vi.fn(),
-  readFile: vi.fn(),
-  unlink: vi.fn(),
-  rm: vi.fn(),
-}))
-let realFs: typeof import('fs/promises')
 let originalWorkspaceRemove:
   | ReturnType<typeof backend>['repositoryAssistedCommitWorkspaceRemove']
   | undefined
-vi.mock('fs/promises', async importOriginal => {
-  const actual = await importOriginal<typeof import('fs/promises')>()
-  fsSpies.rename.mockImplementation(actual.rename)
-  fsSpies.open.mockImplementation(actual.open)
-  fsSpies.readFile.mockImplementation(actual.readFile)
-  fsSpies.unlink.mockImplementation(actual.unlink)
-  fsSpies.rm.mockImplementation(actual.rm)
-  return {
-    ...actual,
-    rename: (...args: Parameters<typeof actual.rename>) =>
-      fsSpies.rename(...args),
-    open: (...args: Parameters<typeof actual.open>) => fsSpies.open(...args),
-    readFile: (...args: Parameters<typeof actual.readFile>) =>
-      fsSpies.readFile(...args),
-    unlink: (...args: Parameters<typeof actual.unlink>) =>
-      fsSpies.unlink(...args),
-    rm: (...args: Parameters<typeof actual.rm>) => fsSpies.rm(...args),
-  }
-})
+
 import {
   chmod,
   cp,
@@ -54,6 +19,7 @@ import {
   mkdir,
   readFile,
   realpath,
+  rm,
   symlink,
   unlink,
   writeFile,
@@ -125,20 +91,11 @@ const FilterDirectoryIdentityCheck = [
 ].join('\n')
 
 describe('git/assisted-commit', () => {
-  before(async () => {
-    realFs = await vi.importActual('fs/promises')
-  })
-
   beforeEach(() => {
-    // Drop per-test backend-method spies before re-arming the fs delegates.
+    // Drop per-test backend-method spies.
     vi.restoreAllMocks()
     installNodeHostBridge()
     setHooksEnvEnabled(false)
-    fsSpies.rename.mockReset().mockImplementation(realFs.rename)
-    fsSpies.open.mockReset().mockImplementation(realFs.open)
-    fsSpies.readFile.mockReset().mockImplementation(realFs.readFile)
-    fsSpies.unlink.mockReset().mockImplementation(realFs.unlink)
-    fsSpies.rm.mockReset().mockImplementation(realFs.rm)
   })
   afterEach(() => {
     uninstallNodeHostBridge()
@@ -146,8 +103,8 @@ describe('git/assisted-commit', () => {
   })
 
   /**
-   * Lock operations run in the host process now, so renderer `fs` spies cannot
-   * reach them. Faults are injected at the backend-method boundary instead;
+   * Lock operations run in the host process now. Faults are injected at the
+   * backend-method boundary instead;
    * this records each acquire's `lockId → path` so later operations can be
    * matched to a specific lock file.
    */
@@ -3755,7 +3712,7 @@ describe('git/assisted-commit', () => {
       const path =
         target === 'index' ? `${realIndex}.lock` : join(directory, 'HEAD.lock')
       const matchesLock = await createPathMatcher(path)
-      const originalUnlink = realFs.unlink
+      const originalUnlink = unlink
       let failCleanup = true
       let failedUnlinks = 0
       let acquiredLockId: number | undefined
@@ -3852,11 +3809,11 @@ describe('git/assisted-commit', () => {
     let failCleanup = true
     t.onTestFinished(async () => {
       for (const directory of directories) {
-        await realFs.rm(directory, { recursive: true, force: true })
+        await rm(directory, { recursive: true, force: true })
       }
     })
     // Snapshot disposal is a host operation now; inject the persistent
-    // cleanup fault at that boundary instead of renderer fs.
+    // cleanup fault at that backend boundary.
     originalWorkspaceRemove ??=
       backend().repositoryAssistedCommitWorkspaceRemove.bind(backend())
     vi.spyOn(
@@ -3914,7 +3871,7 @@ describe('git/assisted-commit', () => {
       try {
         await lock.handle.close()
       } catch {}
-      await realFs.rm(target, { force: true })
+      await rm(target, { force: true })
     })
     // Replace the lock path with a different inode while the host pins it.
     await unlink(target)
