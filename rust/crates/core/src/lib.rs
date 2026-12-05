@@ -65,6 +65,7 @@ mod commit_ref_guard;
 pub use commit_ref_guard::CommitReferenceGuard;
 mod diff;
 mod editors;
+mod index_transaction;
 pub use editors::{
     DesktopCustomEditor, EditorLaunch, ExternalEditor, available_editors,
     open_global_git_config_custom_editor, open_global_git_config_editor,
@@ -173,7 +174,6 @@ use std::{
 use tokio::sync::Mutex;
 type NativeSessionSlot = Arc<Mutex<Option<copilot::native_turn::NativeSession>>>;
 type NativeSessions = Arc<Mutex<std::collections::HashMap<String, NativeSessionSlot>>>;
-
 #[derive(Clone)]
 pub struct Repository {
     path: PathBuf,
