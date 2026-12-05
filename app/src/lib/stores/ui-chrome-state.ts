@@ -3,6 +3,11 @@ import { Banner, BannerType } from '../../models/banner'
 import { AppMenu, IMenu } from '../../models/app-menu'
 import { resizableComponentClass } from '../../ui/resizable'
 import { DragElement } from '../../models/drag-drop'
+import { ILastThankYou } from '../../models/last-thank-you'
+import { getObject, setObject } from '../local-storage'
+import { hasShownWelcomeFlow, markWelcomeFlowComplete } from '../welcome'
+
+const lastThankYouKey = 'version-and-users-of-last-thank-you'
 
 /** Transient application chrome state: foldouts, banners and menu highlights. */
 export class UiChromeState {
@@ -15,12 +20,15 @@ export class UiChromeState {
   public resizablePaneActive = false
   public focusCommitMessage = false
   public currentDragElement: DragElement | null = null
+  public showWelcomeFlow = false
+  public lastThankYou: ILastThankYou | undefined
 
   public constructor(
     private readonly emitUpdate: () => void,
     private readonly updateResizableConstraints: () => void,
     private readonly startRepositoryIndicators: () => void,
-    private readonly repositoryIndicatorsEnabled: () => boolean
+    private readonly repositoryIndicatorsEnabled: () => boolean,
+    private readonly recordWelcomeWizardTerminated: () => void
   ) {}
 
   public async showFoldout(foldout: Foldout): Promise<void> {
@@ -72,6 +80,45 @@ export class UiChromeState {
 
     this.emitUpdate()
     return Promise.resolve()
+  }
+
+  public initializeWelcomeFlow(): void {
+    this.showWelcomeFlow = !hasShownWelcomeFlow()
+  }
+
+  public endWelcomeFlow(): Promise<void> {
+    this.showWelcomeFlow = false
+    this.emitUpdate()
+
+    markWelcomeFlowComplete()
+    this.recordWelcomeWizardTerminated()
+
+    return Promise.resolve()
+  }
+
+  public loadLastThankYou(): void {
+    this.lastThankYou = getObject<ILastThankYou>(lastThankYouKey)
+  }
+
+  public setLastThankYou(lastThankYou: ILastThankYou): void {
+    // don't update if same length and same version (assumption
+    // is that update will be either adding a user or updating version)
+    const sameVersion =
+      this.lastThankYou !== undefined &&
+      this.lastThankYou.version === lastThankYou.version
+
+    const sameNumCheckedUsers =
+      this.lastThankYou !== undefined &&
+      this.lastThankYou.checkedUsers.length === lastThankYou.checkedUsers.length
+
+    if (sameVersion && sameNumCheckedUsers) {
+      return
+    }
+
+    setObject(lastThankYouKey, lastThankYou)
+    this.lastThankYou = lastThankYou
+
+    this.emitUpdate()
   }
 
   public setCommitMessageFocus(focus: boolean): void {
