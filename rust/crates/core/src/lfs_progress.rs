@@ -218,14 +218,26 @@ fn verify_private_acl(path: &Path, protected: bool) -> Result<()> {
     // SAFETY: text was allocated by the descriptor conversion API.
     unsafe { LocalFree(text.cast()) };
     let user = token_user_sid()?;
-    let user_sid = if user == "S-1-5-18" { "SY" } else { &user };
+    let acl = acl.to_lowercase();
+    let has_full_access = |sid: &str| {
+        let sid = sid.to_lowercase();
+        ["fa", "0x1f01ff", "0x001f01ff"]
+            .iter()
+            .any(|access| acl.contains(&format!(";{access};;;{sid})")))
+    };
+    let has_user = has_full_access(&user)
+        || (user == "S-1-5-18" && has_full_access("SY"))
+        || (user.ends_with("-500") && has_full_access("LA"));
+    let has_system = has_full_access("SY") || has_full_access("S-1-5-18");
     anyhow::ensure!(
-        (!protected || acl.starts_with("D:P"))
-            && acl.matches("(A;").count() == 2
+        (!protected || acl.starts_with("d:p"))
+            && acl.matches("(a;").count() == 2
             && acl.matches('(').count() == 2
-            && acl.contains(&format!(";FA;;;{user_sid})"))
-            && acl.contains(";FA;;;SY)"),
-        "LFS progress directory does not have a private ACL"
+            && has_user
+            && has_system,
+        "LFS progress directory does not have a private ACL (aces={}, protected={})",
+        acl.matches("(a;").count(),
+        acl.starts_with("d:p")
     );
     Ok(())
 }
@@ -448,8 +460,10 @@ mod windows_tests {
         for target in [&directory, &path] {
             let acl = dacl(target);
             assert_eq!(acl.matches("(A;").count(), 2, "{acl}");
+            let user = token_user_sid().unwrap();
             assert!(
-                acl.contains(&format!(";;;{})", token_user_sid().unwrap())),
+                acl.contains(&format!(";;;{user})"))
+                    || (user.ends_with("-500") && acl.contains(";;;LA)")),
                 "{acl}"
             );
             assert!(

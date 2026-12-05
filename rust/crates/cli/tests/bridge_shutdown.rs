@@ -42,20 +42,18 @@ impl Drop for Fixture {
 }
 
 fn alive(pid: u32) -> bool {
-    // Linux can leave a terminated orphan as a zombie until its parent reaps it.
-    if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status"))
-        && status
-            .lines()
-            .any(|line| line.starts_with("State:") && line.contains('Z'))
-    {
-        return false;
-    }
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
+    let pid_text = pid.to_string();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid_text.as_str()])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .is_ok_and(|status| status.success())
+        .is_ok_and(|status| status.success());
+    alive
+        && !std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid_text.as_str()])
+            .output()
+            .is_ok_and(|output| output.stdout.starts_with(b"Z"))
 }
 
 async fn wait_for(label: &str, mut ready: impl FnMut() -> bool) {

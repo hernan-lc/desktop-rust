@@ -512,7 +512,8 @@ mod tests {
             .unwrap();
         let lock_id = acquired["lock_id"].as_u64().unwrap();
         assert!(lock.exists());
-        assert_eq!(acquired["mode"].as_u64().unwrap() & 0o777, 0o644);
+        let expected_mode = if cfg!(windows) { 0o666 } else { 0o644 };
+        assert_eq!(acquired["mode"].as_u64().unwrap() & 0o777, expected_mode);
         assert!(acquired["ino"].as_str().unwrap().parse::<u64>().unwrap() > 0);
 
         let conflict = repository
@@ -575,7 +576,8 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read(&lock).unwrap(), b"index-bytes");
         let meta = fs::symlink_metadata(&lock).unwrap();
-        assert_eq!(file_mode(&meta) & 0o777, 0o600);
+        let expected_mode = if cfg!(windows) { 0o666 } else { 0o600 };
+        assert_eq!(file_mode(&meta) & 0o777, expected_mode);
         let mtime_ms = meta
             .modified()
             .unwrap()

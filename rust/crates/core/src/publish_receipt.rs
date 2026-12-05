@@ -157,7 +157,9 @@ fn write(dir: &Dir, receipt: &Receipt) -> Result<()> {
         let mut file = dir.open_with(&tmp, &options)?;
         file.write_all(&bytes)?;
         file.sync_all()?;
+        drop(file);
         dir.rename(&tmp, dir, format!("{}.json", receipt.id))?;
+        #[cfg(not(windows))]
         dir.open(".")?.into_std().sync_all()?;
         Ok(())
     })();
@@ -704,6 +706,7 @@ mod tests {
         let row = view(&read(&dir, &item.id, &scope).unwrap());
         assert!(row["url"].is_null());
         assert_eq!(row["acknowledged"], true);
+        drop(dir);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

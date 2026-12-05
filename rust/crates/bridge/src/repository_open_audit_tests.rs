@@ -29,7 +29,7 @@ impl Fixture {
     }
 
     fn canonical_repository(&self) -> PathBuf {
-        self.repository().canonicalize().unwrap()
+        desktop_core::display_canonical(self.repository().canonicalize().unwrap())
     }
 
     fn nested(&self) -> PathBuf {
@@ -115,7 +115,7 @@ async fn linked_worktrees_are_independent_canonical_roots() {
         "linked",
         linked.to_str().unwrap(),
     ]);
-    let linked = linked.canonicalize().unwrap();
+    let linked = desktop_core::display_canonical(linked.canonicalize().unwrap());
     let nested = linked.join("nested");
     fs::create_dir(&nested).unwrap();
 

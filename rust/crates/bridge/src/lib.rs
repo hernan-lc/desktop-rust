@@ -1,6 +1,7 @@
 //! Loopback HTTP/WebSocket transport for the browser and native shells.
 #[cfg(feature = "embedded-ui")]
 mod frontend;
+mod repository_paths;
 use axum::{
     Router,
     extract::{
@@ -17,6 +18,8 @@ use desktop_core::{
     application::{ApplicationService, BACKEND_VERSION},
     cancellation::{self, Cancellation},
 };
+#[cfg(test)]
+use repository_paths::retained_staging_path_value;
 use serde::Deserialize;
 use serde_json::json;
 use std::{collections::VecDeque, future::Future, pin::Pin, sync::Arc, time::Duration};
@@ -561,16 +564,6 @@ enum CreationStatusAction {
     },
 }
 
-fn retained_staging_path_value(path: &std::path::Path) -> serde_json::Value {
-    let value = match path.to_str() {
-        Some(text) => desktop_core::GitPath::Text(text.to_owned()),
-        None => desktop_core::GitPath::Bytes {
-            bytes: path.as_os_str().as_encoded_bytes().to_vec(),
-        },
-    };
-    json!(value)
-}
-
 /// Run one repository operation against the repository at `path`, resolved for
 /// this request alone. The selection lock is held through the operation, as for
 /// selected repositories, so a concurrent selection cannot change between the
@@ -583,7 +576,7 @@ async fn repository_at_path(
 ) -> anyhow::Result<Repository> {
     let requested = desktop_core::directory_path(desktop_core::GitPath::Text(path))?;
     anyhow::ensure!(requested.is_absolute(), "repository path must be absolute");
-    let canonical = cancellation::blocking(move || Ok(requested.canonicalize()?)).await?;
+    let canonical = repository_paths::canonical_display_path(requested).await?;
     let selected = {
         let current = cancellation::wait(state.repo.lock()).await?;
         current
@@ -1007,7 +1000,7 @@ async fn execute(
                         .ok_or_else(|| anyhow::anyhow!("Recovered clone response is invalid"))?
                         .insert(
                             "retained_staging".into(),
-                            retained_staging_path_value(&retained),
+                            repository_paths::retained_staging_path_value(&retained),
                         );
                 }
                 Ok(response)
@@ -1162,7 +1155,7 @@ async fn execute(
             );
             let requested = desktop_core::directory_path(path)?;
             anyhow::ensure!(requested.is_absolute(), "repository path must be absolute");
-            let canonical = cancellation::blocking(move || Ok(requested.canonicalize()?)).await?;
+            let canonical = repository_paths::canonical_display_path(requested).await?;
             // Hold the selection lock through the operation, sharing the selected
             // repository's gate when possible and preventing selection changes.
             let current = cancellation::wait(state.repo.lock()).await?;
@@ -1189,8 +1182,9 @@ async fn execute(
             if !requested.is_absolute() {
                 return Ok(serde_json::Value::Null);
             }
-            let canonical =
-                cancellation::blocking(move || Ok(requested.canonicalize().ok())).await?;
+            let canonical = repository_paths::canonical_display_path(requested)
+                .await
+                .ok();
             let Some(canonical) = canonical else {
                 return Ok(serde_json::Value::Null);
             };
@@ -1296,7 +1290,7 @@ async fn execute(
                 if report_retained_staging {
                     let path = repository.retained_clone_staging().ok_or_else(|| anyhow::anyhow!("Clone staging path is unavailable"))?;
                     response.as_object_mut().ok_or_else(|| anyhow::anyhow!("Clone response is invalid"))?
-                        .insert("retained_staging".into(), retained_staging_path_value(path));
+                        .insert("retained_staging".into(), repository_paths::retained_staging_path_value(path));
                 }
                 Ok(response)
             }.await;

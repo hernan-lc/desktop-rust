@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 /// Enumerate a repository from an explicit working directory, including bare repositories.
 pub async fn worktrees_at(path: &Path) -> Result<Value> {
-    let path = path.canonicalize().context("resolve repository path")?;
+    let path =
+        crate::repository_discovery::canonical_display(path).context("resolve repository path")?;
     let output =
         crate::process::run(&path, &args(&["worktree", "list", "--porcelain", "-z"])).await?;
     if output.code != 0 {
@@ -18,8 +19,7 @@ pub async fn worktrees_at(path: &Path) -> Result<Value> {
 /// Enumerate using a linked worktree's administrative directory even if its
 /// working directory has gone away, until Git prunes that metadata.
 pub async fn worktrees_from_git_dir(path: &Path) -> Result<Value> {
-    let path = path
-        .canonicalize()
+    let path = crate::repository_discovery::canonical_display(path)
         .context("resolve worktree Git directory")?;
     let mut command = args(&["--git-dir"]);
     command.push(path.as_os_str().to_owned());
@@ -73,10 +73,12 @@ impl Repository {
     }
     pub(crate) async fn known_worktree(&self, path: GitPath) -> Result<PathBuf> {
         let path = self.absolute_worktree_path(path)?;
-        let canonical = path.canonicalize().unwrap_or(path.clone());
+        let canonical = crate::display_canonical(path.canonicalize().unwrap_or(path.clone()));
         for entry in self.worktree_records().await? {
             let candidate = self.absolute_worktree_path(entry.path)?;
-            if candidate.canonicalize().unwrap_or(candidate.clone()) == canonical {
+            if crate::display_canonical(candidate.canonicalize().unwrap_or(candidate.clone()))
+                == canonical
+            {
                 return Ok(candidate);
             }
         }
@@ -147,7 +149,7 @@ impl Repository {
     }
     pub(crate) async fn worktree_remove(&self, path: GitPath, force: bool) -> Result<Value> {
         let path = self.known_worktree(path).await?;
-        if path.canonicalize().unwrap_or(path.clone()) == self.path {
+        if crate::display_canonical(path.canonicalize().unwrap_or(path.clone())) == self.path {
             bail!("open a different working tree before removing this one");
         }
         let mut command = args(&["worktree", "remove"]);
@@ -160,7 +162,7 @@ impl Repository {
     }
     pub(crate) async fn worktree_move(&self, from: GitPath, to: GitPath) -> Result<Value> {
         let from = self.known_worktree(from).await?;
-        if from.canonicalize().unwrap_or(from.clone()) == self.path {
+        if crate::display_canonical(from.canonicalize().unwrap_or(from.clone())) == self.path {
             bail!("open a different working tree before moving this one");
         }
         let to = self.absolute_worktree_path(to)?;

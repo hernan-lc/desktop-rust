@@ -335,7 +335,7 @@ fn write_checkpoint(base: &Path, record: &Checkpoint) -> Result<()> {
         "commit checkpoint is too large"
     );
     work::private_write(&temporary, &bytes)?;
-    fs::rename(&temporary, directory.join("manifest.json"))?;
+    crate::index_transaction::replace_file(&temporary, &directory.join("manifest.json"))?;
     sync_directory(&directory)?;
     Ok(())
 }
@@ -1013,7 +1013,7 @@ impl Repository {
             read_shared_index(&private_index)?.context("private commit index disappeared")?;
         let directory = Dir::open_ambient_dir(&base, ambient_authority())?.open_dir_nofollow(id)?;
         let mut options = OpenOptions::new();
-        options.read(true).follow(FollowSymlinks::No);
+        options.read(true).write(true).follow(FollowSymlinks::No);
         #[cfg(unix)]
         {
             use cap_std::fs::OpenOptionsExt;

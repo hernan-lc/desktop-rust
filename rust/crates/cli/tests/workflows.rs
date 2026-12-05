@@ -2,146 +2,16 @@
 use serde_json::{Value, json};
 #[cfg(unix)]
 use std::ffi::OsStr;
-use std::{
-    fs,
-    io::Write,
-    path::PathBuf,
-    process::{Command, Output, Stdio},
-};
+#[cfg(unix)]
+use std::process::Command;
+use std::{fs, path::PathBuf};
 
-struct Fixture {
-    root: PathBuf,
-    repo: PathBuf,
-}
+use support::Fixture;
 
-impl Fixture {
-    fn new() -> Self {
-        Self::with_options(&[])
-    }
+mod support;
 
-    fn with_options(options: &[&str]) -> Self {
-        let root = std::env::temp_dir().join(format!("desktop-workflows-{}", uuid::Uuid::new_v4()));
-        fs::create_dir_all(&root).unwrap();
-        let f = Self {
-            repo: root.join("repo"),
-            root,
-        };
-        let output = f
-            .command("git")
-            .args(["init", "-q", "-b", "main"])
-            .args(options)
-            .arg(&f.repo)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        f.git(&["config", "user.name", "Migration Test"]);
-        f.git(&["config", "user.email", "migration@example.invalid"]);
-        f.git(&["config", "commit.gpgsign", "false"]);
-        f
-    }
-
-    fn command(&self, executable: &str) -> Command {
-        let mut command = Command::new(executable);
-        command
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .env_remove("GIT_CONFIG_COUNT")
-            .env_remove("GIT_CONFIG_SYSTEM")
-            .env_remove("GIT_CONFIG_PARAMETERS")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", self.root.join("global"))
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_EDITOR", "true");
-        command
-    }
-
-    fn git(&self, args: &[&str]) -> Output {
-        let output = self
-            .command("git")
-            .arg("-C")
-            .arg(&self.repo)
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output
-    }
-
-    fn git_text(&self, args: &[&str]) -> String {
-        String::from_utf8(self.git(args).stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
-    }
-
-    fn request(&self, value: Value, success: bool) -> Value {
-        let mut child = self
-            .command(env!("CARGO_BIN_EXE_desktop-rs"))
-            .arg("-C")
-            .arg(&self.repo)
-            .args(["repo", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(value.to_string().as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        assert_eq!(
-            output.status.success(),
-            success,
-            "{value}: stdout={} stderr={}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        if !success {
-            return serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-        }
-        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(
-            result.get("code").and_then(Value::as_i64).unwrap_or(0),
-            0,
-            "{result}"
-        );
-        result
-    }
-    fn rpc(&self, value: Value) -> Value {
-        self.request(value, true)
-    }
-    fn fails(&self, value: Value) {
-        self.request(value, false);
-    }
-    fn write(&self, path: &str, contents: &str) {
-        fs::write(self.repo.join(path), contents).unwrap();
-    }
-    fn stage(&self, path: &str) {
-        self.rpc(json!({"method":"stage", "paths":[path]}));
-    }
-    fn commit(&self, summary: &str) {
-        self.rpc(json!({"method":"commit", "summary":summary}));
-    }
-    fn checkout(&self, branch: &str) {
-        self.rpc(json!({"method":"checkout", "branch":branch}));
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
+fn path_text(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 fn checkout_fixture(diverge: bool) -> Fixture {
@@ -459,7 +329,11 @@ fn structured_stashes_preserve_raw_paths_and_pin_mutations() {
     f.write("file", "index\ntwo\n");
     f.git(&["add", "--", "file"]);
     f.write("file", "index\nworking\n");
-    let raw_bytes = b"-untracked-\xff\n";
+    let raw_bytes: &[u8] = if cfg!(target_os = "macos") {
+        b"-untracked-\n"
+    } else {
+        b"-untracked-\xff\n"
+    };
     let raw = f.repo.join(OsStr::from_bytes(raw_bytes));
     fs::write(&raw, b"raw saved\n").unwrap();
     f.write(".gitignore", "ignored\n");
@@ -673,10 +547,7 @@ fn checkout_rejects_stale_reviews_and_selects_occupied_worktrees() {
     f.git(&["worktree", "add", "-q", held.to_str().unwrap(), "other"]);
     f.write("file", "keep source");
     let plan = f.rpc(json!({"method":"checkout_preview", "branch":"other"}));
-    assert_eq!(
-        plan["occupied_worktree"]["display_path"],
-        held.to_str().unwrap()
-    );
+    assert_eq!(plan["occupied_worktree"]["display_path"], path_text(&held));
     let blocked = f.request(
         json!({"method":"checkout", "branch":"other", "strategy":"StashOnCurrentBranch"}),
         false,
@@ -703,9 +574,16 @@ fn checkout_rejects_stale_reviews_and_selects_occupied_worktrees() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    assert!(String::from_utf8_lossy(&result.stdout).contains(held.to_str().unwrap()));
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .replace('\\', "/")
+            .contains(&path_text(&held))
+    );
     let saved: Value = serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
-    assert_eq!(saved["selected"], held.to_str().unwrap());
+    assert_eq!(
+        saved["selected"].as_str().unwrap().replace('\\', "/"),
+        path_text(&held)
+    );
     assert_eq!(fs::read(f.repo.join("file")).unwrap(), b"keep source");
 }
 
@@ -731,7 +609,11 @@ fn checkout_leave_requires_consent_and_restores_index_and_raw_paths() {
     f.write("file", "new index\n");
     f.git(&["add", "--", "file"]);
     f.write("file", "new working\n");
-    let raw = f.repo.join(OsStr::from_bytes(b"-raw-\xff\n"));
+    let raw = f.repo.join(OsStr::from_bytes(if cfg!(target_os = "macos") {
+        b"-raw-\n".as_slice()
+    } else {
+        b"-raw-\xff\n".as_slice()
+    }));
     fs::write(&raw, b"untracked\n").unwrap();
     let plan = f.rpc(json!({"method":"checkout_preview", "branch":"other"}));
     assert_eq!(plan["dirty"], true);
@@ -1221,13 +1103,23 @@ fn typed_mutations_and_recovery_with_real_git() {
         let names: &[&[u8]] = &[
             b":(glob)*.txt",
             b"line\nbreak",
-            b"invalid-\xff",
+            if cfg!(target_os = "macos") {
+                b"invalid-\n".as_slice()
+            } else {
+                b"invalid-\xff".as_slice()
+            },
             b"-flag",
             // Valid-UTF8 Unicode surface: CJK, astral-plane emoji, and the
             // NFC/NFD normalization pair that must remain two distinct
             // paths even on case/normalization-insensitive tooling.
             "-🦀.txt".as_bytes(),
-            "e\u{301}-composing.txt".as_bytes(),
+            // APFS normalizes the composing accent before storage, so a
+            // byte-exact composing/NFC pair cannot exist there.
+            if cfg!(target_os = "macos") {
+                "-.txt".as_bytes()
+            } else {
+                "e\u{301}-composing.txt".as_bytes()
+            },
             "\u{e9}-precomposed.txt".as_bytes(),
         ];
         for name in names {
@@ -1431,7 +1323,10 @@ fn typed_mutations_and_recovery_with_real_git() {
         String::from_utf8_lossy(&output.stderr)
     );
     let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(value["root"], json!(f.repo));
+    assert_eq!(
+        value["root"].as_str().unwrap().replace('\\', "/"),
+        path_text(&f.repo)
+    );
 }
 
 /// Correctness-at-scale probe: the snapshot/history pipeline must stay

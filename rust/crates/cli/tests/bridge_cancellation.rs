@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
     os::unix::{
-        ffi::{OsStrExt, OsStringExt},
+        ffi::OsStrExt,
         fs::{PermissionsExt, symlink},
     },
     path::{Path, PathBuf},
@@ -33,8 +33,8 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root =
-            std::env::temp_dir().join(format!("desktop-bridge-cancel-{}", uuid::Uuid::new_v4()));
+        let root = desktop_core::display_canonical(std::env::temp_dir().canonicalize().unwrap())
+            .join(format!("desktop-bridge-cancel-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let repo = root.join("repo");
         let log = root.join("processes");
@@ -129,14 +129,14 @@ fn signal(pid: u32, name: &str) -> bool {
 }
 
 fn alive(pid: u32) -> bool {
-    if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status"))
-        && status
-            .lines()
-            .any(|line| line.starts_with("State:") && line.contains('Z'))
-    {
+    if !signal(pid, "0") {
         return false;
     }
-    signal(pid, "0")
+    let pid_text = pid.to_string();
+    !std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid_text.as_str()])
+        .output()
+        .is_ok_and(|output| output.stdout.starts_with(b"Z"))
 }
 
 async fn wait_for(label: &str, mut predicate: impl FnMut() -> bool) {
@@ -206,6 +206,9 @@ impl Client {
             .await;
     }
 }
+
+mod support;
+use support::{copilot_prebuild_dir, raw_editor_name};
 
 // The test executable doubles as a deterministic, offline Copilot runtime.
 // The wrapper preserves its protocol stdout on fd 3, away from libtest output.
@@ -345,14 +348,7 @@ async fn copilot_turns_and_cancellation_use_the_real_bridge_offline() {
     let before = fs::read(f.repo.join(".git/index")).unwrap();
     let status = f.repo_git(&["status", "--porcelain=v2"]);
     let root = f.root.join("runtime");
-    let arch = if std::env::consts::ARCH == "x86_64" {
-        "x64"
-    } else {
-        std::env::consts::ARCH
-    };
-    let bin = root
-        .join("prebuilds")
-        .join(format!("{}-{arch}", std::env::consts::OS));
+    let bin = root.join("prebuilds").join(copilot_prebuild_dir());
     fs::create_dir_all(&bin).unwrap();
     let executable = std::env::current_exe()
         .unwrap()
@@ -784,14 +780,7 @@ esac
 "##).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
     let root = f.root.join("runtime");
-    let arch = if std::env::consts::ARCH == "x86_64" {
-        "x64"
-    } else {
-        std::env::consts::ARCH
-    };
-    let runtime = root
-        .join("prebuilds")
-        .join(format!("{}-{arch}", std::env::consts::OS));
+    let runtime = root.join("prebuilds").join(copilot_prebuild_dir());
     fs::create_dir_all(&runtime).unwrap();
     let executable = std::env::current_exe()
         .unwrap()
@@ -1264,7 +1253,7 @@ fn editor_cli_uses_literal_raw_arguments_and_preserves_terminal_status() {
     let info = f.cli(&["editor", "--list"]);
     assert_eq!(info["configuration"], command);
     assert!(info["editors"].is_array());
-    let raw = std::ffi::OsString::from_vec(b"raw-\xff \" $(touch must-not-exist)\n.txt".to_vec());
+    let raw = raw_editor_name();
     let raw_path = f.repo.join(&raw);
     fs::write(&raw_path, b"raw file\n").unwrap();
     let output = editor_command(&f).arg("editor").arg(&raw).output().unwrap();
@@ -1308,15 +1297,18 @@ fn editor_cli_uses_literal_raw_arguments_and_preserves_terminal_status() {
     assert_eq!(fs::read(&marker).unwrap(), expected);
     let alias = f.root.join("shell-editor-alias");
     symlink("/bin/sh", &alias).unwrap();
+    let argv_probe =
+        r#"printf '%s\n' "$0"; for argument in "$@"; do printf '%s\n' "$argument"; done"#;
     let native = f
         .command(alias.to_str().unwrap())
-        .args(["-c", "tr '\\000' '\\n' </proc/$$/cmdline | head -n 1"])
+        .args(["-c", argv_probe, "probe"])
+        .arg(f.repo.join("file"))
         .output()
         .unwrap();
     assert!(native.status.success());
     editor_preference(
         &f,
-        json!({"kind":"command","program":alias,"args":["-c","tr '\\000' '\\n' </proc/$$/cmdline | head -n 1"],"terminal":false}),
+        json!({"kind":"command","program":alias,"args":["-c",argv_probe,"probe"],"terminal":false}),
     );
     let via_editor = editor_command(&f)
         .args(["editor", "file"])
@@ -1357,9 +1349,14 @@ fn editor_cli_uses_literal_raw_arguments_and_preserves_terminal_status() {
     let repo = shell_quote(f.repo.to_str().unwrap());
     let config = shell_quote(f.root.join("registry.json").to_str().unwrap());
     let line = format!("{binary} -C {repo} --config {config} editor file");
+    let script_args: &[&str] = if cfg!(target_os = "macos") {
+        &["-q", "-e", "/dev/null", "sh", "-c", &line]
+    } else {
+        &["-q", "-e", "-c", &line, "/dev/null"]
+    };
     let mut process = f
         .command("script")
-        .args(["-q", "-e", "-c", &line, "/dev/null"])
+        .args(script_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1438,7 +1435,7 @@ async fn editor_bridge_fences_repository_paths_and_preserves_detached_editor() {
         .send(json!({"id":3,"method":"open_editor","path":"file","repository_id":"obsolete"}))
         .await;
     assert!(client.receive().await["error"].is_string());
-    let raw = std::ffi::OsString::from_vec(b"raw-\xff \" $(touch must-not-exist)\n.txt".to_vec());
+    let raw = raw_editor_name();
     let raw_path = f.repo.join(&raw);
     fs::write(&raw_path, b"raw\n").unwrap();
     let editor =

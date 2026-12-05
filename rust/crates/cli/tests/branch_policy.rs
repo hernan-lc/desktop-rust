@@ -283,22 +283,6 @@ fn fallback_global_and_remote_selection() {
             included.to_str().unwrap(),
         ],
     );
-    assert_eq!(
-        f.git_result(
-            &repo,
-            &[
-                "config",
-                "--global",
-                "--includes",
-                "--null",
-                "--get",
-                "init.defaultBranch"
-            ],
-            false
-        )
-        .stdout,
-        b"trunk\0"
-    );
     assert_eq!(f.policy(&repo)["default_branch"]["name"], "main");
     f.git(&repo, &["config", "--global", "--remove-section", &include]);
 

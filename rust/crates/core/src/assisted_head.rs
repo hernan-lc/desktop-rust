@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-
 fn output_line(output: &[u8], what: &str, path: bool) -> Result<String> {
     anyhow::ensure!(output.len() <= 65536, "{what} exceeds limit");
     let text = String::from_utf8_lossy(output);
@@ -16,7 +15,6 @@ fn output_line(output: &[u8], what: &str, path: bool) -> Result<String> {
     );
     Ok(text.to_owned())
 }
-
 fn invalid(message: impl Into<String>) -> Value {
     json!({"kind":"invalid", "message":message.into()})
 }
@@ -849,7 +847,7 @@ mod tests {
             let root = std::env::temp_dir()
                 .join(format!("desktop-assisted-head-{}", uuid::Uuid::new_v4()));
             fs::create_dir(&root).unwrap();
-            let fixture = Self(root);
+            let fixture = Self(crate::display_canonical(root.canonicalize().unwrap()));
             fixture.git(&["init", "-q", "-b", "main"]);
             fixture.git(&["config", "user.name", "Test"]);
             fixture.git(&["config", "user.email", "test@example.invalid"]);
@@ -961,10 +959,8 @@ mod tests {
             .assisted_commit_config_path("GIT_CONFIG_GLOBAL", &environment)
             .await
             .unwrap();
-        assert_eq!(
-            global_path["stdout"],
-            format!("{}\n", global.to_string_lossy())
-        );
+        let expected_global = global.to_string_lossy().replace('\\', "/");
+        assert_eq!(global_path["stdout"], format!("{expected_global}\n"));
         let unsupported =
             std::collections::BTreeMap::from([("GIT_TRACE".to_string(), Some("1".to_string()))]);
         assert!(
@@ -1169,10 +1165,10 @@ mod tests {
         assert_eq!(attached["ref"], "refs/heads/main");
         assert_eq!(attached["sha"], head);
         assert!(attached["git_dir"].as_str().unwrap().ends_with(".git"));
-        assert_eq!(
-            attached["worktree_root"],
-            fixture.0.to_string_lossy().as_ref()
-        );
+        let expected_root = crate::display_canonical(fixture.0.clone())
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert_eq!(attached["worktree_root"].as_str().unwrap(), expected_root);
         assert_eq!(attached["ref_format"], "files");
 
         fixture.git(&["switch", "-q", "--detach", "HEAD"]);
