@@ -29,34 +29,84 @@ fn verbatim_wide(path: &Path) -> Vec<u16> {
 }
 
 #[cfg(windows)]
+fn backup_path(path: &Path) -> std::path::PathBuf {
+    let mut value = path.as_os_str().to_owned();
+    value.push(format!(".desktop-backup-{}", uuid::Uuid::new_v4()));
+    std::path::PathBuf::from(value)
+}
+
+#[cfg(windows)]
 pub(crate) fn replace_file(from: &Path, to: &Path) -> Result<()> {
     use anyhow::Context as _;
-    use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_IGNORE_ACL_ERRORS,
-        REPLACEFILE_IGNORE_MERGE_ERRORS, REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
+    use windows_sys::Win32::{
+        Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND},
+        Storage::FileSystem::{
+            DeleteFileW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            REPLACEFILE_IGNORE_ACL_ERRORS, REPLACEFILE_IGNORE_MERGE_ERRORS,
+            REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
+        },
     };
-    let replacing = to.exists();
+    let backup_path = backup_path(to);
+    let source = from.to_owned();
     let from = verbatim_wide(from);
     let to = verbatim_wide(to);
+    let backup = verbatim_wide(&backup_path);
+    // SAFETY: all paths are NUL-terminated UTF-16 strings that outlive the call.
+    let replaced = unsafe {
+        ReplaceFileW(
+            to.as_ptr(),
+            from.as_ptr(),
+            backup.as_ptr(),
+            REPLACEFILE_WRITE_THROUGH
+                | REPLACEFILE_IGNORE_MERGE_ERRORS
+                | REPLACEFILE_IGNORE_ACL_ERRORS,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if replaced != 0 {
+        // SAFETY: backup is a NUL-terminated UTF-16 string that outlives the call.
+        unsafe { DeleteFileW(backup.as_ptr()) };
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    // Some ReplaceFileW failure modes leave the replaced file only under the
+    // backup name. Restore it before reporting failure; when no backup was
+    // created, this harmless call fails with a file-not-found error.
     // SAFETY: both paths are NUL-terminated UTF-16 strings that outlive the call.
-    if unsafe {
-        if replacing {
-            ReplaceFileW(
-                to.as_ptr(),
-                from.as_ptr(),
-                std::ptr::null(),
-                REPLACEFILE_WRITE_THROUGH
-                    | REPLACEFILE_IGNORE_MERGE_ERRORS
-                    | REPLACEFILE_IGNORE_ACL_ERRORS,
-                std::ptr::null(),
-                std::ptr::null(),
-            )
-        } else {
-            MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH)
+    let restored = unsafe {
+        MoveFileExW(
+            backup.as_ptr(),
+            to.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    } != 0;
+    if !restored {
+        let restore_error = std::io::Error::last_os_error();
+        let restore_missing = matches!(
+            restore_error.raw_os_error().map(|code| code as u32),
+            Some(ERROR_FILE_NOT_FOUND) | Some(ERROR_PATH_NOT_FOUND)
+        );
+        if !restore_missing {
+            let _ = fs::remove_file(&source);
+            anyhow::bail!(
+                "replace file atomically: {error}; restore original file: {restore_error}"
+            );
         }
-    } == 0
-    {
-        return Err(std::io::Error::last_os_error()).context("replace file atomically");
+    }
+    let missing_target = matches!(
+        error.raw_os_error().map(|code| code as u32),
+        Some(ERROR_FILE_NOT_FOUND) | Some(ERROR_PATH_NOT_FOUND)
+    );
+    if !missing_target {
+        let _ = fs::remove_file(&source);
+        return Err(error);
+    }
+    // SAFETY: both paths are NUL-terminated UTF-16 strings that outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+        let error = std::io::Error::last_os_error();
+        let _ = fs::remove_file(&source);
+        return Err(error).context("replace file atomically");
     }
     Ok(())
 }
