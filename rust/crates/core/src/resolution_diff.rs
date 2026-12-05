@@ -48,7 +48,7 @@ fn write_preview(path: &Path, bytes: &[u8]) -> Result<()> {
 struct TemporaryDirectory(PathBuf);
 impl TemporaryDirectory {
     fn create() -> Result<Self> {
-        let root = crate::display_canonical(std::env::temp_dir().canonicalize()?);
+        let root = std::env::temp_dir().canonicalize()?;
         let path = root.join(format!("desktop-resolution-{}", uuid::Uuid::new_v4()));
         crate::lfs_progress::create_private_directory(&path)?;
         Ok(Self(path))
@@ -185,8 +185,8 @@ impl Repository {
             "--no-index",
             "--",
         ]));
-        command.push(before.into_os_string());
-        command.push(after.into_os_string());
+        command.push(crate::display_canonical(before).into_os_string());
+        command.push(crate::display_canonical(after).into_os_string());
         let output = process::run_comparison_snapshot(&self.path, &command).await?;
         anyhow::ensure!(
             matches!(output.code, 0 | 1),
