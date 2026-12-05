@@ -19,11 +19,16 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(windows)]
 pub fn display_canonical(path: PathBuf) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
-        PathBuf::from(format!(r"\\{unc}"))
-    } else if let Some(local) = text.strip_prefix(r"\\?\") {
-        PathBuf::from(local)
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    const UNC_PREFIX: &[u16] = &[92, 92, 63, 92, 85, 78, 67, 92];
+    const LOCAL_PREFIX: &[u16] = &[92, 92, 63, 92];
+    if wide.starts_with(UNC_PREFIX) {
+        let mut stripped = vec![92, 92];
+        stripped.extend_from_slice(&wide[UNC_PREFIX.len()..]);
+        PathBuf::from(std::ffi::OsString::from_wide(&stripped))
+    } else if wide.starts_with(LOCAL_PREFIX) {
+        PathBuf::from(std::ffi::OsString::from_wide(&wide[LOCAL_PREFIX.len()..]))
     } else {
         path
     }
