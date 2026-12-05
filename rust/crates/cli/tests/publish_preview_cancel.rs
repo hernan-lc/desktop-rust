@@ -23,6 +23,8 @@ impl Fixture {
             std::env::temp_dir().join(format!("desktop-publish-cancel-{}", uuid::Uuid::new_v4()));
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
+        let root = desktop_core::display_canonical(root.canonicalize().unwrap());
+        let bin = root.join("bin");
         let repo = root.join("preview cancel");
         let registry = root.join("accounts/repositories.json");
         let f = Self {
