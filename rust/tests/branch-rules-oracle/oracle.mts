@@ -39,6 +39,7 @@ const files: Record<string, string> = {
   model: 'app/src/models/repo-rules.ts',
   api: 'app/src/lib/api.ts',
   apiTypes: 'app/src/lib/api-types.ts',
+  apiEndpointConfig: 'app/src/lib/api-endpoint-config.ts',
   repository: 'app/src/models/repository.ts',
   account: 'app/src/models/account.ts',
   getAccount: 'app/src/lib/get-account-for-repository.ts',
@@ -87,8 +88,8 @@ const modules: Record<string, string> = {
   api: `${declaration('apiTypes', 'APIRepoRuleType')}\n${declaration(
     'apiTypes',
     'APIRepoRuleMetadataOperator'
-  )}\nconst envEndpoint = undefined;\n${declaration(
-    'api',
+  )}\nconst dotComAPIEndpointOverride = undefined;\n${declaration(
+    'apiEndpointConfig',
     'getDotComAPIEndpoint'
   )}\nconst log={info:(...args)=>${boundary}.logs.push(args[0])};\nconst parsedResponse=async response=>response;\nconst isRulesetsNotEnabledError=error=>error.kind==='rules_disabled';\nconst isNotFoundApiError=error=>error.kind==='not_found';\nexport class API { static fromAccount(account){return new API()} async ghRequest(verb,requestPath){ const state=${boundary};state.apiCalls.push({method:verb,path:requestPath});if(state.input.api_error)throw Object.assign(new Error('fixture API failure'),{kind:state.input.api_error});return state.input.rules??[]; } ${method(
     'fetchRepoRulesForBranch'
@@ -111,6 +112,7 @@ const modules: Record<string, string> = {
 const aliases = new Map(
   [
     ['app/src/lib/api', 'api'],
+    ['app/src/lib/api-endpoint-config', 'api'],
     ['app/src/models/repository', 'repository'],
     ['app/src/models/account', 'account'],
     ['app/src/lib/get-account-for-repository', 'getAccount'],
