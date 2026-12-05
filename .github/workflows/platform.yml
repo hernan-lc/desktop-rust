@@ -59,7 +59,9 @@ jobs:
         working-directory: rust
         run: |
           cargo test -p desktop-core --locked
+          if (!$?) { exit $LASTEXITCODE }
           cargo test -p desktop-bridge --locked
+          if (!$?) { exit $LASTEXITCODE }
           cargo test -p desktop-cli --locked
 
   shell-compile:
