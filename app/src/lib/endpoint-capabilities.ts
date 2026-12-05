@@ -1,5 +1,5 @@
 import * as semver from 'semver'
-import { getDotComAPIEndpoint } from './api'
+import { getDotComAPIEndpoint } from './api-endpoint-config'
 import { assertNonNullable } from './fatal-error'
 
 export type VersionConstraint = {
