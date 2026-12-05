@@ -100,7 +100,7 @@ pub(crate) fn replace_file(from: &Path, to: &Path) -> Result<()> {
     );
     if !missing_target {
         let _ = fs::remove_file(&source);
-        return Err(error);
+        return Err(error).context("replace file atomically");
     }
     // SAFETY: both paths are NUL-terminated UTF-16 strings that outlive the call.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
