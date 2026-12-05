@@ -1297,15 +1297,20 @@ fn editor_cli_uses_literal_raw_arguments_and_preserves_terminal_status() {
     assert_eq!(fs::read(&marker).unwrap(), expected);
     let alias = f.root.join("shell-editor-alias");
     symlink("/bin/sh", &alias).unwrap();
+    let argv_probe = if cfg!(target_os = "macos") {
+        r#"printf '%s\n' "$0"; for argument in "$@"; do printf '%s\n' "$argument"; done"#
+    } else {
+        r#"tr '\000' '\n' </proc/$$/cmdline | head -n 1"#
+    };
     let native = f
         .command(alias.to_str().unwrap())
-        .args(["-c", r#"tr '\000' '\n' </proc/$$/cmdline | head -n 1"#])
+        .args(["-c", argv_probe])
         .output()
         .unwrap();
     assert!(native.status.success());
     editor_preference(
         &f,
-        json!({"kind":"command","program":alias,"args":["-c",r#"tr '\000' '\n' </proc/$$/cmdline | head -n 1"#],"terminal":false}),
+        json!({"kind":"command","program":alias,"args":["-c",argv_probe],"terminal":false}),
     );
     let via_editor = editor_command(&f)
         .args(["editor", "file"])
