@@ -1,6 +1,7 @@
 import { Foldout, FoldoutType } from '../app-state'
 import { Banner, BannerType } from '../../models/banner'
 import { AppMenu, IMenu } from '../../models/app-menu'
+import { resizableComponentClass } from '../../ui/resizable'
 
 /** Transient application chrome state: foldouts, banners and menu highlights. */
 export class UiChromeState {
@@ -10,6 +11,7 @@ export class UiChromeState {
   public highlightAccessKeys = false
   public isUpdateAvailableBannerVisible = false
   public isUpdateShowcaseVisible = false
+  public resizablePaneActive = false
 
   public constructor(
     private readonly emitUpdate: () => void,
@@ -67,6 +69,33 @@ export class UiChromeState {
 
     this.emitUpdate()
     return Promise.resolve()
+  }
+
+  public isResizePaneActive(): boolean {
+    if (document.activeElement === null) {
+      return false
+    }
+
+    const appMenuBar = document.getElementById('app-menu-bar')
+
+    // Don't track windows menu items as focused elements for keeping
+    // track of recently focused elements we want to act upon
+    if (appMenuBar?.contains(document.activeElement)) {
+      return this.resizablePaneActive
+    }
+
+    return (
+      document.activeElement.closest(`.${resizableComponentClass}`) !== null
+    )
+  }
+
+  public appFocusedElementChanged(): void {
+    const resizablePaneActive = this.isResizePaneActive()
+
+    if (resizablePaneActive !== this.resizablePaneActive) {
+      this.resizablePaneActive = resizablePaneActive
+      this.emitUpdate()
+    }
   }
 
   /** Set the global application menu from the main process. */

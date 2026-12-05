@@ -3,6 +3,7 @@ import { describe, it } from 'vitest'
 import { FoldoutType } from '../../../src/lib/app-state'
 import { UiChromeState } from '../../../src/lib/stores/ui-chrome-state'
 import { BannerType } from '../../../src/models/banner'
+import { resizableComponentClass } from '../../../src/ui/resizable'
 
 function createChrome(repositoryIndicatorsEnabled = false) {
   const events = {
@@ -72,6 +73,21 @@ describe('UiChromeState', () => {
 
     chrome.clearBanner(BannerType.BranchAlreadyUpToDate)
     assert.equal(chrome.currentBanner, null)
+  })
+
+  it('tracks whether the focused element is a resize pane', () => {
+    const { chrome, events } = createChrome()
+    const element = document.createElement('div')
+    element.className = resizableComponentClass
+    element.tabIndex = 0
+    document.body.append(element)
+    element.focus()
+
+    chrome.appFocusedElementChanged()
+
+    assert.equal(chrome.resizablePaneActive, true)
+    assert.equal(events.updates, 1)
+    element.remove()
   })
 
   it('stores and transforms the application menu', async () => {
