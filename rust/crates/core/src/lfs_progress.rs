@@ -218,9 +218,15 @@ fn verify_private_acl(path: &Path, protected: bool) -> Result<()> {
     // SAFETY: text was allocated by the descriptor conversion API.
     unsafe { LocalFree(text.cast()) };
     let user = token_user_sid()?;
-    let has_user = acl.contains(&format!(";FA;;;{user})"))
-        || (user == "S-1-5-18" && acl.contains(";FA;;;SY)"));
-    let has_system = acl.contains(";FA;;;SY)") || acl.contains(";FA;;;S-1-5-18)");
+    let acl = acl.to_lowercase();
+    let has_full_access = |sid: &str| {
+        let sid = sid.to_lowercase();
+        ["fa", "0x1f01ff"]
+            .iter()
+            .any(|access| acl.contains(&format!(";{access};;;{sid})")))
+    };
+    let has_user = has_full_access(&user) || (user == "S-1-5-18" && has_full_access("SY"));
+    let has_system = has_full_access("SY") || has_full_access("S-1-5-18");
     anyhow::ensure!(
         (!protected || acl.starts_with("D:P"))
             && acl.matches("(A;").count() == 2

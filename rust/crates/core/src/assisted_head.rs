@@ -959,10 +959,8 @@ mod tests {
             .assisted_commit_config_path("GIT_CONFIG_GLOBAL", &environment)
             .await
             .unwrap();
-        assert_eq!(
-            global_path["stdout"],
-            format!("{}\n", global.to_string_lossy())
-        );
+        let expected_global = global.to_string_lossy().replace('\\', "/");
+        assert_eq!(global_path["stdout"], format!("{expected_global}\n"));
         let unsupported =
             std::collections::BTreeMap::from([("GIT_TRACE".to_string(), Some("1".to_string()))]);
         assert!(

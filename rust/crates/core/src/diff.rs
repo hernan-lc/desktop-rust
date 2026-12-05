@@ -134,11 +134,18 @@ impl Repository {
                     Err(error) => return Err(error.into()),
                 };
                 let forward = spool_path.replace('\\', "/").into_bytes();
-                let escaped = spool_path.replace('\\', "\\\\").into_bytes();
-                let stdout = replace_bytes(&output.stdout, &spool_bytes, b"-");
+                let escaped_text = spool_path.replace('\\', "\\\\");
+                let escaped = escaped_text.as_bytes().to_vec();
+                let quoted_a = format!("\"a/{escaped_text}\"").into_bytes();
+                let quoted_b = format!("\"b/{escaped_text}\"").into_bytes();
+                let stdout = replace_bytes(&output.stdout, &quoted_a, b"a-");
+                let stdout = replace_bytes(&stdout, &quoted_b, b"b-");
+                let stdout = replace_bytes(&stdout, &spool_bytes, b"-");
                 let stdout = replace_bytes(&stdout, &forward, b"-");
                 let stdout = replace_bytes(&stdout, &escaped, b"-");
-                let stderr = replace_bytes(&output.stderr, &spool_bytes, b"-");
+                let stderr = replace_bytes(&output.stderr, &quoted_a, b"a-");
+                let stderr = replace_bytes(&stderr, &quoted_b, b"b-");
+                let stderr = replace_bytes(&stderr, &spool_bytes, b"-");
                 let stderr = replace_bytes(&stderr, &forward, b"-");
                 let stderr = replace_bytes(&stderr, &escaped, b"-");
                 crate::process::RawOutput {
