@@ -4,6 +4,7 @@ import { FoldoutType } from '../../../src/lib/app-state'
 import { UiChromeState } from '../../../src/lib/stores/ui-chrome-state'
 import { BannerType } from '../../../src/models/banner'
 import { resizableComponentClass } from '../../../src/ui/resizable'
+import { DragElement, DragType } from '../../../src/models/drag-drop'
 
 function createChrome(repositoryIndicatorsEnabled = false) {
   const events = {
@@ -73,6 +74,28 @@ describe('UiChromeState', () => {
 
     chrome.clearBanner(BannerType.BranchAlreadyUpToDate)
     assert.equal(chrome.currentBanner, null)
+  })
+
+  it('tracks commit-message focus and drag element state', async () => {
+    const { chrome, events } = createChrome()
+
+    chrome.setCommitMessageFocus(false)
+    assert.equal(events.updates, 0)
+
+    chrome.setCommitMessageFocus(true)
+    assert.equal(chrome.focusCommitMessage, true)
+    assert.equal(events.updates, 1)
+
+    const dragElement = {
+      type: DragType.Commit,
+      commit: undefined,
+      selectedCommits: [],
+      gitHubRepository: null,
+    } as unknown as DragElement
+    await chrome.setDragElement(dragElement)
+
+    assert.equal(chrome.currentDragElement, dragElement)
+    assert.equal(events.updates, 2)
   })
 
   it('tracks whether the focused element is a resize pane', () => {
