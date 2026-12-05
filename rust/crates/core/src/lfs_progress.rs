@@ -460,8 +460,10 @@ mod windows_tests {
         for target in [&directory, &path] {
             let acl = dacl(target);
             assert_eq!(acl.matches("(A;").count(), 2, "{acl}");
+            let user = token_user_sid().unwrap();
             assert!(
-                acl.contains(&format!(";;;{})", token_user_sid().unwrap())),
+                acl.contains(&format!(";;;{user})"))
+                    || (user.ends_with("-500") && acl.contains(";;;LA)")),
                 "{acl}"
             );
             assert!(

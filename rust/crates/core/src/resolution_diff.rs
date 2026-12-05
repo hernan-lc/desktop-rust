@@ -48,7 +48,7 @@ fn write_preview(path: &Path, bytes: &[u8]) -> Result<()> {
 struct TemporaryDirectory(PathBuf);
 impl TemporaryDirectory {
     fn create() -> Result<Self> {
-        let root = std::env::temp_dir().canonicalize()?;
+        let root = crate::display_canonical(std::env::temp_dir().canonicalize()?);
         let path = root.join(format!("desktop-resolution-{}", uuid::Uuid::new_v4()));
         crate::lfs_progress::create_private_directory(&path)?;
         Ok(Self(path))
