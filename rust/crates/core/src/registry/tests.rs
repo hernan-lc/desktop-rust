@@ -52,7 +52,7 @@ fn ordinary_clone_resolves_missing_parent_components() {
     let path = home.join("new/../repository");
     assert_eq!(
         canonical_clone_candidate(&path).unwrap(),
-        home.join("repository")
+        crate::display_canonical(home.join("repository"))
     );
     assert!(ensure_ordinary_clone_destination(&path, Some(&home), None).is_ok());
     assert!(!home.join("new").exists());
@@ -95,6 +95,7 @@ fn ordinary_clone_rejects_symlink_aliases_of_sensitive_directories() {
     symlink(&protected, home.join(".ssh")).unwrap();
     symlink(&protected, fixture.directory.join("alias")).unwrap();
     symlink(&home, fixture.directory.join("home-alias")).unwrap();
+    #[cfg(not(target_os = "macos"))]
     symlink(fixture.directory.join("elsewhere"), home.join(".SSH")).unwrap();
     symlink(
         fixture.directory.join("elsewhere"),
@@ -1067,9 +1068,9 @@ struct RegistryFixture {
 }
 impl RegistryFixture {
     fn new() -> Self {
-        let directory =
-            std::env::temp_dir().join(format!("desktop-registry-{}", uuid::Uuid::new_v4()));
+        let directory = std::env::temp_dir().join(format!("desktop-reg-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
+        let directory = crate::display_canonical(directory.canonicalize().unwrap());
         Self {
             registry: Registry::new(directory.join("registry.json")),
             directory,
@@ -2300,14 +2301,11 @@ fn malformed_present_account_records_never_default_to_effective() {
 #[cfg(unix)]
 #[test]
 fn record_paths_preserve_distinct_native_bytes() {
-    use std::os::unix::ffi::OsStringExt;
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt};
     let fixture = RegistryFixture::new();
-    let first = fixture
-        .directory
-        .join(std::ffi::OsString::from_vec(b"repo-\xff".to_vec()));
-    let second = fixture
-        .directory
-        .join(std::ffi::OsString::from_vec(b"repo-\xfe".to_vec()));
+    let raw = |bytes| OsString::from_vec(crate::test_platform::raw_bytes(bytes));
+    let first = fixture.directory.join(raw(b"repo-\xff"));
+    let second = fixture.directory.join(raw(b"repo-\xfe"));
     fixture.registry.add(first.clone(), true).unwrap();
     fixture.registry.add(second.clone(), false).unwrap();
     let left = fixture.registry.record_for_path(&first).unwrap().unwrap();

@@ -382,11 +382,17 @@ mod tests {
             ]);
             let repo = Repository::open(&root).await.unwrap();
             assert_eq!(repo.index_changes().await.unwrap(), json!([]));
-            fs::write(root.join("old\nname"), "base").unwrap();
-            git(&["add", "--", "old\nname"]);
+            let name = if cfg!(windows) {
+                "old name"
+            } else {
+                "old\nname"
+            };
+            fs::write(root.join(name), "base").unwrap();
+            git(&["add", "--", name]);
+            let bytes = name.as_bytes();
             assert_eq!(
                 repo.index_changes().await.unwrap(),
-                json!([{"status":"A","path":{"bytes":b"old\nname"}}])
+                json!([{"status":"A","path":{"bytes":bytes}}])
             );
             git(&[
                 "-c",
@@ -399,19 +405,25 @@ mod tests {
                 "-qm",
                 "initial",
             ]);
-            git(&["mv", "--", "old\nname", "new\nname"]);
+            let renamed = if cfg!(windows) {
+                "new name"
+            } else {
+                "new\nname"
+            };
+            git(&["mv", "--", name, renamed]);
             let changes = repo.index_changes().await.unwrap();
+            let renamed_bytes = renamed.as_bytes();
             assert_eq!(
                 changes,
                 json!([
-                    {"status":"A","path":{"bytes":b"new\nname"}},
-                    {"status":"D","path":{"bytes":b"old\nname"}}
+                    {"status":"A","path":{"bytes":renamed_bytes}},
+                    {"status":"D","path":{"bytes":bytes}}
                 ])
             );
             git(&["reset", "--hard", "-q", "HEAD"]);
             git(&["switch", "-q", "-c", "side"]);
-            fs::write(root.join("old\nname"), "side\n").unwrap();
-            git(&["add", "--", "old\nname"]);
+            fs::write(root.join(name), "side\n").unwrap();
+            git(&["add", "--", name]);
             git(&[
                 "-c",
                 "user.name=Test",
@@ -424,8 +436,8 @@ mod tests {
                 "side",
             ]);
             git(&["switch", "-q", "main"]);
-            fs::write(root.join("old\nname"), "main\n").unwrap();
-            git(&["add", "--", "old\nname"]);
+            fs::write(root.join(name), "main\n").unwrap();
+            git(&["add", "--", name]);
             git(&[
                 "-c",
                 "user.name=Test",
@@ -454,7 +466,7 @@ mod tests {
             assert!(!merge.status.success());
             assert_eq!(
                 repo.index_changes().await.unwrap(),
-                json!([{"status":"U","path":{"bytes":b"old\nname"}}])
+                json!([{"status":"U","path":{"bytes":bytes}}])
             );
             fs::remove_dir_all(root).unwrap();
         }

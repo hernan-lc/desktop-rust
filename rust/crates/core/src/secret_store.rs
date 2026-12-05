@@ -167,52 +167,89 @@ impl SecretStore {
     // to `MemoryOnly` with a visible upgrade — never a silent Base64 fake.
 
     #[cfg(target_os = "windows")]
+    fn windows_target(key: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(key.as_bytes());
+        format!("github-desktop:{:x}", digest)
+    }
+
+    #[cfg(target_os = "windows")]
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(Some(0)).collect()
+    }
+
+    #[cfg(target_os = "windows")]
     fn set_native(&self, key: &str, login: &str, secret: &str) -> Result<()> {
-        // Credential Manager via `cmdkey` fallback to DPAPI file via PowerShell.
-        // `cmdkey` stores under `github-desktop` service name; the key is the login.
-        let service = "github-desktop";
-        let output = std::process::Command::new("cmdkey")
-            .args([
-                format!("/generic:{}", service).as_str(),
-                format!("/user:{}", login).as_str(),
-                format!("/pass:{}", secret).as_str(),
-            ])
-            .output()
-            .context("cmdkey unavailable")?;
-        if output.status.success() {
-            let _ = key;
-            return Ok(());
+        use windows_sys::Win32::Security::Credentials::{
+            CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
+        };
+        let target = Self::windows_target(key);
+        let target_wide = Self::wide(&target);
+        let login_wide = Self::wide(login);
+        let mut blob = secret.as_bytes().to_vec();
+        anyhow::ensure!(blob.len() <= 2560, "secret is too large");
+        let credential = CREDENTIALW {
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target_wide.as_ptr() as *mut u16,
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: blob.as_mut_ptr(),
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            UserName: login_wide.as_ptr() as *mut u16,
+            ..Default::default()
+        };
+        // SAFETY: all referenced UTF-16 strings and the blob outlive the call.
+        if unsafe { CredWriteW(&credential, 0) } == 0 {
+            return Err(std::io::Error::last_os_error()).context("write Windows credential");
         }
-        // Fall back to file-private DPAPI file.
-        self.set_file(key, login, secret)
+        Ok(())
     }
 
     #[cfg(target_os = "windows")]
     fn get_native(&self, key: &str, login: &str) -> Result<Option<String>> {
-        let service = "github-desktop";
-        let output = std::process::Command::new("cmdkey")
-            .args([format!("/generic:{}", service).as_str()])
-            .output()
-            .context("cmdkey unavailable")?;
-        if output.status.success() {
-            // cmdkey does not expose retrieval; return None and let the file fallback
-            // provide the value. Full Credential Manager retrieval requires LSASS APIs.
-            let _ = (key, login);
-            return self.get_file(key, login);
+        use windows_sys::Win32::Security::Credentials::{
+            CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
+        };
+        let target = Self::windows_target(key);
+        let target_wide = Self::wide(&target);
+        let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+        // SAFETY: target is NUL terminated and credential is a valid output pointer.
+        if unsafe { CredReadW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) } == 0 {
+            return Ok(None);
         }
-        self.get_file(key, login)
+        // SAFETY: credential is owned by Credential Manager until CredFree.
+        let result = unsafe {
+            let user = (*credential).UserName;
+            let mut length = 0;
+            while *user.add(length) != 0 {
+                length += 1;
+            }
+            let user =
+                String::from_utf16(std::slice::from_raw_parts(user, length)).unwrap_or_default();
+            if user != login {
+                None
+            } else {
+                let blob = std::slice::from_raw_parts(
+                    (*credential).CredentialBlob,
+                    (*credential).CredentialBlobSize as usize,
+                );
+                Some(String::from_utf8(blob.to_vec()))
+            }
+        };
+        // SAFETY: credential was returned by CredReadW and is freed exactly once.
+        unsafe { CredFree(credential.cast()) };
+        result
+            .transpose()
+            .context("Windows credential is not UTF-8")
     }
 
     #[cfg(target_os = "windows")]
     fn delete_native(&self, key: &str) -> Result<()> {
-        let service = "github-desktop";
-        let _ = std::process::Command::new("cmdkey")
-            .args([format!("/delete:{}", service).as_str()])
-            .status();
-        let path = self.file_for(key);
-        if path.exists() {
-            std::fs::remove_file(&path)?;
-        }
+        use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
+        let target = Self::windows_target(key);
+        let target_wide = Self::wide(&target);
+        // SAFETY: target is NUL terminated.
+        unsafe { CredDeleteW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0) };
+        self.memory.lock().unwrap().remove(key);
         Ok(())
     }
 

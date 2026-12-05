@@ -320,6 +320,7 @@ mod tests {
             f.git(&["config", "user.name", "Test"]);
             f.git(&["config", "user.email", "test@example.invalid"]);
             f.git(&["config", "commit.gpgsign", "false"]);
+            f.git(&["config", "core.autocrlf", "false"]);
             fs::write(f.0.join("file"), "base\n").unwrap();
             f.git(&["add", "file"]);
             f.git(&["commit", "-qm", "base"]);

@@ -280,7 +280,11 @@ impl Repository {
                     GitPath::Text(path) => std::path::PathBuf::from(path),
                 };
                 anyhow::ensure!(
-                    path.canonicalize().ok().as_ref() == Some(&self.path),
+                    path.canonicalize()
+                        .ok()
+                        .map(crate::display_canonical)
+                        .as_ref()
+                        == Some(&self.path),
                     "Target branch is checked out in another worktree"
                 );
             }

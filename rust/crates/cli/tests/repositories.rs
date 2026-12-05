@@ -13,7 +13,8 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("desktop-registry-{}", uuid::Uuid::new_v4()));
+        let root = desktop_core::display_canonical(std::env::temp_dir().canonicalize().unwrap())
+            .join(format!("desktop-registry-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let config = root.join("config/repositories.json");
         Self { root, config }
@@ -77,6 +78,12 @@ fn text(path: &Path) -> &str {
     path.to_str().unwrap()
 }
 
+fn canonical_text(path: &Path) -> String {
+    desktop_core::display_canonical(path.canonicalize().unwrap())
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 #[test]
 fn initialization_clone_concurrent_registry_and_corruption_preservation() {
     let f = Fixture::new();
@@ -87,7 +94,10 @@ fn initialization_clone_concurrent_registry_and_corruption_preservation() {
     assert!(!f.config.exists(), "a read must not create the config");
 
     let source = f.root.join("source");
-    assert_eq!(f.json(&["init", text(&source)])["selected"], text(&source));
+    assert_eq!(
+        f.json(&["init", text(&source)])["selected"],
+        canonical_text(&source)
+    );
     assert!(source.join(".git").is_dir());
     f.git(&["-C", text(&source), "config", "user.name", "Registry Test"]);
     f.git(&[
@@ -112,12 +122,18 @@ fn initialization_clone_concurrent_registry_and_corruption_preservation() {
     let clone = f.root.join("cloned");
     assert_eq!(
         f.json(&["clone", text(&source), text(&clone)])["selected"],
-        text(&clone)
+        canonical_text(&clone)
     );
     assert_eq!(fs::read_to_string(clone.join("file")).unwrap(), "data");
-    assert_eq!(f.json(&["--selected", "snapshot"])["root"], text(&clone));
+    assert_eq!(
+        f.json(&["--selected", "snapshot"])["root"],
+        canonical_text(&clone)
+    );
     f.cli(&["repositories", "select", text(&source)], false);
-    assert_eq!(f.json(&["--selected", "snapshot"])["root"], text(&source));
+    assert_eq!(
+        f.json(&["--selected", "snapshot"])["root"],
+        canonical_text(&source)
+    );
     f.cli(&["repositories", "add", text(&source)], false);
     assert_eq!(
         f.json(&["repositories", "list"])["repositories"]
@@ -153,12 +169,12 @@ fn initialization_clone_concurrent_registry_and_corruption_preservation() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|entry| entry == text(path)),
+                .any(|entry| entry.as_str() == Some(canonical_text(path).as_str())),
             "concurrent update lost {}",
             path.display()
         );
     }
-    assert_eq!(listed["selected"], text(&source));
+    assert_eq!(listed["selected"], canonical_text(&source));
     f.cli(&["repositories", "forget", text(&source)], false);
     assert_eq!(fs::read_to_string(source.join("file")).unwrap(), "data");
     assert!(f.json(&["repositories", "list"])["selected"].is_null());

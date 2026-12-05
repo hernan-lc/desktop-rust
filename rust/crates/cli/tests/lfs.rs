@@ -49,11 +49,20 @@ impl Scratch {
             &std::env::var_os("PATH").unwrap_or_default(),
         ));
         let path = std::env::join_paths(paths).expect("construct test PATH");
-        let root = std::env::temp_dir().join(format!("desktop-lfs-diffs-{}", uuid::Uuid::new_v4()));
+        let root = desktop_core::display_canonical(std::env::temp_dir().canonicalize().unwrap())
+            .join(format!("desktop-lfs-diffs-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         Some(Self { root, path })
     }
 }
+macro_rules! require_scratch {
+    ($name:ident) => {
+        let Some($name) = Scratch::new() else {
+            return;
+        };
+    };
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.root);
@@ -281,9 +290,7 @@ fn changes(view: &Value, hunk: Option<usize>) -> Vec<Value> {
 #[test]
 fn lfs_setup_and_status_preserve_hooks_and_configuration() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let f = Fixture::unconfigured(&scratch, OsStr::new("inspection"), &[]);
     let hooks = f.repo.join(".git/hooks/pre-push");
     let local = f.repo.join(".git/config");
@@ -382,9 +389,7 @@ fn lfs_setup_and_status_preserve_hooks_and_configuration() {
 #[test]
 fn lfs_global_install_preserves_private_hooks_and_custom_filters() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let f = Fixture::unconfigured(&scratch, OsStr::new("global-hooks"), &[]);
     let hook = f.repo.join(".git/hooks/pre-push");
     let secret = "synthetic-hook-secret";
@@ -472,9 +477,7 @@ async fn lfs_standalone_and_empty_bridge_work_without_a_repository() {
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::time::timeout;
     use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let f = Fixture::unconfigured(&scratch, OsStr::new("command-fixture"), &[]);
     let outside = scratch.root.join("not a repository");
     fs::create_dir(&outside).unwrap();
@@ -635,9 +638,7 @@ async fn lfs_standalone_and_empty_bridge_work_without_a_repository() {
 #[test]
 fn lfs_tracking_preserves_index_permissions_and_attribute_boundaries() {
     use std::os::unix::fs::{PermissionsExt, symlink};
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let f = Fixture::unconfigured(&scratch, OsStr::new("lock-rules"), &[]);
     f.rpc(json!({"method":"lfs_install"}), true);
     let file = f.repo.join("file.asset");
@@ -756,9 +757,7 @@ fn lfs_discard_undo_preserves_payloads_and_cache_boundaries() {
         ffi::{OsStrExt, OsStringExt},
         fs::symlink,
     };
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     for label in [
         "standard",
         "sha256",
@@ -768,7 +767,11 @@ fn lfs_discard_undo_preserves_payloads_and_cache_boundaries() {
         "noncanonical",
         "raw-repository",
     ] {
-        let raw_repo = OsString::from_vec(b"\xfe-repository".to_vec());
+        let raw_repo = if cfg!(target_os = "macos") {
+            OsString::from("\t-repository")
+        } else {
+            OsString::from_vec(b"\xfe-repository".to_vec())
+        };
         let repo_name = if label == "raw-repository" {
             raw_repo.as_os_str()
         } else {
@@ -790,7 +793,11 @@ fn lfs_discard_undo_preserves_payloads_and_cache_boundaries() {
         }
         f.git(&["lfs", "track", "*.bin"]);
         let name = if label == "raw-path" {
-            OsStr::from_bytes(b"\xff.bin")
+            if cfg!(target_os = "macos") {
+                OsStr::new("\n.bin")
+            } else {
+                OsStr::from_bytes(b"\xff.bin")
+            }
         } else {
             OsStr::new("large.bin")
         };
@@ -939,9 +946,7 @@ fn lfs_discard_undo_preserves_payloads_and_cache_boundaries() {
 #[test]
 fn lfs_empty_pointer_and_missing_executable() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let mut f = Fixture::unconfigured(&scratch, OsStr::new("empty-pointer"), &[]);
     f.rpc(json!({"method":"lfs_install"}), true);
     f.git(&["lfs", "track", "*.bin"]);
@@ -1065,9 +1070,7 @@ impl Drop for OfflineProbe {
 
 #[test]
 fn lfs_diff_transactions_and_cache_safety() {
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let f = Fixture::new(&scratch, "text", &[]);
     let file = f.repo.join("data.lfs");
     let base = (0..60).map(|n| format!("line {n}\n")).collect::<String>();
@@ -1232,7 +1235,11 @@ fn lfs_diff_transactions_and_cache_safety() {
             b":(glob)*.lfs",
             b"-dash.lfs",
             b"line\nbreak.lfs",
-            b"\xff.lfs",
+            if cfg!(target_os = "macos") {
+                b"\n.lfs".as_slice()
+            } else {
+                b"\xff.lfs".as_slice()
+            },
         ] {
             let target = f.repo.join(OsStr::from_bytes(name));
             fs::write(&target, b"one\r\ntwo\r\nlast").unwrap();
@@ -1268,9 +1275,7 @@ fn lfs_diff_transactions_and_cache_safety() {
 
 #[test]
 fn lfs_diff_uses_the_right_cache_and_index() {
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     for label in ["sha256", "linked", "split", "storage"] {
         let options: &[&str] = if label == "sha256" {
             &["--object-format=sha256"]
@@ -1306,9 +1311,7 @@ fn lfs_diff_uses_the_right_cache_and_index() {
 
 #[test]
 fn lfs_conflict_previews_do_not_repair_missing_objects() {
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let f = Fixture::new(&scratch, "conflict", &[]);
     let target = f.repo.join("data.lfs");
     fs::write(&target, b"base\nsecond\n").unwrap();
@@ -1365,9 +1368,7 @@ fn pointer(data: &[u8]) -> String {
 #[test]
 fn lfs_transfers_use_local_storage_and_preserve_working_files() {
     use std::os::unix::fs::symlink;
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let f = Fixture::unconfigured(&scratch, OsStr::new("transfer-source"), &[]);
     f.rpc(json!({"method":"lfs_install"}), true);
     fs::write(
@@ -1623,9 +1624,7 @@ fn lfs_http_authentication_is_redacted_and_cancellation_preserves_state() {
         }
     }
     const SECRET: &str = "synthetic-lfs-secret";
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let f = Fixture::unconfigured(&scratch, OsStr::new("auth-source"), &[]);
     f.rpc(json!({"method":"lfs_install"}), true);
     f.rpc(json!({"method":"lfs_track","patterns":["*.bin"]}), true);
@@ -1809,9 +1808,7 @@ fn lfs_http_authentication_is_redacted_and_cancellation_preserves_state() {
 #[test]
 fn lfs_checkout_preserves_staged_and_working_content_and_runs_hooks() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let mut f = Fixture::new(&scratch, "checkout-lfs", &[]);
     let file = f.repo.join("data.lfs");
     fs::write(&file, b"base payload\n").unwrap();
@@ -1857,9 +1854,7 @@ fn lfs_checkout_preserves_staged_and_working_content_and_runs_hooks() {
 
 #[test]
 fn lfs_stash_restores_index_and_working_payload_with_literal_pathspecs() {
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let mut f = Fixture::new(&scratch, "stash-lfs", &[]);
     let file = f.repo.join("data.lfs");
     fs::write(&file, b"base payload\n").unwrap();
@@ -1883,9 +1878,7 @@ fn lfs_stash_restores_index_and_working_payload_with_literal_pathspecs() {
 #[test]
 fn lfs_payload_formats_and_extension_pointers_are_conservative() {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    let Some(scratch) = Scratch::new() else {
-        return;
-    };
+    require_scratch!(scratch);
     let f = Fixture::new(&scratch, "formats", &[]);
     let target = f.repo.join("data.lfs");
     let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6SAAAAABJRU5ErkJggg==").unwrap();

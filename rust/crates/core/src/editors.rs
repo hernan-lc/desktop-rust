@@ -682,6 +682,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("desktop-custom-lookup-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         for name in ["editor.cmd", "editor.bat"] {
             let path = root.join(name);
             std::fs::write(&path, "fixture").unwrap();

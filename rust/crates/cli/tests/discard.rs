@@ -282,11 +282,16 @@ fn discard_and_undo_preserve_reviewed_data() {
     assert_eq!(fs::read(&file_path).unwrap(), before);
     f.git(&["reset", "--hard", "-q", "HEAD"]);
     f.git(&["clean", "-fdq"]);
+    let raw_name: &[u8] = if cfg!(target_os = "macos") {
+        b"raw-\n"
+    } else {
+        b"raw-\xff"
+    };
     for (name, content) in [
         (b":(glob)*.txt".as_slice(), b"literal\n".as_slice()),
         (b"-option", b""),
         (b"line\nbreak", b"new\n"),
-        (b"raw-\xff", b"bytes\n"),
+        (raw_name, b"bytes\n"),
     ] {
         let native = repo.join(OsString::from_vec(name.to_vec()));
         fs::write(&native, content).unwrap();

@@ -8,11 +8,10 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     ffi::OsStr,
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
+    fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
 };
-
 impl Repository {
     /// Capture the currently staged patch for commit-message generation.
     pub(crate) async fn renderer_staged_diff(&self, amend_head: Option<&str>) -> Result<Value> {
@@ -39,7 +38,6 @@ impl Repository {
         );
         crate::comparison_snapshots::insert(&self.id(), output.stdout, permit)
     }
-
     /// Compute a tree from a private copy without refreshing the live index.
     pub(crate) async fn live_index_tree(&self) -> Result<String> {
         let index_path = self.index_path().await?;
@@ -71,7 +69,6 @@ impl Repository {
         );
         Ok(String::from_utf8(output.stdout)?.trim().to_owned())
     }
-
     /// Produce the renderer's raw working diff without exposing arbitrary Git commands.
     pub(crate) async fn renderer_working_diff(
         &self,
@@ -136,8 +133,21 @@ impl Repository {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                let stdout = replace_bytes(&output.stdout, &spool_bytes, b"-");
-                let stderr = replace_bytes(&output.stderr, &spool_bytes, b"-");
+                let forward = spool_path.replace('\\', "/").into_bytes();
+                let escaped_text = spool_path.replace('\\', "\\\\");
+                let escaped = escaped_text.as_bytes().to_vec();
+                let quoted_a = format!("\"a/{escaped_text}\"").into_bytes();
+                let quoted_b = format!("\"b/{escaped_text}\"").into_bytes();
+                let stdout = replace_bytes(&output.stdout, &quoted_a, b"a-");
+                let stdout = replace_bytes(&stdout, &quoted_b, b"b-");
+                let stdout = replace_bytes(&stdout, &spool_bytes, b"-");
+                let stdout = replace_bytes(&stdout, &forward, b"-");
+                let stdout = replace_bytes(&stdout, &escaped, b"-");
+                let stderr = replace_bytes(&output.stderr, &quoted_a, b"a-");
+                let stderr = replace_bytes(&stderr, &quoted_b, b"b-");
+                let stderr = replace_bytes(&stderr, &spool_bytes, b"-");
+                let stderr = replace_bytes(&stderr, &forward, b"-");
+                let stderr = replace_bytes(&stderr, &escaped, b"-");
                 crate::process::RawOutput {
                     code: output.code,
                     stdout,
@@ -170,7 +180,6 @@ impl Repository {
         )
     }
 }
-
 fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
     if needle.is_empty() {
         return haystack.to_vec();
@@ -188,16 +197,13 @@ fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> 
     }
     result
 }
-
 const CONTENT_LIMIT: usize = 1024 * 1024;
 const INDEX_LIMIT: u64 = 64 * 1024 * 1024;
-
 #[derive(Clone)]
 struct Entry {
     mode: String,
     oid: String,
 }
-
 #[derive(Clone, Serialize)]
 struct LfsPreview {
     #[serde(flatten)]
@@ -211,7 +217,6 @@ struct Side {
     oversized: bool,
     size: u64,
 }
-
 pub(crate) struct SelectedWorktreeSnapshot {
     patch: Vec<u8>,
     pub(crate) index: Vec<u8>,
@@ -222,7 +227,6 @@ pub(crate) struct SelectedWorktreeSnapshot {
     pub(crate) tree: Option<String>,
     review: Option<crate::commit::StagedReview>,
 }
-
 #[derive(Serialize)]
 struct Preview {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2154,50 +2158,7 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.directory);
     }
 }
-pub(crate) struct IndexTransaction {
-    path: PathBuf,
-    lock_path: PathBuf,
-    lock: File,
-    committed: bool,
-}
-impl IndexTransaction {
-    pub(crate) fn begin(path: &Path) -> Result<Self> {
-        let mut lock_path = path.as_os_str().to_owned();
-        lock_path.push(".lock");
-        let lock_path = PathBuf::from(lock_path);
-        let lock = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&lock_path)
-            .context("Git index is locked; wait for the other Git operation to finish")?;
-        let transaction = Self {
-            path: path.to_owned(),
-            lock_path,
-            lock,
-            committed: false,
-        };
-        if let Ok(metadata) = fs::metadata(path) {
-            transaction.lock.set_permissions(metadata.permissions())?;
-        }
-        Ok(transaction)
-    }
-    pub(crate) fn commit(&mut self, bytes: &[u8]) -> Result<()> {
-        self.lock.write_all(bytes)?;
-        self.lock.sync_all()?;
-        fs::rename(&self.lock_path, &self.path)?;
-        self.committed = true;
-        #[cfg(unix)]
-        File::open(self.path.parent().context("index has no parent")?)?.sync_all()?;
-        Ok(())
-    }
-}
-impl Drop for IndexTransaction {
-    fn drop(&mut self) {
-        if !self.committed {
-            let _ = fs::remove_file(&self.lock_path);
-        }
-    }
-}
+pub(crate) use crate::index_transaction::IndexTransaction;
 
 fn parse_hunks(patch: &[u8]) -> Result<Vec<Hunk>> {
     let mut hunks = Vec::<Hunk>::new();

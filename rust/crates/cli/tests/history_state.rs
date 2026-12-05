@@ -14,7 +14,8 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("desktop-history-{}", uuid::Uuid::new_v4()));
+        let root = desktop_core::display_canonical(std::env::temp_dir().canonicalize().unwrap())
+            .join(format!("desktop-history-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let f = Self {
             repo: root.join("repo"),
@@ -184,7 +185,11 @@ fn pinned_history_tracking_and_recovery() {
     #[cfg(unix)]
     {
         use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-        let raw = b"raw-\xff";
+        let raw: &[u8] = if cfg!(target_os = "macos") {
+            b"raw-\n"
+        } else {
+            b"raw-\xff"
+        };
         f.write("normal", "normal");
         fs::write(f.repo.join(OsStr::from_bytes(raw)), b"raw content\n").unwrap();
         f.commit("Raw filename");

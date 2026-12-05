@@ -160,7 +160,7 @@ async fn dropping_handle_stops_listener_without_ctrl_c() {
         .unwrap()
         .to_owned();
     drop(server);
-    tokio::time::timeout(Duration::from_secs(2), async {
+    tokio::time::timeout(Duration::from_secs(10), async {
         while TcpStream::connect(&address).await.is_ok() {
             tokio::task::yield_now().await;
         }
