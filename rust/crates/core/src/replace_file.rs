@@ -6,7 +6,13 @@ fn verbatim_wide(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     const VERBATIM: &[u16] = &[92, 92, 63, 92];
     const UNC_VERBATIM: &[u16] = &[92, 92, 63, 92, 85, 78, 67, 92];
-    let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    // Verbatim paths skip Win32 separator normalization, so canonicalize
+    // separators before adding the prefix. `/` cannot be a filename character.
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .map(|unit| if unit == 47 { 92 } else { unit })
+        .collect();
     let mut result = if wide.starts_with(VERBATIM) {
         wide
     } else if wide.starts_with(&[92, 92]) {
