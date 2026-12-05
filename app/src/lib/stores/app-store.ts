@@ -661,13 +661,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private emoji = new Map<string, Emoji>()
 
   /**
-   * The Application menu as an AppMenu instance or null if
-   * the main process has not yet provided the renderer with
-   * a copy of the application menu structure.
-   */
-  private appMenu: AppMenu | null = null
-
-  /**
    * Used to highlight access keys throughout the app when the
    * Alt key is pressed. Only applicable on non-macOS platforms.
    */
@@ -1304,7 +1297,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const state = this.getState()
 
     super.emitUpdate(state)
-    updateMenuState(state, this.appMenu)
+    updateMenuState(state, this.uiChrome.appMenu)
   }
 
   /**
@@ -1385,7 +1378,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
       commitSummaryWidth: this.resizableWidths.commitSummary,
       stashedFilesWidth: this.resizableWidths.stashedFiles,
       pullRequestFilesListWidth: this.resizableWidths.pullRequestFileList,
-      appMenuState: this.appMenu ? this.appMenu.openMenus : [],
+      appMenuState: this.uiChrome.appMenu
+        ? this.uiChrome.appMenu.openMenus
+        : [],
       highlightAccessKeys: this.uiChrome.highlightAccessKeys,
       isUpdateAvailableBannerVisible:
         this.uiChrome.isUpdateAvailableBannerVisible,
@@ -8958,24 +8953,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
    *
    */
   private setAppMenu(menu: IMenu): Promise<void> {
-    if (this.appMenu) {
-      this.appMenu = this.appMenu.withMenu(menu)
-    } else {
-      this.appMenu = AppMenu.fromMenu(menu)
-    }
-
-    this.emitUpdate()
-    return Promise.resolve()
+    return this.uiChrome.setAppMenu(menu)
   }
 
   public _setAppMenuState(
     update: (appMenu: AppMenu) => AppMenu
   ): Promise<void> {
-    if (this.appMenu) {
-      this.appMenu = update(this.appMenu)
-      this.emitUpdate()
-    }
-    return Promise.resolve()
+    return this.uiChrome.setAppMenuState(update)
   }
 
   public _setAccessKeyHighlightState(highlight: boolean): Promise<void> {

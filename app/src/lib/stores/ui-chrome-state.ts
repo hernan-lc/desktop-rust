@@ -1,10 +1,12 @@
 import { Foldout, FoldoutType } from '../app-state'
 import { Banner, BannerType } from '../../models/banner'
+import { AppMenu, IMenu } from '../../models/app-menu'
 
 /** Transient application chrome state: foldouts, banners and menu highlights. */
 export class UiChromeState {
   public currentFoldout: Foldout | null = null
   public currentBanner: Banner | null = null
+  public appMenu: AppMenu | null = null
   public highlightAccessKeys = false
   public isUpdateAvailableBannerVisible = false
   public isUpdateShowcaseVisible = false
@@ -64,6 +66,26 @@ export class UiChromeState {
     }
 
     this.emitUpdate()
+    return Promise.resolve()
+  }
+
+  /** Set the global application menu from the main process. */
+  public setAppMenu(menu: IMenu): Promise<void> {
+    if (this.appMenu) {
+      this.appMenu = this.appMenu.withMenu(menu)
+    } else {
+      this.appMenu = AppMenu.fromMenu(menu)
+    }
+
+    this.emitUpdate()
+    return Promise.resolve()
+  }
+
+  public setAppMenuState(update: (appMenu: AppMenu) => AppMenu): Promise<void> {
+    if (this.appMenu) {
+      this.appMenu = update(this.appMenu)
+      this.emitUpdate()
+    }
     return Promise.resolve()
   }
 
