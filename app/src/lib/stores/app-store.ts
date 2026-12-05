@@ -41,6 +41,7 @@ import {
   ResizableWidthsState,
   type ResizableWidthKey,
 } from './resizable-widths-state'
+import { UiChromeState } from './ui-chrome-state'
 import { createPersistedBooleanSetting } from './persisted-boolean-setting'
 import {
   getDeletedSideFromStatus,
@@ -649,8 +650,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private showWelcomeFlow = false
   private focusCommitMessage = false
-  private currentFoldout: Foldout | null = null
-  private currentBanner: Banner | null = null
   private emitQueued = false
 
   private readonly localRepositoryStateLookup = new Map<
@@ -672,8 +671,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * Used to highlight access keys throughout the app when the
    * Alt key is pressed. Only applicable on non-macOS platforms.
    */
-  private highlightAccessKeys: boolean = false
-
   /**
    * A value indicating whether or not the current application
    * window has focus.
@@ -689,9 +686,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private windowState: WindowState | null = null
   private windowZoomFactor: number = 1
   private resizablePaneActive = false
-  private isUpdateAvailableBannerVisible: boolean = false
-  private isUpdateShowcaseVisible: boolean = false
-
   private askToMoveToApplicationsFolderSetting: boolean =
     askToMoveToApplicationsFolderDefault
   private useExternalCredentialHelper: boolean =
@@ -774,6 +768,13 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** A service for managing the stack of open popups */
   private popupManager = new PopupManager()
+
+  private readonly uiChrome = new UiChromeState(
+    () => this.emitUpdate(),
+    () => this.updateResizableConstraints(),
+    () => this.repositoryIndicatorUpdater.start(),
+    () => this.repositoryIndicatorsEnabled
+  )
 
   private pullRequestSuggestedNextAction:
     | PullRequestSuggestedNextAction
@@ -1372,7 +1373,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       signInState: this.signInStore.getState(),
       currentPopup: this.popupManager.currentPopup,
       allPopups: this.popupManager.allPopups,
-      currentFoldout: this.currentFoldout,
+      currentFoldout: this.uiChrome.currentFoldout,
       errorCount: this.popupManager.getPopupsOfType(PopupType.Error).length,
       showWelcomeFlow: this.showWelcomeFlow,
       focusCommitMessage: this.focusCommitMessage,
@@ -1385,10 +1386,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
       stashedFilesWidth: this.resizableWidths.stashedFiles,
       pullRequestFilesListWidth: this.resizableWidths.pullRequestFileList,
       appMenuState: this.appMenu ? this.appMenu.openMenus : [],
-      highlightAccessKeys: this.highlightAccessKeys,
-      isUpdateAvailableBannerVisible: this.isUpdateAvailableBannerVisible,
-      isUpdateShowcaseVisible: this.isUpdateShowcaseVisible,
-      currentBanner: this.currentBanner,
+      highlightAccessKeys: this.uiChrome.highlightAccessKeys,
+      isUpdateAvailableBannerVisible:
+        this.uiChrome.isUpdateAvailableBannerVisible,
+      isUpdateShowcaseVisible: this.uiChrome.isUpdateShowcaseVisible,
+      currentBanner: this.uiChrome.currentBanner,
       askToMoveToApplicationsFolderSetting:
         this.askToMoveToApplicationsFolderSetting,
       useExternalCredentialHelper: this.useExternalCredentialHelper,
@@ -2945,7 +2947,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     return shouldShowWorktreeDropdown(
       this.repositoryStateCache.get(repository).worktrees.length,
-      this.currentFoldout?.type === FoldoutType.Worktree,
+      this.uiChrome.currentFoldout?.type === FoldoutType.Worktree,
       this.alwaysShowWorktreeList
     )
   }
@@ -3366,8 +3368,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
 
     const displayingBanner =
-      this.currentBanner !== null &&
-      this.currentBanner.type === BannerType.ConflictsFound
+      this.uiChrome.currentBanner !== null &&
+      this.uiChrome.currentBanner.type === BannerType.ConflictsFound
 
     if (
       displayingBanner ||
@@ -4874,66 +4876,18 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
-  public async _showFoldout(foldout: Foldout): Promise<void> {
-    this.currentFoldout = foldout
-
-    // Showing the worktree foldout makes the worktree dropdown visible even
-    // when there are no linked worktrees, so the toolbar width allocation has
-    // to be recalculated to reserve space for it.
-    if (foldout.type === FoldoutType.Worktree) {
-      this.updateResizableConstraints()
-    }
-
-    this.emitUpdate()
-
-    // If the user is opening the repository list and we haven't yet
-    // started to refresh the repository indicators let's do so.
-    if (
-      foldout.type === FoldoutType.Repository &&
-      this.repositoryIndicatorsEnabled
-    ) {
-      // N.B: RepositoryIndicatorUpdater.prototype.start is
-      // idempotent.
-      this.repositoryIndicatorUpdater.start()
-    }
+  public _showFoldout(foldout: Foldout): Promise<void> {
+    return this.uiChrome.showFoldout(foldout)
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
-  public async _closeCurrentFoldout(): Promise<void> {
-    if (this.currentFoldout == null) {
-      return
-    }
-
-    const wasWorktreeFoldout = this.currentFoldout.type === FoldoutType.Worktree
-
-    this.currentFoldout = null
-
-    if (wasWorktreeFoldout) {
-      this.updateResizableConstraints()
-    }
-
-    this.emitUpdate()
+  public _closeCurrentFoldout(): Promise<void> {
+    return this.uiChrome.closeCurrentFoldout()
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
-  public async _closeFoldout(foldout: FoldoutType): Promise<void> {
-    if (this.currentFoldout == null) {
-      return
-    }
-
-    if (foldout !== undefined && this.currentFoldout.type !== foldout) {
-      return
-    }
-
-    const wasWorktreeFoldout = this.currentFoldout.type === FoldoutType.Worktree
-
-    this.currentFoldout = null
-
-    if (wasWorktreeFoldout) {
-      this.updateResizableConstraints()
-    }
-
-    this.emitUpdate()
+  public _closeFoldout(foldout: FoldoutType): Promise<void> {
+    return this.uiChrome.closeFoldout(foldout)
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
@@ -6882,8 +6836,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
       })
     )
     if (
-      this.currentBanner?.type === BannerType.DiscardedSelection &&
-      this.currentBanner.undoId === undoId
+      this.uiChrome.currentBanner?.type === BannerType.DiscardedSelection &&
+      this.uiChrome.currentBanner.undoId === undoId
     ) {
       this._clearBanner(BannerType.DiscardedSelection)
     }
@@ -9025,12 +8979,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setAccessKeyHighlightState(highlight: boolean): Promise<void> {
-    if (this.highlightAccessKeys !== highlight) {
-      this.highlightAccessKeys = highlight
-      this.emitUpdate()
-    }
-
-    return Promise.resolve()
+    return this.uiChrome.setAccessKeyHighlightState(highlight)
   }
 
   private onHookProgress = (repository: Repository) =>
@@ -9898,35 +9847,20 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setUpdateBannerVisibility(visibility: boolean) {
-    this.isUpdateAvailableBannerVisible = visibility
-
-    this.emitUpdate()
+    this.uiChrome.setUpdateBannerVisibility(visibility)
   }
 
   public _setUpdateShowCaseVisibility(visibility: boolean) {
-    this.isUpdateShowcaseVisible = visibility
-
-    this.emitUpdate()
+    this.uiChrome.setUpdateShowCaseVisibility(visibility)
   }
 
   public _setBanner(state: Banner) {
-    this.currentBanner = state
-    this.emitUpdate()
+    this.uiChrome.setBanner(state)
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public _clearBanner(bannerType?: BannerType) {
-    const { currentBanner } = this
-    if (currentBanner === null) {
-      return
-    }
-
-    if (bannerType !== undefined && currentBanner.type !== bannerType) {
-      return
-    }
-
-    this.currentBanner = null
-    this.emitUpdate()
+    this.uiChrome.clearBanner(bannerType)
   }
 
   public _reportStats() {

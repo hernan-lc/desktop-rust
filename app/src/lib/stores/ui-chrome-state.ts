@@ -1,0 +1,107 @@
+import { Foldout, FoldoutType } from '../app-state'
+import { Banner, BannerType } from '../../models/banner'
+
+/** Transient application chrome state: foldouts, banners and menu highlights. */
+export class UiChromeState {
+  public currentFoldout: Foldout | null = null
+  public currentBanner: Banner | null = null
+  public highlightAccessKeys = false
+  public isUpdateAvailableBannerVisible = false
+  public isUpdateShowcaseVisible = false
+
+  public constructor(
+    private readonly emitUpdate: () => void,
+    private readonly updateResizableConstraints: () => void,
+    private readonly startRepositoryIndicators: () => void,
+    private readonly repositoryIndicatorsEnabled: () => boolean
+  ) {}
+
+  public async showFoldout(foldout: Foldout): Promise<void> {
+    this.currentFoldout = foldout
+
+    // Showing the worktree foldout makes the worktree dropdown visible even
+    // when there are no linked worktrees, so the toolbar width allocation has
+    // to be recalculated to reserve space for it.
+    if (foldout.type === FoldoutType.Worktree) {
+      this.updateResizableConstraints()
+    }
+
+    this.emitUpdate()
+
+    // If the user is opening the repository list and we haven't yet
+    // started to refresh the repository indicators let's do so.
+    if (
+      foldout.type === FoldoutType.Repository &&
+      this.repositoryIndicatorsEnabled()
+    ) {
+      // N.B: RepositoryIndicatorUpdater.prototype.start is
+      // idempotent.
+      this.startRepositoryIndicators()
+    }
+
+    return Promise.resolve()
+  }
+
+  public async closeCurrentFoldout(): Promise<void> {
+    return this.closeFoldout()
+  }
+
+  public async closeFoldout(foldout?: FoldoutType): Promise<void> {
+    if (this.currentFoldout == null) {
+      return Promise.resolve()
+    }
+
+    if (foldout !== undefined && this.currentFoldout.type !== foldout) {
+      return Promise.resolve()
+    }
+
+    const wasWorktreeFoldout = this.currentFoldout.type === FoldoutType.Worktree
+
+    this.currentFoldout = null
+
+    if (wasWorktreeFoldout) {
+      this.updateResizableConstraints()
+    }
+
+    this.emitUpdate()
+    return Promise.resolve()
+  }
+
+  public async setAccessKeyHighlightState(highlight: boolean): Promise<void> {
+    if (this.highlightAccessKeys !== highlight) {
+      this.highlightAccessKeys = highlight
+      this.emitUpdate()
+    }
+
+    return Promise.resolve()
+  }
+
+  public setUpdateBannerVisibility(visibility: boolean): void {
+    this.isUpdateAvailableBannerVisible = visibility
+    this.emitUpdate()
+  }
+
+  public setUpdateShowCaseVisibility(visibility: boolean): void {
+    this.isUpdateShowcaseVisible = visibility
+    this.emitUpdate()
+  }
+
+  public setBanner(state: Banner): void {
+    this.currentBanner = state
+    this.emitUpdate()
+  }
+
+  public clearBanner(bannerType?: BannerType): void {
+    const { currentBanner } = this
+    if (currentBanner === null) {
+      return
+    }
+
+    if (bannerType !== undefined && currentBanner.type !== bannerType) {
+      return
+    }
+
+    this.currentBanner = null
+    this.emitUpdate()
+  }
+}
