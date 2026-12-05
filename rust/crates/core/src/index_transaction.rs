@@ -7,7 +7,8 @@ use std::{
 
 #[path = "replace_file.rs"]
 mod replace_file;
-use replace_file::replace_file;
+pub(crate) use replace_file::replace_file;
+use replace_file::replace_file as replace_index_file;
 
 pub(crate) struct IndexTransaction {
     path: PathBuf,
@@ -45,7 +46,7 @@ impl IndexTransaction {
         lock.write_all(bytes)?;
         lock.sync_all()?;
         drop(lock);
-        replace_file(&self.lock_path, &self.path)?;
+        replace_index_file(&self.lock_path, &self.path)?;
         self.committed = true;
         #[cfg(unix)]
         File::open(self.path.parent().context("index has no parent")?)?.sync_all()?;

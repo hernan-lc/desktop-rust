@@ -133,11 +133,14 @@ impl Repository {
                     }
                     Err(error) => return Err(error.into()),
                 };
-                let alternate = spool_path.replace('\\', "/").into_bytes();
+                let forward = spool_path.replace('\\', "/").into_bytes();
+                let escaped = spool_path.replace('\\', "\\\\").into_bytes();
                 let stdout = replace_bytes(&output.stdout, &spool_bytes, b"-");
-                let stdout = replace_bytes(&stdout, &alternate, b"-");
+                let stdout = replace_bytes(&stdout, &forward, b"-");
+                let stdout = replace_bytes(&stdout, &escaped, b"-");
                 let stderr = replace_bytes(&output.stderr, &spool_bytes, b"-");
-                let stderr = replace_bytes(&stderr, &alternate, b"-");
+                let stderr = replace_bytes(&stderr, &forward, b"-");
+                let stderr = replace_bytes(&stderr, &escaped, b"-");
                 crate::process::RawOutput {
                     code: output.code,
                     stdout,

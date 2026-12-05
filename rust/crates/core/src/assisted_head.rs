@@ -847,7 +847,7 @@ mod tests {
             let root = std::env::temp_dir()
                 .join(format!("desktop-assisted-head-{}", uuid::Uuid::new_v4()));
             fs::create_dir(&root).unwrap();
-            let fixture = Self(root.canonicalize().unwrap());
+            let fixture = Self(crate::display_canonical(root.canonicalize().unwrap()));
             fixture.git(&["init", "-q", "-b", "main"]);
             fixture.git(&["config", "user.name", "Test"]);
             fixture.git(&["config", "user.email", "test@example.invalid"]);
@@ -1167,12 +1167,10 @@ mod tests {
         assert_eq!(attached["ref"], "refs/heads/main");
         assert_eq!(attached["sha"], head);
         assert!(attached["git_dir"].as_str().unwrap().ends_with(".git"));
-        assert_eq!(
-            attached["worktree_root"],
-            crate::display_canonical(fixture.0.clone())
-                .to_string_lossy()
-                .as_ref()
-        );
+        let expected_root = crate::display_canonical(fixture.0.clone())
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert_eq!(attached["worktree_root"].as_str().unwrap(), expected_root);
         assert_eq!(attached["ref_format"], "files");
 
         fixture.git(&["switch", "-q", "--detach", "HEAD"]);

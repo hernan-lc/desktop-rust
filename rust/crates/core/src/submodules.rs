@@ -520,8 +520,9 @@ mod display_url_tests {
             String::from_utf8(output.stdout).unwrap()
         };
         git(&leaf, &["init", "-q"]);
+        fs::write(leaf.join(".gitattributes"), "* -text\n").unwrap();
         fs::write(leaf.join("leaf-file"), "nested\n").unwrap();
-        git(&leaf, &["add", "leaf-file"]);
+        git(&leaf, &["add", "--", ".gitattributes", "leaf-file"]);
         git(
             &leaf,
             &[

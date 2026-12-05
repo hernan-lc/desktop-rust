@@ -218,13 +218,15 @@ fn verify_private_acl(path: &Path, protected: bool) -> Result<()> {
     // SAFETY: text was allocated by the descriptor conversion API.
     unsafe { LocalFree(text.cast()) };
     let user = token_user_sid()?;
-    let user_sid = if user == "S-1-5-18" { "SY" } else { &user };
+    let has_user = acl.contains(&format!(";FA;;;{user})"))
+        || (user == "S-1-5-18" && acl.contains(";FA;;;SY)"));
+    let has_system = acl.contains(";FA;;;SY)") || acl.contains(";FA;;;S-1-5-18)");
     anyhow::ensure!(
         (!protected || acl.starts_with("D:P"))
             && acl.matches("(A;").count() == 2
             && acl.matches('(').count() == 2
-            && acl.contains(&format!(";FA;;;{user_sid})"))
-            && acl.contains(";FA;;;SY)"),
+            && has_user
+            && has_system,
         "LFS progress directory does not have a private ACL (aces={}, protected={})",
         acl.matches("(A;").count(),
         acl.starts_with("D:P")

@@ -1070,7 +1070,7 @@ impl RegistryFixture {
     fn new() -> Self {
         let directory = std::env::temp_dir().join(format!("desktop-reg-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
-        let directory = directory.canonicalize().unwrap();
+        let directory = crate::display_canonical(directory.canonicalize().unwrap());
         Self {
             registry: Registry::new(directory.join("registry.json")),
             directory,

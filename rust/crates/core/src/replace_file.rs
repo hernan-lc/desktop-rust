@@ -30,22 +30,33 @@ fn verbatim_wide(path: &Path) -> Vec<u16> {
 
 #[cfg(windows)]
 pub(crate) fn replace_file(from: &Path, to: &Path) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
+    use anyhow::Context as _;
     use windows_sys::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_IGNORE_ACL_ERRORS,
+        REPLACEFILE_IGNORE_MERGE_ERRORS, REPLACEFILE_WRITE_THROUGH, ReplaceFileW,
     };
+    let replacing = to.exists();
     let from = verbatim_wide(from);
     let to = verbatim_wide(to);
     // SAFETY: both paths are NUL-terminated UTF-16 strings that outlive the call.
     if unsafe {
-        MoveFileExW(
-            from.as_ptr(),
-            to.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
+        if replacing {
+            ReplaceFileW(
+                to.as_ptr(),
+                from.as_ptr(),
+                std::ptr::null(),
+                REPLACEFILE_WRITE_THROUGH
+                    | REPLACEFILE_IGNORE_MERGE_ERRORS
+                    | REPLACEFILE_IGNORE_ACL_ERRORS,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        } else {
+            MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH)
+        }
     } == 0
     {
-        return Err(std::io::Error::last_os_error().into());
+        return Err(std::io::Error::last_os_error()).context("replace file atomically");
     }
     Ok(())
 }

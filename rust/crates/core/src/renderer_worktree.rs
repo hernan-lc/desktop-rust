@@ -224,7 +224,7 @@ fn checked_path(path: GitPath) -> Result<PathBuf> {
                 .any(|c| matches!(c, Component::ParentDir | Component::CurDir)),
         "Worktree path must be absolute and normalized"
     );
-    Ok(path)
+    Ok(crate::display_canonical(path))
 }
 
 /// Capture identity for each path component, including absent destinations.
