@@ -38,6 +38,7 @@ const files: Record<string, string> = {
   helper: 'app/src/lib/helpers/repo-rules.ts',
   model: 'app/src/models/repo-rules.ts',
   api: 'app/src/lib/api.ts',
+  apiTypes: 'app/src/lib/api-types.ts',
   repository: 'app/src/models/repository.ts',
   account: 'app/src/models/account.ts',
   getAccount: 'app/src/lib/get-account-for-repository.ts',
@@ -83,8 +84,8 @@ function method(name: string): string {
 }
 const boundary = 'globalThis.__desktopBranchRulesOracle'
 const modules: Record<string, string> = {
-  api: `${declaration('api', 'APIRepoRuleType')}\n${declaration(
-    'api',
+  api: `${declaration('apiTypes', 'APIRepoRuleType')}\n${declaration(
+    'apiTypes',
     'APIRepoRuleMetadataOperator'
   )}\nconst envEndpoint = undefined;\n${declaration(
     'api',

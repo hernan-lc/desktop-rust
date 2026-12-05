@@ -13,7 +13,7 @@ export async function matcherSource(
   project: Project
 ): Promise<string> {
   const files = [
-    ['app/src/lib/api.ts', 'APIRepoRuleMetadataOperator'],
+    ['app/src/lib/api-types.ts', 'APIRepoRuleMetadataOperator'],
     ['app/src/lib/helpers/repo-rules.ts', 'toMatcher'],
   ] as const
   const declarations = files.map(([file, name]) => {
