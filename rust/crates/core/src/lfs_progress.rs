@@ -228,14 +228,14 @@ fn verify_private_acl(path: &Path, protected: bool) -> Result<()> {
     let has_user = has_full_access(&user) || (user == "S-1-5-18" && has_full_access("SY"));
     let has_system = has_full_access("SY") || has_full_access("S-1-5-18");
     anyhow::ensure!(
-        (!protected || acl.starts_with("D:P"))
-            && acl.matches("(A;").count() == 2
+        (!protected || acl.starts_with("d:p"))
+            && acl.matches("(a;").count() == 2
             && acl.matches('(').count() == 2
             && has_user
             && has_system,
         "LFS progress directory does not have a private ACL (aces={}, protected={})",
-        acl.matches("(A;").count(),
-        acl.starts_with("D:P")
+        acl.matches("(a;").count(),
+        acl.starts_with("d:p")
     );
     Ok(())
 }
