@@ -744,7 +744,8 @@ async fn async_main() -> Result<std::process::ExitCode> {
         return run(cli).await.map(|()| std::process::ExitCode::SUCCESS);
     }
     let cancellation = desktop_core::cancellation::Cancellation::default();
-    let watcher = watch_signals(cancellation.clone())?;
+    let (watcher, started) = watch_signals(cancellation.clone())?;
+    let _ = started.await;
     let result = cancellation.clone().scope(run(cli)).await;
     if cancellation.is_cancelled() {
         let code = watcher.await?;
@@ -758,13 +759,21 @@ async fn async_main() -> Result<std::process::ExitCode> {
 
 fn watch_signals(
     cancellation: desktop_core::cancellation::Cancellation,
-) -> Result<tokio::task::JoinHandle<u8>> {
+) -> Result<(
+    tokio::task::JoinHandle<u8>,
+    tokio::sync::oneshot::Receiver<()>,
+)> {
     let mut signal = desktop_core::cancellation::ShutdownSignal::new()?;
-    Ok(tokio::spawn(async move {
-        let code = signal.received().await.unwrap_or(130);
-        cancellation.cancel();
-        code
-    }))
+    let (started, receiver) = tokio::sync::oneshot::channel();
+    Ok((
+        tokio::spawn(async move {
+            let _ = started.send(());
+            let code = signal.received().await.unwrap_or(130);
+            cancellation.cancel();
+            code
+        }),
+        receiver,
+    ))
 }
 
 struct CliRepositoryScope {

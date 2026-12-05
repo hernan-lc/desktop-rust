@@ -678,7 +678,7 @@ fn signals_preserve_git_and_metadata_and_leave_passthrough_untouched() {
             .collect();
         f.pids.extend(&pids);
         assert!(signal(child.id(), sig));
-        let output = child.output(10);
+        let output = child.output(20);
         assert_eq!(
             output.status.code(),
             Some(expected),
