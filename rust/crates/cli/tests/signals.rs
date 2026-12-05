@@ -717,7 +717,7 @@ fn signals_preserve_git_and_metadata_and_leave_passthrough_untouched() {
     let mut command = f.cli();
     command.args(["preferences", "set", r#"{"theme":"dark"}"#]);
     let mut child = ChildGuard::spawn(&mut command);
-    sleep(Duration::from_millis(150));
+    sleep(Duration::from_millis(500));
     assert!(child.is_running());
     assert!(signal(child.id(), "INT"));
     let output = child.output(6);
