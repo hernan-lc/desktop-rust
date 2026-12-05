@@ -42,6 +42,7 @@ import {
   type ResizableWidthKey,
 } from './resizable-widths-state'
 import { UiChromeState } from './ui-chrome-state'
+import { TutorialState } from './tutorial-state'
 import { createPersistedBooleanSetting } from './persisted-boolean-setting'
 import {
   getDeletedSideFromStatus,
@@ -383,12 +384,6 @@ import { IStashEntry, StashedChangesLoadStates } from '../../models/stash-entry'
 import { MenuLabelsEvent } from '../../models/menu-labels'
 import { findRemoteBranchName } from './helpers/find-branch-name'
 import { updateRemoteUrl } from './updates/update-remote-url'
-import {
-  TutorialStep,
-  orderedTutorialSteps,
-  isValidTutorialStep,
-} from '../../models/tutorial-step'
-import { OnboardingTutorialAssessor } from './helpers/tutorial-assessor'
 import {
   getConflictedFiles,
   getUntrackedFiles,
@@ -737,10 +732,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   private repositoryIndicatorsEnabled: boolean
 
-  /** Which step the user needs to complete next in the onboarding tutorial */
-  private currentOnboardingTutorialStep = TutorialStep.NotApplicable
-  private readonly tutorialAssessor: OnboardingTutorialAssessor
-
   private useCustomEditor: boolean = false
   private customEditor: ICustomIntegration | null = null
   private copilotAppPath: string | null = null
@@ -760,6 +751,8 @@ export class AppStore extends TypedBaseStore<IAppState> {
     () => this.repositoryIndicatorsEnabled,
     () => this.statsStore.recordWelcomeWizardTerminated()
   )
+
+  private readonly tutorialState: TutorialState
 
   private pullRequestSuggestedNextAction:
     | PullRequestSuggestedNextAction
@@ -827,7 +820,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.resizableWidths = new ResizableWidthsState(
       () => window.innerWidth,
       () => this.isWorktreeDropdownVisible(),
-      () => this.currentOnboardingTutorialStep !== TutorialStep.NotApplicable
+      () => this.tutorialState.isInTutorial()
     )
     this.assistedCommits = new AssistedCommitCoordinator(
       this.repositoryStateCache,
@@ -934,7 +927,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.wireupIpcEventHandlers()
     this.wireupStoreEventHandlers()
     getAppMenu()
-    this.tutorialAssessor = new OnboardingTutorialAssessor(
+    this.tutorialState = new TutorialState(
+      repository => this.repositoryStateCache.get(repository),
+      () => this.emitUpdate(),
+      this.statsStore,
       this.getResolvedExternalEditor
     )
 
@@ -1027,77 +1023,17 @@ export class AppStore extends TypedBaseStore<IAppState> {
     })
   }
 
-  /** Figure out what step of the tutorial the user needs to do next */
-  private async updateCurrentTutorialStep(
-    repository: Repository
-  ): Promise<void> {
-    const currentStep = await this.tutorialAssessor.getCurrentStep(
-      repository.isTutorialRepository,
-      this.repositoryStateCache.get(repository)
-    )
-    // only emit an update if its changed
-    if (currentStep !== this.currentOnboardingTutorialStep) {
-      this.currentOnboardingTutorialStep = currentStep
-      log.info(`Current tutorial step is now ${currentStep}`)
-      this.recordTutorialStepCompleted(currentStep)
-      this.emitUpdate()
-    }
-  }
-
-  private recordTutorialStepCompleted(step: TutorialStep): void {
-    if (!isValidTutorialStep(step)) {
-      return
-    }
-
-    this.statsStore.recordHighestTutorialStepCompleted(
-      orderedTutorialSteps.indexOf(step)
-    )
-
-    switch (step) {
-      case TutorialStep.PickEditor:
-        // don't need to record anything for the first step
-        break
-      case TutorialStep.CreateBranch:
-        this.statsStore.recordTutorialEditorInstalled()
-        break
-      case TutorialStep.EditFile:
-        this.statsStore.recordTutorialBranchCreated()
-        break
-      case TutorialStep.MakeCommit:
-        this.statsStore.recordTutorialFileEdited()
-        break
-      case TutorialStep.PushBranch:
-        this.statsStore.recordTutorialCommitCreated()
-        break
-      case TutorialStep.OpenPullRequest:
-        this.statsStore.recordTutorialBranchPushed()
-        break
-      case TutorialStep.AllDone:
-        this.statsStore.recordTutorialPrCreated()
-        this.statsStore.recordTutorialCompleted()
-        break
-      case TutorialStep.Announced:
-        // don't need to record anything for announcment
-        break
-      default:
-        assertNever(step, 'Unaccounted for step type')
-    }
-  }
-
   public async _resumeTutorial(repository: Repository) {
-    this.tutorialAssessor.resumeTutorial()
-    await this.updateCurrentTutorialStep(repository)
+    return this.tutorialState.resume(repository)
   }
 
   public async _pauseTutorial(repository: Repository) {
-    this.tutorialAssessor.pauseTutorial()
-    await this.updateCurrentTutorialStep(repository)
+    return this.tutorialState.pause(repository)
   }
 
   /** Call via `Dispatcher` when the user opts to skip the pick editor step of the onboarding tutorial */
   public async _skipPickEditorTutorialStep(repository: Repository) {
-    this.tutorialAssessor.skipPickEditor()
-    await this.updateCurrentTutorialStep(repository)
+    return this.tutorialState.skipPickEditor(repository)
   }
 
   /**
@@ -1105,13 +1041,11 @@ export class AppStore extends TypedBaseStore<IAppState> {
    * skip the create pull request step of the onboarding tutorial
    */
   public async _markPullRequestTutorialStepAsComplete(repository: Repository) {
-    this.tutorialAssessor.markPullRequestTutorialStepAsComplete()
-    await this.updateCurrentTutorialStep(repository)
+    return this.tutorialState.markPullRequestStepAsComplete(repository)
   }
 
   public async _markTutorialCompletionAsAnnounced(repository: Repository) {
-    this.tutorialAssessor.markTutorialCompletionAsAnnounced()
-    await this.updateCurrentTutorialStep(repository)
+    return this.tutorialState.markCompletionAsAnnounced(repository)
   }
 
   private wireupIpcEventHandlers() {
@@ -1415,7 +1349,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       useWindowsOpenSSH: this.useWindowsOpenSSH,
       showCommitLengthWarning: this.showCommitLengthWarning,
       optOutOfUsageTracking: this.statsStore.getOptOut(),
-      currentOnboardingTutorialStep: this.currentOnboardingTutorialStep,
+      currentOnboardingTutorialStep: this.tutorialState.currentStep,
       repositoryIndicatorsEnabled: this.repositoryIndicatorsEnabled,
       commitSpellcheckEnabled: this.commitSpellcheckEnabled,
       currentDragElement: this.uiChrome.currentDragElement,
@@ -2349,14 +2283,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     // do this quick check to see if we have a tutorial repository
     // cause if its not we can quickly hide the tutorial pane
     // in the first `emitUpdate` below
-    const previouslyInTutorial =
-      this.currentOnboardingTutorialStep !== TutorialStep.NotApplicable
-    if (
-      previouslyInTutorial &&
-      (!(repository instanceof Repository) || !repository.isTutorialRepository)
-    ) {
-      this.currentOnboardingTutorialStep = TutorialStep.NotApplicable
-    }
+    this.tutorialState.exitIfNotTutorialRepository(repository)
 
     this.selectedRepository = repository
 
@@ -4434,7 +4361,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     await this._initializeCompare(repository, undefined, scope)
 
-    await this.updateCurrentTutorialStep(repository)
+    await this.tutorialState.updateCurrentStep(repository)
   }
 
   private async updateStashEntryCountMetric(
@@ -9924,7 +9851,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       if (this.selectedRepository instanceof Repository) {
         this.startPullRequestUpdater(this.selectedRepository)
         // if we're in the tutorial and we don't have an editor yet, check for one!
-        if (this.currentOnboardingTutorialStep === TutorialStep.PickEditor) {
+        if (this.tutorialState.isPickEditorStep()) {
           await this._resolveCurrentEditor()
         }
       }
@@ -10258,7 +10185,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
         type.gitDir,
         account?.login
       )
-      this.tutorialAssessor.onNewTutorialRepository()
+      this.tutorialState.onNewTutorialRepository()
     } else {
       const error = new Error(`${path} isn't a git repository.`)
       this.emitError(error)
@@ -11167,9 +11094,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
       // Make sure we let the tutorial assessor know that we have a new editor
       // in case it's stuck waiting for one to be selected.
-      if (this.currentOnboardingTutorialStep === TutorialStep.PickEditor) {
+      if (this.tutorialState.isPickEditorStep()) {
         if (this.selectedRepository instanceof Repository) {
-          this.updateCurrentTutorialStep(this.selectedRepository)
+          this.tutorialState.updateCurrentStep(this.selectedRepository)
         }
       }
 
