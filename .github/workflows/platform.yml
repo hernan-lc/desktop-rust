@@ -138,6 +138,9 @@ jobs:
           mkdir -p "$RUNNER_TEMP/unix-test-tools"
           ln -sf "$(brew --prefix)/bin/gtimeout" "$RUNNER_TEMP/unix-test-tools/timeout"
           echo "$RUNNER_TEMP/unix-test-tools" >> "$GITHUB_PATH"
+          if [[ "$TMPDIR" == /var/* ]]; then
+            echo "TMPDIR=/private$TMPDIR" >> "$GITHUB_ENV"
+          fi
       - name: Run headless crate tests
         working-directory: rust
         run: |
