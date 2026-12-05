@@ -1,32 +1,11 @@
 import assert from 'node:assert'
-import { beforeAll as before, beforeEach, describe, it } from 'vitest'
+import { beforeEach, describe, it } from 'vitest'
 import { vi } from 'vitest'
 import { exec } from '../../helpers/host-git-exec'
 
-// Route the fault-injected fs/promises methods through spies: `t.mock.method`
-// cannot patch the ESM namespace under Vitest.
-const fsSpies = vi.hoisted(() => ({
-  mkdtemp: vi.fn(),
-  writeFile: vi.fn(),
-  rm: vi.fn(),
-}))
-let realFs: typeof import('fs/promises')
-vi.mock('fs/promises', async importOriginal => {
-  const actual = await importOriginal<typeof import('fs/promises')>()
-  fsSpies.mkdtemp.mockImplementation(actual.mkdtemp)
-  fsSpies.writeFile.mockImplementation(actual.writeFile)
-  fsSpies.rm.mockImplementation(actual.rm)
-  return {
-    ...actual,
-    mkdtemp: (...args: Parameters<typeof actual.mkdtemp>) =>
-      fsSpies.mkdtemp(...args),
-    writeFile: (...args: Parameters<typeof actual.writeFile>) =>
-      fsSpies.writeFile(...args),
-    rm: (...args: Parameters<typeof actual.rm>) => fsSpies.rm(...args),
-  }
-})
 import {
   readFile,
+  rm,
   writeFile,
   unlink,
   symlink,
@@ -67,15 +46,7 @@ import { PushProgressParser } from '../../../src/lib/progress'
 import { GitLFSProgressParser } from '../../../src/lib/progress/lfs'
 
 describe('AppStore assisted push with real local remotes', () => {
-  before(async () => {
-    realFs = await vi.importActual('fs/promises')
-  })
-
-  beforeEach(() => {
-    fsSpies.mkdtemp.mockReset().mockImplementation(realFs.mkdtemp)
-    fsSpies.writeFile.mockReset().mockImplementation(realFs.writeFile)
-    fsSpies.rm.mockReset().mockImplementation(realFs.rm)
-  })
+  beforeEach(() => {})
 
   it('keeps weighted push progress finite, bounded and nondecreasing across native context and LFS events', async t => {
     const source = await seed(t, { file: 'before\n' })
@@ -167,7 +138,7 @@ describe('AppStore assisted push with real local remotes', () => {
       })
       const originalHead = await tip(source)
       const originalIndex = await optionalBytes(await indexPath(source))
-      const remove = realFs.rm
+      const remove = rm
       const client = backend()
       const realCreate =
         client.repositoryAssistedCommitWorkspaceCreate.bind(client)
@@ -181,7 +152,7 @@ describe('AppStore assisted push with real local remotes', () => {
       const cleanupError = new Error('Synthetic opted-in cleanup EIO')
       // Workspace materialization, private-repo initialization and removal
       // all run in the Rust host now, so lifecycle faults are injected at the
-      // backend boundary instead of fs/promises spies.
+      // backend boundary.
       const createSpy = vi
         .spyOn(client, 'repositoryAssistedCommitWorkspaceCreate')
         .mockImplementation(async repositoryPath => {

@@ -1,10 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ canonical: vi.fn(), realpath: vi.fn() }))
-vi.mock('fs/promises', () => ({
-  realpath: mocks.realpath,
-  default: { realpath: mocks.realpath },
-}))
+const mocks = vi.hoisted(() => ({ canonical: vi.fn() }))
 vi.mock('../../src/backend/client', () => ({
   backend: () => ({
     transportKind: 'ws',

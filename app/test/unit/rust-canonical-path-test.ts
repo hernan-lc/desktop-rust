@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   transport: 'ws',
   canonical: vi.fn(),
-  realpath: vi.fn(),
   resources: vi.fn(),
 }))
 vi.mock('../../src/backend/client', () => ({
@@ -12,10 +11,6 @@ vi.mock('../../src/backend/client', () => ({
     canonicalMutationPath: mocks.canonical,
     repositoryProtectedResources: mocks.resources,
   }),
-}))
-vi.mock('fs/promises', () => ({
-  realpath: mocks.realpath,
-  default: { realpath: mocks.realpath },
 }))
 vi.mock('../../src/lib/git/core', () => ({ git: vi.fn() }))
 import {
@@ -42,14 +37,12 @@ describe('canonical mutation destinations', () => {
         '/physical/new'
       )
       expect(mocks.canonical).toHaveBeenCalledWith('/alias/../new')
-      expect(mocks.realpath).not.toHaveBeenCalled()
     }
   )
   it('propagates a bridge failure without guessing a destination', async () => {
     const error = new Error('disconnected')
     mocks.canonical.mockRejectedValue(error)
     await expect(canonicalMutationPath('/repo/new')).rejects.toBe(error)
-    expect(mocks.realpath).not.toHaveBeenCalled()
   })
 
   it.each(['ws', 'wry'])(
@@ -61,7 +54,6 @@ describe('canonical mutation destinations', () => {
         expect(hasRepositoryGitOperationAccess('/alias/repo')).toBe(true)
       })
       expect(mocks.canonical).toHaveBeenCalledWith('/alias/repo')
-      expect(mocks.realpath).not.toHaveBeenCalled()
     }
   )
   it('does not enter an operation if the Rust path check fails', async () => {
@@ -99,7 +91,6 @@ describe('canonical mutation destinations', () => {
         expect(() =>
           assertRepositoryGitDestructionAvailable('/physical/shared')
         ).toThrow(/assisted commit/)
-        expect(mocks.realpath).not.toHaveBeenCalled()
       } finally {
         protection.release()
       }
