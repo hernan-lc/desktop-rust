@@ -225,7 +225,9 @@ fn verify_private_acl(path: &Path, protected: bool) -> Result<()> {
             && acl.matches('(').count() == 2
             && acl.contains(&format!(";FA;;;{user_sid})"))
             && acl.contains(";FA;;;SY)"),
-        "LFS progress directory does not have a private ACL"
+        "LFS progress directory does not have a private ACL (aces={}, protected={})",
+        acl.matches("(A;").count(),
+        acl.starts_with("D:P")
     );
     Ok(())
 }

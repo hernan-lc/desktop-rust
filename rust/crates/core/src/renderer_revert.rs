@@ -281,6 +281,7 @@ mod tests {
             f.git(&["config", "user.name", "Revert Test"]);
             f.git(&["config", "user.email", "revert@example.invalid"]);
             f.git(&["config", "commit.gpgsign", "false"]);
+            f.git(&["config", "core.autocrlf", "false"]);
             f.write("file", "base\n");
             f.git(&["add", "--all"]);
             f.git(&["commit", "-qm", "base"]);

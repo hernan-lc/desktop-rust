@@ -52,7 +52,7 @@ fn ordinary_clone_resolves_missing_parent_components() {
     let path = home.join("new/../repository");
     assert_eq!(
         canonical_clone_candidate(&path).unwrap(),
-        home.join("repository")
+        crate::display_canonical(home.join("repository"))
     );
     assert!(ensure_ordinary_clone_destination(&path, Some(&home), None).is_ok());
     assert!(!home.join("new").exists());

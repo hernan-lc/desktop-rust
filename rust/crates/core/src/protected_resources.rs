@@ -189,6 +189,7 @@ pub async fn protected_resources(path: &Path) -> Result<ProtectedResources> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     #[test]
     fn rejects_ambiguous_git_path_quoting() {
         assert_eq!(

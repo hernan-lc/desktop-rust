@@ -12,7 +12,6 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
-
 impl Repository {
     /// Capture the currently staged patch for commit-message generation.
     pub(crate) async fn renderer_staged_diff(&self, amend_head: Option<&str>) -> Result<Value> {
@@ -39,7 +38,6 @@ impl Repository {
         );
         crate::comparison_snapshots::insert(&self.id(), output.stdout, permit)
     }
-
     /// Compute a tree from a private copy without refreshing the live index.
     pub(crate) async fn live_index_tree(&self) -> Result<String> {
         let index_path = self.index_path().await?;
@@ -71,7 +69,6 @@ impl Repository {
         );
         Ok(String::from_utf8(output.stdout)?.trim().to_owned())
     }
-
     /// Produce the renderer's raw working diff without exposing arbitrary Git commands.
     pub(crate) async fn renderer_working_diff(
         &self,
@@ -136,8 +133,11 @@ impl Repository {
                     }
                     Err(error) => return Err(error.into()),
                 };
+                let alternate = spool_path.replace('\\', "/").into_bytes();
                 let stdout = replace_bytes(&output.stdout, &spool_bytes, b"-");
+                let stdout = replace_bytes(&stdout, &alternate, b"-");
                 let stderr = replace_bytes(&output.stderr, &spool_bytes, b"-");
+                let stderr = replace_bytes(&stderr, &alternate, b"-");
                 crate::process::RawOutput {
                     code: output.code,
                     stdout,
@@ -170,7 +170,6 @@ impl Repository {
         )
     }
 }
-
 fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> {
     if needle.is_empty() {
         return haystack.to_vec();
@@ -188,16 +187,13 @@ fn replace_bytes(haystack: &[u8], needle: &[u8], replacement: &[u8]) -> Vec<u8> 
     }
     result
 }
-
 const CONTENT_LIMIT: usize = 1024 * 1024;
 const INDEX_LIMIT: u64 = 64 * 1024 * 1024;
-
 #[derive(Clone)]
 struct Entry {
     mode: String,
     oid: String,
 }
-
 #[derive(Clone, Serialize)]
 struct LfsPreview {
     #[serde(flatten)]
@@ -211,7 +207,6 @@ struct Side {
     oversized: bool,
     size: u64,
 }
-
 pub(crate) struct SelectedWorktreeSnapshot {
     patch: Vec<u8>,
     pub(crate) index: Vec<u8>,
@@ -222,7 +217,6 @@ pub(crate) struct SelectedWorktreeSnapshot {
     pub(crate) tree: Option<String>,
     review: Option<crate::commit::StagedReview>,
 }
-
 #[derive(Serialize)]
 struct Preview {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2154,10 +2148,14 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.directory);
     }
 }
+#[path = "replace_file.rs"]
+mod replace_file;
+use replace_file::replace_file;
+
 pub(crate) struct IndexTransaction {
     path: PathBuf,
     lock_path: PathBuf,
-    lock: File,
+    lock: Option<File>,
     committed: bool,
 }
 impl IndexTransaction {
@@ -2170,21 +2168,23 @@ impl IndexTransaction {
             .write(true)
             .open(&lock_path)
             .context("Git index is locked; wait for the other Git operation to finish")?;
+        if let Ok(metadata) = fs::metadata(path) {
+            lock.set_permissions(metadata.permissions())?;
+        }
         let transaction = Self {
             path: path.to_owned(),
             lock_path,
-            lock,
+            lock: Some(lock),
             committed: false,
         };
-        if let Ok(metadata) = fs::metadata(path) {
-            transaction.lock.set_permissions(metadata.permissions())?;
-        }
         Ok(transaction)
     }
     pub(crate) fn commit(&mut self, bytes: &[u8]) -> Result<()> {
-        self.lock.write_all(bytes)?;
-        self.lock.sync_all()?;
-        fs::rename(&self.lock_path, &self.path)?;
+        let mut lock = self.lock.take().context("Git index lock is closed")?;
+        lock.write_all(bytes)?;
+        lock.sync_all()?;
+        drop(lock);
+        replace_file(&self.lock_path, &self.path)?;
         self.committed = true;
         #[cfg(unix)]
         File::open(self.path.parent().context("index has no parent")?)?.sync_all()?;

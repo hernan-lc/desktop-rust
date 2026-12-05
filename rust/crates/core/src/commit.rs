@@ -8,7 +8,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
-
 const LARGE_BLOB_LIMIT: u64 = 100 * 1024 * 1024;
 
 #[cfg(test)]
@@ -40,6 +39,7 @@ mod trailer_tests {
         git(&["init", "-q"]);
         git(&["config", "user.name", "Test"]);
         git(&["config", "user.email", "test@example.invalid"]);
+        git(&["config", "core.autocrlf", "false"]);
         fs::write(root.join("file"), "base\n").unwrap();
         git(&["add", "file"]);
         git(&["commit", "-qm", "base"]);

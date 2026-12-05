@@ -388,7 +388,7 @@ impl Repository {
                     .await
                     .context("Cannot open the registered worktree")?;
                 anyhow::ensure!(
-                    opened.path() == path.canonicalize()?
+                    opened.path() == crate::repository_discovery::canonical_display(path)?
                         && opened.common_directory().await? == self.common_directory().await?,
                     "Worktree identity changed"
                 );
@@ -463,7 +463,8 @@ impl Repository {
             WorktreeAction::Remove { path, force } => {
                 let path = self.known_worktree(path).await?;
                 anyhow::ensure!(
-                    path.canonicalize().unwrap_or(path.clone()) != self.path,
+                    crate::display_canonical(path.canonicalize().unwrap_or(path.clone()))
+                        != self.path,
                     "Select another worktree before removing this one"
                 );
                 let records = self.worktree_records().await?;
@@ -502,7 +503,8 @@ impl Repository {
             WorktreeAction::Move { from, to } => {
                 let from = self.known_worktree(from).await?;
                 let to = checked_path(to)?;
-                let current = from.canonicalize().unwrap_or(from.clone()) == self.path;
+                let current = crate::display_canonical(from.canonicalize().unwrap_or(from.clone()))
+                    == self.path;
                 let source = if current {
                     self.saved_record()?
                 } else if let Some(registry) = self.account_registry() {

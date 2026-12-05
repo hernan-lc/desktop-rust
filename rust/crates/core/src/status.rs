@@ -382,11 +382,17 @@ mod tests {
             ]);
             let repo = Repository::open(&root).await.unwrap();
             assert_eq!(repo.index_changes().await.unwrap(), json!([]));
-            fs::write(root.join("old\nname"), "base").unwrap();
-            git(&["add", "--", "old\nname"]);
+            let name = if cfg!(windows) {
+                "old name"
+            } else {
+                "old\nname"
+            };
+            fs::write(root.join(name), "base").unwrap();
+            git(&["add", "--", name]);
+            let bytes = name.as_bytes();
             assert_eq!(
                 repo.index_changes().await.unwrap(),
-                json!([{"status":"A","path":{"bytes":b"old\nname"}}])
+                json!([{"status":"A","path":{"bytes":bytes}}])
             );
             git(&[
                 "-c",

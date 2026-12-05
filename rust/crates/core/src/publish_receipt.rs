@@ -158,6 +158,7 @@ fn write(dir: &Dir, receipt: &Receipt) -> Result<()> {
         file.write_all(&bytes)?;
         file.sync_all()?;
         dir.rename(&tmp, dir, format!("{}.json", receipt.id))?;
+        #[cfg(not(windows))]
         dir.open(".")?.into_std().sync_all()?;
         Ok(())
     })();

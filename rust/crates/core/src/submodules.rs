@@ -535,8 +535,9 @@ mod display_url_tests {
             ],
         );
         git(&source, &["init", "-q"]);
+        fs::write(source.join(".gitattributes"), "* -text\n").unwrap();
         fs::write(source.join("tracked"), "original\n").unwrap();
-        git(&source, &["add", "tracked"]);
+        git(&source, &["add", "--", ".gitattributes", "tracked"]);
         git(
             &source,
             &[

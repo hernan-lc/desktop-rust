@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-
 fn output_line(output: &[u8], what: &str, path: bool) -> Result<String> {
     anyhow::ensure!(output.len() <= 65536, "{what} exceeds limit");
     let text = String::from_utf8_lossy(output);
@@ -16,7 +15,6 @@ fn output_line(output: &[u8], what: &str, path: bool) -> Result<String> {
     );
     Ok(text.to_owned())
 }
-
 fn invalid(message: impl Into<String>) -> Value {
     json!({"kind":"invalid", "message":message.into()})
 }
@@ -1171,7 +1169,9 @@ mod tests {
         assert!(attached["git_dir"].as_str().unwrap().ends_with(".git"));
         assert_eq!(
             attached["worktree_root"],
-            fixture.0.to_string_lossy().as_ref()
+            crate::display_canonical(fixture.0.clone())
+                .to_string_lossy()
+                .as_ref()
         );
         assert_eq!(attached["ref_format"], "files");
 
