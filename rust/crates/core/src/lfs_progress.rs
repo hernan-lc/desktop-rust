@@ -221,7 +221,7 @@ fn verify_private_acl(path: &Path, protected: bool) -> Result<()> {
     let acl = acl.to_lowercase();
     let has_full_access = |sid: &str| {
         let sid = sid.to_lowercase();
-        ["fa", "0x1f01ff"]
+        ["fa", "0x1f01ff", "0x001f01ff"]
             .iter()
             .any(|access| acl.contains(&format!(";{access};;;{sid})")))
     };
@@ -233,9 +233,14 @@ fn verify_private_acl(path: &Path, protected: bool) -> Result<()> {
             && acl.matches('(').count() == 2
             && has_user
             && has_system,
-        "LFS progress directory does not have a private ACL (aces={}, protected={})",
+        "LFS progress directory does not have a private ACL (aces={}, protected={}{})",
         acl.matches("(a;").count(),
-        acl.starts_with("d:p")
+        acl.starts_with("d:p"),
+        if cfg!(test) {
+            format!(", user={user}, acl={acl}")
+        } else {
+            String::new()
+        }
     );
     Ok(())
 }
