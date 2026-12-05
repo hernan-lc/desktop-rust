@@ -1,0 +1,9 @@
+mod assisted_config;
+mod assisted_objects;
+mod branch;
+mod checkout;
+mod command;
+mod commit;
+mod copilot;
+mod index;
+mod renderer_diff;
