@@ -36,6 +36,7 @@ impl Fixture {
         let root =
             std::env::temp_dir().join(format!("desktop-management-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
+        let root = desktop_core::display_canonical(root.canonicalize().unwrap());
         let repo = root.join("repo");
         let registry = root.join("config/repositories.json");
         let gitconfig = root.join("global.gitconfig");
@@ -682,17 +683,26 @@ async fn settings_worktrees_submodules_byte_paths_and_bridge_events() {
 
     let mut roots = Vec::new();
     let mut native = PathBuf::new();
-    for suffix in [0xff, 0xfe] {
+    let suffixes: &[u8] = if cfg!(target_os = "macos") {
+        b"\n\t"
+    } else {
+        &[0xff, 0xfe]
+    };
+    for suffix in suffixes {
         let mut bytes = f.root.as_os_str().as_bytes().to_vec();
         bytes.extend_from_slice(b"/raw-");
-        bytes.push(suffix);
+        bytes.push(*suffix);
         native = PathBuf::from(OsString::from_vec(bytes.clone()));
         let saved: Value = serde_json::from_slice(
             &f.cli_raw([OsStr::new("init"), native.as_os_str()], false)
                 .stdout,
         )
         .unwrap();
-        assert_eq!(saved["selected"]["bytes"], json!(bytes));
+        if cfg!(target_os = "macos") {
+            assert_eq!(saved["selected"], json!(String::from_utf8(bytes).unwrap()));
+        } else {
+            assert_eq!(saved["selected"]["bytes"], json!(bytes));
+        }
         let selected = f
             .setup(env!("CARGO_BIN_EXE_desktop-rs"))
             .arg("--config")

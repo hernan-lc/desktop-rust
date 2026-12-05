@@ -87,6 +87,7 @@ pub async fn clone_destination_status(path: &Path) -> Result<&'static str> {
                             Err(_) => Ok("unreadable"),
                         };
                     }
+                    Ok(metadata) if !metadata.is_dir() => return Ok("not_directory"),
                     Ok(_) => return Ok("missing"),
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(_) => return Ok("unreadable"),

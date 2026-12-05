@@ -113,7 +113,8 @@ fn read(path: &Path) -> Vec<u8> {
 #[test]
 fn undo_restores_staged_blobs_and_split_index_after_pruning() {
     let root = TestDirectory(
-        std::env::temp_dir().join(format!("desktop-discard-gc-{}", uuid::Uuid::new_v4())),
+        desktop_core::display_canonical(std::env::temp_dir().canonicalize().unwrap())
+            .join(format!("desktop-discard-gc-{}", uuid::Uuid::new_v4())),
     );
     fs::create_dir_all(&root.0).unwrap();
     let f = Fixture::new(root.0.clone(), "objects");

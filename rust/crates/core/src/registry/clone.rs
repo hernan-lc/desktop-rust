@@ -864,7 +864,7 @@ pub(super) fn prepare_destination(path: &Path) -> Result<PathBuf> {
     let name = absolute
         .file_name()
         .context("destination needs a directory name")?;
-    Ok(parent.canonicalize()?.join(name))
+    Ok(crate::display_canonical(parent.canonicalize()?).join(name))
 }
 
 /// Keep native configuration independent of the legacy shell and available without HOME on Windows.

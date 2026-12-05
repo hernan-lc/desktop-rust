@@ -707,11 +707,12 @@ fn git_path(path: PathBuf) -> GitPath {
 fn main() -> Result<std::process::ExitCode> {
     // Repository recovery operations compose several asynchronous Git workflows.
     // Reserve enough worker stack for their nested polling and cancellation paths.
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_stack_size(8 * 1024 * 1024)
-        .build()?
-        .block_on(async_main())
+        .build()?;
+    let handle = runtime.handle().clone();
+    runtime.block_on(async move { handle.spawn(async_main()).await? })
 }
 
 async fn async_main() -> Result<std::process::ExitCode> {
@@ -743,7 +744,8 @@ async fn async_main() -> Result<std::process::ExitCode> {
         return run(cli).await.map(|()| std::process::ExitCode::SUCCESS);
     }
     let cancellation = desktop_core::cancellation::Cancellation::default();
-    let watcher = watch_signals(cancellation.clone())?;
+    let (watcher, started) = watch_signals(cancellation.clone())?;
+    let _ = started.await;
     let result = cancellation.clone().scope(run(cli)).await;
     if cancellation.is_cancelled() {
         let code = watcher.await?;
@@ -757,19 +759,40 @@ async fn async_main() -> Result<std::process::ExitCode> {
 
 fn watch_signals(
     cancellation: desktop_core::cancellation::Cancellation,
-) -> Result<tokio::task::JoinHandle<u8>> {
+) -> Result<(
+    tokio::task::JoinHandle<u8>,
+    tokio::sync::oneshot::Receiver<()>,
+)> {
     let mut signal = desktop_core::cancellation::ShutdownSignal::new()?;
-    Ok(tokio::spawn(async move {
-        let code = signal.received().await.unwrap_or(130);
-        cancellation.cancel();
-        code
-    }))
+    let (started, receiver) = tokio::sync::oneshot::channel();
+    Ok((
+        tokio::spawn(async move {
+            let _ = started.send(());
+            let code = signal.received().await.unwrap_or(130);
+            cancellation.cancel();
+            code
+        }),
+        receiver,
+    ))
 }
 
 struct CliRepositoryScope {
     registry: Option<desktop_core::Registry>,
     record_id: Option<String>,
 }
+fn canonical_or_absolute(path: &std::path::Path) -> Result<PathBuf> {
+    Ok(path
+        .canonicalize()
+        .map(desktop_core::display_canonical)
+        .or_else(|_| std::path::absolute(path))?)
+}
+
+fn canonical_or_original(path: &std::path::Path) -> PathBuf {
+    path.canonicalize()
+        .map(desktop_core::display_canonical)
+        .unwrap_or_else(|_| path.to_path_buf())
+}
+
 impl CliRepositoryScope {
     fn bind(&self, repository: Repository) -> Repository {
         match (&self.registry, &self.record_id) {
@@ -790,14 +813,14 @@ impl CliRepositoryScope {
         let Some(registry) = &self.registry else {
             return Ok(true);
         };
-        let path = path.canonicalize().or_else(|_| std::path::absolute(path))?;
+        let path = canonical_or_absolute(path)?;
         // Refusing a fallback does not inherit an ancestor's credentials. A
         // failed native open inside saved state must remain an error.
         Ok(!registry
             .read()?
             .repositories
             .iter()
-            .any(|saved| path.starts_with(saved)))
+            .any(|saved| path.starts_with(canonical_or_original(saved))))
     }
 }
 
@@ -977,7 +1000,7 @@ async fn run(mut cli: Cli) -> Result<()> {
                 }
                 RegistryAction::Forget { path } => {
                     // Missing repositories can still be forgotten by their saved absolute path.
-                    registry.forget(&path.canonicalize().unwrap_or(path))?
+                    registry.forget(&path.canonicalize().map(desktop_core::display_canonical).unwrap_or(path))?
                 }
             };
             println!("{}", serde_json::to_string(&data.public_view()?)?);
@@ -1318,53 +1341,4 @@ fn discard_selection(
 }
 
 #[cfg(test)]
-mod account_scope_tests {
-    use super::*;
-    #[test]
-    fn explicit_repository_fallback_cannot_discard_saved_or_invalid_assignment_scope() {
-        let directory = std::env::temp_dir().join(format!("desktop-cli-scope-{}", uuid_for_test()));
-        std::fs::create_dir_all(directory.join("saved/subdir")).unwrap();
-        let registry = desktop_core::Registry::new(directory.join("repositories.json"));
-        registry.add(directory.join("saved"), false).unwrap();
-        let scope = CliRepositoryScope {
-            registry: Some(registry.clone()),
-            record_id: None,
-        };
-        assert!(
-            !scope
-                .permits_unbound_github(&directory.join("saved/subdir"))
-                .unwrap()
-        );
-        assert!(
-            scope
-                .permits_unbound_github(&directory.join("unrelated"))
-                .unwrap()
-        );
-        let fixed = CliRepositoryScope {
-            registry: Some(registry),
-            record_id: Some("retained-record".into()),
-        };
-        assert!(
-            !fixed
-                .permits_unbound_github(&directory.join("unrelated"))
-                .unwrap()
-        );
-        std::fs::write(directory.join("repositories.json"), b"invalid registry").unwrap();
-        assert!(
-            scope
-                .permits_unbound_github(&directory.join("unrelated"))
-                .is_err()
-        );
-        std::fs::remove_dir_all(directory).unwrap();
-    }
-    fn uuid_for_test() -> String {
-        format!(
-            "{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        )
-    }
-}
+mod account_scope_tests;

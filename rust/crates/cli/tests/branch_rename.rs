@@ -197,7 +197,11 @@ fn saved_stashes_reviews_and_native_ref_formats() {
     fs::write(repo.join("file"), b"index saved\n").unwrap();
     s.git(&repo, &["add", "--", "file"]);
     fs::write(repo.join("file"), b"working saved\n").unwrap();
-    let raw = OsString::from_vec(b"raw-\xff\n".to_vec());
+    let raw = if cfg!(target_os = "macos") {
+        OsString::from("raw-\n")
+    } else {
+        OsString::from_vec(b"raw-\xff\n".to_vec())
+    };
     fs::write(repo.join(&raw), b"untracked saved\0").unwrap();
     let first = s.rpc(
         &repo,

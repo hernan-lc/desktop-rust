@@ -55,9 +55,14 @@ jobs:
       - name: Check headless crates compile
         working-directory: rust
         run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
-      - name: Compile headless tests without running platform-specific suites
+      - name: Run headless crate tests
         working-directory: rust
-        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --no-run --locked
+        run: |
+          cargo test -p desktop-core --locked
+          if (!$?) { exit $LASTEXITCODE }
+          cargo test -p desktop-bridge --locked
+          if (!$?) { exit $LASTEXITCODE }
+          cargo test -p desktop-cli --locked
 
   shell-compile:
     name: ${{ matrix.os }} shell compile
@@ -129,9 +134,21 @@ jobs:
       - name: Check headless crates compile
         working-directory: rust
         run: cargo check -p desktop-core -p desktop-bridge -p desktop-cli --locked
-      - name: Compile headless tests without running platform-specific suites
+      - name: Install Unix test process tools
+        run: |
+          brew install flock coreutils
+          mkdir -p "$RUNNER_TEMP/unix-test-tools"
+          ln -sf "$(brew --prefix)/bin/gtimeout" "$RUNNER_TEMP/unix-test-tools/timeout"
+          echo "$RUNNER_TEMP/unix-test-tools" >> "$GITHUB_PATH"
+          if [[ "$TMPDIR" == /var/* ]]; then
+            echo "TMPDIR=/private$TMPDIR" >> "$GITHUB_ENV"
+          fi
+      - name: Run headless crate tests
         working-directory: rust
-        run: cargo test -p desktop-core -p desktop-bridge -p desktop-cli --no-run --locked
+        run: |
+          cargo test -p desktop-core --locked
+          cargo test -p desktop-bridge --locked
+          cargo test -p desktop-cli --locked
       - name: Build renderer assets
         shell: bash
         run: pnpm vite:build

@@ -197,6 +197,7 @@ impl Drop for Suite {
 const LEAVE: &str = "StashOnCurrentBranch";
 const BRING: &str = "MoveToNewBranch";
 
+#[cfg(target_os = "linux")]
 #[test]
 fn creation_preserves_changes_tracking_and_review_fences() {
     let s = Suite::new();

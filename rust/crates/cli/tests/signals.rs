@@ -171,14 +171,14 @@ fn signal(pid: u32, name: &str) -> bool {
 }
 
 fn alive(pid: u32) -> bool {
-    if let Ok(status) = fs::read_to_string(format!("/proc/{pid}/status"))
-        && status
-            .lines()
-            .any(|line| line.starts_with("State:") && line.contains('Z'))
-    {
+    if !signal(pid, "0") {
         return false;
     }
-    signal(pid, "0")
+    let pid_text = pid.to_string();
+    !Command::new("ps")
+        .args(["-o", "stat=", "-p", pid_text.as_str()])
+        .output()
+        .is_ok_and(|output| output.stdout.starts_with(b"Z"))
 }
 
 fn wait_for(label: &str, seconds: u64, mut predicate: impl FnMut() -> bool) {
@@ -678,7 +678,7 @@ fn signals_preserve_git_and_metadata_and_leave_passthrough_untouched() {
             .collect();
         f.pids.extend(&pids);
         assert!(signal(child.id(), sig));
-        let output = child.output(10);
+        let output = child.output(20);
         assert_eq!(
             output.status.code(),
             Some(expected),
@@ -717,7 +717,7 @@ fn signals_preserve_git_and_metadata_and_leave_passthrough_untouched() {
     let mut command = f.cli();
     command.args(["preferences", "set", r#"{"theme":"dark"}"#]);
     let mut child = ChildGuard::spawn(&mut command);
-    sleep(Duration::from_millis(150));
+    sleep(Duration::from_millis(500));
     assert!(child.is_running());
     assert!(signal(child.id(), "INT"));
     let output = child.output(6);

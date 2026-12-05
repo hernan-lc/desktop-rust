@@ -1414,7 +1414,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::ffi::OsStringExt;
-            let raw_path = b"byte-\xff.txt".to_vec();
+            let raw_path = crate::test_platform::raw_bytes(b"byte-\xff.txt");
             fs::write(
                 root.join(std::ffi::OsString::from_vec(raw_path.clone())),
                 b"raw\n",

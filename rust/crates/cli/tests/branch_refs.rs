@@ -513,6 +513,7 @@ fn transaction_hooks_are_delegated_and_cannot_redirect_creation() {
 
 const CASE_WRAPPER: &str = "#!/bin/sh\nshow=0; hash=0; branch=0; move=0; force=0; last=\nfor arg in \"$@\"; do\n last=$arg\n case \"$arg\" in show-ref) show=1;; --hash) hash=1;; branch) branch=1;; -m) move=1;; -M) force=1;; esac\ndone\nif [ \"$CASE_MODE\" = alias ] && [ \"$show$hash\" = 11 ] && [ \"$last\" = \"refs/heads/$CASE_DEST\" ]; then\n \"$CREATE_REAL_GIT\" -C \"$CREATE_REPO\" show-ref --verify --hash \"refs/heads/$CASE_SOURCE\" && exit 0\nfi\nif [ \"$branch\" = 1 ] && { [ \"$move\" = 1 ] || [ \"$force\" = 1 ]; }; then\n if [ \"$force\" = 1 ]; then printf '%s\\n' -M >> \"$CASE_LOG\"; else printf '%s\\n' -m >> \"$CASE_LOG\"; fi\n if [ \"$move\" = 1 ]; then\n  case \"$CASE_MODE\" in\n   source-race) \"$CREATE_REAL_GIT\" -C \"$CREATE_REPO\" update-ref \"refs/heads/$CASE_SOURCE\" \"$CASE_TIP\" || exit 95;;\n   destination-race) \"$CREATE_REAL_GIT\" -C \"$CREATE_REPO\" branch -- \"$CASE_DEST\" \"$CASE_TIP\" || exit 95;;\n   config-race) \"$CREATE_REAL_GIT\" -C \"$CREATE_REPO\" config \"branch.$CASE_SOURCE.description\" changed || exit 95;;\n   hook-detail) printf '%s\\n' 'fatal: ref updates aborted by hook' >&2;;\n  esac\n  printf \"fatal: a branch named '%s' already exists\\n\" \"$CASE_DEST\" >&2\n  [ \"$CASE_MODE\" = hook-refusal ] && exit 1\n  exit 128\n fi\nfi\nexec \"$CREATE_REAL_GIT\" \"$@\"\n";
 
+#[cfg(target_os = "linux")]
 #[test]
 fn case_only_rename_retries_only_verified_collisions() {
     let mut s = Suite::new();

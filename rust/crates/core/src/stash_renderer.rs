@@ -148,7 +148,8 @@ mod tests {
     async fn stash_changes_match_native_utf8_decoding_for_non_unicode_paths() {
         use std::{ffi::OsString, os::unix::ffi::OsStringExt};
         let fixture = Fixture::new();
-        let path = fixture.0.join(OsString::from_vec(b"invalid-\xff".to_vec()));
+        let raw = crate::test_platform::raw_bytes(b"invalid-\xff");
+        let path = fixture.0.join(OsString::from_vec(raw));
         fs::write(&path, "before\n").unwrap();
         fixture.git(&["add", "--all"]);
         fixture.git(&["commit", "-qm", "base"]);

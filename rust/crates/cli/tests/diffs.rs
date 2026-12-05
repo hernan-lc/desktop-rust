@@ -16,7 +16,8 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("desktop-diff-{}", uuid::Uuid::new_v4()));
+        let root = desktop_core::display_canonical(std::env::temp_dir().canonicalize().unwrap())
+            .join(format!("desktop-diff-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let f = Self {
             repo: root.join("repo"),
@@ -255,11 +256,16 @@ fn captured_diffs_and_selective_index_transactions() {
             ffi::OsString,
             os::unix::ffi::{OsStrExt, OsStringExt},
         };
+        let raw_name: &[u8] = if cfg!(target_os = "macos") {
+            b"raw-\n"
+        } else {
+            b"raw-\xff"
+        };
         for name in [
             b":(glob)*.txt".as_slice(),
             b"-flag",
             b"line\nbreak",
-            b"raw-\xff",
+            raw_name,
         ] {
             let path = json!({"bytes":name});
             fs::write(f.repo.join(OsStr::from_bytes(name)), b"first\nlast").unwrap();

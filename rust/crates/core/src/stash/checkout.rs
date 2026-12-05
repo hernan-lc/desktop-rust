@@ -312,7 +312,8 @@ impl Repository {
                 if fs::symlink_metadata(&target).is_ok_and(|value| value.is_dir()) {
                     let child = Repository::open(&target).await?;
                     anyhow::ensure!(
-                        child.path == target.canonicalize()? && child.path != self.path,
+                        child.path == crate::display_canonical(target.canonicalize()?)
+                            && child.path != self.path,
                         "changed directory is not a nested repository"
                     );
                     states.push(json!({"path":path,"repository":Box::pin(child.checkout_capture(depth+1)).await?}));

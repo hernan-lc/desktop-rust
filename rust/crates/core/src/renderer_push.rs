@@ -5,11 +5,9 @@ use crate::{RendererPushRequest, Repository, args, process};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-
 fn quote_config_parameter(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
-
 fn assisted_config_suffix(remote: &str, raw_url: &str, source: &str) -> String {
     let property = if source == "push-url" {
         "pushurl"
@@ -26,7 +24,6 @@ fn assisted_config_suffix(remote: &str, raw_url: &str, source: &str) -> String {
     .collect::<Vec<_>>()
     .join(" ")
 }
-
 fn validate_assisted(
     assisted: &crate::protocol::RendererAssistedPush,
     remote: &str,
@@ -74,7 +71,6 @@ fn validate_assisted(
     );
     Ok(())
 }
-
 async fn approve_push_entry() -> anyhow::Result<()> {
     let (sender, request_id) = crate::hook_progress::sender().ok_or_else(|| {
         anyhow::anyhow!("Push entry verification requires an owning backend request")
@@ -97,7 +93,6 @@ async fn approve_push_entry() -> anyhow::Result<()> {
     );
     Ok(())
 }
-
 impl Repository {
     async fn pre_push_hook_path(&self) -> Result<std::path::PathBuf> {
         let path = self
@@ -1555,6 +1550,11 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(repo.renderer_push_preview(&request).await.unwrap()["basis"].is_string());
+        let refreshed = repo.renderer_push_preview(&request).await.unwrap();
+        if cfg!(windows) {
+            assert_eq!(refreshed["kind"], "unsupported_hooks");
+        } else {
+            assert!(refreshed["basis"].is_string());
+        }
     }
 }

@@ -8,7 +8,6 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
-
 #[derive(Clone, Copy)]
 struct Terminal {
     name: &'static str,
@@ -1048,10 +1047,11 @@ mod tests {
 
     #[tokio::test]
     async fn terminal_receives_literal_repository_path_and_runs_at_its_root() {
-        let root =
-            std::env::temp_dir().join(format!("desktop-terminal-test-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!("desktop-terminal-{}", uuid::Uuid::new_v4()));
         let repository = root.join("repo with spaces ; dollar $()");
         std::fs::create_dir_all(&repository).unwrap();
+        let root = root.canonicalize().unwrap();
+        let repository = root.join("repo with spaces ; dollar $()");
         let script = root.join("terminal");
         let output = root.join("result");
         std::fs::write(

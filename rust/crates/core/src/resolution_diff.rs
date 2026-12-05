@@ -185,8 +185,8 @@ impl Repository {
             "--no-index",
             "--",
         ]));
-        command.push(before.into_os_string());
-        command.push(after.into_os_string());
+        command.push(crate::display_canonical(before).into_os_string());
+        command.push(crate::display_canonical(after).into_os_string());
         let output = process::run_comparison_snapshot(&self.path, &command).await?;
         anyhow::ensure!(
             matches!(output.code, 0 | 1),

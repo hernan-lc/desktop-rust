@@ -1,5 +1,5 @@
 //! Saved-account identity preserves distinct non-UTF-8 repository paths.
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 
 use serde_json::{Value, json};
 use std::{

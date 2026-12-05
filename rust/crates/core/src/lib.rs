@@ -65,6 +65,7 @@ mod commit_ref_guard;
 pub use commit_ref_guard::CommitReferenceGuard;
 mod diff;
 mod editors;
+mod index_transaction;
 pub use editors::{
     DesktopCustomEditor, EditorLaunch, ExternalEditor, available_editors,
     open_global_git_config_custom_editor, open_global_git_config_editor,
@@ -108,7 +109,9 @@ pub mod renderer_worktree;
 mod resolution_diff;
 pub use refs::symbolic_ref;
 mod repository_discovery;
-pub use repository_discovery::{repository_type, trust_repository};
+#[cfg(test)]
+mod test_platform;
+pub use repository_discovery::{display_canonical, repository_type, trust_repository};
 mod creation;
 mod gitignore;
 pub use gitignore::GitIgnoreAction;
@@ -169,10 +172,8 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::Mutex;
-
 type NativeSessionSlot = Arc<Mutex<Option<copilot::native_turn::NativeSession>>>;
 type NativeSessions = Arc<Mutex<std::collections::HashMap<String, NativeSessionSlot>>>;
-
 #[derive(Clone)]
 pub struct Repository {
     path: PathBuf,
@@ -193,7 +194,7 @@ struct SavedRepositoryScope {
 impl Repository {
     /// Resolve the working tree root so all clients agree on relative paths.
     pub async fn open(path: &Path) -> Result<Self> {
-        let path = path.canonicalize().context("resolve repository path")?;
+        let path = display_canonical(path.canonicalize().context("resolve repository path")?);
         Self::open_pinned(&path).await
     }
 
@@ -203,7 +204,7 @@ impl Repository {
         path: &Path,
         environment: &std::collections::BTreeMap<String, Option<String>>,
     ) -> Result<Self> {
-        let path = path.canonicalize().context("resolve repository path")?;
+        let path = display_canonical(path.canonicalize().context("resolve repository path")?);
         Self::open_pinned_with_environment(&path, environment).await
     }
 
@@ -323,7 +324,7 @@ impl Repository {
         };
         let target = Self::open(&requested).await?;
         anyhow::ensure!(
-            requested.canonicalize()? == target.path,
+            repository_discovery::canonical_display(&requested)? == target.path,
             "Worktree path must name its working tree root"
         );
         // A stale registered path may now contain a different repository.
@@ -339,7 +340,8 @@ impl Repository {
             .context("Invalid native working tree list")?
         {
             let path = directory_path(serde_json::from_value(worktree["path"].clone())?)?;
-            if path.canonicalize().is_ok_and(|path| path == target.path) {
+            if repository_discovery::canonical_display(&path).is_ok_and(|path| path == target.path)
+            {
                 known = worktree["bare"] == false && worktree["prunable"].is_null();
                 break;
             }
@@ -2352,7 +2354,6 @@ fn validate_path(path: GitPath) -> Result<OsString> {
     }
     Ok(value)
 }
-
 fn os_from_bytes(bytes: &[u8]) -> Result<OsString> {
     #[cfg(unix)]
     {
@@ -2364,7 +2365,6 @@ fn os_from_bytes(bytes: &[u8]) -> Result<OsString> {
         Ok(OsString::from(std::str::from_utf8(bytes)?))
     }
 }
-
 #[cfg(test)]
 mod future_size_tests {
     use super::*;

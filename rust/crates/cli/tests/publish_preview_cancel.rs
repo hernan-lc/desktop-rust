@@ -10,7 +10,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-
 struct Fixture {
     root: PathBuf,
     repo: PathBuf,
@@ -23,6 +22,8 @@ impl Fixture {
             std::env::temp_dir().join(format!("desktop-publish-cancel-{}", uuid::Uuid::new_v4()));
         let bin = root.join("bin");
         fs::create_dir_all(&bin).unwrap();
+        let root = desktop_core::display_canonical(root.canonicalize().unwrap());
+        let bin = root.join("bin");
         let repo = root.join("preview cancel");
         let registry = root.join("accounts/repositories.json");
         let f = Self {
@@ -179,7 +180,6 @@ fn wait_for(path: &Path, child: &mut Child, timeout: Duration) {
     }
     assert!(path.exists(), "timed out waiting for {}", path.display());
 }
-
 #[test]
 fn cancellation_while_waiting_for_registry_lock_is_read_only() {
     let f = Fixture::new();
