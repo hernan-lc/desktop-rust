@@ -8,7 +8,6 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
 };
-
 #[derive(Clone, Copy)]
 struct Terminal {
     name: &'static str,

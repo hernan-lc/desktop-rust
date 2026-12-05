@@ -10,7 +10,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-
 struct Fixture {
     root: PathBuf,
     repo: PathBuf,
@@ -181,7 +180,6 @@ fn wait_for(path: &Path, child: &mut Child, timeout: Duration) {
     }
     assert!(path.exists(), "timed out waiting for {}", path.display());
 }
-
 #[test]
 fn cancellation_while_waiting_for_registry_lock_is_read_only() {
     let f = Fixture::new();

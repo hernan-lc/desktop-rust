@@ -171,7 +171,6 @@ use std::{
     sync::Arc,
 };
 use tokio::sync::Mutex;
-
 type NativeSessionSlot = Arc<Mutex<Option<copilot::native_turn::NativeSession>>>;
 type NativeSessions = Arc<Mutex<std::collections::HashMap<String, NativeSessionSlot>>>;
 
