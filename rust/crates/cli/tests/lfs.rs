@@ -768,7 +768,7 @@ fn lfs_discard_undo_preserves_payloads_and_cache_boundaries() {
         "raw-repository",
     ] {
         let raw_repo = if cfg!(target_os = "macos") {
-            OsString::from("\n-repository")
+            OsString::from("\t-repository")
         } else {
             OsString::from_vec(b"\xfe-repository".to_vec())
         };
