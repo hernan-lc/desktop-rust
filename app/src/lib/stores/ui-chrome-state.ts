@@ -2,6 +2,7 @@ import { Foldout, FoldoutType } from '../app-state'
 import { Banner, BannerType } from '../../models/banner'
 import { AppMenu, IMenu } from '../../models/app-menu'
 import { resizableComponentClass } from '../../ui/resizable'
+import { DragElement } from '../../models/drag-drop'
 
 /** Transient application chrome state: foldouts, banners and menu highlights. */
 export class UiChromeState {
@@ -12,6 +13,8 @@ export class UiChromeState {
   public isUpdateAvailableBannerVisible = false
   public isUpdateShowcaseVisible = false
   public resizablePaneActive = false
+  public focusCommitMessage = false
+  public currentDragElement: DragElement | null = null
 
   public constructor(
     private readonly emitUpdate: () => void,
@@ -69,6 +72,18 @@ export class UiChromeState {
 
     this.emitUpdate()
     return Promise.resolve()
+  }
+
+  public setCommitMessageFocus(focus: boolean): void {
+    if (this.focusCommitMessage !== focus) {
+      this.focusCommitMessage = focus
+      this.emitUpdate()
+    }
+  }
+
+  public async setDragElement(dragElement: DragElement | null): Promise<void> {
+    this.currentDragElement = dragElement
+    this.emitUpdate()
   }
 
   public isResizePaneActive(): boolean {

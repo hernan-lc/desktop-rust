@@ -648,7 +648,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private readonly repositoryIndicatorUpdater: RepositoryIndicatorUpdater
 
   private showWelcomeFlow = false
-  private focusCommitMessage = false
   private emitQueued = false
 
   private readonly localRepositoryStateLookup = new Map<
@@ -745,7 +744,6 @@ export class AppStore extends TypedBaseStore<IAppState> {
   private currentOnboardingTutorialStep = TutorialStep.NotApplicable
   private readonly tutorialAssessor: OnboardingTutorialAssessor
 
-  private currentDragElement: DragElement | null = null
   private lastThankYou: ILastThankYou | undefined
 
   private useCustomEditor: boolean = false
@@ -1367,7 +1365,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       currentFoldout: this.uiChrome.currentFoldout,
       errorCount: this.popupManager.getPopupsOfType(PopupType.Error).length,
       showWelcomeFlow: this.showWelcomeFlow,
-      focusCommitMessage: this.focusCommitMessage,
+      focusCommitMessage: this.uiChrome.focusCommitMessage,
       emoji: this.emoji,
       sidebarWidth: this.resizableWidths.sidebar,
       branchDropdownWidth: this.resizableWidths.branchDropdown,
@@ -1424,7 +1422,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
       currentOnboardingTutorialStep: this.currentOnboardingTutorialStep,
       repositoryIndicatorsEnabled: this.repositoryIndicatorsEnabled,
       commitSpellcheckEnabled: this.commitSpellcheckEnabled,
-      currentDragElement: this.currentDragElement,
+      currentDragElement: this.uiChrome.currentDragElement,
       lastThankYou: this.lastThankYou,
       useCustomEditor: this.useCustomEditor,
       customEditor: this.customEditor,
@@ -7176,10 +7174,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   }
 
   public _setCommitMessageFocus(focus: boolean) {
-    if (this.focusCommitMessage !== focus) {
-      this.focusCommitMessage = focus
-      this.emitUpdate()
-    }
+    this.uiChrome.setCommitMessageFocus(focus)
   }
 
   private setResizableWidth(
@@ -11836,8 +11831,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _setDragElement(dragElement: DragElement | null): Promise<void> {
-    this.currentDragElement = dragElement
-    this.emitUpdate()
+    return this.uiChrome.setDragElement(dragElement)
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
