@@ -74,6 +74,25 @@ describe('UiChromeState', () => {
     assert.equal(chrome.currentBanner, null)
   })
 
+  it('stores and transforms the application menu', async () => {
+    const { chrome, events } = createChrome()
+
+    await chrome.setAppMenuState(menu => menu)
+    assert.equal(events.updates, 0)
+
+    await chrome.setAppMenu({ type: 'menu', items: [] })
+
+    assert.ok(chrome.appMenu)
+    assert.equal(chrome.appMenu.openMenus.length, 1)
+    assert.equal(events.updates, 1)
+
+    const original = chrome.appMenu
+    await chrome.setAppMenuState(menu => menu)
+
+    assert.equal(chrome.appMenu, original)
+    assert.equal(events.updates, 2)
+  })
+
   it('updates visibility and access-key state only when needed', async () => {
     const { chrome, events } = createChrome()
 
