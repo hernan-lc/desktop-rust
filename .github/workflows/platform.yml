@@ -98,9 +98,20 @@ jobs:
       - name: Build renderer assets
         shell: bash
         run: pnpm vite:build
-      - name: Check desktop shell compiles
+      - name: Build desktop shell
         working-directory: rust
-        run: cargo check -p desktop-app --locked
+        run: cargo build -p desktop-app --locked
+      - name: Exercise native webview on Windows
+        shell: bash
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          RUST_LOG: info
+          NO_COLOR: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/desktop-shell-smoke"
+          smoke_root=$(cygpath -w "$RUNNER_TEMP/desktop-shell-smoke")
+          git_config=$(cygpath -w "$RUNNER_TEMP/desktop-native-global.gitconfig")
+          DESKTOP_USER_DATA="$smoke_root" GIT_CONFIG_GLOBAL="$git_config" timeout 60s ./rust/target/debug/github-desktop-rs.exe --smoke-test
 
   macos-compile:
     # GitHub-hosted macOS arm64 capacity is constrained. Validate headless and
@@ -152,9 +163,18 @@ jobs:
       - name: Build renderer assets
         shell: bash
         run: pnpm vite:build
-      - name: Check desktop shell compiles
+      - name: Build desktop shell
         working-directory: rust
-        run: cargo check -p desktop-app --locked
+        run: cargo build -p desktop-app --locked
+      - name: Exercise native webview on macOS
+        shell: bash
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          RUST_LOG: info
+          NO_COLOR: '1'
+        run: |
+          mkdir -p "$RUNNER_TEMP/desktop-shell-smoke"
+          DESKTOP_USER_DATA="$RUNNER_TEMP/desktop-shell-smoke" GIT_CONFIG_GLOBAL="$RUNNER_TEMP/desktop-native-global.gitconfig" timeout 60s ./rust/target/debug/github-desktop-rs --smoke-test
 
   dev-package:
     if: github.event_name != 'pull_request'
