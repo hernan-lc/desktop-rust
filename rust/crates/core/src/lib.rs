@@ -98,6 +98,7 @@ mod renderer_cherry_pick;
 mod renderer_fast_forward;
 mod renderer_fetch;
 mod renderer_pull;
+mod renderer_pull_submodule_recovery;
 pub use renderer_pull::RendererPullRequest;
 mod renderer_merge;
 mod renderer_push;

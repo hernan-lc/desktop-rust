@@ -143,7 +143,9 @@ export async function pull(
             no_verify: options?.noVerify ?? false,
             report_progress: needsStreaming,
             require_hook_callbacks: false,
-            move_submodules_aside: options?.moveSubmodulesAside === true,
+            ...(options?.moveSubmodulesAside === true
+              ? { move_submodules_aside: true }
+              : {}),
             ...(repository.gitHubRepository?.owner.login === undefined
               ? {}
               : {
