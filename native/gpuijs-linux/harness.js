@@ -15,6 +15,13 @@ process.env.GPUIJS_PUBLIC ??= dist;
 process.env.GPUIJS_APP_NAME ??= "GitHub Desktop";
 
 await import(moduleAt(gpuijsRepo, "js/src/env.js"));
+if (process.env.GPUIJS_DEBUG_LISTENERS) {
+  const add = document.addEventListener.bind(document);
+  document.addEventListener = (type, listener, options) => {
+    console.log("[harness] document listener", type, options);
+    return add(type, listener, options);
+  };
+}
 await import("fake-indexeddb/auto");
 const { Window } = await import(moduleAt(gpuijsRepo, "js/src/index.js"));
 
@@ -25,7 +32,7 @@ process.on("uncaughtException", (error) => console.error("[harness] uncaught", e
 process.on("unhandledRejection", (error) => console.error("[harness] unhandled", error));
 if (process.env.GPUIJS_DEBUG_EVENTS) {
   for (const type of ["input", "change"]) {
-    document.addEventListener(type, (event) => console.log("[harness]", type, event.target?.type, JSON.stringify(event.target?.value)), true);
+    document.addEventListener(type, (event) => console.log("[harness]", type, event.target?.type, JSON.stringify(event.target?.value), Object.keys(event.target ?? {}).filter((k) => k.startsWith("__react")).map((k) => `${k}:${typeof event.target[k]?.onChange}`)), true);
   }
 }
 

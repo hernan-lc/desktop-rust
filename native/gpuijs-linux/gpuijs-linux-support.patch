@@ -31,7 +31,7 @@ index f175c51..64f302d 100644
 +xattr = { path = "vendor/xattr" }
  gpui = { path = "vendor/gpui" }
 diff --git a/js/src/env.js b/js/src/env.js
-index 430fb02..32a5ef6 100644
+index 430fb02..bb5e080 100644
 --- a/js/src/env.js
 +++ b/js/src/env.js
 @@ -2,6 +2,7 @@
@@ -84,7 +84,21 @@ index 430fb02..32a5ef6 100644
    // The document is its own root, as in a browser: MUI X charts listen for pointer events there.
    getRootNode: () => g.document,
    querySelector: (selector) => queryAll(selector)[0] ?? null,
-@@ -549,6 +562,39 @@ setTimeout(() => {
+@@ -524,6 +537,13 @@ g.document = target({
+ });
+ 
+ phased(g.document);
++// DOM event handler properties exist (initially null) on a browser document. React 16 uses
++// `"oninput" in document` to decide whether input events are supported; without it it selects an
++// IE propertychange/selectionchange polyfill and controlled inputs never update here.
++for (const type of "input change click keydown keyup focus blur submit selectionchange".split(" ")) {
++  const prop = "on" + type;
++  if (!(prop in g.document)) g.document[prop] = null;
++}
+ // An event dispatched on `document` is captured by `window` first and, if it bubbles, reaches it after.
+ {
+   const doc = g.document;
+@@ -549,6 +569,39 @@ setTimeout(() => {
    g.dispatchEvent(new Event("load"));
  });
  

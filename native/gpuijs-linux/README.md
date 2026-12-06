@@ -14,7 +14,9 @@ Important limitations found so far:
 - Linux text input needed extra Ctrl+A/C/V/X bindings; Ctrl+A is now covered, but validation and copy/paste behavior still need deeper testing.
 - `accent-color` is ignored by gpuijs CSS.
 - Native shell APIs (menus, shell integration, window controls, auto-updater, deep links) are not wired to desktop-rust.
-- React 16 is running through ReactDOM's DOM API rather than gpuijs's supported React 19 host path. This experiment works surprisingly far, but it is not a supported gpuijs configuration. gpuijs needed a real bubbling DOM submit event for ReactDOM form handlers. A remaining hard blocker is controlled-input state: typing reaches document `input` listeners, but ReactDOM does not reliably turn those events into controlled state updates; the Add Existing Repository dialog visibly accepts text and then resets it when submitted.
+- React 16 is running through ReactDOM's DOM API rather than gpuijs's supported React 19 host path. This experiment works surprisingly far, but it is not a supported gpuijs configuration. gpuijs needed a real bubbling DOM submit event for ReactDOM form handlers.
+- Controlled-input state is the first structural blocker. ReactDOM 16 ignores text `input` events because gpuijs host nodes use `.type` for the element tag (`"input"`), while the real DOM uses `.type` for the control type (`"text"`, `"email"`, etc.). React's `isTextInputElement` therefore returns false. The events themselves reach `document`, and nodes do carry React internal keys; the semantics of `.type` are the incompatibility. Fixing this requires separating gpuijs's internal tag field from the DOM `.type` property across the renderer, not a small harness shim.
+- gpuijs also lacked DOM event-handler properties such as `oninput`; without them React 16 selected its legacy input-event polyfill. That is fixed in the patch, but controlled inputs still hit the `.type` blocker above.
 - Advanced GPUI shader features (multi-stop gradients, group compositing, backdrop blur, filters) are incomplete on Linux.
 
 ## Run it
