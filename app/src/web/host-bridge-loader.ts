@@ -354,6 +354,71 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
     'preview-pull-request',
   ])
 
+  const nativeProcess = () =>
+    (globalThis as { process?: { getBuiltinModule?: (id: string) => unknown } })
+      .process
+  const execFile = async (
+    file: string,
+    args: string[]
+  ): Promise<string | null | undefined> => {
+    const cp = nativeProcess()?.getBuiltinModule?.('node:child_process') as
+      | {
+          execFile?: (
+            file: string,
+            args: string[],
+            callback: (error: unknown, stdout: string) => void
+          ) => void
+        }
+      | undefined
+    if (!cp?.execFile) return undefined
+    return new Promise(resolve => {
+      cp.execFile?.(file, args, (error, stdout) => {
+        if (error) {
+          const missing =
+            typeof error === 'object' &&
+            error !== null &&
+            Reflect.get(error, 'code') === 'ENOENT'
+          resolve(missing ? undefined : null)
+        } else {
+          resolve(stdout.trim())
+        }
+      })
+    })
+  }
+  const pickNativePath = async (options: unknown): Promise<string | null> => {
+    if (!Reflect.get(window, '__GPUIJS_NATIVE__')) return null
+    const properties = Array.isArray(
+      (options as { properties?: unknown })?.properties
+    )
+      ? ((options as { properties: unknown[] }).properties as unknown[])
+      : []
+    const directory = properties.includes('openDirectory')
+    const paths = Reflect.get(window, '__GPUIJS_PATHS__') as
+      | Record<string, string>
+      | undefined
+    const home = paths?.home ?? '/tmp'
+    const attempts: Array<[string, string[]]> = directory
+      ? [
+          ['kdialog', ['--getexistingdirectory', home]],
+          ['zenity', ['--file-selection', '--directory']],
+        ]
+      : [
+          ['kdialog', ['--getopenfilename', home]],
+          ['zenity', ['--file-selection']],
+        ]
+    for (const [command, args] of attempts) {
+      const result = await execFile(command, args)
+      if (result !== undefined && result !== '') return result
+      if (result === null) return null
+    }
+    return null
+  }
+  const openNativeExternal = async (value: string): Promise<boolean> => {
+    if (!Reflect.get(window, '__GPUIJS_NATIVE__')) return false
+    const result = await execFile('xdg-open', [value])
+    return result !== null && result !== undefined
+  }
+
   const executeShellMenuItem = (id: string) => {
     const event =
       menuEvents[id] ?? (sameNameMenuEvents.has(id) ? id : undefined)
@@ -430,6 +495,8 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
             }
             return navigator.clipboard.writeText(text)
           }
+          case 'show-open-dialog':
+            return pickNativePath(args[0])
           case 'open-external': {
             const [value] = args
             if (typeof value !== 'string') {
@@ -439,6 +506,9 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
               const url = new URL(value)
               if (!['http:', 'https:', 'mailto:'].includes(url.protocol)) {
                 return false
+              }
+              if (await openNativeExternal(url.href)) {
+                return true
               }
               window.open(url.href, '_blank', 'noopener,noreferrer')
               return true
