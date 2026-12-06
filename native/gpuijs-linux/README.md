@@ -10,6 +10,7 @@ The experiment now reaches a working Linux-native prototype of the core local re
 - onboarding, controlled text inputs, form submission, repository addition, Changes/History tabs, file lists, commit form, working-tree diffs and commit diffs render;
 - typing in the summary and description fields works, virtualized changed-file lists scroll, and a real commit was created successfully in a temporary repository (`commit-success.png`);
 - history selection renders the commit file list and diff (`history-commit-diff.png`);
+- branch dropdown, focus-trapped dialogs and New Branch flow render; branch creation reaches the switch-branch confirmation (`branch-dropdown.png`, `branch-create-switch.png`);
 - the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket.
 
 Evidence:
@@ -41,7 +42,7 @@ The gpuijs JavaScript suite passes locally after these changes: 92 passed, 2 ski
 ## Remaining blockers and risks
 
 - **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
-- **xterm/WebGL is unvalidated and high risk.** gpuijs WebGL tests are currently skipped on Linux.
+- **xterm is partial.** It loads, writes and renders text after runtime-style fixes, but layout/character measurement is wrong and output is clipped. WebGL tests are currently skipped on Linux.
 - **CodeMirror/deep editor behavior is unvalidated.** The read-only diff path works, but full editor integration is separate.
 - **Native shell APIs are incomplete**: menus (`open-working-directory` warnings), shell integration, window controls, auto-updater and deep links are not wired.
 - **CSS gaps remain**: `direction` and `accent-color` are unsupported.
