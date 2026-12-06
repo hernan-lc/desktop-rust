@@ -139,7 +139,7 @@ index d8d9a84..e2f210d 100644
  
  test("Range: text across nodes, deleting, comparing, and the selection kept live", async () => {
 diff --git a/js/src/env.js b/js/src/env.js
-index 430fb02..6b912c0 100644
+index 430fb02..cb5fdf1 100644
 --- a/js/src/env.js
 +++ b/js/src/env.js
 @@ -2,6 +2,7 @@
@@ -221,7 +221,7 @@ index 430fb02..6b912c0 100644
    // The document is its own root, as in a browser: MUI X charts listen for pointer events there.
    getRootNode: () => g.document,
    querySelector: (selector) => queryAll(selector)[0] ?? null,
-@@ -524,6 +550,24 @@ g.document = target({
+@@ -524,6 +550,25 @@ g.document = target({
  });
  
  phased(g.document);
@@ -231,8 +231,9 @@ index 430fb02..6b912c0 100644
 +{
 +  const add = g.document.addEventListener.bind(g.document);
 +  const wiringNoop = () => {};
++  const delegated = (g.__gpuiDocumentEvents ??= new Set());
 +  g.document.addEventListener = (type, listener, options) => {
-+    if (typeof type === "string" && body().tag) body().addEventListener(type, wiringNoop);
++    if (typeof type === "string") delegated.add(type);
 +    return add(type, listener, options);
 +  };
 +}
@@ -246,7 +247,7 @@ index 430fb02..6b912c0 100644
  // An event dispatched on `document` is captured by `window` first and, if it bubbles, reaches it after.
  {
    const doc = g.document;
-@@ -549,6 +593,39 @@ setTimeout(() => {
+@@ -549,6 +594,39 @@ setTimeout(() => {
    g.dispatchEvent(new Event("load"));
  });
  
@@ -300,7 +301,7 @@ index 9c2e060..5323042 100644
    play() {
      if (this.media.paused) {
 diff --git a/js/src/renderer.js b/js/src/renderer.js
-index 3634664..f2feb8f 100644
+index 3634664..9f1f088 100644
 --- a/js/src/renderer.js
 +++ b/js/src/renderer.js
 @@ -243,9 +243,9 @@ const escapeText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace
@@ -659,7 +660,7 @@ index 3634664..f2feb8f 100644
      for (const n of listening) {
        if (!n.listeners && !n.delegated) continue;
        const handled = Object.entries(n.listeners ?? {}).filter(([, list]) => list.length);
-@@ -1586,14 +1617,14 @@ export function createRenderer(send, sheets) {
+@@ -1586,14 +1617,19 @@ export function createRenderer(send, sheets) {
        for (const [domType] of handled) {
          // Crossing into a drawing's elements fires over/out, which the host can't see: it
          // reports the moves over the drawing instead.
@@ -669,6 +670,11 @@ index 3634664..f2feb8f 100644
          for (const type of types) if (type && !out.events.includes(type)) out.events.push(type);
        }
      }
++    // Real react-dom listens at the document. Its handlers must still see the innermost hit target,
++    // so document-level listener registration makes every element report that host event.
++    for (const [domType, hostType] of Object.entries(WIRE_FOR_DOM)) {
++      if (globalThis.__gpuiDocumentEvents?.has(domType) && hostType && !out.events.includes(hostType)) out.events.push(hostType);
++    }
      // Submit buttons need their clicks reported even without a handler: submitting is the default action.
 -    if (inst.type === "button" && (props.type ?? "submit") === "submit" && !out.events.includes("click")) out.events.push("click");
 -    const svg = inst.svg || SVG_TAGS.has(inst.type);
@@ -677,7 +683,7 @@ index 3634664..f2feb8f 100644
      for (const [k, v] of Object.entries(props)) {
        if (v == null || typeof v === "function" || typeof v === "object") continue;
        // A false boolean attribute (`required={false}`) is absent, as react-dom leaves it.
-@@ -1618,9 +1649,9 @@ export function createRenderer(send, sheets) {
+@@ -1618,9 +1654,9 @@ export function createRenderer(send, sheets) {
      const editable = props.contentEditable ?? props.contenteditable;
      if (editable != null) out.attrs.contenteditable = String(editable);
      // The host matches `:checked` on it (`.radio:checked ~ .box`).
@@ -689,7 +695,7 @@ index 3634664..f2feb8f 100644
        inst.wiredSrc = props.src;
        inst._image = inst._size = undefined;
        const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
-@@ -1629,11 +1660,11 @@ export function createRenderer(send, sheets) {
+@@ -1629,11 +1665,11 @@ export function createRenderer(send, sheets) {
      if (props.src != null) {
        out.src = assetPath(String(props.src));
        // Not downloaded yet: show it once it is. Media streams from the URL instead.
@@ -704,7 +710,7 @@ index 3634664..f2feb8f 100644
      if (inst.isModal) out.modal = true;
      // Pointer-tracking code reads the element's rect on every move (Recharts' tooltip).
      if (inst.observers?.size || inst.measured || out.events.includes("mousemove")) out.measure = true;
-@@ -1648,7 +1679,7 @@ export function createRenderer(send, sheets) {
+@@ -1648,7 +1684,7 @@ export function createRenderer(send, sheets) {
    // A React-rendered <style> (shadcn's ChartStyle) styles the window like one in document.head,
    // while it is mounted.
    function syncStyle(inst) {
@@ -713,7 +719,7 @@ index 3634664..f2feb8f 100644
      const { dangerouslySetInnerHTML: html, children } = inst.props;
      inst.sheet ??= sheets.createStyle();
      inst.sheet.textContent = html?.__html ?? (typeof children === "string" ? children : "");
-@@ -1752,10 +1783,10 @@ export function createRenderer(send, sheets) {
+@@ -1752,10 +1788,10 @@ export function createRenderer(send, sheets) {
      preparePortalMount() {},
  
      createInstance(type, props, _root, _context, fiber) {
@@ -727,7 +733,7 @@ index 3634664..f2feb8f 100644
        instances.set(inst.hid, inst);
        inst.wired = wire(inst);
        ops.push({ el: [inst.hid, type, inst.wired] });
-@@ -2066,7 +2097,7 @@ export function createRenderer(send, sheets) {
+@@ -2066,7 +2102,7 @@ export function createRenderer(send, sheets) {
          // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
          const { t, id, type, ...init } = msg;
          const dom = Object.assign(new Event(type, { bubbles: true, cancelable: true }), init);
@@ -736,7 +742,7 @@ index 3634664..f2feb8f 100644
          if (!el) {
            propagate(dom, body);
            return void keyDefault(msg, dom.defaultPrevented);
-@@ -2087,7 +2118,7 @@ export function createRenderer(send, sheets) {
+@@ -2087,7 +2123,7 @@ export function createRenderer(send, sheets) {
        // up to `document`, all before any effect React runs for it (Radix registers outside-press
        // listeners after opening). Cancelling in capture cancels for React too: Radix Select ignores
        // the release of the press that opened it that way.
@@ -745,7 +751,7 @@ index 3634664..f2feb8f 100644
        const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
        for (const e of dom) captureOutside(e);
        const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
-@@ -2104,7 +2135,7 @@ export function createRenderer(send, sheets) {
+@@ -2104,7 +2140,7 @@ export function createRenderer(send, sheets) {
    // The element under the pointer inside an <svg> at or below `node`: the host draws the svg as
    // one image and only knows its box, so the element is found by geometry. Null off any drawing.
    function svgTarget(node, x, y) {
@@ -754,7 +760,7 @@ index 3634664..f2feb8f 100644
      for (const svg of svgs.reverse()) {
        // The pointer can reach a drawing that nothing measured yet (the listener is its container):
        // its box is asked for and reported by the next frame. Laying out on the spot would block
-@@ -2129,16 +2160,16 @@ export function createRenderer(send, sheets) {
+@@ -2129,16 +2165,16 @@ export function createRenderer(send, sheets) {
      flush();
      const chain = (n) => {
        const out = [];
@@ -774,7 +780,7 @@ index 3634664..f2feb8f 100644
      if (prev) for (const type of ["pointerout", "mouseout"]) domEvent(type, prev, msg, true);
      for (const n of from.filter((n) => !to.includes(n))) {
        for (const type of ["pointerleave", "mouseleave"]) domEvent(type, n, msg, false);
-@@ -2247,14 +2278,14 @@ export function createRenderer(send, sheets) {
+@@ -2247,14 +2283,14 @@ export function createRenderer(send, sheets) {
    // A click's default actions for checkable inputs: one toggles itself, and a label clicks its
    // control (a radio hidden `sr-only` behind a styled dot) or focuses a text field.
    function activate(target) {
@@ -792,7 +798,7 @@ index 3634664..f2feb8f 100644
          const id = n.props.htmlFor;
          const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
          if (control && checkable(control)) {
-@@ -2264,7 +2295,7 @@ export function createRenderer(send, sheets) {
+@@ -2264,7 +2300,7 @@ export function createRenderer(send, sheets) {
          return;
        }
        // A button or link inside a label is what was clicked.
@@ -801,7 +807,7 @@ index 3634664..f2feb8f 100644
      }
    }
    function toggle(input) {
-@@ -2290,30 +2321,33 @@ export function createRenderer(send, sheets) {
+@@ -2290,30 +2326,33 @@ export function createRenderer(send, sheets) {
    // A key's default action once its listeners let it: Escape closes the topmost modal dialog.
    function keyDefault(msg, prevented) {
      if (prevented || editing.keydown(msg) || msg.key !== "Escape") return;

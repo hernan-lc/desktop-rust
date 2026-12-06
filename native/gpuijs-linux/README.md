@@ -8,7 +8,7 @@ The experiment now reaches a working Linux-native prototype of the core local re
 
 - the compiled production renderer boots under gpuijs without WebView;
 - onboarding, controlled text inputs, form submission, repository addition, Changes/History tabs, file lists, commit form, working-tree diffs and commit diffs render;
-- typing in the summary and description fields works, and a real commit was created successfully in a temporary repository (`commit-success.png`);
+- typing in the summary and description fields works, virtualized changed-file lists scroll, and a real commit was created successfully in a temporary repository (`commit-success.png`);
 - history selection renders the commit file list and diff (`history-commit-diff.png`);
 - the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket.
 
@@ -18,6 +18,7 @@ Evidence:
 - `history-diff.png` — history commit diff on the desktop-rust repository.
 - `commit-success.png` — successful native commit in a temporary repository.
 - `history-commit-diff.png` — committed file diff in History.
+- `virtualized-scrolling.png` — wheel scrolling through a virtualized list of 81 changed files.
 
 This demonstrates that Linux-only migration is much further along than a visual shell prototype. It is still not a complete migration.
 
@@ -31,13 +32,12 @@ This demonstrates that Linux-only migration is much further along than a visual 
 - DOM event-handler properties needed by ReactDOM 16 capability detection;
 - separation of the internal element tag (`.tag`) from the DOM control `.type` property, fixing React controlled inputs;
 - `select.options`, `DOMRect`, default string `value`, and basic selection properties for form controls;
-- document-delegated event wiring so ReactDOM-style document listeners are visible to the host.
+- document-delegated event wiring so ReactDOM-style document listeners are visible to the host and reach the innermost hit target; this makes wheel scrolling work in virtualized lists.
 
 The gpuijs JavaScript suite passes locally after these changes: 92 passed, 2 skipped, 0 failed.
 
 ## Remaining blockers and risks
 
-- **Virtualized scrolling is not functional enough.** Wheel input did not move the large Changes/History lists in the desktop-rust repository. This is currently the most important interactive blocker.
 - **Syntax highlighting is unavailable.** The app tries to load `http://127.0.0.1:9418/highlighter.js` as a module/worker entry and gpuijs/Bun reports `ModuleNotFound`; diffs render as plain text.
 - **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
 - **xterm/WebGL is unvalidated and high risk.** gpuijs WebGL tests are currently skipped on Linux.
