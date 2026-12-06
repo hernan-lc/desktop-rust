@@ -22,6 +22,7 @@ Start here:
 ## Technical references
 
 - [Building and packaging](technical/packaging.md)
+- [Experimental Basalt Linux shell](technical/basalt-linux.md)
 - [Assisted commit runs](technical/assisted-commit-runs.md)
 - [Assisted commit planning](technical/assisted-commit-planning.md)
 - [Assisted commit process](technical/assisted-commit-process.md)

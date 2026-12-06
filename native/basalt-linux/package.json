@@ -1,0 +1,23 @@
+{
+  "name": "desktop-rust-basalt-linux",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "linux": "react-native run-linux",
+    "start": "react-native start"
+  },
+  "dependencies": {
+    "@babel/runtime": "7.29.17",
+    "basalt-core": "0.2.14",
+    "basalt-gtk": "0.2.14",
+    "react": "19.3.1",
+    "react-native": "0.88.1"
+  },
+  "devDependencies": {
+    "@react-native-community/cli": "21.1.1",
+    "@react-native/metro-config": "0.88.1",
+    "@rnx-kit/metro-resolver-symlinks": "0.3.2",
+    "metro": "0.87.3",
+    "oxc-resolver": "11.25.0"
+  }
+}

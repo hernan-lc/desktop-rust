@@ -18,3 +18,5 @@ junit*.xml
 *.swp
 playwright-videos/
 rust/target/
+.basalt/
+native/basalt-linux/build/

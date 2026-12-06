@@ -1,0 +1,7 @@
+{
+  "name": "DesktopRustNative",
+  "displayName": "Desktop Rust Native",
+  "basalt": {
+    "desktops": ["linux"]
+  }
+}
