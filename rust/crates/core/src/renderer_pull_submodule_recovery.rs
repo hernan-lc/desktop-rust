@@ -275,10 +275,10 @@ impl Repository {
             } else {
                 source.join(raw)
             };
-            Some(
+            Some(crate::display_canonical(
                 std::fs::canonicalize(gitdir)
                     .context("resolve submodule gitdir before preserving it")?,
-            )
+            ))
         } else {
             None
         };
