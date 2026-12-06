@@ -17,13 +17,7 @@
  * workflows still use existing shims until the remaining operations migrate.
  */
 
-import {
-  Capabilities,
-  IBackendBranch,
-  IBackendBranchRef,
-  DetailedStatusRecord,
-  ReadyPayload,
-} from './contracts'
+import { Capabilities, ReadyPayload } from './contracts'
 import { isRecord } from '../lib/is-record'
 import type { ReleaseMetadata } from '../models/release-notes'
 
@@ -31,36 +25,14 @@ import type { ReleaseMetadata } from '../models/release-notes'
 
 import {
   AskpassPromptHandler,
-  AssistedCommitConfigEntry,
-  AssistedCommitHeadResult,
-  AssistedCommitRef,
   BackendError,
-  BackendGitPath,
-  BackendReadableGitSetting,
   BackendRequestOptions,
-  CommitCheckpoint,
-  CommitCheckpointInspection,
   FetchFailure,
   FetchProgressChunk,
   ICommitHookProgress,
-  ICopilotAccount,
-  ICopilotCommitDiff,
-  ICopilotCommitOptions,
-  ICustomEditorCommand,
-  IDiscardRecoveryRecord,
-  IHostFileStat,
-  INativeCloneCompletion,
-  INativeCloneRecoveryRecord,
-  INativeCloneRecoveryResult,
-  INativeCloneRequest,
-  IPublishedSelectedCommit,
-  IRemoteBranchDeletionResult,
-  IRemoteBranchDeletionReview,
-  ISelectedCommitReview,
   PullFailure,
   PushFailure,
   RemoteProxy,
-  SelectedCommitSelection,
   WebSocketTransport,
   WryBridge,
   WryTransport,
@@ -97,7 +69,37 @@ import {
   parseReleaseChangelog,
   revealRegisteredRepository,
 } from './client-release-host'
+import {
+  ForwardedBackendMethods,
+  forwardMethods,
+  hostIntegrationBackendMethods,
+  repositoryInfoBackendMethods,
+  commitBackendMethods,
+  checkoutBackendMethods,
+  repositoryLifecycleBackendMethods,
+  remoteBackendMethods,
+  rendererBackendMethods,
+  repositoryRefsBackendMethods,
+  repositoryPathBackendMethods,
+  cloneBackendMethods,
+  refMutationBackendMethods,
+  conflictResolutionBackendMethods,
+  indexBackendMethods,
+  repositoryMutationBackendMethods,
+  mergeBackendMethods,
+  branchBackendMethods,
+  stashBackendMethods,
+  blobBackendMethods,
+  discardRecoveryBackendMethods,
+  rebaseBackendMethods,
+  operationStateBackendMethods,
+  copilotBackendMethods,
+} from './client-facade-forwarding'
 export * from './client-support'
+/** Domain methods forwarded to extracted backends; see `client-facade-forwarding`. */
+// oxlint-disable-next-line typescript/no-empty-object-type -- Declaration merging adds the forwarded methods to the class type.
+export interface BackendClient extends ForwardedBackendMethods {}
+
 export class BackendClient {
   private wry: WryTransport | null = null
   private ws: WebSocketTransport | null = null
@@ -310,7 +312,6 @@ export class BackendClient {
     }
   }
 
-  /** Find graphical terminals using the Rust host's fixed discovery list. */
   // Host-integration domain — delegated to the extracted HostIntegrationBackend module.
   private readonly hostIntegrationBackend = new HostIntegrationBackend(
     () => this.transport,
@@ -337,164 +338,6 @@ export class BackendClient {
       this.repositoryRendererRequest(repositoryPath, method, params)
   )
 
-  async availableRustTerminals(): Promise<
-    ReadonlyArray<{ name: string; path: string; bundleID?: string }>
-  > {
-    return this.hostIntegrationBackend.availableRustTerminals()
-  }
-
-  async openRepositoryTerminal(
-    repositoryPath: string,
-    name: string,
-    directory: string
-  ): Promise<void> {
-    return this.hostIntegrationBackend.openRepositoryTerminal(
-      repositoryPath,
-      name,
-      directory
-    )
-  }
-
-  async openCustomRepositoryTerminal(
-    repositoryPath: string,
-    directory: string,
-    command: {
-      readonly program: string
-      readonly args: ReadonlyArray<string>
-      readonly bundleID?: string
-    }
-  ): Promise<void> {
-    return this.hostIntegrationBackend.openCustomRepositoryTerminal(
-      repositoryPath,
-      directory,
-      command
-    )
-  }
-
-  async availableRustEditors(): Promise<
-    ReadonlyArray<{ editor: string; path: string }>
-  > {
-    return this.hostIntegrationBackend.availableRustEditors()
-  }
-
-  async openNamedRepositoryEditor(
-    repositoryPath: string,
-    path: string | null,
-    name: string
-  ): Promise<void> {
-    return this.hostIntegrationBackend.openNamedRepositoryEditor(
-      repositoryPath,
-      path,
-      name
-    )
-  }
-
-  async validateCustomIntegrationPath(
-    path: string
-  ): Promise<{ readonly isValid: boolean; readonly bundleID?: string }> {
-    return this.hostIntegrationBackend.validateCustomIntegrationPath(path)
-  }
-
-  async resolveMacOSAppPath(bundleID: string): Promise<string> {
-    return this.hostIntegrationBackend.resolveMacOSAppPath(bundleID)
-  }
-
-  async parseWindowsIntegrationArguments(
-    argumentsString: string
-  ): Promise<ReadonlyArray<string>> {
-    return this.hostIntegrationBackend.parseWindowsIntegrationArguments(
-      argumentsString
-    )
-  }
-
-  async openCustomRepositoryEditor(
-    repositoryPath: string,
-    path: string | null,
-    command: ICustomEditorCommand
-  ): Promise<void> {
-    return this.hostIntegrationBackend.openCustomRepositoryEditor(
-      repositoryPath,
-      path,
-      command
-    )
-  }
-
-  async openCustomGlobalGitConfigEditor(
-    command: ICustomEditorCommand
-  ): Promise<void> {
-    return this.hostIntegrationBackend.openCustomGlobalGitConfigEditor(command)
-  }
-
-  async openGlobalGitConfigEditor(name: string): Promise<void> {
-    return this.hostIntegrationBackend.openGlobalGitConfigEditor(name)
-  }
-
-  async shellEnvironment(
-    cwd?: string,
-    shellKind?: 'git-bash' | 'pwsh' | 'powershell' | 'cmd'
-  ): Promise<
-    | { readonly kind: 'success'; readonly env: Record<string, string> }
-    | {
-        readonly kind: 'failure'
-        readonly shellKind?: 'git-bash' | 'pwsh' | 'powershell' | 'cmd'
-      }
-  > {
-    return this.hostIntegrationBackend.shellEnvironment(cwd, shellKind)
-  }
-
-  async resolveExecutable(
-    command: string,
-    path?: string
-  ): Promise<string | null> {
-    return this.hostIntegrationBackend.resolveExecutable(command, path)
-  }
-
-  async gitForWindowsInstallPath(): Promise<string | null> {
-    return this.hostIntegrationBackend.gitForWindowsInstallPath()
-  }
-
-  async windowsCopilotInstallMetadata(): Promise<{
-    readonly displayName: string | null
-    readonly publisher: string | null
-    readonly installLocation: string | null
-    readonly mainBinaryName: string | null
-    readonly displayIcon: string | null
-  }> {
-    return this.hostIntegrationBackend.windowsCopilotInstallMetadata()
-  }
-
-  async openCopilotApp(
-    executable: string,
-    repositoryPath: string
-  ): Promise<{
-    readonly kind: 'success' | 'not-found' | 'launch-failed'
-    readonly message: string
-  }> {
-    return this.hostIntegrationBackend.openCopilotApp(
-      executable,
-      repositoryPath
-    )
-  }
-
-  async gitVersion(): Promise<string> {
-    return this.hostIntegrationBackend.gitVersion()
-  }
-
-  async globalGitSettingValue(
-    key: 'user.name' | 'user.email' | 'init.defaultbranch'
-  ): Promise<string | null> {
-    return this.hostIntegrationBackend.globalGitSettingValue(key)
-  }
-
-  async setGlobalGitSetting(
-    key: 'user.name' | 'user.email' | 'init.defaultbranch',
-    value: string
-  ): Promise<void> {
-    return this.hostIntegrationBackend.setGlobalGitSetting(key, value)
-  }
-
-  /** Launch a fixed host terminal in a directory inside the requested repository. */
-  /** Launch a validated custom terminal in a directory inside the requested repository. */
   /** Reveal a saved repository with the host's fixed file manager command. */
   async revealRegisteredRepository(
     repositoryPath: string,
@@ -559,22 +402,6 @@ export class BackendClient {
     return parseReleaseChangelog(value)
   }
 
-  /** Find graphical editors using the Rust host's fixed discovery list. */
-  /** Launch an explicitly selected discovered editor on a repository path. */
-  /** Validate a user-selected executable or macOS application on the host. */
-  /** Resolve a macOS application bundle identifier through the host. */
-  /** Parse Windows arguments with the same operating-system API used by the previous host. */
-  /** Launch the user-selected custom editor on the bound repository. */
-  /** Open only the host-selected global Git configuration with a custom editor. */
-  /** Open the host-selected global Git configuration, without accepting a path. */
-  /** Capture the login-shell environment for hooks through the Rust host. */
-  /** Resolve an executable through the Rust host without renderer filesystem access. */
-  /** Read Git for Windows' install location through the host registry. */
-  /** Read the fixed Copilot uninstall metadata used for Windows discovery. */
-  /** Open a repository in GitHub Copilot through scoped host process execution. */
-  /** Read the installed Git version through the Rust host. */
-  /** Read one allowlisted global Git setting through Rust. */
-  /** Write one allowlisted global Git setting through Rust. */
   // Repository metadata, Git configuration, LFS and creation-file domain.
   private readonly repositoryInfoBackend = new RepositoryInfoBackend(
     () => this.transport,
@@ -583,117 +410,6 @@ export class BackendClient {
       this.repositoryRead(repositoryPath, method, params, options)
   )
 
-  /** Prepare the global Git config file and return the path chosen by Git. */
-  async globalGitConfigPath(): Promise<string> {
-    return this.repositoryInfoBackend.globalGitConfigPath()
-  }
-
-  /** Check Git LFS availability without invoking a renderer process shim. */
-  async lfsAvailable(): Promise<boolean> {
-    return this.repositoryInfoBackend.lfsAvailable()
-  }
-
-  /** Install the global LFS filters through the Rust host. */
-  async installGlobalLfsFilters(force: boolean): Promise<void> {
-    return this.repositoryInfoBackend.installGlobalLfsFilters(force)
-  }
-
-  /** Install LFS hooks for the requested repository. */
-  async installRepositoryLfsHooks(
-    repositoryPath: string,
-    force: boolean
-  ): Promise<void> {
-    return this.repositoryInfoBackend.installRepositoryLfsHooks(
-      repositoryPath,
-      force
-    )
-  }
-
-  /** Read whether the repository has any Git LFS tracking patterns. */
-  async repositoryUsesLfs(repositoryPath: string): Promise<boolean> {
-    return this.repositoryInfoBackend.repositoryUsesLfs(repositoryPath)
-  }
-
-  /** Read effective Git LFS attributes for literal repository-relative paths. */
-  async repositoryLfsFileTracking(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>
-  ): Promise<ReadonlyArray<boolean>> {
-    return this.repositoryInfoBackend.repositoryLfsFileTracking(
-      repositoryPath,
-      paths
-    )
-  }
-
-  /** Read an allowlisted local or inherited repository setting. */
-  async repositoryGitReadSetting(
-    repositoryPath: string,
-    key: BackendReadableGitSetting,
-    onlyLocal: boolean,
-    canonicalBool: boolean
-  ): Promise<string | null> {
-    return this.repositoryInfoBackend.repositoryGitReadSetting(
-      repositoryPath,
-      key,
-      onlyLocal,
-      canonicalBool
-    )
-  }
-
-  /** Read the selected repository's Git description. */
-  async repositoryGitDescription(repositoryPath: string): Promise<string> {
-    return this.repositoryInfoBackend.repositoryGitDescription(repositoryPath)
-  }
-
-  /** Return a credential-free link for a locally configured submodule. */
-  async repositorySubmoduleDisplayUrl(
-    repositoryPath: string,
-    path: string
-  ): Promise<string | null> {
-    return this.repositoryInfoBackend.repositorySubmoduleDisplayUrl(
-      repositoryPath,
-      path
-    )
-  }
-
-  /** Write the description of the explicitly requested repository. */
-  async setRepositoryGitDescription(
-    repositoryPath: string,
-    description: string
-  ): Promise<void> {
-    return this.repositoryInfoBackend.setRepositoryGitDescription(
-      repositoryPath,
-      description
-    )
-  }
-
-  /** Read or update the repository-root ignore file. */
-  async repositoryGitIgnore(
-    repositoryPath: string,
-    action:
-      | { readonly type: 'read' }
-      | { readonly type: 'save' | 'append'; readonly text: string }
-  ): Promise<string | null> {
-    return this.repositoryInfoBackend.repositoryGitIgnore(
-      repositoryPath,
-      action
-    )
-  }
-
-  /** Write a file offered by the new-repository dialog. */
-  async writeRepositoryCreationFile(
-    repositoryPath: string,
-    kind: 'readme' | 'gitignore' | 'license' | 'git_attributes',
-    contents: string
-  ): Promise<void> {
-    return this.repositoryInfoBackend.writeRepositoryCreationFile(
-      repositoryPath,
-      kind,
-      contents
-    )
-  }
-
-  /** Stage the displayed paths and make the first commit at an explicit root. */
   // Commit domain — delegated to the extracted CommitBackend module.
   private readonly commitBackend = new CommitBackend(
     () => this.transport,
@@ -711,923 +427,6 @@ export class BackendClient {
     this.comparisonSession
   )
 
-  async createInitialCommit(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>
-  ): Promise<void> {
-    return this.commitBackend.createInitialCommit(repositoryPath, paths)
-  }
-
-  async repositoryAssistedCommitConfig(
-    repositoryPath: string
-  ): Promise<ReadonlyArray<AssistedCommitConfigEntry>> {
-    return this.commitBackend.repositoryAssistedCommitConfig(repositoryPath)
-  }
-
-  async repositoryAssistedCommitPushConfiguration(
-    repositoryPath: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<ReadonlyArray<{ origin: string; key: string; value: string }>> {
-    return this.commitBackend.repositoryAssistedCommitPushConfiguration(
-      repositoryPath,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitConfigValues(
-    repositoryPath: string,
-    key: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<ReadonlyArray<string>> {
-    return this.commitBackend.repositoryAssistedCommitConfigValues(
-      repositoryPath,
-      key,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitAttributeSource(
-    repositoryPath: string,
-    variable: 'GIT_ATTR_SYSTEM' | 'GIT_ATTR_GLOBAL',
-    environment?: Record<string, string | undefined>
-  ): Promise<{
-    readonly exitCode: number
-    readonly stdout: string
-    readonly stderr: string
-  }> {
-    return this.commitBackend.repositoryAssistedCommitAttributeSource(
-      repositoryPath,
-      variable,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitConfigPath(
-    repositoryPath: string,
-    variable: 'GIT_CONFIG_SYSTEM' | 'GIT_CONFIG_GLOBAL',
-    environment?: Record<string, string | undefined>
-  ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitConfigPath(
-      repositoryPath,
-      variable,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitRefFormat(
-    repositoryPath: string,
-    reference: string
-  ): Promise<boolean> {
-    return this.commitBackend.repositoryAssistedCommitRefFormat(
-      repositoryPath,
-      reference
-    )
-  }
-
-  async repositoryAssistedCommitStagedConfigValues(
-    repositoryPath: string,
-    key: string,
-    input: Buffer,
-    environment?: Record<string, string | undefined>
-  ): Promise<ReadonlyArray<string>> {
-    return this.commitBackend.repositoryAssistedCommitStagedConfigValues(
-      repositoryPath,
-      key,
-      input,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitRefs(
-    repositoryPath: string
-  ): Promise<ReadonlyArray<AssistedCommitRef>> {
-    return this.commitBackend.repositoryAssistedCommitRefs(repositoryPath)
-  }
-
-  async repositoryAssistedCommitIndexEntries(
-    repositoryPath: string
-  ): Promise<Buffer> {
-    return this.commitBackend.repositoryAssistedCommitIndexEntries(
-      repositoryPath
-    )
-  }
-
-  async repositoryAssistedCommitIndexState(
-    repositoryPath: string,
-    path: string
-  ): Promise<
-    | {
-        readonly kind: 'ok'
-        readonly state: {
-          readonly bytesBase64: string
-          readonly mode: number
-          readonly atimeMs: number
-          readonly mtimeMs: number
-        } | null
-      }
-    | { readonly kind: 'invalid'; readonly message: string }
-  > {
-    return this.commitBackend.repositoryAssistedCommitIndexState(
-      repositoryPath,
-      path
-    )
-  }
-
-  async repositoryAssistedCommitRealpath(
-    repositoryPath: string,
-    path: string
-  ): Promise<string | null> {
-    return this.commitBackend.repositoryAssistedCommitRealpath(
-      repositoryPath,
-      path
-    )
-  }
-
-  async repositoryAssistedCommitStat(
-    repositoryPath: string,
-    path: string
-  ): Promise<IHostFileStat | null> {
-    return this.commitBackend.repositoryAssistedCommitStat(repositoryPath, path)
-  }
-
-  async repositoryAssistedCommitReadFile(
-    repositoryPath: string,
-    path: string,
-    maxBytes: number
-  ): Promise<Buffer | null> {
-    return this.commitBackend.repositoryAssistedCommitReadFile(
-      repositoryPath,
-      path,
-      maxBytes
-    )
-  }
-
-  async repositoryAssistedCommitReadLink(
-    repositoryPath: string,
-    path: string
-  ): Promise<Buffer | null> {
-    return this.commitBackend.repositoryAssistedCommitReadLink(
-      repositoryPath,
-      path
-    )
-  }
-
-  async repositoryAssistedCommitVerifiedRead(
-    repositoryPath: string,
-    path: string,
-    maxBytes: number
-  ): Promise<
-    | { readonly physical: string; readonly bytes: Buffer }
-    | { readonly physical: null; readonly bytes: null }
-  > {
-    return this.commitBackend.repositoryAssistedCommitVerifiedRead(
-      repositoryPath,
-      path,
-      maxBytes
-    )
-  }
-
-  async repositoryAssistedCommitVerifiedReadMany(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>,
-    maxBytes: number
-  ): Promise<
-    ReadonlyArray<
-      | { readonly physical: string; readonly bytes: Buffer }
-      | { readonly physical: null; readonly bytes: null }
-    >
-  > {
-    return this.commitBackend.repositoryAssistedCommitVerifiedReadMany(
-      repositoryPath,
-      paths,
-      maxBytes
-    )
-  }
-
-  async repositoryAssistedCommitWorkspaceCreate(
-    repositoryPath: string
-  ): Promise<{ readonly path: string; readonly stat: IHostFileStat }> {
-    return this.commitBackend.repositoryAssistedCommitWorkspaceCreate(
-      repositoryPath
-    )
-  }
-
-  async repositoryAssistedCommitWorkspaceRemove(
-    repositoryPath: string,
-    path: string,
-    dev: number,
-    ino: number
-  ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitWorkspaceRemove(
-      repositoryPath,
-      path,
-      dev,
-      ino
-    )
-  }
-
-  async repositoryAssistedCommitRename(
-    repositoryPath: string,
-    from: string,
-    to: string
-  ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitRename(
-      repositoryPath,
-      from,
-      to
-    )
-  }
-
-  async repositoryAssistedCommitUnlink(
-    repositoryPath: string,
-    path: string
-  ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitUnlink(
-      repositoryPath,
-      path
-    )
-  }
-
-  async repositoryAssistedCommitSelectedFileState(
-    repositoryPath: string,
-    path: string
-  ): Promise<
-    | { readonly kind: 'missing' }
-    | { readonly kind: 'unsafe' | 'changed'; readonly message: string }
-    | {
-        readonly kind: 'directory'
-        readonly mode: number
-      }
-    | {
-        readonly kind: 'file' | 'symlink'
-        readonly mode: number
-        readonly bytesBase64: string
-        readonly dev: number
-        readonly ino: number
-        readonly mtimeMs: number
-        readonly ctimeMs: number
-      }
-  > {
-    return this.commitBackend.repositoryAssistedCommitSelectedFileState(
-      repositoryPath,
-      path
-    )
-  }
-
-  async repositoryAssistedCommitReadDir(
-    repositoryPath: string,
-    path: string
-  ): Promise<ReadonlyArray<string> | null> {
-    return this.commitBackend.repositoryAssistedCommitReadDir(
-      repositoryPath,
-      path
-    )
-  }
-
-  async repositoryAssistedCommitPushParentsVerify(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>
-  ): Promise<
-    { readonly kind: 'ok' } | { readonly kind: 'unsafe'; readonly path: string }
-  > {
-    return this.commitBackend.repositoryAssistedCommitPushParentsVerify(
-      repositoryPath,
-      paths
-    )
-  }
-
-  async repositoryAssistedCommitSelectedFilesVerify(
-    repositoryPath: string,
-    files: ReadonlyArray<{
-      readonly path: string
-      readonly expected: {
-        readonly kind: 'missing' | 'directory' | 'file' | 'symlink'
-        readonly mode: number
-        readonly dev: number
-        readonly ino: number
-        readonly mtimeMs: number
-        readonly ctimeMs: number
-      }
-    }>
-  ): Promise<
-    | { readonly kind: 'ok' }
-    | { readonly kind: 'mismatch'; readonly path: string }
-    | { readonly kind: 'unsafe'; readonly path: string }
-  > {
-    return this.commitBackend.repositoryAssistedCommitSelectedFilesVerify(
-      repositoryPath,
-      files
-    )
-  }
-
-  async repositoryAssistedCommitPushDirectoryScan(
-    repositoryPath: string,
-    path: string
-  ): Promise<
-    | { readonly kind: 'ok' }
-    | { readonly kind: 'mismatch'; readonly path: string }
-  > {
-    return this.commitBackend.repositoryAssistedCommitPushDirectoryScan(
-      repositoryPath,
-      path
-    )
-  }
-
-  async repositoryAssistedCommitTreeEntry(
-    repositoryPath: string,
-    tree: string,
-    path: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<
-    | { readonly kind: 'missing' }
-    | { readonly kind: 'unsupported' }
-    | { readonly kind: 'entry'; readonly mode: string; readonly sha: string }
-  > {
-    return this.commitBackend.repositoryAssistedCommitTreeEntry(
-      repositoryPath,
-      tree,
-      path,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitTreeRevision(
-    repositoryPath: string,
-    revision: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitTreeRevision(
-      repositoryPath,
-      revision,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitCaptureConfig(
-    repositoryPath: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<{
-    readonly filemode: boolean | null
-    readonly symlinks: boolean | null
-    readonly filterOutput: string
-  }> {
-    return this.commitBackend.repositoryAssistedCommitCaptureConfig(
-      repositoryPath,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitIndexTree(
-    repositoryPath: string,
-    base: string | null,
-    options: {
-      readonly entries?: ReadonlyArray<{
-        readonly path: string
-        readonly entry: { readonly mode: string; readonly sha: string } | null
-      }>
-      readonly indexEntries?: Buffer
-      readonly includeIndex?: boolean
-      readonly useEnvironmentIndex?: boolean
-      readonly environment?: Record<string, string | undefined>
-    } = {}
-  ): Promise<{ readonly tree: string; readonly index: Buffer | null }> {
-    return this.commitBackend.repositoryAssistedCommitIndexTree(
-      repositoryPath,
-      base,
-      options
-    )
-  }
-
-  async repositoryAssistedCommitDiffDriver(
-    repositoryPath: string,
-    path: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<
-    | { readonly kind: 'safe' }
-    | { readonly kind: 'ambiguous-sentinel' }
-    | { readonly kind: 'textconv' }
-    | { readonly kind: 'fallback-textconv' }
-  > {
-    return this.commitBackend.repositoryAssistedCommitDiffDriver(
-      repositoryPath,
-      path,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitBlob(
-    repositoryPath: string,
-    sha: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<Buffer> {
-    return this.commitBackend.repositoryAssistedCommitBlob(
-      repositoryPath,
-      sha,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitHashBlob(
-    repositoryPath: string,
-    bytes: Buffer,
-    path: string | undefined,
-    environment?: Record<string, string | undefined>
-  ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitHashBlob(
-      repositoryPath,
-      bytes,
-      path,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitVerifyCreatedCommit(
-    repositoryPath: string,
-    sha: string,
-    parent: string | null,
-    tree: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<{
-    readonly replacementOrGraft: boolean
-    readonly object: Buffer
-    readonly hookIndexTree: string
-  }> {
-    return this.commitBackend.repositoryAssistedCommitVerifyCreatedCommit(
-      repositoryPath,
-      sha,
-      parent,
-      tree,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitValidateMessages(
-    repositoryPath: string,
-    initialSha: string | null,
-    trees: ReadonlyArray<string>,
-    messages: ReadonlyArray<string>,
-    signOff: boolean,
-    environment?: Record<string, string | undefined>,
-    signal?: AbortSignal
-  ): Promise<ReadonlyArray<Buffer>> {
-    return this.commitBackend.repositoryAssistedCommitValidateMessages(
-      repositoryPath,
-      initialSha,
-      trees,
-      messages,
-      signOff,
-      environment,
-      signal
-    )
-  }
-
-  async repositoryAssistedCommitPrivateTip(
-    repositoryPath: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<string | null> {
-    return this.commitBackend.repositoryAssistedCommitPrivateTip(
-      repositoryPath,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitFrozenDiff(
-    repositoryPath: string,
-    base: string,
-    tree: string,
-    paths: ReadonlyArray<string>,
-    environment?: Record<string, string | undefined>
-  ): Promise<Buffer> {
-    return this.commitBackend.repositoryAssistedCommitFrozenDiff(
-      repositoryPath,
-      base,
-      tree,
-      paths,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitCertifyDiff(
-    repositoryPath: string,
-    base: string | null,
-    path: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<Buffer> {
-    return this.commitBackend.repositoryAssistedCommitCertifyDiff(
-      repositoryPath,
-      base,
-      path,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitNativeFullConversion(
-    repositoryPath: string,
-    baseTree: string,
-    revision: string,
-    path: string,
-    bytes: Buffer,
-    mode: string,
-    filterOutput: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitNativeFullConversion(
-      repositoryPath,
-      baseTree,
-      revision,
-      path,
-      bytes,
-      mode,
-      filterOutput,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitCreate(
-    repositoryPath: string,
-    message: string,
-    options: {
-      readonly skipHooks: boolean
-      readonly signOff: boolean
-      readonly allowEmpty: boolean
-      readonly environment?: Record<string, string | undefined>
-      readonly signal?: AbortSignal
-      readonly onHookProgress?: (event: {
-        readonly hookName: string
-        readonly status: 'started' | 'finished' | 'failed'
-      }) => void
-      readonly onHookFailure?: (
-        hookName: string,
-        output: Uint8Array
-      ) => Promise<'abort' | 'ignore'>
-      readonly onOutput?: (output: {
-        readonly stream: 'stdout' | 'stderr'
-        readonly bytes: Uint8Array
-      }) => void
-    }
-  ): Promise<{
-    readonly code: number
-    readonly stdout: Buffer
-    readonly stderr: Buffer
-  }> {
-    return this.commitBackend.repositoryAssistedCommitCreate(
-      repositoryPath,
-      message,
-      options
-    )
-  }
-
-  async repositoryAssistedCommitGitPath(
-    repositoryPath: string,
-    gitPath: string
-  ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitGitPath(
-      repositoryPath,
-      gitPath
-    )
-  }
-
-  async repositoryAssistedCommitPushPaths(
-    repositoryPath: string,
-    branchRef: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<{
-    readonly gitDirectory: string
-    readonly config: string
-    readonly commonDirectory: string
-    readonly branch: string
-    readonly packedRefs: string
-    readonly shallow: string
-    readonly grafts: string
-    readonly replace: string
-  }> {
-    return this.commitBackend.repositoryAssistedCommitPushPaths(
-      repositoryPath,
-      branchRef,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitSafety(
-    repositoryPath: string
-  ): Promise<
-    | { readonly kind: 'ok' }
-    | { readonly kind: 'invalid'; readonly message: string }
-  > {
-    return this.commitBackend.repositoryAssistedCommitSafety(repositoryPath)
-  }
-
-  async repositoryAssistedCommitHead(
-    repositoryPath: string,
-    environment?: Record<string, string | undefined>
-  ): Promise<AssistedCommitHeadResult> {
-    return this.commitBackend.repositoryAssistedCommitHead(
-      repositoryPath,
-      environment
-    )
-  }
-
-  async repositoryAssistedCommitFenceCapture(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>,
-    mode: 'versions' | 'mutable_file' | 'mutable_tree' | 'object_tree',
-    budget = 4096
-  ): Promise<string> {
-    return this.commitBackend.repositoryAssistedCommitFenceCapture(
-      repositoryPath,
-      paths,
-      mode,
-      budget
-    )
-  }
-
-  async repositoryAssistedCommitFenceVerify(
-    repositoryPath: string,
-    fenceId: string
-  ): Promise<string | null> {
-    return this.commitBackend.repositoryAssistedCommitFenceVerify(
-      repositoryPath,
-      fenceId
-    )
-  }
-
-  async repositoryAssistedCommitFenceVerifyMany(
-    repositoryPath: string,
-    fenceIds: ReadonlyArray<string>
-  ): Promise<string | null> {
-    return this.commitBackend.repositoryAssistedCommitFenceVerifyMany(
-      repositoryPath,
-      fenceIds
-    )
-  }
-
-  async repositoryAssistedCommitFenceRelease(
-    repositoryPath: string,
-    fenceId: string
-  ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitFenceRelease(
-      repositoryPath,
-      fenceId
-    )
-  }
-
-  async repositoryAssistedCommitLockAcquire(
-    repositoryPath: string,
-    path: string,
-    mode?: number,
-    createParent = false
-  ): Promise<{
-    readonly lockId: number
-    readonly dev: number
-    readonly ino: number
-    readonly mode: number
-  }> {
-    return this.commitBackend.repositoryAssistedCommitLockAcquire(
-      repositoryPath,
-      path,
-      mode,
-      createParent
-    )
-  }
-
-  async repositoryAssistedCommitLockRelease(
-    repositoryPath: string,
-    lockId: number,
-    closeOnly = false
-  ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitLockRelease(
-      repositoryPath,
-      lockId,
-      closeOnly
-    )
-  }
-
-  async repositoryAssistedCommitLockConsume(
-    repositoryPath: string,
-    lockId: number
-  ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitLockConsume(
-      repositoryPath,
-      lockId
-    )
-  }
-
-  async repositoryAssistedCommitLockWrite(
-    repositoryPath: string,
-    lockId: number,
-    write: {
-      readonly data?: Uint8Array
-      readonly chmod?: number
-      readonly atimeMs?: number
-      readonly mtimeMs?: number
-      readonly sync?: boolean
-    }
-  ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitLockWrite(
-      repositoryPath,
-      lockId,
-      write
-    )
-  }
-
-  async repositoryAssistedCommitInstallFile(
-    repositoryPath: string,
-    lockId: number,
-    targetPath: string,
-    expectedPreState: 'unchanged' | 'may_exist' | 'missing'
-  ): Promise<void> {
-    return this.commitBackend.repositoryAssistedCommitInstallFile(
-      repositoryPath,
-      lockId,
-      targetPath,
-      expectedPreState
-    )
-  }
-
-  async repositoryAssistedCommitInitializePrivate(
-    repositoryPath: string,
-    input: {
-      readonly directory: string
-      readonly workTree: string
-      readonly headBase64: string
-      readonly indexPath: string
-      readonly passthrough?: Record<string, string | undefined>
-      readonly externalAttributesBase64?: string
-    }
-  ): Promise<
-    | {
-        readonly kind: 'ok'
-        readonly environment: Record<string, string | undefined>
-      }
-    | { readonly kind: 'invalid'; readonly message: string }
-  > {
-    return this.commitBackend.repositoryAssistedCommitInitializePrivate(
-      repositoryPath,
-      input
-    )
-  }
-
-  async repositoryHasMergeCommits(
-    repositoryPath: string,
-    range: string
-  ): Promise<boolean> {
-    return this.commitBackend.repositoryHasMergeCommits(repositoryPath, range)
-  }
-
-  async repositoryRendererCommit(
-    repositoryPath: string,
-    revision: string
-  ): Promise<string | null> {
-    return this.commitBackend.repositoryRendererCommit(repositoryPath, revision)
-  }
-
-  async checkoutDetachedCommit(
-    repositoryPath: string,
-    commit: string,
-    allowFileProtocol: boolean
-  ): Promise<void> {
-    return this.checkoutBackend.checkoutDetachedCommit(
-      repositoryPath,
-      commit,
-      allowFileProtocol
-    )
-  }
-
-  async repositoryRendererCommitChanges(
-    repositoryPath: string,
-    revision: string
-  ): Promise<string> {
-    return this.commitBackend.repositoryRendererCommitChanges(
-      repositoryPath,
-      revision
-    )
-  }
-
-  async repositoryRendererCommitDiff(
-    repositoryPath: string,
-    revision: string,
-    path: string,
-    oldPath: string | undefined,
-    hideWhitespace: boolean
-  ): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array }> {
-    return this.commitBackend.repositoryRendererCommitDiff(
-      repositoryPath,
-      revision,
-      path,
-      oldPath,
-      hideWhitespace
-    )
-  }
-
-  async repositorySelectedCommitPreview(
-    repositoryPath: string,
-    selection: SelectedCommitSelection
-  ): Promise<ISelectedCommitReview> {
-    return this.commitBackend.repositorySelectedCommitPreview(
-      repositoryPath,
-      selection
-    )
-  }
-
-  async prepareSelectedCommit(
-    repositoryPath: string,
-    selection: SelectedCommitSelection,
-    basis: string,
-    options: Pick<BackendRequestOptions, 'signal' | 'deadlineMs'> = {}
-  ): Promise<string> {
-    return this.commitBackend.prepareSelectedCommit(
-      repositoryPath,
-      selection,
-      basis,
-      options
-    )
-  }
-
-  async publishSelectedCommit(
-    repositoryPath: string,
-    id: string,
-    message: string,
-    options: {
-      readonly noVerify?: boolean
-      readonly signOff?: boolean
-      readonly allowLargeFiles?: boolean
-      readonly signal?: AbortSignal
-      readonly deadlineMs?: number
-      readonly onHookProgress?: (progress: ICommitHookProgress) => void
-      readonly onOutput?: (output: {
-        readonly stream: 'stdout' | 'stderr'
-        readonly bytes: Uint8Array
-      }) => void
-    } = {}
-  ): Promise<IPublishedSelectedCommit> {
-    return this.commitBackend.publishSelectedCommit(
-      repositoryPath,
-      id,
-      message,
-      options
-    )
-  }
-
-  async listCommitCheckpoints(
-    repositoryPath: string
-  ): Promise<ReadonlyArray<CommitCheckpoint>> {
-    return this.commitBackend.listCommitCheckpoints(repositoryPath)
-  }
-
-  async forgetCommitCheckpoint(
-    repositoryPath: string,
-    id: string
-  ): Promise<void> {
-    return this.commitBackend.forgetCommitCheckpoint(repositoryPath, id)
-  }
-
-  async inspectCommitCheckpoint(
-    repositoryPath: string,
-    id: string
-  ): Promise<CommitCheckpointInspection> {
-    return this.commitBackend.inspectCommitCheckpoint(repositoryPath, id)
-  }
-
-  async recoverPublishedCommitCheckpoint(
-    repositoryPath: string,
-    id: string
-  ): Promise<string> {
-    return this.commitBackend.recoverPublishedCommitCheckpoint(
-      repositoryPath,
-      id
-    )
-  }
-
-  async closeUnchangedCommitCheckpoint(
-    repositoryPath: string,
-    id: string
-  ): Promise<void> {
-    return this.commitBackend.closeUnchangedCommitCheckpoint(repositoryPath, id)
-  }
-
-  async revalidateCommitCheckpoint(
-    repositoryPath: string,
-    id: string
-  ): Promise<{ readonly basis: string; readonly matches: boolean }> {
-    return this.commitBackend.revalidateCommitCheckpoint(repositoryPath, id)
-  }
-
-  async revertReviewedCommit(
-    repositoryPath: string,
-    commit: string,
-    expected: {
-      readonly head: string
-      readonly branch: string | null
-      readonly merge: boolean
-    }
-  ): Promise<void> {
-    return this.commitBackend.revertReviewedCommit(
-      repositoryPath,
-      commit,
-      expected
-    )
-  }
-
   // Repository initialization and effective-identity domain.
   private readonly repositoryLifecycleBackend = new RepositoryLifecycleBackend(
     () => this.transport,
@@ -1636,31 +435,6 @@ export class BackendClient {
       this.repositoryRead(repositoryPath, method, params, options)
   )
 
-  /** Initialize the requested directory without changing the selected repository. */
-  async initializeDesktopRepository(
-    path: string,
-    defaultBranch: string
-  ): Promise<void> {
-    return this.repositoryLifecycleBackend.initializeDesktopRepository(
-      path,
-      defaultBranch
-    )
-  }
-
-  /** Resolve the author or committer identity Git would use. */
-  async repositoryEffectiveGitIdentity(
-    repositoryPath: string,
-    role: 'author' | 'committer',
-    environment?: Record<string, string | undefined>
-  ): Promise<string | null> {
-    return this.repositoryLifecycleBackend.repositoryEffectiveGitIdentity(
-      repositoryPath,
-      role,
-      environment
-    )
-  }
-
-  /** Resolve ordinary fetch remotes, or return null for sensitive URL forms. */
   // Remote domain — delegated to the extracted RemoteBackend module.
   private readonly remoteBackend = new RemoteBackend(
     () => this.transport,
@@ -1671,66 +445,6 @@ export class BackendClient {
       this.sendHookDecision(requestId, decisionId, ignoreFailure),
     (decisionId, ignore) => this.wry!.hookDecision(decisionId, ignore)
   )
-
-  async repositorySafeFetchRemotes(
-    repositoryPath: string
-  ): Promise<ReadonlyArray<{
-    readonly name: string
-    readonly url: string
-  }> | null> {
-    return this.remoteBackend.repositorySafeFetchRemotes(repositoryPath)
-  }
-
-  async repositorySafeRemoteUrl(
-    repositoryPath: string,
-    name: string
-  ): Promise<
-    | { readonly kind: 'resolved'; readonly url: string }
-    | { readonly kind: 'missing' | 'unsupported' }
-  > {
-    return this.remoteBackend.repositorySafeRemoteUrl(repositoryPath, name)
-  }
-
-  async manageRepositoryRemote(
-    repositoryPath: string,
-    action:
-      | {
-          readonly type: 'add' | 'set_url'
-          readonly name: string
-          readonly url: string
-        }
-      | { readonly type: 'remove'; readonly name: string }
-  ): Promise<'updated' | 'unsupported'> {
-    return this.remoteBackend.manageRepositoryRemote(repositoryPath, action)
-  }
-
-  async repositoryAssistedCommitRemotePushUrls(
-    repositoryPath: string,
-    remote: string,
-    all: boolean,
-    environment?: Record<string, string | undefined>
-  ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    return this.remoteBackend.repositoryAssistedCommitRemotePushUrls(
-      repositoryPath,
-      remote,
-      all,
-      environment
-    )
-  }
-
-  async refreshRepositoryRemoteHead(
-    repositoryPath: string,
-    remote: string,
-    expectedUrl: string,
-    isBackgroundTask: boolean
-  ): Promise<void | 'unsupported'> {
-    return this.remoteBackend.refreshRepositoryRemoteHead(
-      repositoryPath,
-      remote,
-      expectedUrl,
-      isBackgroundTask
-    )
-  }
 
   async pullRepositoryRemote(
     repositoryPath: string,
@@ -1826,55 +540,6 @@ export class BackendClient {
     )
   }
 
-  async repositoryWorktrees(
-    repositoryPath: string,
-    fromGitDir = false
-  ): Promise<
-    ReadonlyArray<{
-      readonly path: string
-      readonly head: string
-      readonly branch: string | null
-      readonly isDetached: boolean
-      readonly type: 'main' | 'linked'
-      readonly isLocked: boolean
-      readonly isPrunable: boolean
-    }>
-  > {
-    return this.repositoryLifecycleBackend.repositoryWorktrees(
-      repositoryPath,
-      fromGitDir
-    )
-  }
-
-  /** Resolve one remote, retaining a distinct fallback for sensitive URLs. */
-  /** Apply a supported remote configuration change without echoing its URL. */
-  /**
-   * Read the real index state through the Rust host. `path` must be the
-   * repository's resolved index path; the host rejects anything else.
-   */
-
-  /** Canonicalize an absolute host path; `null` means the entry is missing. */
-  /** lstat an absolute host path; `null` means the entry is missing. */
-  /** Read a bounded regular file; `null` means the entry is missing. */
-  /** Read a symlink's target; `null` means the entry is missing. */
-  /**
-   * Verified open/read/recheck of a regular file. Returns the resolved
-   * physical path and bytes, or nulls when the entry (or its parent chain)
-   * is absent.
-   */
-  /** Verified-read several absolute host paths in one call, order preserved. */
-  /** Create an owned temporary workspace directory. */
-  /** Remove an owned workspace directory after identity proof. */
-  /** Rename an absolute host path onto another. */
-  /** Remove a single non-directory host path. */
-  /**
-   * Capture one selected repository file's identity and contents. The host
-   * verifies ancestors, stats, reads, and re-stats in one operation.
-   */
-  /** List directory entry names; `null` means the directory is missing. */
-  /** Verify absolute parent paths are real directories. */
-  /** Re-verify selected files against snapshot expectations. */
-  /** Verify every entry under a path is a real directory. */
   // renderer domain — delegated to the extracted RendererBackend module.
   private readonly rendererBackend = new RendererBackend(
     () => this.transport,
@@ -1883,63 +548,6 @@ export class BackendClient {
       this.repositoryRead(repositoryPath, method, params, options),
     this.comparisonSession
   )
-
-  async repositoryRendererHooks(
-    repositoryPath: string,
-    filter: ReadonlyArray<string> | undefined,
-    environment?: Record<string, string | undefined>
-  ): Promise<{ readonly path: string; readonly hooks: ReadonlyArray<string> }> {
-    return this.rendererBackend.repositoryRendererHooks(
-      repositoryPath,
-      filter,
-      environment
-    )
-  }
-
-  async repositoryRendererCredential(
-    repositoryPath: string,
-    command: 'fill' | 'approve' | 'reject',
-    input: string,
-    interactive: boolean,
-    softwareRendering: boolean
-  ): Promise<Buffer> {
-    return this.rendererBackend.repositoryRendererCredential(
-      repositoryPath,
-      command,
-      input,
-      interactive,
-      softwareRendering
-    )
-  }
-
-  async repositoryRendererHistory(
-    repositoryPath: string,
-    revision: string | undefined,
-    limit: number | undefined,
-    skip: number | undefined,
-    firstParent: boolean,
-    excludeRemotes: boolean
-  ): Promise<string | null> {
-    return this.rendererBackend.repositoryRendererHistory(
-      repositoryPath,
-      revision,
-      limit,
-      skip,
-      firstParent,
-      excludeRemotes
-    )
-  }
-
-  async repositoryRendererReflog(
-    repositoryPath: string,
-    kind: 'branches' | 'stash'
-  ): Promise<string | null> {
-    return this.rendererBackend.repositoryRendererReflog(repositoryPath, kind)
-  }
-
-  async repositoryRendererTagRefs(repositoryPath: string): Promise<string> {
-    return this.rendererBackend.repositoryRendererTagRefs(repositoryPath)
-  }
 
   private async repositoryRendererRequest(
     repositoryPath: string,
@@ -1982,57 +590,6 @@ export class BackendClient {
     )
   }
 
-  async repositoryRendererCompareDiff(
-    repositoryPath: string,
-    before: string,
-    after: string,
-    mergeBase: boolean,
-    path: string,
-    oldPath: string | undefined,
-    hideWhitespace: boolean
-  ): Promise<Uint8Array | { kind: 'unrenderable'; prefix: Uint8Array } | null> {
-    return this.rendererBackend.repositoryRendererCompareDiff(
-      repositoryPath,
-      before,
-      after,
-      mergeBase,
-      path,
-      oldPath,
-      hideWhitespace
-    )
-  }
-
-  async repositoryRendererCompareChanges(
-    repositoryPath: string,
-    before: string,
-    after: string,
-    mergeBase: boolean
-  ): Promise<Uint8Array | null> {
-    return this.rendererBackend.repositoryRendererCompareChanges(
-      repositoryPath,
-      before,
-      after,
-      mergeBase
-    )
-  }
-
-  async repositoryRendererWorkingDiff(
-    repositoryPath: string,
-    path: string,
-    base: 'head' | 'index' | 'empty',
-    hideWhitespace: boolean,
-    noTextconv: boolean
-  ): Promise<{ stdout: string; stderr: string }> {
-    return this.rendererBackend.repositoryRendererWorkingDiff(
-      repositoryPath,
-      path,
-      base,
-      hideWhitespace,
-      noTextconv
-    )
-  }
-
-  /** Read the assisted-commit HEAD identity and Git directory through Rust. */
   // Ref, identity and branch-query domain — delegated to the extracted RepositoryRefsBackend module.
   private readonly repositoryRefsBackend = new RepositoryRefsBackend(
     () => this.transport,
@@ -2040,83 +597,6 @@ export class BackendClient {
     (repositoryPath, method, params, options) =>
       this.repositoryRead(repositoryPath, method, params, options)
   )
-
-  /** Read the validated paths and expected value for a parent-owned ref lock. */
-  async repositoryRefLockContext(
-    repositoryPath: string,
-    reference: string,
-    expectedValue: string
-  ): Promise<{
-    readonly paths: ReadonlyArray<string>
-    readonly matches: boolean
-  }> {
-    return this.repositoryRefsBackend.repositoryRefLockContext(
-      repositoryPath,
-      reference,
-      expectedValue
-    )
-  }
-
-  /** Run one typed assisted-commit file operation through the host. */
-  /** Capture a reusable host metadata/routing certificate. Release after use. */
-  /** Recheck without consuming the fence. Null means all certified paths match. */
-  /** Recheck several fences in one call; null means all certified paths match. */
-  /** Explicitly retire a host-held fence; repeated release is harmless. */
-  /**
-   * Exclusively create a lock file owned by the host and pin its (dev, ino)
-   * identity. The descriptor stays host-side until release or install.
-   */
-  /**
-   * Close the pinned descriptor and, unless the lock was consumed or
-   * `closeOnly` was requested, re-verify identity and unlink the lock path.
-   */
-  /** Mark a lock consumed so a later release cannot unlink a replacement. */
-  /** Apply staged write/chmod/utimes/sync steps on the pinned descriptor. */
-  /**
-   * Verify the lock still owns its pinned inode, check the target pre-state,
-   * close the descriptor and install the staged file with a rename.
-   */
-  /**
-   * Materialize the private assisted-commit Git directory in the Rust host.
-   * `directory` must be a fresh empty directory and `indexPath` must live
-   * directly inside it; the host rejects anything else.
-   */
-  /** Read a symbolic ref in the requested repository. */
-  async repositorySymbolicRef(
-    repositoryPath: string,
-    reference: string
-  ): Promise<string | null> {
-    return this.repositoryRefsBackend.repositorySymbolicRef(
-      repositoryPath,
-      reference
-    )
-  }
-
-  /** Read a repository's local or inherited Git identity through Rust. */
-  async repositoryGitIdentityValue(
-    repositoryPath: string,
-    key: 'user.name' | 'user.email',
-    onlyLocal: boolean
-  ): Promise<string | null> {
-    return this.repositoryRefsBackend.repositoryGitIdentityValue(
-      repositoryPath,
-      key,
-      onlyLocal
-    )
-  }
-
-  /** Update or remove one local identity field for the intended repository. */
-  async setRepositoryGitIdentityValue(
-    repositoryPath: string,
-    key: 'user.name' | 'user.email',
-    value: string | null
-  ): Promise<void> {
-    return this.repositoryRefsBackend.setRepositoryGitIdentityValue(
-      repositoryPath,
-      key,
-      value
-    )
-  }
 
   // Repository path and classification domain — delegated to the extracted RepositoryPathBackend module.
   private readonly repositoryPathBackend = new RepositoryPathBackend(
@@ -2126,153 +606,11 @@ export class BackendClient {
       this.repositoryRead(repositoryPath, method, params, options)
   )
 
-  /** Classify a directory before it has been selected as a repository. */
-  async repositoryType(
-    path: string
-  ): Promise<
-    | { kind: 'bare' | 'missing' }
-    | { kind: 'regular'; topLevelWorkingDirectory: string; gitDir: string }
-    | { kind: 'unsafe'; path: string }
-  > {
-    return this.repositoryPathBackend.repositoryType(path)
-  }
-
-  /** Check a directory independently of the currently selected repository. */
-  async directoryExists(path: string): Promise<boolean> {
-    return this.repositoryPathBackend.directoryExists(path)
-  }
-
-  /** Check for a file or directory without selecting a repository. */
-  async pathExists(path: string): Promise<boolean> {
-    return this.repositoryPathBackend.pathExists(path)
-  }
-
-  /** Describe a clone destination without selecting a repository. */
   // Clone domain — delegated to the extracted CloneBackend module.
   private readonly cloneBackend = new CloneBackend(
     () => this.transport,
     (method, params, opts) => this.request(method, params, opts)
   )
-
-  async cloneDestinationStatus(
-    path: string
-  ): Promise<
-    | 'missing'
-    | 'empty'
-    | 'not_empty'
-    | 'not_directory'
-    | 'dangling_symlink'
-    | 'unreadable'
-  > {
-    return this.cloneBackend.cloneDestinationStatus(path)
-  }
-
-  /** List pending selected-clone recoveries without exposing credentials. */
-  async listNativeCloneRecoveries(): Promise<
-    ReadonlyArray<INativeCloneRecoveryRecord>
-  > {
-    return this.cloneBackend.listNativeCloneRecoveries()
-  }
-
-  /** Clone without a renderer-mediated account through the typed host operation. */
-  async cloneRepository(
-    input: {
-      readonly url: string
-      readonly path: string
-      readonly branch?: string
-      readonly default_branch?: string
-      readonly proxy?: { readonly http?: string; readonly https?: string }
-      readonly allow_protocol?: string
-      readonly config_parameters?: string
-      readonly account?: {
-        readonly host: string
-        readonly login: string
-        readonly id: number
-      }
-    },
-    options: BackendRequestOptions = {}
-  ): Promise<void> {
-    return this.cloneBackend.cloneRepository(input, options)
-  }
-
-  /** Clone into an unselected destination with the explicitly selected account. */
-  async cloneSelectedRepository(
-    input: INativeCloneRequest,
-    options: BackendRequestOptions = {}
-  ): Promise<INativeCloneCompletion> {
-    return this.cloneBackend.cloneSelectedRepository(input, options)
-  }
-
-  /** Recover a ready selected clone while retaining its staging path. */
-  async recoverNativeClone(
-    recoveryId: string,
-    options: BackendRequestOptions = {}
-  ): Promise<INativeCloneRecoveryResult> {
-    return this.cloneBackend.recoverNativeClone(recoveryId, options)
-  }
-
-  /** Resolve an existing path or a prospective destination through Rust. */
-  async canonicalMutationPath(path: string): Promise<string> {
-    return this.repositoryPathBackend.canonicalMutationPath(path)
-  }
-
-  /** Trust one repository root after the user confirms the exception. */
-  async trustRepository(path: string): Promise<void> {
-    return this.repositoryPathBackend.trustRepository(path)
-  }
-
-  /** Fetch Git's disambiguated branches for one explicit repository. */
-  async repositoryBranches(
-    repositoryPath: string,
-    prefixes: ReadonlyArray<string>
-  ): Promise<ReadonlyArray<IBackendBranch>> {
-    return this.repositoryRefsBackend.repositoryBranches(
-      repositoryPath,
-      prefixes
-    )
-  }
-
-  /** Fetch local refs merged into a selected branch. */
-  async mergedRepositoryBranches(
-    repositoryPath: string,
-    branch: string
-  ): Promise<ReadonlyArray<IBackendBranchRef>> {
-    return this.repositoryRefsBackend.mergedRepositoryBranches(
-      repositoryPath,
-      branch
-    )
-  }
-
-  async branchesPointingAt(
-    repositoryPath: string,
-    commitish: string
-  ): Promise<ReadonlyArray<string> | null> {
-    return this.repositoryRefsBackend.branchesPointingAt(
-      repositoryPath,
-      commitish
-    )
-  }
-
-  async repositoryAheadBehind(
-    repositoryPath: string,
-    range: string
-  ): Promise<{ readonly ahead: number; readonly behind: number } | null> {
-    return this.repositoryRefsBackend.repositoryAheadBehind(
-      repositoryPath,
-      range
-    )
-  }
-
-  /** Fetch the renderer's rebase-ordered revision list. */
-  async repositoryRevisionList(
-    repositoryPath: string,
-    range: string
-  ): Promise<string | null> {
-    return this.repositoryRefsBackend.repositoryRevisionList(
-      repositoryPath,
-      range
-    )
-  }
 
   // Worktree, tag and reset domain — delegated to the extracted RefMutationBackend module.
   private readonly refMutationBackend = new RefMutationBackend(
@@ -2281,56 +619,6 @@ export class BackendClient {
     (repositoryPath, method, params, options) =>
       this.repositoryRead(repositoryPath, method, params, options)
   )
-
-  async mutateRepositoryWorktree(
-    repositoryPath: string,
-    action:
-      | {
-          kind: 'add'
-          path: string
-          create_branch: string | null
-          commitish: string | null
-        }
-      | { kind: 'remove'; path: string; force: boolean }
-      | { kind: 'move'; from: string; to: string }
-  ): Promise<void> {
-    return this.refMutationBackend.mutateRepositoryWorktree(
-      repositoryPath,
-      action
-    )
-  }
-
-  /** Read staged paths without losing Git's filename boundaries. */
-  async repositoryIndexChanges(repositoryPath: string): Promise<
-    ReadonlyArray<{
-      readonly path: string
-      readonly status: 'A' | 'D' | 'M' | 'T' | 'U' | 'X'
-    }>
-  > {
-    return this.repositoryPathBackend.repositoryIndexChanges(repositoryPath)
-  }
-
-  async repositoryAuthors(
-    repositoryPath: string,
-    revisions: ReadonlyArray<string>
-  ): Promise<
-    ReadonlyArray<{ readonly oid: string; readonly identity: string }>
-  > {
-    return this.repositoryRefsBackend.repositoryAuthors(
-      repositoryPath,
-      revisions
-    )
-  }
-
-  async repositoryProtectedResources(repositoryPath: string): Promise<{
-    readonly paths: ReadonlyArray<string>
-    readonly objectDirectories: ReadonlyArray<string>
-    readonly objectRoutingDiagnostics: string
-  }> {
-    return this.repositoryPathBackend.repositoryProtectedResources(
-      repositoryPath
-    )
-  }
 
   // Checkout domain — delegated to the extracted CheckoutBackend module.
   private readonly checkoutBackend = new CheckoutBackend(
@@ -2341,81 +629,6 @@ export class BackendClient {
     (repositoryPath, paths, action) =>
       this.repositoryMutateIndex(repositoryPath, paths, action)
   )
-
-  async repositoryBranchCheckouts(
-    repositoryPath: string,
-    afterDate: Date
-  ): Promise<string | null> {
-    return this.checkoutBackend.repositoryBranchCheckouts(
-      repositoryPath,
-      afterDate
-    )
-  }
-
-  async repositoryCheckoutIndex(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>
-  ): Promise<void> {
-    return this.checkoutBackend.repositoryCheckoutIndex(repositoryPath, paths)
-  }
-
-  async repositoryCheckoutHeadPaths(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>
-  ): Promise<void> {
-    return this.checkoutBackend.repositoryCheckoutHeadPaths(
-      repositoryPath,
-      paths
-    )
-  }
-
-  async reviewBranchCheckout(
-    repositoryPath: string,
-    reference: string,
-    expectedTip: string
-  ): Promise<{
-    basis: string
-    dirty: boolean
-    sourceBranch: string | null
-    sourceHead: string | null
-    sourceStash: string | null
-  }> {
-    return this.checkoutBackend.reviewBranchCheckout(
-      repositoryPath,
-      reference,
-      expectedTip
-    )
-  }
-
-  async checkoutReviewedBranch(
-    repositoryPath: string,
-    reference: string,
-    basis: string,
-    strategy: 'AskForConfirmation' | 'StashOnCurrentBranch' | 'MoveToNewBranch',
-    replaceStash: boolean
-  ): Promise<void> {
-    return this.checkoutBackend.checkoutReviewedBranch(
-      repositoryPath,
-      reference,
-      basis,
-      strategy,
-      replaceStash
-    )
-  }
-
-  async checkoutDirectBranch(
-    repositoryPath: string,
-    reference: string,
-    expectedTip: string,
-    allowFileProtocol: boolean
-  ): Promise<void> {
-    return this.checkoutBackend.checkoutDirectBranch(
-      repositoryPath,
-      reference,
-      expectedTip,
-      allowFileProtocol
-    )
-  }
 
   // Working-file, conflict-resolution snapshot and index-verification domain.
   private readonly conflictResolutionBackend = new ConflictResolutionBackend(
@@ -2431,118 +644,6 @@ export class BackendClient {
       ),
     this.comparisonSession
   )
-
-  async repositoryWorkingFileMetadataVersions(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>
-  ): Promise<ReadonlyArray<string | null>> {
-    return this.conflictResolutionBackend.repositoryWorkingFileMetadataVersions(
-      repositoryPath,
-      paths
-    )
-  }
-
-  async repositoryWriteWorkingFile(
-    repositoryPath: string,
-    path: string,
-    contents: string
-  ): Promise<void> {
-    return this.conflictResolutionBackend.repositoryWriteWorkingFile(
-      repositoryPath,
-      path,
-      contents
-    )
-  }
-
-  async repositoryCopilotConflictBasis(
-    repositoryPath: string,
-    path: string,
-    maxWorkingBytes: number | null = 10_485_760,
-    allowNonRegular = false
-  ): Promise<{
-    readonly basis: string
-    readonly sha256: string | null
-    readonly size: number | null
-    readonly ours: boolean
-    readonly theirs: boolean
-  }> {
-    return this.conflictResolutionBackend.repositoryCopilotConflictBasis(
-      repositoryPath,
-      path,
-      maxWorkingBytes,
-      allowNonRegular
-    )
-  }
-
-  async repositoryResolveManualConflict(
-    repositoryPath: string,
-    path: string,
-    choice: 'ours' | 'theirs' | 'delete' | 'edited',
-    expected: { readonly ours: boolean; readonly theirs: boolean }
-  ): Promise<void> {
-    return this.conflictResolutionBackend.repositoryResolveManualConflict(
-      repositoryPath,
-      path,
-      choice,
-      expected
-    )
-  }
-
-  async repositoryReadSnapshot(
-    repositoryPath: string,
-    method: 'renderer_staged_diff' | 'renderer_working_file',
-    params: Record<string, unknown>,
-    expectedSha256?: string
-  ): Promise<Uint8Array | null> {
-    return this.conflictResolutionBackend.repositoryReadSnapshot(
-      repositoryPath,
-      method,
-      params,
-      expectedSha256
-    )
-  }
-
-  async repositoryResolutionDiff(
-    repositoryPath: string,
-    path: string,
-    options: { content: string } | { stage: 'ours' | 'theirs' },
-    hideWhitespace: boolean
-  ): Promise<{ oldContents: string; newContents: string; raw: Uint8Array }> {
-    return this.conflictResolutionBackend.repositoryResolutionDiff(
-      repositoryPath,
-      path,
-      options,
-      hideWhitespace
-    )
-  }
-
-  async verifySelectedIndex(
-    repositoryPath: string,
-    review: Pick<ISelectedCommitReview, 'tree' | 'head' | 'branch'>
-  ): Promise<boolean> {
-    return this.conflictResolutionBackend.verifySelectedIndex(
-      repositoryPath,
-      review
-    )
-  }
-
-  async repositoryInterpretTrailers(
-    repositoryPath: string,
-    message: string,
-    trailers: ReadonlyArray<{ readonly token: string; readonly value: string }>,
-    parse: boolean,
-    unfold: boolean,
-    environment?: Record<string, string | undefined>
-  ): Promise<string> {
-    return this.conflictResolutionBackend.repositoryInterpretTrailers(
-      repositoryPath,
-      message,
-      trailers,
-      parse,
-      unfold,
-      environment
-    )
-  }
 
   // index domain — delegated to the extracted IndexBackend module.
   private readonly indexBackend = new IndexBackend(
@@ -2560,116 +661,11 @@ export class BackendClient {
       this.repositoryMutateIndex(repositoryPath, paths, action)
   )
 
-  async repositoryResetIndex(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>
-  ): Promise<void> {
-    return this.indexBackend.repositoryResetIndex(repositoryPath, paths)
-  }
-
-  async repositoryUpdateIndex(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>,
-    forceRemove: boolean
-  ): Promise<void> {
-    return this.indexBackend.repositoryUpdateIndex(
-      repositoryPath,
-      paths,
-      forceRemove
-    )
-  }
-
-  async repositoryUnstageAll(repositoryPath: string): Promise<void> {
-    return this.indexBackend.repositoryUnstageAll(repositoryPath)
-  }
-
   private async repositoryClearIndex(
     repositoryPath: string,
     remove: boolean
   ): Promise<void> {
     return this.indexBackend.repositoryClearIndex(repositoryPath, remove)
-  }
-
-  async repositoryResetSubmodules(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>
-  ): Promise<void> {
-    return this.indexBackend.repositoryResetSubmodules(repositoryPath, paths)
-  }
-
-  async repositoryDiscardBatchPreview(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>
-  ): Promise<{
-    readonly basis: string
-    readonly files: ReadonlyArray<string>
-  }> {
-    return this.indexBackend.repositoryDiscardBatchPreview(
-      repositoryPath,
-      paths
-    )
-  }
-
-  async repositoryDiscardBatch(
-    repositoryPath: string,
-    paths: ReadonlyArray<string>,
-    basis: string
-  ): Promise<string> {
-    return this.indexBackend.repositoryDiscardBatch(
-      repositoryPath,
-      paths,
-      basis
-    )
-  }
-
-  async repositoryDiscardHistory(
-    repositoryPath: string
-  ): Promise<ReadonlyArray<IDiscardRecoveryRecord>> {
-    return this.indexBackend.repositoryDiscardHistory(repositoryPath)
-  }
-
-  async repositoryStageSelectedLines(
-    repositoryPath: string,
-    path: string,
-    basis: string,
-    lines: ReadonlyArray<number>
-  ): Promise<void> {
-    return this.indexBackend.repositoryStageSelectedLines(
-      repositoryPath,
-      path,
-      basis,
-      lines
-    )
-  }
-
-  async repositoryStageRenamedLines(
-    repositoryPath: string,
-    path: string,
-    originalPath: string,
-    basis: string,
-    lines: ReadonlyArray<number>,
-    preserveSource = false
-  ): Promise<void> {
-    return this.indexBackend.repositoryStageRenamedLines(
-      repositoryPath,
-      path,
-      originalPath,
-      basis,
-      lines,
-      preserveSource
-    )
-  }
-
-  async repositoryDiscardSelection(
-    repositoryPath: string,
-    path: string,
-    selection: { readonly basis: string; readonly lines: ReadonlyArray<number> }
-  ): Promise<string> {
-    return this.indexBackend.repositoryDiscardSelection(
-      repositoryPath,
-      path,
-      selection
-    )
   }
 
   async repositoryRemoveIndexAll(repositoryPath: string): Promise<void> {
@@ -2708,16 +704,6 @@ export class BackendClient {
     )
   }
 
-  async repositoryDeleteInitialHead(
-    repositoryPath: string,
-    expectedOid: string
-  ): Promise<void> {
-    return this.repositoryMutationBackend.repositoryDeleteInitialHead(
-      repositoryPath,
-      expectedOid
-    )
-  }
-
   private async repositoryMutateIndex(
     repositoryPath: string,
     paths: ReadonlyArray<string>,
@@ -2730,22 +716,6 @@ export class BackendClient {
     )
   }
 
-  async repositorySubmoduleStatus(repositoryPath: string): Promise<string> {
-    return this.repositoryMutationBackend.repositorySubmoduleStatus(
-      repositoryPath
-    )
-  }
-
-  async repositoryUpdateSubmodules(
-    repositoryPath: string,
-    allowFileProtocol: boolean
-  ): Promise<void> {
-    return this.repositoryMutationBackend.repositoryUpdateSubmodules(
-      repositoryPath,
-      allowFileProtocol
-    )
-  }
-
   // Merge domain — delegated to the extracted MergeBackend module.
   private readonly mergeBackend = new MergeBackend(
     () => this.transport,
@@ -2753,92 +723,6 @@ export class BackendClient {
     (repositoryPath, method, params, options) =>
       this.repositoryRead(repositoryPath, method, params, options)
   )
-
-  async repositoryMergeBase(
-    repositoryPath: string,
-    first: string,
-    second: string
-  ): Promise<string | null> {
-    return this.mergeBackend.repositoryMergeBase(repositoryPath, first, second)
-  }
-
-  async repositoryMergeTreePreview(
-    repositoryPath: string,
-    ours: string,
-    theirs: string
-  ): Promise<
-    | { readonly kind: 'clean' | 'invalid' }
-    | { readonly kind: 'conflicts'; readonly conflictedFiles: number }
-  > {
-    return this.mergeBackend.repositoryMergeTreePreview(
-      repositoryPath,
-      ours,
-      theirs
-    )
-  }
-
-  async finishRepositoryMergeCommit(repositoryPath: string): Promise<string> {
-    return this.mergeBackend.finishRepositoryMergeCommit(repositoryPath)
-  }
-
-  async abortRepositorySquashMerge(
-    repositoryPath: string,
-    expectedHead: string,
-    expectedBranch: string
-  ): Promise<void> {
-    return this.mergeBackend.abortRepositorySquashMerge(
-      repositoryPath,
-      expectedHead,
-      expectedBranch
-    )
-  }
-
-  async fastForwardRepositoryBranches(
-    repositoryPath: string,
-    branches: ReadonlyArray<{
-      readonly ref: string
-      readonly sha: string
-      readonly upstreamRef: string
-      readonly upstreamSha: string
-    }>,
-    recurseSubmodules: boolean
-  ): Promise<void> {
-    return this.mergeBackend.fastForwardRepositoryBranches(
-      repositoryPath,
-      branches,
-      recurseSubmodules
-    )
-  }
-
-  async startRepositoryMerge(
-    repositoryPath: string,
-    request: {
-      readonly source_ref: string
-      readonly source_head: string
-      readonly current_ref: string
-      readonly current_head: string
-      readonly squash: boolean
-      readonly no_verify: boolean
-    }
-  ): Promise<'complete' | 'conflict' | 'up_to_date'> {
-    return this.mergeBackend.startRepositoryMerge(repositoryPath, request)
-  }
-
-  async mutateRepositoryTag(
-    repositoryPath: string,
-    operation:
-      | {
-          readonly method: 'tag_create_annotated'
-          readonly name: string
-          readonly target: string
-        }
-      | { readonly method: 'tag_delete'; readonly name: string }
-  ): Promise<void> {
-    return this.refMutationBackend.mutateRepositoryTag(
-      repositoryPath,
-      operation
-    )
-  }
 
   // Branch-lifecycle domain — delegated to the extracted BranchBackend module.
   private readonly branchBackend = new BranchBackend(
@@ -2848,114 +732,6 @@ export class BackendClient {
       this.repositoryRead(repositoryPath, method, params, options)
   )
 
-  async createRepositoryBranch(
-    repositoryPath: string,
-    name: string,
-    startPoint: string | null,
-    noTrack: boolean
-  ): Promise<void> {
-    return this.branchBackend.createRepositoryBranch(
-      repositoryPath,
-      name,
-      startPoint,
-      noTrack
-    )
-  }
-
-  async previewRemoteBranchDeletion(
-    repositoryPath: string,
-    remote: string,
-    branch: string
-  ): Promise<IRemoteBranchDeletionReview> {
-    return this.branchBackend.previewRemoteBranchDeletion(
-      repositoryPath,
-      remote,
-      branch
-    )
-  }
-
-  async previewCombinedBranchDeletion(
-    repositoryPath: string,
-    name: string,
-    tip: string,
-    checkout: string | null,
-    remote: string,
-    branch: string
-  ): Promise<IRemoteBranchDeletionReview> {
-    return this.branchBackend.previewCombinedBranchDeletion(
-      repositoryPath,
-      name,
-      tip,
-      checkout,
-      remote,
-      branch
-    )
-  }
-
-  async applyRemoteBranchDeletion(
-    repositoryPath: string,
-    review: IRemoteBranchDeletionReview
-  ): Promise<IRemoteBranchDeletionResult> {
-    return this.branchBackend.applyRemoteBranchDeletion(repositoryPath, review)
-  }
-
-  async remoteBranchDeletionHistory(repositoryPath: string): Promise<
-    ReadonlyArray<{
-      readonly id: string
-      readonly reference: string
-      readonly phase: string
-      readonly endpoints: ReadonlyArray<{
-        readonly index: number
-        readonly destination: string
-        readonly displaySafe: boolean
-        readonly phase: string
-        readonly backupOid: string | null
-      }>
-    }>
-  > {
-    return this.branchBackend.remoteBranchDeletionHistory(repositoryPath)
-  }
-
-  async restoreRemoteBranchTip(
-    repositoryPath: string,
-    receiptId: string,
-    endpoint: number,
-    name: string
-  ): Promise<void> {
-    return this.branchBackend.restoreRemoteBranchTip(
-      repositoryPath,
-      receiptId,
-      endpoint,
-      name
-    )
-  }
-
-  async deleteRepositoryBranch(
-    repositoryPath: string,
-    name: string,
-    expectedTip: string
-  ): Promise<void> {
-    return this.branchBackend.deleteRepositoryBranch(
-      repositoryPath,
-      name,
-      expectedTip
-    )
-  }
-
-  async renameRepositoryBranch(
-    repositoryPath: string,
-    name: string,
-    newName: string,
-    expectedTip: string
-  ): Promise<void> {
-    return this.branchBackend.renameRepositoryBranch(
-      repositoryPath,
-      name,
-      newName,
-      expectedTip
-    )
-  }
-
   // Stash domain — delegated to the extracted StashBackend module.
   private readonly stashBackend = new StashBackend(
     () => this.transport,
@@ -2964,139 +740,12 @@ export class BackendClient {
       this.repositoryRead(repositoryPath, method, params, options)
   )
 
-  async repositoryStashChanges(
-    repositoryPath: string,
-    oid: string
-  ): Promise<string> {
-    return this.stashBackend.repositoryStashChanges(repositoryPath, oid)
-  }
-
-  async saveDesktopStash(
-    repositoryPath: string,
-    branch: string
-  ): Promise<boolean> {
-    return this.stashBackend.saveDesktopStash(repositoryPath, branch)
-  }
-
-  async mutateDesktopStash(
-    repositoryPath: string,
-    oid: string,
-    action: 'pop' | 'drop'
-  ): Promise<void> {
-    return this.stashBackend.mutateDesktopStash(repositoryPath, oid, action)
-  }
-
-  async repositoryBlobSnapshot(
-    repositoryPath: string,
-    revision: string,
-    path: string
-  ): Promise<Uint8Array | null | 'unsupported'> {
-    return this.blobBackend.repositoryBlobSnapshot(
-      repositoryPath,
-      revision,
-      path
-    )
-  }
-
-  async repositoryBlobPrefix(
-    repositoryPath: string,
-    revision: string,
-    path: string,
-    length: number
-  ): Promise<string | null> {
-    return this.blobBackend.repositoryBlobPrefix(
-      repositoryPath,
-      revision,
-      path,
-      length
-    )
-  }
-
-  async repositoryBlobChunk(
-    repositoryPath: string,
-    revision: string,
-    path: string,
-    offset: number,
-    length: number,
-    expectedOid: string | null
-  ): Promise<{ oid: string; size: number; data: string } | null> {
-    return this.blobBackend.repositoryBlobChunk(
-      repositoryPath,
-      revision,
-      path,
-      offset,
-      length,
-      expectedOid
-    )
-  }
-
   // Discard-recovery domain — delegated to the extracted DiscardRecoveryBackend module.
   private readonly discardRecoveryBackend = new DiscardRecoveryBackend(
     (repositoryPath, method, params) =>
       this.repositoryRendererRequest(repositoryPath, method, params)
   )
 
-  async repositoryWorkingDiff(
-    repositoryPath: string,
-    path: string
-  ): Promise<ICopilotCommitDiff> {
-    return this.discardRecoveryBackend.repositoryWorkingDiff(
-      repositoryPath,
-      path
-    )
-  }
-
-  async undoRepositoryDiscard(
-    repositoryPath: string,
-    undoId: string
-  ): Promise<void> {
-    return this.discardRecoveryBackend.undoRepositoryDiscard(
-      repositoryPath,
-      undoId
-    )
-  }
-
-  async forgetRepositoryDiscard(
-    repositoryPath: string,
-    undoId: string
-  ): Promise<void> {
-    return this.discardRecoveryBackend.forgetRepositoryDiscard(
-      repositoryPath,
-      undoId
-    )
-  }
-
-  /** Complete an existing merge or squash with Git's prepared message. */
-  /** Abort a squash only if the reviewed branch and tip are still current. */
-  /** Refresh a named remote's HEAD after reviewing its configuration and refs. */
-  /** Pull a reviewed remote once; a failed invocation must never be retried automatically. */
-  /** Fetch a named remote after reviewing its configuration and repository state. */
-  /** Push a reviewed branch and selected tags using the repository's assigned account. */
-  /** Fast-forward reviewed local tracking branches without rewriting FETCH_HEAD. */
-  /** Reset HEAD to a reviewed commit using a destructive mode owned by Rust. */
-  async resetRepository(
-    repositoryPath: string,
-    target: string,
-    mode: 'hard' | 'soft'
-  ): Promise<void> {
-    return this.refMutationBackend.resetRepository(repositoryPath, target, mode)
-  }
-
-  /** Reset HEAD and the index after reviewing the exact current repository state. */
-  async mixedResetRepository(
-    repositoryPath: string,
-    request: {
-      readonly target: string
-      readonly head: string
-      readonly branch: string | null
-      readonly undo: boolean
-    }
-  ): Promise<void> {
-    return this.refMutationBackend.mixedResetRepository(repositoryPath, request)
-  }
-
-  /** Start a reviewed merge without replaying an uncertain result. */
-  /** Run a renderer-generated interactive rebase program on the host. */
   // Rebase domain — delegated to the extracted RebaseBackend module.
   private readonly rebaseBackend = new RebaseBackend(
     () => this.transport,
@@ -3105,80 +754,6 @@ export class BackendClient {
       this.repositoryRead(repositoryPath, method, params, options)
   )
 
-  async repositoryRebaseInteractive(
-    repositoryPath: string,
-    request: {
-      readonly todo: string
-      readonly retained_commit: string | null
-      readonly expected_head: string
-      readonly no_verify: boolean
-      readonly commit_message: string | null
-    },
-    onProgress?: (chunk: FetchProgressChunk) => void
-  ): Promise<{
-    readonly outcome: 'complete' | 'conflict' | 'up_to_date' | 'failed'
-    readonly code: number
-    readonly stdout: string
-    readonly stderr: string
-  }> {
-    return this.rebaseBackend.repositoryRebaseInteractive(
-      repositoryPath,
-      request,
-      onProgress
-    )
-  }
-
-  async startRepositoryRebase(
-    repositoryPath: string,
-    request: {
-      readonly base_ref: string
-      readonly base_head: string
-      readonly target_ref: string
-      readonly target_head: string
-      readonly current_head: string
-      readonly current_branch: string | null
-    },
-    onProgress?: (chunk: FetchProgressChunk) => void
-  ): Promise<'complete' | 'conflict' | 'up_to_date'> {
-    return this.rebaseBackend.startRepositoryRebase(
-      repositoryPath,
-      request,
-      onProgress
-    )
-  }
-
-  async continueRepositoryRebase(
-    repositoryPath: string,
-    expected: string,
-    empty: boolean,
-    noVerify: boolean,
-    onProgress?: (chunk: FetchProgressChunk) => void
-  ): Promise<'complete' | 'conflict'> {
-    return this.rebaseBackend.continueRepositoryRebase(
-      repositoryPath,
-      expected,
-      empty,
-      noVerify,
-      onProgress
-    )
-  }
-
-  async repositoryRebaseState(repositoryPath: string): Promise<{
-    readonly head: string
-    readonly backend: 'merge' | 'apply'
-    readonly progress: {
-      readonly original: string | null
-      readonly branch: string | null
-      readonly onto: string | null
-      readonly current: string | null
-      readonly total: string | null
-    } | null
-  } | null> {
-    return this.rebaseBackend.repositoryRebaseState(repositoryPath)
-  }
-
-  /** Start a reviewed rebase without replaying an uncertain result. */
-  /** Continue a reviewed rebase without replaying an uncertain result. */
   // Cherry-pick operation state and repository status domain.
   private readonly operationStateBackend = new OperationStateBackend(
     () => this.transport,
@@ -3186,118 +761,6 @@ export class BackendClient {
     (repositoryPath, method, params, options) =>
       this.repositoryRead(repositoryPath, method, params, options)
   )
-
-  /** Start a reviewed cherry-pick without replaying an uncertain result. */
-  async startRepositoryCherryPick(
-    repositoryPath: string,
-    commits: readonly string[],
-    expected: { readonly head: string; readonly branch: string | null },
-    onProgress?: (chunk: FetchProgressChunk) => void
-  ): Promise<'complete' | 'conflict'> {
-    return this.operationStateBackend.startRepositoryCherryPick(
-      repositoryPath,
-      commits,
-      expected,
-      onProgress
-    )
-  }
-
-  /** Continue a reviewed cherry-pick without replaying an uncertain result. */
-  async continueRepositoryCherryPick(
-    repositoryPath: string,
-    expected: string,
-    empty: boolean,
-    onProgress?: (chunk: FetchProgressChunk) => void
-  ): Promise<'complete' | 'conflict'> {
-    return this.operationStateBackend.continueRepositoryCherryPick(
-      repositoryPath,
-      expected,
-      empty,
-      onProgress
-    )
-  }
-
-  /** Abort only the named in-progress Git operation; never replay an uncertain result. */
-  async abortRepositoryGitOperation(
-    repositoryPath: string,
-    kind: 'merge' | 'rebase' | 'cherry_pick'
-  ): Promise<void> {
-    return this.operationStateBackend.abortRepositoryGitOperation(
-      repositoryPath,
-      kind
-    )
-  }
-
-  /** Read the active cherry-pick sequencer from its repository-owned Git directory. */
-  async repositoryCherryPickState(repositoryPath: string): Promise<{
-    readonly head: string
-    readonly sequence: {
-      readonly head: string
-      readonly abortSafety: string
-      readonly todo: string
-    } | null
-  } | null> {
-    return this.operationStateBackend.repositoryCherryPickState(repositoryPath)
-  }
-
-  async repositoryLastFetch(
-    repositoryPath: string
-  ): Promise<
-    | { readonly kind: 'empty' | 'unavailable' }
-    | { readonly kind: 'fetched'; readonly time: number }
-  > {
-    return this.operationStateBackend.repositoryLastFetch(repositoryPath)
-  }
-
-  async repositoryStatusContext(
-    repositoryPath: string,
-    creation = false
-  ): Promise<{
-    readonly mergeHeadFound: boolean
-    readonly squashMsgFound: boolean
-    readonly isCherryPickingHeadFound: boolean
-    readonly rebaseInternalState: {
-      readonly originalBranchTip: string
-      readonly targetBranch: string
-      readonly baseBranchTip: string
-    } | null
-  }> {
-    return this.operationStateBackend.repositoryStatusContext(
-      repositoryPath,
-      creation
-    )
-  }
-
-  async repositoryConflictDetails(
-    repositoryPath: string,
-    kind: 'merge' | 'rebase' | 'working',
-    creation = false
-  ): Promise<{
-    readonly check: string
-    readonly numstat: string
-    readonly attributes: string
-  }> {
-    return this.operationStateBackend.repositoryConflictDetails(
-      repositoryPath,
-      kind,
-      creation
-    )
-  }
-
-  /** Fetch byte-preserving status records for one explicit repository. */
-  async detailedRepositoryStatus(
-    repositoryPath: string,
-    includeUntracked = true,
-    options: BackendRequestOptions = {},
-    creation = false
-  ): Promise<ReadonlyArray<DetailedStatusRecord>> {
-    return this.operationStateBackend.detailedRepositoryStatus(
-      repositoryPath,
-      includeUntracked,
-      options,
-      creation
-    )
-  }
 
   // ---------------------------------------------------------------------------
   // Copilot — typed operations exposed by the Rust service. The existing
@@ -3329,94 +792,117 @@ export class BackendClient {
       this.repositoryCopilot(repositoryPath, method, params, options)
   )
 
-  async copilotProbe(runtimeRoot?: string): Promise<{
-    available: boolean
-    reason: string
-    runtime_path: string | null
-    sdk_version: string
-    min_protocol_version: number
-  }> {
-    return this.copilotBackend.copilotProbe(runtimeRoot)
-  }
-
-  async copilotListModels(
-    account: ICopilotAccount
-  ): Promise<ReadonlyArray<Record<string, unknown>>> {
-    return this.copilotBackend.copilotListModels(account)
-  }
-
-  async copilotQuotaSnapshots(
-    account: ICopilotAccount
-  ): Promise<Record<string, Record<string, unknown>>> {
-    return this.copilotBackend.copilotQuotaSnapshots(account)
-  }
-
-  copilotCreateSession(
-    opts: {
-      model?: string
-      reasoning_effort?: string
-      system_message?: string
-      account?: ICopilotAccount
-      provider?: ICopilotCommitOptions['provider']
-    } = {},
-    requestOptions: BackendRequestOptions = {}
-  ): Promise<{ id: string; connection_id: string; model: string }> {
-    return this.copilotBackend.copilotCreateSession(opts, requestOptions)
-  }
-
-  copilotSendMessage(
-    sessionId: string,
-    message: string,
-    opts: BackendRequestOptions & { readonly timeout_ms?: number } = {}
-  ): Promise<{ content: string; session_id: string }> {
-    return this.copilotBackend.copilotSendMessage(sessionId, message, opts)
-  }
-
-  copilotCloseSession(
-    sessionId: string,
-    opts: BackendRequestOptions = {}
-  ): Promise<{ closed: boolean }> {
-    return this.copilotBackend.copilotCloseSession(sessionId, opts)
-  }
-
-  copilotCommitDiffDetail(
-    path: BackendGitPath,
-    opts: BackendRequestOptions = {}
-  ): Promise<ICopilotCommitDiff> {
-    return this.copilotBackend.copilotCommitDiffDetail(path, opts)
-  }
-
-  async copilotCommitDiffForRepository(
-    repositoryPath: string,
-    path: BackendGitPath,
-    options: BackendRequestOptions = {},
-    originalPath?: BackendGitPath
-  ): Promise<ICopilotCommitDiff> {
-    return this.copilotBackend.copilotCommitDiffForRepository(
-      repositoryPath,
-      path,
-      options,
-      originalPath
+  static {
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.hostIntegrationBackend,
+      hostIntegrationBackendMethods
     )
-  }
-
-  async copilotGenerateForRepository(
-    repositoryPath: string,
-    opts: ICopilotCommitOptions & { readonly account: ICopilotAccount },
-    options: BackendRequestOptions = {}
-  ): Promise<{ summary: string; description: string; basis: string }> {
-    return this.copilotBackend.copilotGenerateForRepository(
-      repositoryPath,
-      opts,
-      options
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.repositoryInfoBackend,
+      repositoryInfoBackendMethods
     )
-  }
-
-  copilotGenerateCommitMessage(
-    opts: ICopilotCommitOptions = {},
-    backendOpts: BackendRequestOptions = {}
-  ): Promise<{ summary: string; description: string; basis: string }> {
-    return this.copilotBackend.copilotGenerateCommitMessage(opts, backendOpts)
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.commitBackend,
+      commitBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.checkoutBackend,
+      checkoutBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.repositoryLifecycleBackend,
+      repositoryLifecycleBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.remoteBackend,
+      remoteBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.rendererBackend,
+      rendererBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.repositoryRefsBackend,
+      repositoryRefsBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.repositoryPathBackend,
+      repositoryPathBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.cloneBackend,
+      cloneBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.refMutationBackend,
+      refMutationBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.conflictResolutionBackend,
+      conflictResolutionBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.indexBackend,
+      indexBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.repositoryMutationBackend,
+      repositoryMutationBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.mergeBackend,
+      mergeBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.branchBackend,
+      branchBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.stashBackend,
+      stashBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.blobBackend,
+      blobBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.discardRecoveryBackend,
+      discardRecoveryBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.rebaseBackend,
+      rebaseBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.operationStateBackend,
+      operationStateBackendMethods
+    )
+    forwardMethods(
+      this.prototype,
+      (client: BackendClient) => client.copilotBackend,
+      copilotBackendMethods
+    )
   }
 }
 
