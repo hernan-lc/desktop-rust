@@ -1,45 +1,21 @@
-# Building and Packaging Desktop
+# Building and packaging
 
-This document outlines how Desktop is built and packaged.
+## Renderer
 
-## Vite
-
-GitHub Desktop uses Vite to transpile and bundle its application resources.
-The configuration files are found at the repository root:
-
- - `vite.config.ts` - the Rust-hosted renderer
- - `vite.highlighter.config.ts` - `highlighter.js`, the syntax-highlighting
-   worker
-
-Vite also handles these steps:
-
- - placeholders in source for platform-specific values are replaced, using
-   `app/app-info.ts` and the values of the platform the build is being performed
-   on
- - SCSS stylesheets under `app/styles/` are transpiled to CSS and emitted
- - source maps are generated to help with correlating runtime errors to the
-   corresponding TypeScript source
-
+Vite bundles the React renderer, highlighter worker, static assets, license
+metadata, emoji, gitignore templates, and license choices into `out/vite-dist`.
 Vite does not type-check; run `pnpm check:types` separately.
 
-The output is stored in `out/`, which is ignored in version control.
+The canonical application version is `app/package.json`. User-facing release
+entries are tracked in `changelog.json`.
 
-## `app/package.json`
-
-The `version` attribute in `app/package.json` is the canonical reference for
-the version number you see in the **About** view of GitHub Desktop.
-
-## `changelog.json`
-
-This file is used to track user-facing changes associated with each Desktop
-release. This can include new features, bug fixes, improvements or even removed
-features.
-
-## Rust packaging
+## Rust package
 
 `pnpm package` (`script/package-rust.ts`) is the only packaging path. It builds
-the Vite renderer, the browser-enabled CLI with the embedded renderer and the
-Wry desktop shell, then stages them with the Copilot runtime, license inventory
-(`meta/rust-dependencies.json`) and bundled resources into a package under
-`dist/`. This is a development package, not a signed installer; see
-`rust/MIGRATION.md` for what packaging does and does not yet cover.
+the renderer, browser-enabled CLI with embedded renderer, and Tao/Wry shell,
+then stages them with runtime resources and license inventory under `dist/`.
+
+`pnpm build:prod` creates optimized binaries and `pnpm start:prod` starts the
+staged package. These packages are relocatable development artifacts. Signing,
+notarization, production installers, update-channel ownership, and production
+OAuth verification remain release work.

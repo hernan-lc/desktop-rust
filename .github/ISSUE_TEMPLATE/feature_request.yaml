@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for submitting a feature request! This issue tracker is for [GitHub Desktop](https://desktop.github.com). Please search the issue tracker to see if there is an existing issue for the feature you are requesting. If you have a feature request for github.com please visit the [GitHub public feedback discussions repository](https://github.com/github/feedback/discussions).
+        Thanks for submitting a feature request! This issue tracker is for the [GitHub Desktop Rust fork](https://github.com/hernan-lc/desktop-rust). Please search existing issues first. Requests for github.com itself belong in [GitHub public feedback discussions](https://github.com/github/feedback/discussions).
   - type: textarea
     id: the-feature-request
     attributes:

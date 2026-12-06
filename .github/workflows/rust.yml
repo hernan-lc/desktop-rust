@@ -38,9 +38,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          submodules: recursive
-      - name: Verify submodules are present
-        run: git submodule update --init --recursive
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -83,7 +80,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          submodules: recursive
       - name: Install the mold linker
         run: |
           sudo apt-get install -y mold || {
@@ -117,9 +113,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          submodules: recursive
-      - name: Verify submodules are present
-        run: git submodule update --init --recursive
       - name: Install the mold linker
         run: |
           sudo apt-get install -y mold || {
@@ -153,7 +146,6 @@ jobs:
           cargo clippy --workspace --exclude desktop-app --all-targets --locked -- -D warnings
           cargo test --workspace --exclude desktop-app --locked
           DESKTOP_TEST_REQUIRE_COPILOT_RUNTIME=1 cargo test -p desktop-core installed_runtime_responds_to_handshake_and_ping_when_present --locked
-          cargo test -p desktop-native --test smoke_launch --locked
           cargo build --workspace --exclude desktop-app --locked
 
   integration-offline:
@@ -162,9 +154,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          submodules: recursive
-      - name: Verify submodules are present
-        run: git submodule update --init --recursive
       - name: Install the mold linker
         run: |
           sudo apt-get install -y mold || {
@@ -225,8 +214,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
       - name: Install Linux webview dependencies
         run: |
           sudo apt-get update
@@ -244,16 +231,13 @@ jobs:
           cache-on-failure: true
       - name: Build renderer before shell embedding
         run: |
-          git submodule update --init --recursive
           npm install --global pnpm@11.17.0
           pnpm install --frozen-lockfile --ignore-scripts
           pnpm vite:build
       - name: Compile native host (headless bridge)
         run: |
           cargo test --manifest-path vendor/printenvz/Cargo.toml --locked
-          cargo clippy -p desktop-native --features native --all-targets --locked -- -D warnings
-          cargo test -p desktop-core -p desktop-native --features desktop-native/native --locked
-          cargo build -p desktop-native --features native --locked
+          cargo test -p desktop-core --locked
       - name: Check desktop shell
         run: |
           cargo clippy -p desktop-app --all-targets --locked -- -D warnings
@@ -298,8 +282,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: recursive
       - name: Install Linux webview dependencies
         run: |
           sudo apt-get update

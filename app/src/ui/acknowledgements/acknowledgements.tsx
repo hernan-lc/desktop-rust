@@ -4,8 +4,8 @@ import { LinkButton } from '../lib/link-button'
 import { Dialog, DialogContent, DefaultDialogFooter } from '../dialog'
 import { readBundledTemplate } from '../add-repository/bundled-templates'
 
-const WebsiteURL = 'https://desktop.github.com'
-const RepositoryURL = 'https://github.com/desktop/desktop'
+const WebsiteURL = 'https://github.com/hernan-lc/desktop-rust'
+const RepositoryURL = 'https://github.com/hernan-lc/desktop-rust'
 
 interface IAcknowledgementsProps {
   /** The function to call when the dialog should be dismissed. */

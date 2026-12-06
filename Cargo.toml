@@ -3,7 +3,6 @@ members = [
     "rust/crates/core",
     "rust/crates/cli",
     "rust/crates/bridge",
-    "rust/crates/native",
     "rust/crates/desktop-app",
 ]
 default-members = ["rust/crates/core", "rust/crates/cli", "rust/crates/bridge"]

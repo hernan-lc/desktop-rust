@@ -1,31 +1,28 @@
-# Rust migration overview
+# Rust architecture and validation
 
-Linux is the validated target for the migration. Electron, Webpack, esbuild,
-the root npm lockfile, and the old ESLint/Prettier toolchain are out of the
-active build. Use [`../docs/migration/status.md`](../docs/migration/status.md)
-for current capability notes and [`../docs/migration/removals.md`](../docs/migration/removals.md)
-for the remaining compatibility gates. Run `pnpm migration:status` for live
-metrics rather than copying numbers into documents or pull requests.
+The migration away from Electron, Webpack, esbuild, nested npm lockfiles, and
+renderer-owned Node/Git execution is complete for the active development and
+test toolchain. Use `pnpm migration:status` for live metrics; do not copy
+changing numbers into docs or pull requests.
 
 ## Architecture
 
-- `app/` contains the React renderer, built by Vite into `out/vite-dist`.
-- `rust/crates/desktop-app` is the active Tao/Wry desktop shell.
-- `rust/crates/core` owns headless repository, Git, GitHub, credential, and
-  update domain logic.
-- `rust/crates/bridge` exposes authenticated loopback WebSocket/HTTP access.
-- `rust/crates/cli` provides `desktop-rs` and the test backend.
-- `rust/crates/native` is a legacy host retained only where compatibility or
-  platform evidence still requires it.
+- `app/` — React renderer built by Vite into `out/vite-dist`.
+- `rust/crates/desktop-app` — Tao/Wry desktop shell.
+- `rust/crates/core` — repository, Git, GitHub, credential, and update domain logic.
+- `rust/crates/bridge` — authenticated loopback WebSocket/HTTP access.
+- `rust/crates/cli` — `desktop-rs` and test backend.
 
-The Rust packaging path produces a relocatable development package. It is not
-yet a signed production installer and does not own a production update channel.
+Linux, Windows, and macOS CI launch the native webview smoke test. The smoke
+creates a real window, mounts React, and round-trips shell and backend RPC.
+Production signing, notarization, installers, updates, and OAuth verification
+are release work, not evidence that the migration is incomplete.
 
-## Verification toolchain
+## Toolchain
 
 - pnpm with `pnpm-lock.yaml`; install using `--frozen-lockfile --ignore-scripts`.
 - TypeScript 7 through `pnpm check:types` and `pnpm compile:script`.
-- oxlint through `pnpm lint`; Biome formatting through `pnpm format:check`.
+- oxlint and Biome through `pnpm lint` / `pnpm format:check`.
 - Vitest as the only TypeScript test runner.
 - Cargo fmt, clippy, and tests for Rust crates.
 
@@ -36,7 +33,7 @@ removal needs runtime evidence that the replacement preserves the workflow,
 including failure, cancellation, recovery, progress, and security behavior
 where applicable.
 
-## Routine Linux validation gate
+## Routine validation gate
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
@@ -44,7 +41,7 @@ pnpm lint
 pnpm check:types
 pnpm compile:script
 pnpm migration:check
-pnpm format:check
+pnpm architecture:check
 pnpm vite:build
 pnpm test
 pnpm test:script
@@ -62,5 +59,4 @@ cargo test -p desktop-app --locked
 ```
 
 For release validation use `pnpm build:prod` and `pnpm package`, then relocate
-and run the package outside the checkout. Linux/Xvfb is the current GUI
-evidence target; macOS and Windows are outside this branch's validation scope.
+and run the package outside the checkout.

@@ -44,7 +44,6 @@ First, create a fork of `desktop/desktop` and then clone the repository to your 
 For the Rust/Vite desktop, install the platform dependencies for Wry and run:
 
 ```sh
-git submodule update --init --recursive
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm start
 ```
@@ -92,5 +91,3 @@ You're almost there! Here's a couple of things we recommend you read next:
 
  - [Help Wanted](../../.github/CONTRIBUTING.md#help-wanted) - we've marked some
    tasks in the backlog that are ideal for external contributors
- - [Notes for Contributors](../process/notes-for-contributors.md) - some notes
-   for new contributors getting started

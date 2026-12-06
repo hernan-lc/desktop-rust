@@ -18,7 +18,6 @@
       "!rust/crates/core/src/repo_rules/re2js.js",
       "!**/coverage/**",
       "!playwright-videos/**",
-      "!.github/workflows/issue-triage.lock.yml",
       "!app/styles/ui/_dialog.scss"
     ]
   },
@@ -54,12 +53,6 @@
         "formatter": {
           "quoteStyle": "single"
         }
-      }
-    },
-    {
-      "includes": [".github/workflows/issue-triage.lock.yml"],
-      "formatter": {
-        "enabled": false
       }
     }
   ],

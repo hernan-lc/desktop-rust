@@ -160,7 +160,7 @@ export function showTestUI(
     case 'test-prioritized-update-banner':
       return showFakeUpdateBanner({
         isPriority: true,
-        priorityInfoUrl: 'https://desktop.github.com',
+        priorityInfoUrl: 'https://github.com/hernan-lc/desktop-rust',
       })
     case 'test-update-existing-git-lfs-filters':
       return dispatcher.showPopup({ type: PopupType.LFSAttributeMismatch })
