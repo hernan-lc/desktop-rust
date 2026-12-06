@@ -1,0 +1,338 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusConflictKind {
+    Merge,
+    Rebase,
+    Working,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitIdentityRole {
+    Author,
+    Committer,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CommandOutput {
+    pub code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FileChange {
+    /// Display only; operations should send `path`, which preserves exact bytes.
+    pub display_path: String,
+    pub path: GitPath,
+    pub original_path: Option<GitPath>,
+    pub index: char,
+    pub worktree: char,
+    pub conflicted: bool,
+    pub size: Option<u64>,
+    pub modified_ns: Option<u128>,
+}
+
+/// One porcelain-v2 record. Paths and branch header values retain Git's bytes.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DetailedStatusRecord {
+    Header {
+        value: GitPath,
+    },
+    Entry {
+        entry_kind: char,
+        status_code: String,
+        submodule_status_code: String,
+        path: GitPath,
+        old_path: Option<GitPath>,
+        rename_or_copy_score: Option<u16>,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct Snapshot {
+    pub root: String,
+    pub root_id: String,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub files: Vec<FileChange>,
+    pub branch_policy: Option<crate::BranchPermissions>,
+    pub default_branch: Option<crate::DefaultBranch>,
+    pub repository_context: crate::RepositoryContext,
+    pub repository_account: crate::RepositoryAccount,
+    pub upstream: Option<String>,
+    pub ahead: Option<u64>,
+    pub behind: Option<u64>,
+    pub operation: Option<crate::OperationState>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererRebaseStartRequest {
+    pub base_ref: String,
+    pub base_head: String,
+    pub target_ref: String,
+    pub target_head: String,
+    pub current_head: String,
+    pub current_branch: Option<String>,
+}
+
+/// A renderer-generated interactive rebase program. The host owns the temporary
+/// editor files so shell editor strings and renderer temporary paths leave the wire.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererInteractiveRebaseRequest {
+    pub todo: String,
+    pub retained_commit: Option<String>,
+    pub expected_head: String,
+    pub no_verify: bool,
+    pub commit_message: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererMergeStartRequest {
+    pub source_ref: String,
+    pub source_head: String,
+    pub current_ref: String,
+    pub current_head: String,
+    pub squash: bool,
+    pub no_verify: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RendererResetMode {
+    Hard,
+    Soft,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererMixedResetRequest {
+    pub target: String,
+    pub head: String,
+    pub branch: Option<String>,
+    pub undo: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererFastForwardRequest {
+    pub branches: Vec<RendererTrackingBranch>,
+    pub recurse_submodules: bool,
+}
+
+/// Proxy settings explicitly resolved for one remote operation. Values may
+/// contain credentials and must never appear in diagnostics.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererProxy {
+    #[serde(default)]
+    pub http: Option<String>,
+    #[serde(default)]
+    pub https: Option<String>,
+}
+
+impl RendererProxy {
+    pub(crate) fn validate(&self) -> anyhow::Result<()> {
+        for value in [&self.http, &self.https].into_iter().flatten() {
+            anyhow::ensure!(
+                !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control),
+                "Invalid proxy URL"
+            );
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for RendererProxy {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RendererProxy")
+            .field("http", &self.http.as_ref().map(|_| "<redacted>"))
+            .field("https", &self.https.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererFetchRequest {
+    pub remote: String,
+    pub expected_url: String,
+    pub recurse_submodules: bool,
+    #[serde(default)]
+    pub is_background_task: bool,
+    #[serde(default)]
+    pub report_progress: bool,
+    #[serde(default)]
+    pub expected_saml_owner: Option<String>,
+    #[serde(default)]
+    pub refspec: Option<String>,
+    #[serde(default)]
+    pub proxy: Option<RendererProxy>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererAssistedPush {
+    pub expected_tip: String,
+    pub remote_ref: String,
+    pub raw_push_url: String,
+    pub push_url_source: String,
+    /// Exact configured fetch URL used to prove the remote identity. The
+    /// request-level expected URL remains the effective push destination.
+    pub configured_url: String,
+    /// Renderer-owned inherited configuration plus the exact assisted remote pin.
+    pub config_parameters: String,
+}
+
+impl std::fmt::Debug for RendererAssistedPush {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RendererAssistedPush")
+            .field("expected_tip", &self.expected_tip)
+            .field("remote_ref", &self.remote_ref)
+            .field("raw_push_url", &"<redacted>")
+            .field("push_url_source", &self.push_url_source)
+            .field("configured_url", &"<redacted>")
+            .field("config_parameters", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererPushRequest {
+    /// Host certificates rechecked after renderer entry approval and before spawn.
+    #[serde(default)]
+    pub fence_ids: Vec<String>,
+    pub remote: String,
+    pub expected_url: String,
+    pub local_branch: String,
+    pub remote_branch: Option<String>,
+    pub tags: Vec<String>,
+    pub force_with_lease: bool,
+    pub no_verify: bool,
+    pub report_progress: bool,
+    pub require_hook_callbacks: bool,
+    #[serde(default)]
+    pub interactive_hook_decision: bool,
+    #[serde(default)]
+    pub proxy: Option<RendererProxy>,
+    /// An explicitly chosen stored GitHub account for a repository that cannot
+    /// yet resolve its saved assignment, such as a not-yet-registered tutorial
+    /// repository. Only the account identity crosses this boundary; the
+    /// credential broker opens the stored session natively.
+    #[serde(default)]
+    pub account: Option<crate::CloneAccount>,
+    #[serde(default)]
+    pub assisted: Option<RendererAssistedPush>,
+}
+
+impl std::fmt::Debug for RendererPushRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RendererPushRequest")
+            .field("remote", &self.remote)
+            .field("expected_url", &"<redacted>")
+            .field("local_branch", &self.local_branch)
+            .field("remote_branch", &self.remote_branch)
+            .field("tags", &self.tags)
+            .field("force_with_lease", &self.force_with_lease)
+            .field("no_verify", &self.no_verify)
+            .field("report_progress", &self.report_progress)
+            .field("require_hook_callbacks", &self.require_hook_callbacks)
+            .field("interactive_hook_decision", &self.interactive_hook_decision)
+            .field("proxy", &self.proxy)
+            .field("account", &self.account)
+            .field("assisted", &self.assisted)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for RendererFetchRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RendererFetchRequest")
+            .field("remote", &self.remote)
+            .field("expected_url", &"<redacted>")
+            .field("recurse_submodules", &self.recurse_submodules)
+            .field("is_background_task", &self.is_background_task)
+            .field("report_progress", &self.report_progress)
+            .field("expected_saml_owner", &self.expected_saml_owner)
+            .field("refspec", &self.refspec.as_ref().map(|_| "<redacted>"))
+            .field("proxy", &self.proxy)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RendererTrackingBranch {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub sha: String,
+    pub upstream_ref: String,
+    pub upstream_sha: String,
+}
+
+pub(super) fn history_limit() -> u16 {
+    30
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictChoice {
+    Ours,
+    Theirs,
+    Delete,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryKind {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+    Am,
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryAction {
+    Continue,
+    Abort,
+    Skip,
+    Quit,
+}
+
+pub(super) fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscardScope {
+    #[default]
+    AllChanges,
+    WorkingTree,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscardSelection {
+    pub basis: String,
+    pub lines: Vec<usize>,
+}
+
+/// Values match the shared upstream UncommittedChangesStrategy model.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum ChangesStrategy {
+    #[default]
+    AskForConfirmation,
+    StashOnCurrentBranch,
+    MoveToNewBranch,
+}
