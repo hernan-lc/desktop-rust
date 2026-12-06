@@ -879,18 +879,18 @@ mod tests {
             fs::read_to_string(f.target().join("child.pre-pull-backup/untracked")).unwrap(),
             "preserve me\n"
         );
+        let reported = git(
+            &f.target().join("child.pre-pull-backup"),
+            &["rev-parse", "--show-toplevel"],
+        );
         assert_eq!(
-            git(
-                &f.target().join("child.pre-pull-backup"),
-                &["rev-parse", "--show-toplevel"]
-            ),
+            crate::display_canonical(Path::new(&reported).canonicalize().unwrap()),
             crate::display_canonical(
                 f.target()
                     .join("child.pre-pull-backup")
                     .canonicalize()
                     .unwrap(),
             )
-            .to_string_lossy()
         );
     }
 
