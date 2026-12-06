@@ -331,50 +331,44 @@ impl Repository {
         let paths = self.submodule_transition_paths(remote).await?;
         let mut moved = Vec::new();
         for path in &paths {
-            let pair = match self.move_submodule_aside(path) {
-                Ok(pair) => pair,
+            match self.move_submodule_aside(path) {
+                Ok(pair) => moved.push(pair),
                 Err(error) => {
-                    // A multi-submodule recovery should not strand a subset in
-                    // the backup location when a later move cannot be made.
-                    for (source, backup, _) in moved.iter().rev() {
-                        let _ = std::fs::rename(backup, source);
-                    }
-                    return Err(error);
-                }
-            };
-            if let Some(gitdir) = &pair.2 {
-                let update_result = async {
-                    let worktree = relative_path(gitdir, &pair.1)
-                        .unwrap_or_else(|| pair.1.as_os_str().to_os_string());
-                    let mut command = args(&["--git-dir"]);
-                    command.push(gitdir.as_os_str().to_os_string());
-                    command.extend(args(&["config", "core.worktree"]));
-                    command.push(worktree);
-                    // The old core.worktree path is missing while it is being
-                    // retargeted. Give Git any existing directory merely so the
-                    // local config command can start; it performs no worktree
-                    // operation.
-                    let environment = std::collections::BTreeMap::from([(
-                        "GIT_WORK_TREE".to_owned(),
-                        Some(".".to_owned()),
-                    )]);
-                    let output = self.run_with_environment(&command, &environment).await?;
-                    ensure!(
-                        output.code == 0,
-                        "Unable to preserve submodule worktree metadata"
-                    );
-                    Ok::<(), anyhow::Error>(())
-                }
-                .await;
-                if let Err(error) = update_result {
-                    let _ = std::fs::rename(&pair.1, &pair.0);
+                    // No gitdir metadata has been retargeted yet, so restoring
+                    // the moved directories is safe if a later move fails.
                     for (source, backup, _) in moved.iter().rev() {
                         let _ = std::fs::rename(backup, source);
                     }
                     return Err(error);
                 }
             }
-            moved.push(pair);
+        }
+
+        // Only retarget metadata after every move succeeds. If a metadata
+        // update fails, the already preserved working copies are left in their
+        // backup locations rather than restoring them with inconsistent links.
+        for (_, backup, gitdir) in &moved {
+            if let Some(gitdir) = gitdir {
+                let worktree = relative_path(gitdir, backup)
+                    .unwrap_or_else(|| backup.as_os_str().to_os_string());
+                let mut command = args(&["--git-dir"]);
+                command.push(gitdir.as_os_str().to_os_string());
+                command.extend(args(&["config", "core.worktree"]));
+                command.push(worktree);
+                // The old core.worktree path is missing while it is being
+                // retargeted. Give Git any existing directory merely so the
+                // local config command can start; it performs no worktree
+                // operation.
+                let environment = std::collections::BTreeMap::from([(
+                    "GIT_WORK_TREE".to_owned(),
+                    Some(".".to_owned()),
+                )]);
+                let output = self.run_with_environment(&command, &environment).await?;
+                ensure!(
+                    output.code == 0,
+                    "Unable to preserve submodule worktree metadata"
+                );
+            }
         }
 
         // Fetch recursion treats any registered initialized submodule as a
