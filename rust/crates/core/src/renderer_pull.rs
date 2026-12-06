@@ -884,11 +884,13 @@ mod tests {
                 &f.target().join("child.pre-pull-backup"),
                 &["rev-parse", "--show-toplevel"]
             ),
-            f.target()
-                .join("child.pre-pull-backup")
-                .canonicalize()
-                .unwrap()
-                .to_string_lossy()
+            crate::display_canonical(
+                f.target()
+                    .join("child.pre-pull-backup")
+                    .canonicalize()
+                    .unwrap(),
+            )
+            .to_string_lossy()
         );
     }
 
