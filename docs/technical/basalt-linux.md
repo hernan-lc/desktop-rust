@@ -36,7 +36,9 @@ backend and render through the host X server.
 
 The first build compiles Hermes and React Native C++ code and can take tens of
 minutes. Build artifacts stay under `native/basalt-linux/.basalt` and are not
-committed.
+committed. Those artifacts are ABI-specific; delete that directory before
+rebuilding when switching between the host toolchain and the Ubuntu 24.04
+container.
 
 ## Build and run
 
