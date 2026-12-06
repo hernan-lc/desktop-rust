@@ -2,7 +2,9 @@
 //!
 //! Pull can update tracking refs, the index and the worktree even on failure.
 //! Never automatically retry a failed or cancelled invocation.
-use crate::{GitPath, RendererFetchRequest, Repository, args, process, validate_path};
+use crate::{
+    GitPath, RendererFetchRequest, Repository, args, os_from_bytes, process, validate_path,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -120,6 +122,37 @@ fn parse_ls_tree_entry(output: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     } else {
         Some((mode.to_vec(), kind.to_vec()))
     }
+}
+
+fn relative_path(from: &std::path::Path, to: &std::path::Path) -> Option<std::ffi::OsString> {
+    let from = std::fs::canonicalize(from).ok()?;
+    let to = std::fs::canonicalize(to).ok()?;
+    let from_components = from.components().collect::<Vec<_>>();
+    let to_components = to.components().collect::<Vec<_>>();
+    let mut common = 0;
+    while common < from_components.len()
+        && common < to_components.len()
+        && from_components[common] == to_components[common]
+    {
+        common += 1;
+    }
+    if common == 0 {
+        return None;
+    }
+    let mut relative = std::path::PathBuf::new();
+    for component in &from_components[common..] {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return None;
+        }
+        relative.push("..");
+    }
+    for component in &to_components[common..] {
+        relative.push(component.as_os_str());
+    }
+    if relative.as_os_str().is_empty() {
+        relative.push(".");
+    }
+    Some(relative.into_os_string())
 }
 
 impl Repository {
@@ -298,17 +331,50 @@ impl Repository {
         let paths = self.submodule_transition_paths(remote).await?;
         let mut moved = Vec::new();
         for path in &paths {
-            match self.move_submodule_aside(path) {
-                Ok(pair) => moved.push(pair),
+            let pair = match self.move_submodule_aside(path) {
+                Ok(pair) => pair,
                 Err(error) => {
                     // A multi-submodule recovery should not strand a subset in
                     // the backup location when a later move cannot be made.
-                    for (source, backup) in moved.iter().rev() {
+                    for (source, backup, _) in moved.iter().rev() {
+                        let _ = std::fs::rename(backup, source);
+                    }
+                    return Err(error);
+                }
+            };
+            if let Some(gitdir) = &pair.2 {
+                let update_result = async {
+                    let worktree = relative_path(gitdir, &pair.1)
+                        .unwrap_or_else(|| pair.1.as_os_str().to_os_string());
+                    let mut command = args(&["--git-dir"]);
+                    command.push(gitdir.as_os_str().to_os_string());
+                    command.extend(args(&["config", "core.worktree"]));
+                    command.push(worktree);
+                    // The old core.worktree path is missing while it is being
+                    // retargeted. Give Git any existing directory merely so the
+                    // local config command can start; it performs no worktree
+                    // operation.
+                    let environment = std::collections::BTreeMap::from([(
+                        "GIT_WORK_TREE".to_owned(),
+                        Some(".".to_owned()),
+                    )]);
+                    let output = self.run_with_environment(&command, &environment).await?;
+                    ensure!(
+                        output.code == 0,
+                        "Unable to preserve submodule worktree metadata"
+                    );
+                    Ok::<(), anyhow::Error>(())
+                }
+                .await;
+                if let Err(error) = update_result {
+                    let _ = std::fs::rename(&pair.1, &pair.0);
+                    for (source, backup, _) in moved.iter().rev() {
                         let _ = std::fs::rename(backup, source);
                     }
                     return Err(error);
                 }
             }
+            moved.push(pair);
         }
 
         // Fetch recursion treats any registered initialized submodule as a
@@ -338,7 +404,11 @@ impl Repository {
     fn move_submodule_aside(
         &self,
         path: &std::ffi::OsString,
-    ) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+    ) -> Result<(
+        std::path::PathBuf,
+        std::path::PathBuf,
+        Option<std::path::PathBuf>,
+    )> {
         let relative = std::path::Path::new(path);
         let mut cursor = self.path.clone();
         for component in relative.components() {
@@ -378,6 +448,31 @@ impl Repository {
             }
         }
         let backup = backup.context("could not find an unused submodule backup name")?;
+        let gitfile = source.join(".git");
+        let gitdir = if gitfile
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_file())
+        {
+            let contents = std::fs::read(&gitfile).context("read submodule gitdir link")?;
+            let raw = contents
+                .strip_prefix(b"gitdir: ")
+                .and_then(|line| line.split(|byte| *byte == b'\n').next())
+                .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+                .filter(|line| !line.is_empty())
+                .context("parse submodule gitdir link")?;
+            let raw = std::path::PathBuf::from(os_from_bytes(raw)?);
+            let gitdir = if raw.is_absolute() {
+                raw
+            } else {
+                source.join(raw)
+            };
+            Some(
+                std::fs::canonicalize(gitdir)
+                    .context("resolve submodule gitdir before preserving it")?,
+            )
+        } else {
+            None
+        };
         std::fs::rename(&source, &backup).with_context(|| {
             format!(
                 "move submodule {} aside as {}",
@@ -385,7 +480,7 @@ impl Repository {
                 backup.display()
             )
         })?;
-        Ok((source, backup))
+        Ok((source, backup, gitdir))
     }
 
     /// Execute one Git pull, preserving configured merge/rebase behavior.
@@ -1076,6 +1171,17 @@ mod tests {
         assert_eq!(
             fs::read_to_string(f.target().join("child.pre-pull-backup/untracked")).unwrap(),
             "preserve me\n"
+        );
+        assert_eq!(
+            git(
+                &f.target().join("child.pre-pull-backup"),
+                &["rev-parse", "--show-toplevel"]
+            ),
+            f.target()
+                .join("child.pre-pull-backup")
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
         );
     }
 
