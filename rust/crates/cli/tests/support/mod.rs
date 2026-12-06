@@ -169,3 +169,54 @@ impl Drop for Fixture {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
+
+pub fn path_text(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+pub fn checkout_fixture(diverge: bool) -> Fixture {
+    checkout_fixture_with_options(diverge, &[])
+}
+
+pub fn checkout_fixture_with_options(diverge: bool, options: &[&str]) -> Fixture {
+    let f = Fixture::with_options(options);
+    f.write("file", "base\n");
+    f.git(&["add", "--", "file"]);
+    f.git(&["commit", "-qm", "base"]);
+    f.git(&["switch", "-qc", "other"]);
+    if diverge {
+        f.write("file", "target\n");
+        f.git(&["add", "--", "file"]);
+        f.git(&["commit", "-qm", "target"]);
+    }
+    f.git(&["switch", "-q", "main"]);
+    f
+}
+
+pub fn reviewed_checkout(
+    f: &Fixture,
+    branch: &str,
+    strategy: &str,
+    options: Value,
+    success: bool,
+) -> Value {
+    let plan = f.rpc(json!({"method":"checkout_preview", "branch":branch}));
+    let mut request =
+        json!({"method":"checkout", "branch":branch, "strategy":strategy, "basis":plan["basis"]});
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(options.as_object().unwrap().clone());
+    f.request(request, success)
+}
+
+pub fn stash_selection(f: &Fixture, index: usize) -> Value {
+    let list = f.rpc(json!({"method":"stash_list"}));
+    json!({"oid":list["entries"][index]["oid"], "index":list["entries"][index]["index"], "basis":list["basis"]})
+}
+
+pub fn selected_stash_request(method: &str, selection: &Value) -> Value {
+    let mut request = selection.clone();
+    request["method"] = json!(method);
+    request
+}
