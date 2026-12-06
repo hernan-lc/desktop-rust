@@ -1,14 +1,8 @@
 // @vitest-environment node
-import {
-  execFileSync,
-  spawn,
-  spawnSync,
-  type ChildProcess,
-} from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import {
   mkdtemp,
   mkdir,
-  copyFile,
   readFile,
   readdir,
   rm,
@@ -17,18 +11,12 @@ import {
   unlink,
   symlink,
   rename,
-  open,
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { existsSync } from 'node:fs'
 import { createInterface } from 'node:readline'
-import { createRequire } from 'node:module'
-import { createServer, type Socket } from 'node:net'
-import { createSecureContext, TLSSocket } from 'node:tls'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { BackendClient } from '../../src/backend/client'
-import type { Repository } from '../../src/models/repository'
 import {
   getReviewedCopilotLines,
   getReviewedDiffLines,
@@ -41,31 +29,16 @@ import {
 } from '../../src/models/diff'
 import {
   AppFileStatusKind,
-  FileChange,
-  GitStatusEntry,
   WorkingDirectoryFileChange,
 } from '../../src/models/status'
-import { ManualConflictResolution } from '../../src/models/manual-conflict-resolution'
-import { MultiCommitOperationStepKind } from '../../src/models/multi-commit-operation'
+import {
+  bounded,
+  waitFor,
+  createBackendWebSocketHarness,
+  enabled,
+  JSDOM,
+} from '../helpers/backend-websocket-harness'
 
-const enabled = process.env.DESKTOP_TEST_BRIDGE === '1'
-const canSandboxXdgOpen =
-  process.platform === 'linux' &&
-  existsSync('/usr/bin/xdg-open') &&
-  spawnSync(
-    'unshare',
-    [
-      '--user',
-      '--map-root-user',
-      '--mount',
-      '--propagation',
-      'private',
-      'sh',
-      '-c',
-      'mount --bind /usr/bin/xdg-open /usr/bin/xdg-open',
-    ],
-    { stdio: 'ignore' }
-  ).status === 0
 const route = vi.hoisted(() => ({
   client: undefined as BackendClient | undefined,
 }))
@@ -77,2780 +50,31 @@ vi.mock('../../src/backend/client', async importOriginal => ({
     return route.client
   },
 }))
-interface IDom {
-  readonly window: Window & typeof globalThis & { close(): void }
-}
-const JSDOM = createRequire(import.meta.url)('jsdom').JSDOM as new (
-  html: string,
-  options: { url: string }
-) => IDom
-const clients: BackendClient[] = []
-const setupLocalStorage = globalThis.localStorage
-let server: ChildProcess | undefined
-let directory: string | undefined
-let dom: IDom | undefined
-
-async function bounded<T>(
-  promise: Promise<T>,
-  milliseconds = 10_000
-): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error('integration operation timed out')),
-          milliseconds
-        )
-      }),
-    ])
-  } finally {
-    if (timer) clearTimeout(timer)
-  }
-}
-
-async function waitFor(
-  predicate: () => boolean | Promise<boolean>
-): Promise<void> {
-  const deadline = Date.now() + 10_000
-  while (!(await predicate())) {
-    if (Date.now() >= deadline)
-      throw new Error('integration condition timed out')
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
-
-async function connectHooksShell(
-  cwd: string,
-  shell: string,
-  binary = path.resolve('rust/target/debug/desktop-rs')
-): Promise<BackendClient> {
-  server = spawn(
-    binary,
-    [
-      '--config',
-      path.join(cwd, 'registry.json'),
-      'serve',
-      '--empty',
-      '--port',
-      '0',
-    ],
-    {
-      env: {
-        ...process.env,
-        HOME: cwd,
-        SHELL: shell,
-        GIT_CONFIG_NOSYSTEM: '1',
-        GIT_CONFIG_GLOBAL: path.join(cwd, 'global-config'),
-      },
-      stdio: ['ignore', 'ignore', 'pipe'],
-    }
-  )
-  const lines = createInterface({ input: server.stderr! })
-  const line = await bounded(
-    new Promise<string>((resolve, reject) => {
-      lines.once('line', resolve)
-      server!.once('error', reject)
-      server!.once('exit', code =>
-        reject(new Error(`bridge exited before startup: ${code}`))
-      )
-    })
-  )
-  dom = new JSDOM('', {
-    url: line.slice(5),
-  })
-  vi.stubGlobal('window', dom.window)
-  vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-  vi.stubGlobal('WebSocket', dom.window.WebSocket)
-  vi.stubGlobal('location', dom.window.location)
-  const client = new BackendClient()
-  clients.push(client)
-  await bounded(client.waitReady())
-  return client
-}
-
-afterEach(async () => {
-  route.client = undefined
-  for (const value of clients.splice(0)) value.close()
-  dom?.window.close()
-  dom = undefined
-  if (server && server.exitCode === null && server.signalCode === null) {
-    const child = server
-    const exited = new Promise<void>(resolve =>
-      child.once('exit', () => resolve())
-    )
-    child.kill('SIGINT')
-    try {
-      await bounded(exited)
-    } catch {
-      child.kill('SIGKILL')
-      await bounded(exited)
-    }
-  }
-  server = undefined
-  vi.unstubAllGlobals()
-  Object.defineProperty(globalThis, 'localStorage', {
-    value: setupLocalStorage,
-    configurable: true,
-    writable: true,
-  })
-  if (directory) await rm(directory, { recursive: true, force: true })
-  directory = undefined
-})
+const { state } = createBackendWebSocketHarness(route)
 
 describe.skipIf(!enabled || process.platform === 'win32')(
   'real Rust WebSocket bridge',
   () => {
-    it('captures the hooks shell environment through the real bridge', async () => {
-      directory = await mkdtemp(
-        path.join(tmpdir(), 'desktop-shell-env-bridge-')
-      )
-      const client = await connectHooksShell(directory, '/bin/sh')
-      const result = await bounded(client.shellEnvironment(directory), 15_000)
-      expect(result.kind).toBe('success')
-      if (result.kind === 'success') {
-        const pathKey = Object.keys(result.env).find(
-          key => key.toLowerCase() === 'path'
-        )
-        expect(pathKey).toBeTruthy()
-      }
-    }, 20_000)
-
-    it('rejects valid shell output when the hooks shell exits unsuccessfully', async () => {
-      directory = await mkdtemp(
-        path.join(tmpdir(), 'desktop-shell-env-bridge-')
-      )
-      const shell = path.join(directory, 'hooks-shell')
-      await writeFile(
-        shell,
-        '#!/bin/sh\nprintf "%s\\n" "--printenvz--begin"\nprintf "PATH=/example\\0\\n"\nprintf "%s\\n" "--printenvz--end"\nexec 1>&-\nsleep 0.1\nexit 7\n',
-        { mode: 0o700 }
-      )
-      const client = await connectHooksShell(directory, shell)
-      await expect(bounded(client.shellEnvironment(directory))).rejects.toThrow(
-        'hooks shell exited unsuccessfully'
-      )
-    }, 20_000)
-
-    it('captures the hooks environment despite verbose shell diagnostics', async () => {
-      directory = await mkdtemp(
-        path.join(tmpdir(), 'desktop-shell-env-bridge-')
-      )
-      const shell = path.join(directory, 'hooks-shell')
-      await writeFile(
-        shell,
-        '#!/bin/sh\ni=0\nwhile [ "$i" -lt 4096 ]; do printf "%064d" "$i" >&2; i=$((i + 1)); done\nDESKTOP_HOOK_FIXTURE=ready\nexport DESKTOP_HOOK_FIXTURE\nexec /bin/sh -c "$2"\n',
-        { mode: 0o700 }
-      )
-      const client = await connectHooksShell(directory, shell)
-      const result = await bounded(client.shellEnvironment(directory))
-      expect(result.kind).toBe('success')
-      if (result.kind === 'success') {
-        expect(result.env.DESKTOP_HOOK_FIXTURE).toBe('ready')
-      }
-    }, 20_000)
-
-    const fishAvailable =
-      enabled &&
-      spawnSync('fish', ['--version'], { stdio: 'ignore' }).status === 0
-    it.skipIf(!fishAvailable)(
-      'captures the hooks shell environment from a Fish-quoted executable path',
-      async () => {
-        directory = await mkdtemp(
-          path.join(tmpdir(), 'desktop-shell-env-bridge-')
-        )
-        const executableDirectory = path.join(
-          directory,
-          String.raw`fish\\' desktop`
-        )
-        await mkdir(executableDirectory)
-        const binary = path.join(executableDirectory, 'desktop-rs')
-        await copyFile(path.resolve('rust/target/debug/desktop-rs'), binary)
-        const shell = path.join(directory, 'hooks-shell')
-        await writeFile(
-          shell,
-          '#!/bin/sh\nexport DESKTOP_HOOK_FIXTURE=fish\nexec fish --no-config "$@"\n',
-          { mode: 0o700 }
-        )
-        const client = await connectHooksShell(directory, shell, binary)
-        const result = await bounded(client.shellEnvironment(directory))
-        expect(result.kind).toBe('success')
-        if (result.kind === 'success') {
-          expect(result.env.DESKTOP_HOOK_FIXTURE).toBe('fish')
-        }
-      },
-      20_000
-    )
-
-    it.skipIf(process.platform !== 'linux')(
-      'uses system CA roots through a TLS proxy and rejects untrusted or mismatched certificates',
-      async () => {
-        directory = await mkdtemp(path.join(tmpdir(), 'desktop-release-tls-'))
-        const root = directory
-        const openssl = (args: string[]) =>
-          execFileSync('openssl', args, { cwd: root, stdio: 'ignore' })
-        openssl([
-          'req',
-          '-x509',
-          '-newkey',
-          'ec',
-          '-pkeyopt',
-          'ec_paramgen_curve:P-256',
-          '-nodes',
-          '-keyout',
-          'ca.key',
-          '-out',
-          'ca.pem',
-          '-days',
-          '1',
-          '-subj',
-          '/CN=Desktop Test CA',
-          '-addext',
-          'basicConstraints=critical,CA:TRUE',
-        ])
-        openssl([
-          'req',
-          '-new',
-          '-newkey',
-          'ec',
-          '-pkeyopt',
-          'ec_paramgen_curve:P-256',
-          '-nodes',
-          '-keyout',
-          'leaf.key',
-          '-out',
-          'leaf.csr',
-          '-subj',
-          '/CN=central.github.com',
-        ])
-        await writeFile(
-          path.join(root, 'extensions'),
-          'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:central.github.com\n'
-        )
-        openssl([
-          'x509',
-          '-req',
-          '-in',
-          'leaf.csr',
-          '-CA',
-          'ca.pem',
-          '-CAkey',
-          'ca.key',
-          '-CAcreateserial',
-          '-out',
-          'leaf.pem',
-          '-days',
-          '1',
-          '-extfile',
-          'extensions',
-        ])
-        openssl([
-          'req',
-          '-new',
-          '-newkey',
-          'ec',
-          '-pkeyopt',
-          'ec_paramgen_curve:P-256',
-          '-nodes',
-          '-keyout',
-          'wrong.key',
-          '-out',
-          'wrong.csr',
-          '-subj',
-          '/CN=wrong.example',
-        ])
-        await writeFile(
-          path.join(root, 'wrong-extensions'),
-          'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=DNS:wrong.example\n'
-        )
-        openssl([
-          'x509',
-          '-req',
-          '-in',
-          'wrong.csr',
-          '-CA',
-          'ca.pem',
-          '-CAkey',
-          'ca.key',
-          '-CAserial',
-          'ca.srl',
-          '-out',
-          'wrong.pem',
-          '-days',
-          '1',
-          '-extfile',
-          'wrong-extensions',
-        ])
-        await writeFile(path.join(root, 'empty.pem'), '')
-        const contexts = {
-          valid: createSecureContext({
-            key: await readFile(path.join(root, 'leaf.key')),
-            cert: await readFile(path.join(root, 'leaf.pem')),
-          }),
-          wrong: createSecureContext({
-            key: await readFile(path.join(root, 'wrong.key')),
-            cert: await readFile(path.join(root, 'wrong.pem')),
-          }),
-        }
-        let current: 'valid' | 'wrong' = 'valid'
-        const sockets = new Set<Socket>()
-        const requests: string[] = []
-        const routes: string[] = []
-        let releaseResponse: (() => void) | undefined
-        let activeTls: TLSSocket | undefined
-        const proxy = createServer(socket => {
-          sockets.add(socket)
-          socket.on('close', () => sockets.delete(socket))
-          socket.on('error', () => {})
-          let header = ''
-          const readConnect = (chunk: Buffer) => {
-            header += chunk.toString('latin1')
-            if (!header.includes('\r\n\r\n')) return
-            socket.removeListener('data', readConnect)
-            requests.push(header.split('\r\n')[0])
-            socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-            const tls = new TLSSocket(socket, {
-              isServer: true,
-              secureContext: contexts[current],
-            })
-            tls.on('error', () => {})
-            let innerRequest = ''
-            tls.on('data', chunk => {
-              innerRequest += chunk.toString('utf8')
-              if (!innerRequest.includes('\r\n\r\n')) return
-              routes.push(innerRequest.split('\r\n')[0])
-              activeTls = tls
-              const body = JSON.stringify([
-                {
-                  name: 'Fixture',
-                  notes: ['[Fixed] Example'],
-                  pub_date: '2025-01-01',
-                  version: '3.0.0',
-                },
-              ])
-              releaseResponse = () =>
-                tls.end(
-                  `HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`
-                )
-            })
-          }
-          socket.on('data', readConnect)
-        })
-        await new Promise<void>(resolve =>
-          proxy.listen(0, '127.0.0.1', resolve)
-        )
-        const address = proxy.address()
-        if (!address || typeof address === 'string')
-          throw new Error('Missing proxy address')
-        try {
-          for (const mode of [
-            'trusted',
-            'untrusted',
-            'wrong-host',
-            'cancel',
-            'concurrent',
-          ] as const) {
-            releaseResponse = undefined
-            activeTls = undefined
-            current = mode === 'wrong-host' ? 'wrong' : 'valid'
-            const env = Object.fromEntries(
-              Object.entries(process.env).filter(
-                ([key]) =>
-                  !key.startsWith('GIT_') &&
-                  !/^(https?_proxy|all_proxy|no_proxy|SSL_CERT_FILE|SSL_CERT_DIR)$/i.test(
-                    key
-                  )
-              )
-            )
-            server = spawn(
-              path.resolve('rust/target/debug/desktop-rs'),
-              [
-                '--config',
-                path.join(root, `${mode}.json`),
-                'serve',
-                '--empty',
-                '--port',
-                '0',
-              ],
-              {
-                env: {
-                  ...env,
-                  HOME: root,
-                  HTTPS_PROXY: `http://127.0.0.1:${address.port}`,
-                  SSL_CERT_FILE: path.join(
-                    root,
-                    mode === 'untrusted' ? 'empty.pem' : 'ca.pem'
-                  ),
-                  GIT_CONFIG_NOSYSTEM: '1',
-                },
-                stdio: ['ignore', 'ignore', 'pipe'],
-              }
-            )
-            const child = server
-            const lines = createInterface({ input: child.stderr! })
-            const line = await bounded(
-              new Promise<string>((resolve, reject) => {
-                lines.once('line', resolve)
-                child.once('error', reject)
-                child.once('exit', code =>
-                  reject(new Error(`bridge exited before startup: ${code}`))
-                )
-              })
-            )
-            dom = new JSDOM('', {
-              url: line.slice(5),
-            })
-            const bridgeSockets: WebSocket[] = []
-            const NativeSocket = dom.window.WebSocket
-            class TrackedSocket extends NativeSocket {
-              constructor(url: string | URL, protocols?: string | string[]) {
-                super(url, protocols)
-                bridgeSockets.push(this as unknown as WebSocket)
-              }
-            }
-            vi.stubGlobal('window', dom.window)
-            vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-            vi.stubGlobal('WebSocket', TrackedSocket)
-            vi.stubGlobal('location', dom.window.location)
-            const client = new BackendClient()
-            clients.push(client)
-            await bounded(client.waitReady())
-            if (
-              mode === 'trusted' ||
-              mode === 'cancel' ||
-              mode === 'concurrent'
-            ) {
-              const changelog = client.releaseChangelog(null, 1)
-              const second =
-                mode === 'concurrent'
-                  ? client.releaseChangelog(null, 1)
-                  : undefined
-              const cancelled =
-                mode === 'cancel'
-                  ? expect(changelog).rejects.toMatchObject({
-                      code: 'disconnected',
-                    })
-                  : undefined
-              await waitFor(() => releaseResponse !== undefined)
-              // The network request remains held at the proxy while the main
-              // connection processes an unrelated RPC.
-              await expect(
-                bounded(client.request('get_preferences', {}), 2_000)
-              ).resolves.toBeDefined()
-              if (mode !== 'cancel') {
-                const finishFirst = releaseResponse!
-                releaseResponse = undefined
-                finishFirst()
-                expect(await bounded(changelog)).toEqual([
-                  expect.objectContaining({ version: '3.0.0' }),
-                ])
-                if (second) {
-                  await waitFor(() => releaseResponse !== undefined)
-                  expect(bridgeSockets[1].readyState).toBe(WebSocket.OPEN)
-                  releaseResponse!()
-                  expect(await bounded(second)).toEqual([
-                    expect.objectContaining({ version: '3.0.0' }),
-                  ])
-                }
-              } else {
-                client.close()
-                await bounded(cancelled!)
-                await waitFor(() => activeTls?.destroyed === true)
-              }
-            } else
-              await expect(
-                bounded(client.releaseChangelog(null, 1))
-              ).rejects.toThrow('Unable to download release notes')
-            if (mode !== 'cancel') {
-              await waitFor(
-                () => bridgeSockets[1]?.readyState === WebSocket.CLOSED
-              )
-              expect(bridgeSockets[0].readyState).toBe(WebSocket.OPEN)
-            }
-            client.close()
-            expect(bridgeSockets).toHaveLength(2)
-            await waitFor(() =>
-              bridgeSockets.every(
-                socket => socket.readyState === WebSocket.CLOSED
-              )
-            )
-            dom.window.close()
-            dom = undefined
-            const exited = new Promise<void>(resolve =>
-              child.once('exit', () => resolve())
-            )
-            child.kill('SIGINT')
-            await bounded(exited)
-            server = undefined
-          }
-          expect(requests).toEqual(
-            Array(6).fill('CONNECT central.github.com:443 HTTP/1.1')
-          )
-          expect(routes).toEqual(
-            Array(4).fill(
-              'GET /deployments/desktop/desktop/changelog.json?limit=1 HTTP/1.1'
-            )
-          )
-        } finally {
-          for (const socket of sockets) socket.destroy()
-          await new Promise<void>(resolve => proxy.close(() => resolve()))
-        }
-      },
-      60_000
-    )
-
-    it.skipIf(process.env.DESKTOP_TEST_CHANGELOG_ONLINE !== '1')(
-      'retrieves the public release changelog through the real bridge',
-      async () => {
-        directory = await mkdtemp(path.join(tmpdir(), 'desktop-release-notes-'))
-        const env = Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
-        )
-        server = spawn(
-          path.resolve('rust/target/debug/desktop-rs'),
-          [
-            '--config',
-            path.join(directory, 'registry.json'),
-            'serve',
-            '--empty',
-            '--port',
-            '0',
-          ],
-          {
-            env: {
-              ...env,
-              HOME: directory,
-              GIT_CONFIG_NOSYSTEM: '1',
-              GIT_CONFIG_GLOBAL: path.join(directory, 'global-config'),
-            },
-            stdio: ['ignore', 'ignore', 'pipe'],
-          }
-        )
-        const lines = createInterface({ input: server.stderr! })
-        const line = await bounded(
-          new Promise<string>((resolve, reject) => {
-            const onLine = (candidate: string) => {
-              if (candidate.startsWith('Open ')) {
-                lines.off('line', onLine)
-                resolve(candidate)
-              }
-            }
-            lines.on('line', onLine)
-            server!.once('error', reject)
-            server!.once('exit', code =>
-              reject(new Error(`bridge exited before startup: ${code}`))
-            )
-          })
-        )
-        dom = new JSDOM('', {
-          url: line.slice(5),
-        })
-        vi.stubGlobal('window', dom.window)
-        vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-        vi.stubGlobal('WebSocket', dom.window.WebSocket)
-        vi.stubGlobal('location', dom.window.location)
-        const client = new BackendClient()
-        clients.push(client)
-        await bounded(client.waitReady())
-        const releases = await bounded(client.releaseChangelog(null, 1), 45_000)
-        expect(releases).toHaveLength(1)
-        expect(releases[0].version).toBeTruthy()
-        expect(Array.isArray(releases[0].notes)).toBe(true)
-        // Untrusted callers cannot supply a different URL to this operation.
-        await expect(
-          client.request('release_changelog', {
-            channel: null,
-            limit: 1,
-            url: 'http://127.0.0.1:1/',
-          })
-        ).rejects.toThrow()
-      },
-      60_000
-    )
-
-    it.each(['cancel', 'disconnect'])(
-      'stops a real clone child after %s',
-      async action => {
-        directory = await mkdtemp(path.join(tmpdir(), 'desktop-clone-stop-'))
-        const marker = path.join(directory, 'started')
-        const late = path.join(directory, 'late')
-        await writeFile(
-          path.join(directory, 'git'),
-          '#!/bin/sh\ntrap "" INT\nprintf started > "$CLONE_STARTED"\nsleep 5\nprintf late > "$CLONE_LATE"\n'
-        )
-        await chmod(path.join(directory, 'git'), 0o700)
-        server = spawn(
-          path.resolve('rust/target/debug/desktop-rs'),
-          [
-            '--config',
-            path.join(directory, 'registry.json'),
-            'serve',
-            '--empty',
-            '--port',
-            '0',
-          ],
-          {
-            env: {
-              ...process.env,
-              HOME: directory,
-              PATH: `${directory}${path.delimiter}${process.env.PATH}`,
-              CLONE_STARTED: marker,
-              CLONE_LATE: late,
-            },
-            stdio: ['ignore', 'ignore', 'pipe'],
-          }
-        )
-        const lines = createInterface({ input: server.stderr! })
-        const line = await bounded(
-          new Promise<string>((resolve, reject) => {
-            const onLine = (candidate: string) => {
-              if (candidate.startsWith('Open ')) {
-                lines.off('line', onLine)
-                resolve(candidate)
-              }
-            }
-            lines.on('line', onLine)
-            server!.once('error', reject)
-            server!.once('exit', code =>
-              reject(new Error(`bridge exited: ${code}`))
-            )
-          })
-        )
-        dom = new JSDOM('', {
-          url: line.slice(5),
-        })
-        const sockets: WebSocket[] = []
-        const NativeSocket = dom.window.WebSocket
-        class TrackedSocket extends NativeSocket {
-          constructor(url: string | URL, protocols?: string | string[]) {
-            super(url, protocols)
-            sockets.push(this as unknown as WebSocket)
-          }
-        }
-        vi.stubGlobal('window', dom.window)
-        vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-        vi.stubGlobal('WebSocket', TrackedSocket)
-        const client = new BackendClient()
-        clients.push(client)
-        await bounded(client.waitReady())
-        const controller = new AbortController()
-        const pending = client.request(
-          'clone_repository',
-          {
-            url: 'https://example.invalid/repo',
-            path: path.join(directory, 'repo'),
-          },
-          { signal: controller.signal }
-        )
-        const settled = vi.fn()
-        void pending.catch(settled)
-        const result = expect(pending).rejects.toMatchObject({
-          code: action === 'cancel' ? 'cancelled' : 'disconnected',
-          retryable: false,
-        })
-        await waitFor(() => existsSync(marker))
-        if (action === 'cancel') {
-          controller.abort()
-          await new Promise(resolve => setTimeout(resolve, 100))
-          expect(settled).not.toHaveBeenCalled()
-        } else sockets[0].close()
-        await bounded(result)
-        await new Promise(resolve => setTimeout(resolve, 5_500))
-        expect(existsSync(late)).toBe(false)
-      },
-      30_000
-    )
-
-    it('classifies clone destinations without selecting a repository', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-clone-status-'))
-      const env = Object.fromEntries(
-        Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
-      )
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: {
-            ...env,
-            HOME: directory,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: path.join(directory, 'global-config'),
-          },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      dom = new JSDOM('', {
-        url: line.slice(5),
-      })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      const empty = path.join(directory, 'empty directory')
-      const file = path.join(directory, 'file')
-      await mkdir(empty)
-      await writeFile(file, 'original')
-      await symlink(empty, path.join(directory, 'linked-empty'))
-      await symlink(
-        path.join(directory, 'absent'),
-        path.join(directory, 'dangling')
-      )
-      expect(
-        await client.cloneDestinationStatus(path.join(directory, 'absent'))
-      ).toBe('missing')
-      expect(
-        await client.cloneDestinationStatus(path.join(directory, 'dangling'))
-      ).toBe('dangling_symlink')
-      expect(
-        await client.cloneDestinationStatus(
-          path.join(directory, 'dangling/child')
-        )
-      ).toBe('dangling_symlink')
-      expect(await client.cloneDestinationStatus(empty)).toBe('empty')
-      expect(
-        await client.cloneDestinationStatus(
-          path.join(directory, 'linked-empty')
-        )
-      ).toBe('empty')
-      expect(await client.cloneDestinationStatus(file)).toBe('not_directory')
-      expect(
-        await client.cloneDestinationStatus(path.join(file, 'child'))
-      ).toBe('not_directory')
-      expect(await client.cloneDestinationStatus(directory)).toBe('not_empty')
-      const unreadable = path.join(directory, 'unreadable')
-      await mkdir(unreadable)
-      await chmod(unreadable, 0)
-      try {
-        const denied = await readdir(unreadable).then(
-          () => false,
-          () => true
-        )
-        if (denied)
-          expect(await client.cloneDestinationStatus(unreadable)).toBe(
-            'unreadable'
-          )
-      } finally {
-        await chmod(unreadable, 0o700)
-      }
-      await expect(client.cloneDestinationStatus('relative')).rejects.toThrow()
-      expect(await readFile(file, 'utf8')).toBe('original')
-    }, 60_000)
-
-    it.skipIf(!canSandboxXdgOpen)(
-      'reveals a saved repository without changing selection or trusting PATH',
-      async () => {
-        directory = await mkdtemp(path.join(tmpdir(), 'desktop-reveal-bridge-'))
-        const fixture = path.join(directory, 'opener-fixture')
-        const capture = path.join(directory, 'capture')
-        const fail = path.join(directory, 'fail')
-        const slow = path.join(directory, 'slow')
-        const started = path.join(directory, 'started')
-        const finished = path.join(directory, 'finished')
-        const environmentCapture = path.join(directory, 'opener-environment')
-        const bin = path.join(directory, 'untrusted-bin')
-        await mkdir(bin)
-        await writeFile(
-          path.join(bin, 'xdg-open'),
-          '#!/bin/sh\nprintf PATH > "$REVEAL_CAPTURE"\n'
-        )
-        await chmod(path.join(bin, 'xdg-open'), 0o700)
-        await writeFile(
-          fixture,
-          '#!/bin/sh\n[ ! -e "$REVEAL_FAIL" ] || exit 7\nprintf "%s\\n" "$1" > "$REVEAL_CAPTURE"\nprintf "%s\\n%s\\n" "$PATH" "${BROWSER-unset}" > "$REVEAL_ENV"\nif [ -e "$REVEAL_SLOW" ]; then printf started > "$REVEAL_STARTED"; sleep 1; printf finished > "$REVEAL_FINISHED"; fi\n'
-        )
-        await chmod(fixture, 0o700)
-        const env = Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
-        )
-        server = spawn(
-          'unshare',
-          [
-            '--user',
-            '--map-root-user',
-            '--mount',
-            '--propagation',
-            'private',
-            'sh',
-            '-c',
-            'mount --bind "$1" "$2" || exit; exec "$3" --config "$4" serve --empty --port 0',
-            'sh',
-            fixture,
-            '/usr/bin/xdg-open',
-            path.resolve('rust/target/debug/desktop-rs'),
-            path.join(directory, 'registry.json'),
-          ],
-          {
-            env: {
-              ...env,
-              HOME: directory,
-              GIT_CONFIG_NOSYSTEM: '1',
-              GIT_CONFIG_GLOBAL: path.join(directory, 'global-config'),
-              PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-              BROWSER: path.join(bin, 'xdg-open'),
-              REVEAL_CAPTURE: capture,
-              REVEAL_ENV: environmentCapture,
-              REVEAL_FAIL: fail,
-              REVEAL_SLOW: slow,
-              REVEAL_STARTED: started,
-              REVEAL_FINISHED: finished,
-            },
-            stdio: ['ignore', 'ignore', 'pipe'],
-          }
-        )
-        const lines = createInterface({ input: server.stderr! })
-        const line = await bounded(
-          new Promise<string>((resolve, reject) => {
-            const onLine = (candidate: string) => {
-              if (candidate.startsWith('Open ')) {
-                lines.off('line', onLine)
-                resolve(candidate)
-              }
-            }
-            lines.on('line', onLine)
-            server!.once('error', reject)
-            server!.once('exit', code =>
-              reject(new Error(`bridge exited before startup: ${code}`))
-            )
-          })
-        )
-        dom = new JSDOM('', {
-          url: line.slice(5),
-        })
-        vi.stubGlobal('window', dom.window)
-        vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-        vi.stubGlobal('WebSocket', dom.window.WebSocket)
-        vi.stubGlobal('location', dom.window.location)
-        const client = new BackendClient()
-        clients.push(client)
-        await bounded(client.waitReady())
-        const selected = path.join(directory, 'selected')
-        const other = path.join(directory, '-other ; $()')
-        const outside = path.join(directory, 'outside')
-        await client.initializeDesktopRepository(selected, 'main')
-        await client.initializeDesktopRepository(other, 'main')
-        await client.initializeDesktopRepository(outside, 'main')
-        await client.selectBrowserRepository(other)
-        await client.selectBrowserRepository(selected)
-        const alias = path.join(directory, 'other-alias')
-        const escaped = path.join(directory, 'outside-alias')
-        await symlink(other, alias)
-        await symlink(outside, escaped)
-        await client.revealRegisteredRepository(alias)
-        expect(await readFile(capture, 'utf8')).toBe(`${other}\n`)
-        expect(await readFile(environmentCapture, 'utf8')).toBe(
-          '/usr/bin:/bin\nunset\n'
-        )
-        expect(
-          await client.request('repository_binding', { path: selected })
-        ).toHaveProperty('root_id')
-        expect(
-          await client.request('repository_binding', { path: other })
-        ).toBeNull()
-        await expect(
-          client.revealRegisteredRepository(escaped)
-        ).rejects.toThrow('not saved')
-        await expect(
-          client.revealRegisteredRepository('relative')
-        ).rejects.toThrow('absolute')
-        await expect(
-          client.request('reveal_repository', {
-            repository_path: selected,
-            program: '/bin/sh',
-          })
-        ).rejects.toThrow()
-        await writeFile(fail, '')
-        await expect(
-          client.revealRegisteredRepository(selected)
-        ).rejects.toThrow('file manager')
-        await unlink(fail)
-        await writeFile(slow, '')
-        const controller = new AbortController()
-        const pending = client.revealRegisteredRepository(selected, {
-          signal: controller.signal,
-        })
-        const rejected = expect(pending).rejects.toMatchObject({
-          code: 'cancelled',
-          retryable: false,
-          message: expect.stringContaining('may have opened'),
-        })
-        await waitFor(() => existsSync(started))
-        controller.abort()
-        await rejected
-        await waitFor(() => existsSync(finished))
-      },
-      90_000
-    )
-
-    it.skipIf(process.platform !== 'linux' || !existsSync('/usr/bin/konsole'))(
-      'opens a saved contextual repository with the terminal bridge',
-      async () => {
-        directory = await mkdtemp(
-          path.join(tmpdir(), 'desktop-terminal-bridge-')
-        )
-        const fixture = path.join(directory, 'konsole-fixture')
-        const capture = path.join(directory, 'terminal-capture')
-        await writeFile(
-          fixture,
-          '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@" > "$DESKTOP_TERMINAL_CAPTURE"\n'
-        )
-        await chmod(fixture, 0o700)
-        const env = Object.fromEntries(
-          Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_'))
-        )
-        server = spawn(
-          'unshare',
-          [
-            '--user',
-            '--map-root-user',
-            '--mount',
-            '--propagation',
-            'private',
-            'sh',
-            '-c',
-            'mount --bind "$1" "$2" || exit; exec "$3" --config "$4" serve --empty --port 0',
-            'sh',
-            fixture,
-            '/usr/bin/konsole',
-            path.resolve('rust/target/debug/desktop-rs'),
-            path.join(directory, 'registry.json'),
-          ],
-          {
-            env: {
-              ...env,
-              HOME: directory,
-              GIT_CONFIG_NOSYSTEM: '1',
-              GIT_CONFIG_GLOBAL: path.join(directory, 'global-config'),
-              DESKTOP_TERMINAL_CAPTURE: capture,
-            },
-            stdio: ['ignore', 'ignore', 'pipe'],
-          }
-        )
-        const lines = createInterface({ input: server.stderr! })
-        const line = await bounded(
-          new Promise<string>((resolve, reject) => {
-            const onLine = (candidate: string) => {
-              if (candidate.startsWith('Open ')) {
-                lines.off('line', onLine)
-                resolve(candidate)
-              }
-            }
-            lines.on('line', onLine)
-            server!.once('error', reject)
-            server!.once('exit', code =>
-              reject(new Error(`bridge exited before startup: ${code}`))
-            )
-          })
-        )
-        dom = new JSDOM('', {
-          url: line.slice(5),
-        })
-        vi.stubGlobal('window', dom.window)
-        vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-        vi.stubGlobal('WebSocket', dom.window.WebSocket)
-        vi.stubGlobal('location', dom.window.location)
-        const client = new BackendClient()
-        clients.push(client)
-        await bounded(client.waitReady())
-        const repo = path.join(directory, 'repository')
-        const other = path.join(directory, 'other')
-        await client.initializeDesktopRepository(repo, 'main')
-        await client.initializeDesktopRepository(other, 'main')
-        const nested = path.join(other, 'nested ; dollar $()')
-        await mkdir(nested)
-        await client.selectBrowserRepository(other)
-        await client.selectBrowserRepository(repo)
-        const terminals = await client.availableRustTerminals()
-        await expect(
-          client.openRepositoryTerminal(repo, '/bin/sh', repo)
-        ).rejects.toThrow('Unknown terminal')
-        // A context-menu request for a different saved repository must not
-        // silently change the selected repository.
-        await expect(
-          client.openRepositoryTerminal(other, '/bin/sh', other)
-        ).rejects.toThrow('Unknown terminal')
-        expect(
-          await client.request('repository_binding', { path: repo })
-        ).toHaveProperty('root_id')
-        expect(
-          await client.request('repository_binding', { path: other })
-        ).toBeNull()
-        expect(terminals).toContainEqual({
-          name: 'Konsole',
-          path: '/usr/bin/konsole',
-        })
-        await expect(
-          client.openRepositoryTerminal(repo, 'Konsole', other)
-        ).rejects.toThrow()
-        await expect(
-          client.openRepositoryTerminal(repo, 'Konsole', 'relative')
-        ).rejects.toThrow()
-        await client.openRepositoryTerminal(other, 'Konsole', nested)
-        expect(await readFile(capture, 'utf8')).toBe(
-          `${nested}\n--workdir\n${nested}\n`
-        )
-        expect(
-          await client.request('repository_binding', { path: repo })
-        ).toHaveProperty('root_id')
-      },
-      90_000
-    )
-
-    it('discovers and launches a named editor with a confined repository file', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-editor-bridge-'))
-      const bin = path.join(directory, 'bin')
-      const capture = path.join(directory, 'editor-args')
-      await mkdir(bin)
-      await writeFile(
-        path.join(bin, 'code'),
-        '#!/bin/sh\nprintf "%s\\n" "$@" > "$EDITOR_CAPTURE"\n'
-      )
-      await chmod(path.join(bin, 'code'), 0o755)
-      const globalConfig = path.join(directory, 'git config')
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: {
-            ...process.env,
-            HOME: directory,
-            GIT_CONFIG_GLOBAL: globalConfig,
-            GIT_CONFIG_NOSYSTEM: '1',
-            PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-            EDITOR_CAPTURE: capture,
-          },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      dom = new JSDOM('', {
-        url: line.slice(5),
-      })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      await expect(
-        client.openGlobalGitConfigEditor('/bin/sh')
-      ).rejects.toThrow()
-      await expect(
-        client.openCustomGlobalGitConfigEditor({
-          program: path.join(bin, 'missing'),
-          args: ['%TARGET_PATH%'],
-          macosApp: false,
-        })
-      ).rejects.toThrow()
-      await expect(readFile(globalConfig)).rejects.toMatchObject({
-        code: 'ENOENT',
-      })
-      await expect(
-        client.request('open_global_git_config_editor', {
-          editor_name: 'Visual Studio Code',
-          path: '/etc/passwd',
-        })
-      ).rejects.toThrow()
-      await client.openGlobalGitConfigEditor('Visual Studio Code')
-      expect(await readFile(capture, 'utf8')).toBe(`--\n${globalConfig}\n`)
-      const repository = path.join(directory, 'repository')
-      await client.initializeDesktopRepository(repository, 'main')
-      await writeFile(path.join(repository, 'file with spaces.txt'), 'test')
-      await client.selectBrowserRepository(repository)
-      expect(await client.availableRustEditors()).toContainEqual({
-        editor: 'Visual Studio Code',
-        path: path.join(bin, 'code'),
-      })
-      await client.openNamedRepositoryEditor(
-        repository,
-        'file with spaces.txt',
-        'Visual Studio Code'
-      )
-      expect(await readFile(capture, 'utf8')).toBe(
-        `--\n${path.join(repository, 'file with spaces.txt')}\n`
-      )
-      await expect(
-        client.openNamedRepositoryEditor(
-          repository,
-          '../editor-args',
-          'Visual Studio Code'
-        )
-      ).rejects.toThrow()
-      await expect(
-        client.openNamedRepositoryEditor(
-          repository,
-          'file with spaces.txt',
-          '/bin/sh'
-        )
-      ).rejects.toThrow()
-
-      const custom = {
-        program: path.join(bin, 'code'),
-        args: ['literal {path}', '--file=%TARGET_PATH%', '$(touch injected)'],
-        macosApp: false,
-      }
-      expect(
-        await client.validateCustomIntegrationPath(custom.program)
-      ).toEqual({ isValid: true, bundleID: undefined })
-      await client.openCustomGlobalGitConfigEditor(custom)
-      expect(await readFile(capture, 'utf8')).toBe(
-        `literal {path}\n--file=${globalConfig}\n$(touch injected)\n`
-      )
-      await client.openCustomRepositoryEditor(
-        repository,
-        'file with spaces.txt',
-        custom
-      )
-      expect(await readFile(capture, 'utf8')).toBe(
-        `literal {path}\n--file=${path.join(repository, 'file with spaces.txt')}\n$(touch injected)\n`
-      )
-      await expect(
-        client.openCustomRepositoryEditor(repository, '../editor-args', custom)
-      ).rejects.toThrow()
-      await expect(
-        client.request('open_custom_editor', {
-          path: 'file with spaces.txt',
-          editor: {
-            program: custom.program,
-            args: custom.args,
-            macos_app: false,
-          },
-        })
-      ).rejects.toThrow('require a repository binding')
-      expect(existsSync(path.join(repository, 'injected'))).toBe(false)
-
-      const nested = path.join(repository, 'terminal directory')
-      await mkdir(nested)
-      await client.openCustomRepositoryTerminal(repository, nested, {
-        program: custom.program,
-        args: ['--open=%TARGET_PATH%', '$(touch terminal-injected)'],
-      })
-      expect(await readFile(capture, 'utf8')).toBe(
-        `--open=${nested}\n$(touch terminal-injected)\n`
-      )
-      await expect(
-        client.openCustomRepositoryTerminal(repository, directory, {
-          program: custom.program,
-          args: ['%TARGET_PATH%'],
-        })
-      ).rejects.toThrow()
-      expect(existsSync(path.join(repository, 'terminal-injected'))).toBe(false)
-    }, 90_000)
-
-    it('reads last fetch time from the selected repository', async () => {
-      directory = await mkdtemp(
-        path.join(tmpdir(), 'desktop-last-fetch-bridge-')
-      )
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      dom = new JSDOM('', {
-        url: line.slice(5),
-      })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      route.client = client
-      const repository = path.join(directory, 'repository')
-      const remote = path.join(directory, 'remote.git')
-      execFileSync('git', ['init', '--bare', '-q', remote])
-      await client.request('init_repository', { path: repository })
-      await client.selectBrowserRepository(repository)
-      await expect(client.repositoryLastFetch(repository)).resolves.toEqual({
-        kind: 'unavailable',
-      })
-      await writeFile(path.join(repository, '.git', 'FETCH_HEAD'), '')
-      await expect(client.repositoryLastFetch(repository)).resolves.toEqual({
-        kind: 'empty',
-      })
-      // Git writes FETCH_HEAD only after an actual remote reference is fetched.
-      execFileSync('git', [
-        '-C',
-        repository,
-        '-c',
-        'user.name=Test',
-        '-c',
-        'user.email=test@example.invalid',
-        '-c',
-        'commit.gpgsign=false',
-        'commit',
-        '--allow-empty',
-        '-qm',
-        'initial',
-      ])
-      execFileSync('git', [
-        '-C',
-        repository,
-        'push',
-        '-q',
-        remote,
-        'HEAD:refs/heads/main',
-      ])
-      execFileSync('git', [
-        '-C',
-        repository,
-        'fetch',
-        '-q',
-        remote,
-        'refs/heads/main',
-      ])
-      const fetched = await client.repositoryLastFetch(repository)
-      expect(fetched.kind).toBe('fetched')
-      if (fetched.kind === 'fetched')
-        expect(Math.abs(Date.now() - fetched.time)).toBeLessThan(30_000)
-    }, 90_000)
-
-    it('reads progress for a real apply-backend rebase conflict', async () => {
-      directory = await mkdtemp(
-        path.join(tmpdir(), 'desktop-apply-rebase-bridge-')
-      )
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      dom = new JSDOM('', {
-        url: line.slice(5),
-      })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      route.client = client
-      const repository = path.join(directory, 'repository')
-      await client.initializeDesktopRepository(repository, 'main')
-      const git = (args: string[]) =>
-        execFileSync('git', ['-C', repository, ...args], {
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            HOME: directory,
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_CONFIG_GLOBAL: path.join(directory!, 'empty-global-config'),
-          },
-          stdio: ['ignore', 'pipe', 'pipe'],
-        }).trim()
-      git(['config', 'user.name', 'Test'])
-      git(['config', 'user.email', 'test@example.invalid'])
-      git(['config', 'commit.gpgsign', 'false'])
-      await writeFile(path.join(repository, 'file'), 'base\n')
-      git(['add', '--', 'file'])
-      git(['commit', '-qm', 'base'])
-      git(['switch', '-qc', 'topic'])
-      await writeFile(path.join(repository, 'file'), 'topic\n')
-      git(['commit', '-qam', 'topic'])
-      const original = git(['rev-parse', 'HEAD'])
-      git(['switch', '-q', 'main'])
-      await writeFile(path.join(repository, 'file'), 'main\n')
-      git(['commit', '-qam', 'main'])
-      const onto = git(['rev-parse', 'HEAD'])
-      git(['switch', '-q', 'topic'])
-      expect(() => git(['rebase', '--apply', 'main'])).toThrow()
-      await client.selectBrowserRepository(repository)
-      await expect(client.repositoryRebaseState(repository)).resolves.toEqual({
-        head: original,
-        backend: 'apply',
-        progress: {
-          original: `${original}\n`,
-          branch: 'refs/heads/topic\n',
-          onto: `${onto}\n`,
-          current: '1\n',
-          total: '1\n',
-        },
-      })
-      await expect(
-        client.repositoryStatusContext(repository)
-      ).resolves.toMatchObject({
-        rebaseInternalState: {
-          originalBranchTip: original,
-          targetBranch: 'topic',
-          baseBranchTip: onto,
-        },
-      })
-      await writeFile(path.join(repository, 'file'), 'resolved\n')
-      git(['add', '--', 'file'])
-      await expect(
-        client.continueRepositoryRebase(repository, original, false, false)
-      ).rejects.toThrow()
-    }, 90_000)
-
-    it('reviews and recovers remote and combined branch deletions', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-delete-bridge-'))
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      dom = new JSDOM('', {
-        url: line.slice(5),
-      })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      route.client = client
-      const repository = path.join(directory, 'repository')
-      const first = path.join(directory, 'first.git')
-      const second = path.join(directory, 'second.git')
-      execFileSync('git', ['init', '--bare', '-q', first])
-      execFileSync('git', ['init', '--bare', '-q', second])
-      await client.request('init_repository', { path: repository })
-      await client.selectBrowserRepository(repository)
-      const git = (...args: string[]) =>
-        execFileSync('git', ['-C', repository, ...args], {
-          encoding: 'utf8',
-        }).trim()
-      git('config', 'user.name', 'Test')
-      git('config', 'user.email', 'test@example.invalid')
-      git('config', 'commit.gpgsign', 'false')
-      git('commit', '--allow-empty', '-qm', 'initial')
-      git('branch', '-m', 'main')
-      git('remote', 'add', 'origin', first)
-      git('remote', 'set-url', '--add', '--push', 'origin', first)
-      git('remote', 'set-url', '--add', '--push', 'origin', second)
-      for (const remote of [first, second])
-        git('push', '-q', remote, 'HEAD:refs/heads/topic')
-      const review = await client.previewRemoteBranchDeletion(
-        repository,
-        'origin',
-        'topic'
-      )
-      expect(review.endpoints).toHaveLength(2)
-      const { receipt } = await client.applyRemoteBranchDeletion(
-        repository,
-        review
-      )
-      git('config', '--unset-all', 'remote.origin.pushurl')
-      git(
-        'config',
-        '--add',
-        'remote.origin.pushurl',
-        path.join(directory, 'changed.git')
-      )
-      const history = await client.remoteBranchDeletionHistory(repository)
-      expect(
-        history
-          .find(record => record.id === receipt)
-          ?.endpoints.map(endpoint => endpoint.phase)
-      ).toEqual(['deleted', 'deleted'])
-      expect(
-        history
-          .find(record => record.id === receipt)
-          ?.endpoints.map(endpoint => endpoint.destination)
-      ).toEqual([
-        'Push destination 1 (URL hidden)',
-        'Push destination 2 (URL hidden)',
-      ])
-      await client.restoreRemoteBranchTip(
-        repository,
-        receipt,
-        0,
-        'recovered-topic'
-      )
-      expect(git('rev-parse', 'refs/heads/recovered-topic')).toBe(
-        git('rev-parse', 'HEAD')
-      )
-      git('config', '--unset-all', 'remote.origin.pushurl')
-      git('config', '--add', 'remote.origin.pushurl', first)
-      git('config', '--add', 'remote.origin.pushurl', second)
-      git('checkout', '-qb', 'feature')
-      const tip = git('rev-parse', 'HEAD')
-      for (const remote of [first, second])
-        git('push', '-q', remote, 'HEAD:refs/heads/feature')
-      git('config', 'branch.feature.remote', 'origin')
-      git('config', 'branch.feature.merge', 'refs/heads/feature')
-      const combined = await client.previewCombinedBranchDeletion(
-        repository,
-        'feature',
-        tip,
-        'main',
-        'origin',
-        'feature'
-      )
-      expect(combined.endpoints).toHaveLength(2)
-      await client.applyRemoteBranchDeletion(repository, combined)
-      expect(git('symbolic-ref', '--short', 'HEAD')).toBe('main')
-      expect(
-        spawnSync('git', [
-          '-C',
-          repository,
-          'show-ref',
-          '--verify',
-          '--quiet',
-          'refs/heads/feature',
-        ]).status
-      ).not.toBe(0)
-    }, 90_000)
-
-    it('reads bounded working images through the Rust bridge', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-image-bridge-'))
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      const sessionUrl = line.startsWith('Open ') ? line.slice(5) : ''
-      dom = new JSDOM('', { url: sessionUrl })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      route.client = client
-      const repository = path.join(directory, 'repository')
-      await client.request('init_repository', { path: repository })
-      await client.selectBrowserRepository(repository)
-      const git = (...args: string[]) =>
-        execFileSync(
-          'git',
-          ['-C', repository, '--literal-pathspecs', ...args],
-          {
-            encoding: 'utf8',
-            env: {
-              ...process.env,
-              HOME: directory,
-              GIT_CONFIG_NOSYSTEM: '1',
-              GIT_CONFIG_GLOBAL: path.join(directory!, 'empty-global-config'),
-            },
-            stdio: ['ignore', 'pipe', 'pipe'],
-          }
-        ).trim()
-      const conflictPath = '[conflict].txt'
-      git('config', 'user.name', 'Test')
-      git('config', 'user.email', 'test@example.invalid')
-      git('config', 'commit.gpgsign', 'false')
-      git('commit', '--allow-empty', '-qm', 'seed')
-      const seed = git('rev-parse', 'HEAD')
-      await writeFile(path.join(repository, conflictPath), 'base\n')
-      await writeFile(path.join(repository, 'large-delete.txt'), 'base\n')
-      await symlink('old-target', path.join(repository, 'conflict-link'))
-      git('add', '--', conflictPath, 'large-delete.txt', 'conflict-link')
-      git(
-        'update-index',
-        '--add',
-        '--cacheinfo',
-        '160000',
-        seed,
-        'conflict-submodule'
-      )
-      git('commit', '-qm', 'base')
-      git('switch', '-qc', 'topic')
-      await writeFile(path.join(repository, conflictPath), 'theirs\n')
-      git('rm', '-q', '--', 'large-delete.txt', 'conflict-link')
-      git('update-index', '--force-remove', '--', 'conflict-submodule')
-      git('commit', '-qam', 'topic')
-      git('switch', '-q', '-')
-      await writeFile(path.join(repository, conflictPath), 'ours\n')
-      await writeFile(path.join(repository, 'large-delete.txt'), 'ours\n')
-      await unlink(path.join(repository, 'conflict-link'))
-      await symlink('new-target', path.join(repository, 'conflict-link'))
-      git('add', '--', conflictPath, 'large-delete.txt', 'conflict-link')
-      git(
-        'update-index',
-        '--cacheinfo',
-        '160000',
-        git('rev-parse', 'HEAD'),
-        'conflict-submodule'
-      )
-      git('commit', '-qm', 'ours')
-      expect(() => git('merge', 'topic')).toThrow()
-      const imagePath = path.join(repository, '[a].PNG')
-      const bytes = Buffer.alloc(2 * 1024 * 1024 + 23, 0xab)
-      bytes[0] = 0
-      bytes[1] = 255
-      await writeFile(imagePath, bytes)
-      await writeFile(
-        path.join(repository, 'large-highlight.txt'),
-        'first line\n' + 'x'.repeat(1024 * 1024)
-      )
-      const { getFileContents } = await import(
-        '../../src/ui/diff/syntax-highlighting'
-      )
-      const highlightFile = new WorkingDirectoryFileChange(
-        'large-highlight.txt',
-        { kind: AppFileStatusKind.Untracked },
-        DiffSelection.fromInitialSelection(DiffSelectionType.All)
-      )
-      const highlighted = await getFileContents(
-        { path: repository } as Repository,
-        highlightFile
-      )
-      expect(highlighted.newContents[0]).toBe('first line')
-      expect(highlighted.newContents[1]).toHaveLength(
-        1024 * 1024 - 'first line\n'.length
-      )
-      expect(highlighted.canBeExpanded).toBe(false)
-      await symlink(
-        'large-highlight.txt',
-        path.join(repository, 'highlight-link.txt')
-      )
-      const linkedHighlight = await getFileContents(
-        { path: repository } as Repository,
-        new WorkingDirectoryFileChange(
-          'highlight-link.txt',
-          { kind: AppFileStatusKind.Untracked },
-          DiffSelection.fromInitialSelection(DiffSelectionType.All)
-        )
-      )
-      expect(linkedHighlight.newContents).toEqual(highlighted.newContents)
-      await symlink(
-        '/etc/passwd',
-        path.join(repository, 'highlight-outside.txt')
-      )
-      await expect(
-        client.repositoryReadSnapshot(repository, 'renderer_working_file', {
-          path: 'highlight-outside.txt',
-          max_bytes: 1024 * 1024,
-          prefix: true,
-        })
-      ).rejects.toThrow()
-      const binding = (await client.request('repository_binding', {
-        path: repository,
-      })) as { root_id: string }
-      const full = (await client.request(
-        'conflict_detail',
-        { path: conflictPath },
-        { repositoryId: binding.root_id }
-      )) as { basis: string }
-      const certificate = (await client.request(
-        'conflict_detail',
-        {
-          path: conflictPath,
-          max_working_bytes: 10_485_760,
-          certificate_only: true,
-        },
-        { repositoryId: binding.root_id }
-      )) as { basis: string; stages: Array<Record<string, unknown>> }
-      expect(certificate.basis).toBe(full.basis)
-      expect(
-        certificate.stages.every(
-          stage => Object.keys(stage).join(',') === 'stage'
-        )
-      ).toBe(true)
-      const { buildConflictContext } = await import(
-        '../../src/lib/copilot-conflict-context'
-      )
-      const context = await buildConflictContext('ours', 'theirs', repository, [
-        { path: conflictPath },
-        { path: '[a].PNG' },
-      ])
-      expect(context.files[0].hunks[0].oursContent).toBe('ours')
-      expect(context.files[0].conflictBasis).toMatch(/^[a-f0-9]{64}$/)
-      expect(context.files[1].skippedReason).toBe(
-        'Conflict changed or could not be read'
-      )
-      await expect(
-        client.repositoryReadSnapshot(repository, 'renderer_working_file', {
-          path: conflictPath,
-          max_bytes: 5,
-        })
-      ).rejects.toThrow()
-      const { getWorkingDirectoryImage } = await import(
-        '../../src/lib/git/diff'
-      )
-      const model = { path: repository } as Repository
-      const image = await getWorkingDirectoryImage(
-        model,
-        new FileChange('[a].PNG', { kind: AppFileStatusKind.Modified })
-      )
-      expect(Buffer.from(image.rawContents)).toEqual(bytes)
-      expect(image.contents).toBe(bytes.toString('base64'))
-      expect(image.mediaType).toBe('image/png')
-      await expect(
-        getWorkingDirectoryImage(
-          model,
-          new FileChange('missing.png', { kind: AppFileStatusKind.Modified })
-        )
-      ).rejects.toThrow()
-      await symlink('[a].PNG', path.join(repository, 'link.png'))
-      const linked = await getWorkingDirectoryImage(
-        model,
-        new FileChange('link.png', { kind: AppFileStatusKind.Modified })
-      )
-      expect(Buffer.from(linked.rawContents)).toEqual(bytes)
-      await symlink('/etc/passwd', path.join(repository, 'outside.png'))
-      await expect(
-        getWorkingDirectoryImage(
-          model,
-          new FileChange('outside.png', { kind: AppFileStatusKind.Modified })
-        )
-      ).rejects.toThrow()
-      const huge = await open(path.join(repository, 'huge.png'), 'w')
-      await huge.truncate(70_000_001)
-      await huge.close()
-      await expect(
-        getWorkingDirectoryImage(
-          model,
-          new FileChange('huge.png', { kind: AppFileStatusKind.Modified })
-        )
-      ).rejects.toThrow()
-      const largeConflict = await open(path.join(repository, conflictPath), 'a')
-      await largeConflict.truncate(10_485_761)
-      await largeConflict.close()
-      await expect(
-        client.request(
-          'conflict_detail',
-          {
-            path: conflictPath,
-            max_working_bytes: 10_485_760,
-            certificate_only: true,
-          },
-          { repositoryId: binding.root_id }
-        )
-      ).resolves.toEqual({ kind: 'too_large' })
-      const hugeContext = await buildConflictContext(
-        'ours',
-        'theirs',
-        repository,
-        [{ path: conflictPath }]
-      )
-      expect(hugeContext.files[0].skippedReason).toBe(
-        'File too large to resolve automatically'
-      )
-      const largeDelete = await open(
-        path.join(repository, 'large-delete.txt'),
-        'a'
-      )
-      await largeDelete.truncate(10_485_761)
-      await largeDelete.close()
-      const deletions = await buildConflictContext(
-        'ours',
-        'theirs',
-        repository,
-        [
-          { path: 'large-delete.txt', deletedSide: 'theirs' },
-          { path: 'conflict-link', deletedSide: 'theirs' },
-          { path: 'conflict-submodule', deletedSide: 'theirs' },
-        ]
-      )
-      for (const file of deletions.files) {
-        expect(file.deleteConflict).toEqual({ deletedSide: 'theirs' })
-        expect(file.conflictBasis).toMatch(/^[a-f0-9]{64}$/)
-        expect(file.rawContent).toBeUndefined()
-      }
-      const { reassembleResolutions } = await import(
-        '../../src/lib/copilot-conflict-resolution'
-      )
-      const suggestions = reassembleResolutions(
-        deletions.files.map(file => ({
-          path: file.path,
-          hunks: [],
-          reasoning: 'reviewed',
-          action:
-            file.path === 'conflict-submodule'
-              ? ('delete' as const)
-              : ('keep' as const),
-        })),
-        deletions.files
-      )
-      const manual = new Map<string, ManualConflictResolution>()
-      const files = deletions.files.map(
-        file =>
-          ({
-            path: file.path,
-            status: {
-              kind: AppFileStatusKind.Conflicted,
-              entry: {
-                us: GitStatusEntry.UpdatedButUnmerged,
-                them: GitStatusEntry.Deleted,
-              },
-            },
-          }) as WorkingDirectoryFileChange
-      )
-      const { AppStore } = await import('../../src/lib/stores/app-store')
-      const store = Object.create(AppStore.prototype)
-      store.repositoryStateCache = {
-        get: () => ({
-          multiCommitOperationState: {
-            copilotResolutions: suggestions,
-            step: {
-              kind: MultiCommitOperationStepKind.ShowCopilotConflicts,
-              conflictState: { manualResolutions: manual },
-            },
-          },
-          changesState: { workingDirectory: { files } },
-        }),
-      }
-      store.statsStore = { increment: vi.fn() }
-      store._updateManualConflictResolution = (
-        _repository: Repository,
-        path: string,
-        choice: ManualConflictResolution
-      ) => manual.set(path, choice)
-      await store.applyCopilotConflictResolutionsCore(model)
-      expect([...manual.entries()]).toEqual([
-        ['large-delete.txt', ManualConflictResolution.ours],
-        ['conflict-link', ManualConflictResolution.ours],
-        ['conflict-submodule', ManualConflictResolution.theirs],
-      ])
-      const { stageManualConflictResolution } = await import(
-        '../../src/lib/git/stage'
-      )
-      for (const file of files) {
-        const choice = manual.get(file.path)
-        if (choice === undefined)
-          throw new Error('Missing manual conflict choice')
-        await stageManualConflictResolution(model, file, choice)
-        expect(git('ls-files', '--unmerged', '--', file.path)).toBe('')
-      }
-      expect(git('ls-files', '--stage', '--', 'conflict-link')).toMatch(
-        /^120000 [a-f0-9]+ 0\t/
-      )
-      expect(git('ls-files', '--stage', '--', 'conflict-submodule')).toBe('')
-    }, 90_000)
-
-    it('reviews worktree lifecycle and relocates the selected saved record', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-worktree-bridge-'))
-      const registryPath = path.join(directory, 'registry.json')
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        ['--config', registryPath, 'serve', '--empty', '--port', '0'],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      const sessionUrl = line.startsWith('Open ') ? line.slice(5) : ''
-      dom = new JSDOM('', { url: sessionUrl })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      route.client = client
-      const main = path.join(directory, 'main')
-      const linked = path.join(directory, 'linked')
-      const moved = path.join(directory, 'moved')
-      await client.request('init_repository', { path: main })
-      await client.selectBrowserRepository(main)
-      const git = (...args: string[]) =>
-        execFileSync('git', ['-C', main, ...args], { encoding: 'utf8' }).trim()
-      git('config', 'user.name', 'Test')
-      git('config', 'user.email', 'test@example.invalid')
-      git('config', 'commit.gpgsign', 'false')
-      git('commit', '--allow-empty', '-qm', 'initial')
-      await client.mutateRepositoryWorktree(main, {
-        kind: 'add',
-        path: linked,
-        create_branch: 'feature',
-        commitish: null,
-      })
-      await client.selectBrowserRepository(linked)
-      const before = JSON.parse(await readFile(registryPath, 'utf8'))
-      const saved = before.records.find(
-        (entry: { path: string }) => entry.path === linked
-      )
-      expect(saved).toBeDefined()
-      await client.mutateRepositoryWorktree(linked, {
-        kind: 'move',
-        from: linked,
-        to: moved,
-      })
-      const after = JSON.parse(await readFile(registryPath, 'utf8'))
-      expect(
-        after.records.find((entry: { id: string }) => entry.id === saved.id)
-          .path
-      ).toBe(moved)
-      await client.selectBrowserRepository(main)
-      await writeFile(path.join(moved, 'untracked'), 'keep')
-      await expect(
-        client.mutateRepositoryWorktree(main, {
-          kind: 'remove',
-          path: moved,
-          force: false,
-        })
-      ).rejects.toMatchObject({ code: 'git_error' })
-      expect(await readFile(path.join(moved, 'untracked'), 'utf8')).toBe('keep')
-      await client.mutateRepositoryWorktree(main, {
-        kind: 'remove',
-        path: moved,
-        force: true,
-      })
-      await expect(
-        readFile(path.join(moved, 'untracked'))
-      ).rejects.toMatchObject({ code: 'ENOENT' })
-    }, 90_000)
-
-    it('renders comparison diffs through the Rust bridge', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-compare-bridge-'))
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      const sessionUrl = line.startsWith('Open ') ? line.slice(5) : ''
-      expect(sessionUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#token=/)
-      dom = new JSDOM('', { url: sessionUrl })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      route.client = client
-      const repository = path.join(directory, 'repository')
-      await client.request('init_repository', { path: repository })
-      await client.selectBrowserRepository(repository)
-      const git = (...args: string[]) =>
-        execFileSync('git', ['-C', repository, ...args], {
-          maxBuffer: 8 * 1024 * 1024,
-        })
-      git('config', 'user.name', 'Test')
-      git('config', 'user.email', 'test@example.invalid')
-      git('config', 'commit.gpgsign', 'false')
-      await writeFile(path.join(repository, '[a].txt'), 'first\n')
-      await writeFile(path.join(repository, 'a.txt'), 'unrelated\n')
-      await writeFile(
-        path.join(repository, 'old name.txt'),
-        'renamed content\n'
-      )
-      const binaryBlob = Buffer.alloc(1024 * 1024 + 3, Buffer.from([0, 255, 1]))
-      await writeFile(path.join(repository, 'binary.dat'), binaryBlob)
-      git('add', '--', '.')
-      git('commit', '-qm', 'first')
-      const first = git('rev-parse', 'HEAD').toString().trim()
-      await writeFile(
-        path.join(repository, '[a].txt'),
-        `${'a'.repeat(120)}\n`.repeat(1200)
-      )
-      await writeFile(path.join(repository, 'a.txt'), 'must not appear\n')
-      git('mv', 'old name.txt', 'new name.txt')
-      await writeFile(
-        path.join(repository, 'binary.dat'),
-        Buffer.from([0, 9, 8])
-      )
-      git('add', '--', '.')
-      git('commit', '-qm', 'second')
-      const last = git('rev-parse', 'HEAD').toString().trim()
-      const raw = await client.repositoryRendererCompareDiff(
-        repository,
-        first,
-        last,
-        true,
-        '[a].txt',
-        undefined,
-        false
-      )
-      expect(raw).not.toBeNull()
-      const expected = git(
-        'diff',
-        '--merge-base',
-        '--patch-with-raw',
-        '-z',
-        '--no-color',
-        '--end-of-options',
-        first,
-        last,
-        '--',
-        ':(literal)[a].txt'
-      )
-      expect(expected.length).toBeGreaterThan(65_536)
-      expect(Buffer.from(raw as Uint8Array)).toEqual(expected)
-      const changes = await client.repositoryRendererCompareChanges(
-        repository,
-        first,
-        last,
-        true
-      )
-      expect(Buffer.from(changes as Uint8Array)).toEqual(
-        git(
-          'diff',
-          '--merge-base',
-          '-C',
-          '-M',
-          '-z',
-          '--raw',
-          '--numstat',
-          '--end-of-options',
-          first,
-          last,
-          '--'
-        )
-      )
-      const rangeChanges = await client.repositoryRendererCompareChanges(
-        repository,
-        first,
-        last,
-        false
-      )
-      expect(Buffer.from(rangeChanges as Uint8Array)).toEqual(
-        git(
-          'diff',
-          '-C',
-          '-M',
-          '-z',
-          '--raw',
-          '--numstat',
-          '--end-of-options',
-          first,
-          last,
-          '--'
-        )
-      )
-      await expect(
-        client.repositoryRendererCompareChanges(
-          repository,
-          `${first}^`,
-          first,
-          false
-        )
-      ).resolves.toBeNull()
-      const {
-        getCommitRangeDiff,
-        getBranchMergeBaseChangedFiles,
-        getCommitRangeChangedFiles,
-      } = await import('../../src/lib/git/diff')
-      const model = { path: repository, gitHubRepository: null } as Repository
-      const { getBlobContents } = await import('../../src/lib/git/show')
-      expect(await getBlobContents(model, first, 'binary.dat')).toEqual(
-        binaryBlob
-      )
-      expect(
-        await client.repositoryBlobSnapshot(repository, first, 'missing')
-      ).toBeNull()
-      const listed = await getBranchMergeBaseChangedFiles(
-        model,
-        first,
-        last,
-        last
-      )
-      expect(
-        listed?.files.find(file => file.path === 'new name.txt')?.status
-      ).toMatchObject({
-        kind: AppFileStatusKind.Renamed,
-        oldPath: 'old name.txt',
-      })
-      expect(listed?.files.map(file => file.path)).toContain('binary.dat')
-      const firstCommit = await getCommitRangeChangedFiles(model, [first])
-      expect(firstCommit.files.map(file => file.path)).toContain('[a].txt')
-      const diff = await getCommitRangeDiff(
-        { path: repository, gitHubRepository: null } as Repository,
-        new FileChange('[a].txt', { kind: AppFileStatusKind.Modified }),
-        [first]
-      )
-      expect(diff.kind).toBe(DiffType.Text)
-      if (diff.kind === DiffType.Text) expect(diff.text).toContain('+first')
-      await expect(
-        client.repositoryRendererCompareDiff(
-          repository,
-          'missing-branch',
-          last,
-          true,
-          '[a].txt',
-          undefined,
-          false
-        )
-      ).rejects.toThrow()
-      await writeFile(
-        path.join(repository, '[a].txt'),
-        `${'x'.repeat(120)}\n`.repeat(20_000)
-      )
-      git('add', '--', '.')
-      git('commit', '-qm', 'large diff')
-      const large = git('rev-parse', 'HEAD').toString().trim()
-      const largeRaw = await client.repositoryRendererCompareDiff(
-        repository,
-        last,
-        large,
-        false,
-        '[a].txt',
-        undefined,
-        false
-      )
-      const largeExpected = git(
-        'diff',
-        '--patch-with-raw',
-        '-z',
-        '--no-color',
-        '--format=',
-        '--end-of-options',
-        last,
-        large,
-        '--',
-        ':(literal)[a].txt'
-      )
-      expect(largeExpected.length).toBeGreaterThan(2 * 1024 * 1024)
-      expect(Buffer.from(largeRaw as Uint8Array)).toEqual(largeExpected)
-      const commitRaw = await client.repositoryRendererCommitDiff(
-        repository,
-        large,
-        '[a].txt',
-        undefined,
-        false
-      )
-      const commitExpected = git(
-        '--literal-pathspecs',
-        'log',
-        '-m',
-        '-1',
-        '--first-parent',
-        '--patch-with-raw',
-        '--format=',
-        '-z',
-        '--no-color',
-        '--end-of-options',
-        large,
-        '--',
-        '[a].txt'
-      )
-      expect(commitExpected.length).toBeGreaterThan(2 * 1024 * 1024)
-      expect(Buffer.from(commitRaw as Uint8Array)).toEqual(commitExpected)
-      const rootRaw = await client.repositoryRendererCommitDiff(
-        repository,
-        first,
-        'binary.dat',
-        undefined,
-        false
-      )
-      expect(Buffer.from(rootRaw as Uint8Array)).toEqual(
-        git(
-          '--literal-pathspecs',
-          'log',
-          '-m',
-          '-1',
-          '--first-parent',
-          '--patch-with-raw',
-          '--format=',
-          '-z',
-          '--no-color',
-          '--end-of-options',
-          first,
-          '--',
-          'binary.dat'
-        )
-      )
-      const renameRaw = await client.repositoryRendererCommitDiff(
-        repository,
-        last,
-        'new name.txt',
-        'old name.txt',
-        true
-      )
-      expect(Buffer.from(renameRaw as Uint8Array)).toEqual(
-        git(
-          '--literal-pathspecs',
-          'log',
-          '-w',
-          '-m',
-          '-1',
-          '--first-parent',
-          '--patch-with-raw',
-          '--format=',
-          '-z',
-          '--no-color',
-          '--end-of-options',
-          last,
-          '--',
-          'new name.txt',
-          'old name.txt'
-        )
-      )
-      const { getCommitDiff } = await import('../../src/lib/git/diff')
-      const commitDiff = await getCommitDiff(
-        model,
-        new FileChange('[a].txt', { kind: AppFileStatusKind.Modified }),
-        last
-      )
-      expect(commitDiff.kind).toBe(DiffType.Text)
-      const mainBranch = git('symbolic-ref', '--short', 'HEAD')
-        .toString()
-        .trim()
-      git('checkout', '-qb', 'resolution-side')
-      await writeFile(path.join(repository, '[a].txt'), 'side version\n')
-      git('add', '--', '.')
-      git('commit', '-qm', 'side')
-      git('checkout', '-q', mainBranch)
-      await writeFile(path.join(repository, '[a].txt'), 'main version\n')
-      git('add', '--', '.')
-      git('commit', '-qm', 'main')
-      expect(() => git('merge', 'resolution-side')).toThrow()
-      await writeFile(
-        path.join(repository, '[a].txt'),
-        Buffer.from([0xef, 0xbb, 0xbf, 0x78, 0xff, 0x0a])
-      )
-      const { getResolutionDiff } = await import('../../src/lib/git/diff')
-      const stage = await getResolutionDiff(model, '[a].txt', {
-        stage: 'theirs',
-      })
-      expect(stage.oldContents).toBe('\ufeffx�\n')
-      expect(stage.newContents).toBe('side version\n')
-      const replacement = `${'new content\n'.repeat(8_000)}✓\n`
-      const resolution = await getResolutionDiff(model, '[a].txt', {
-        content: replacement,
-      })
-      expect(resolution.oldContents).toBe('\ufeffx�\n')
-      expect(resolution.newContents).toBe(replacement)
-      expect(resolution.diff.kind).toBe(DiffType.Text)
-      const binding = await client.request<{ root_id: string }>(
-        'repository_binding',
-        { path: repository }
-      )
-      const snapshot = await client.request<{ id: string }>(
-        'renderer_compare_diff',
-        {
-          before: last,
-          after: large,
-          merge_base: false,
-          path: '[a].txt',
-          old_path: null,
-          hide_whitespace: false,
-          snapshot: true,
-        },
-        { repositoryId: binding.root_id }
-      )
-      await client.selectBrowserRepository(null)
-      await expect(
-        client.request('release_comparison_snapshot', {
-          snapshot_id: snapshot.id,
-        })
-      ).resolves.toEqual({ released: true })
-    }, 90_000)
-
-    it('pushes a reviewed branch and tag over WebSocket', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-push-bridge-'))
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      dom = new JSDOM('', {
-        url: line.slice(5),
-      })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      route.client = client
-      const repository = path.join(directory, 'repository')
-      const remote = path.join(directory, 'remote.git')
-      execFileSync('git', ['init', '-q', '-b', 'main', repository])
-      execFileSync('git', ['init', '--bare', '-q', remote])
-      const git = (...args: string[]) =>
-        execFileSync('git', ['-C', repository, ...args], {
-          encoding: 'utf8',
-        }).trim()
-      git(
-        '-c',
-        'user.name=Test',
-        '-c',
-        'user.email=test@example.invalid',
-        '-c',
-        'commit.gpgsign=false',
-        'commit',
-        '--allow-empty',
-        '-qm',
-        'base'
-      )
-      git('tag', 'v1')
-      git('remote', 'add', 'origin', remote)
-      const hook = path.join(repository, '.git/hooks/pre-push')
-      await writeFile(hook, '#!/bin/sh\ncat > hook-input\n')
-      await chmod(hook, 0o755)
-      await client.selectBrowserRepository(repository)
-      const { push } = await import('../../src/lib/git/push')
-      const progress = vi.fn()
-      const terminal = vi.fn()
-      const hookProgress = vi.fn()
-      await push(
-        { path: repository } as Repository,
-        { name: 'origin', url: remote },
-        'main',
-        null,
-        ['v1'],
-        {
-          onHookProgress: hookProgress,
-          onHookFailure: async () => 'abort',
-          onTerminalOutputAvailable: subscribe => {
-            subscribe(terminal)
-          },
-        },
-        progress
-      )
-      const target = (...args: string[]) =>
-        execFileSync('git', ['-C', remote, ...args], {
-          encoding: 'utf8',
-        }).trim()
-      expect(target('rev-parse', 'refs/heads/main')).toBe(
-        git('rev-parse', 'HEAD')
-      )
-      expect(target('rev-parse', 'refs/tags/v1')).toBe(git('rev-parse', 'HEAD'))
-      expect(progress).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: 'push', remote: 'origin', value: 0 })
-      )
-      expect(terminal).toHaveBeenCalled()
-      expect(hookProgress.mock.calls.map(([value]) => value.status)).toEqual([
-        'started',
-        'finished',
-      ])
-      expect(
-        await readFile(path.join(repository, 'hook-input'), 'utf8')
-      ).toContain('refs/heads/main')
-    }, 90_000)
-
-    it('fetches a reviewed local remote over WebSocket', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-fetch-bridge-'))
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      const sessionUrl = line.startsWith('Open ') ? line.slice(5) : ''
-      expect(sessionUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#token=/)
-      dom = new JSDOM('', { url: sessionUrl })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      vi.stubGlobal('location', dom.window.location)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      route.client = client
-      const { fetch: fetchRemote, fetchRefspec } = await import(
-        '../../src/lib/git/fetch'
-      )
-      const source = path.join(directory, 'source')
-      const repository = path.join(directory, 'repository')
-      execFileSync('git', ['init', '-q', '-b', 'main', source])
-      execFileSync('git', [
-        '-C',
-        source,
-        '-c',
-        'user.name=Test',
-        '-c',
-        'user.email=test@example.invalid',
-        '-c',
-        'commit.gpgsign=false',
-        'commit',
-        '--allow-empty',
-        '--author=Test <test@example.invalid>',
-        '-qm',
-        'base',
-      ])
-      execFileSync('git', [
-        '-C',
-        source,
-        '-c',
-        'user.name=Second',
-        '-c',
-        'user.email=second@example.invalid',
-        '-c',
-        'commit.gpgsign=false',
-        'commit',
-        '--allow-empty',
-        '--author=Second <second@example.invalid>',
-        '-qm',
-        'second',
-      ])
-      await client.request('init_repository', { path: repository })
-      await client.selectBrowserRepository(repository)
-      const git = (...args: string[]) =>
-        execFileSync('git', ['-C', repository, ...args], {
-          encoding: 'utf8',
-        }).trim()
-      git('remote', 'add', '--', '--test', source)
-      await expect(
-        client.fetchRepositoryRemote(repository, '--test', '/wrong/path', false)
-      ).rejects.toThrow()
-      const actionProgress = vi.fn()
-      await fetchRemote(
-        { path: repository, gitHubRepository: null } as Repository,
-        { name: '--test', url: source },
-        actionProgress,
-        true,
-        false
-      )
-      expect(actionProgress).toHaveBeenCalledWith(
-        expect.objectContaining({ kind: 'fetch', remote: '--test', value: 0 })
-      )
-      expect(
-        actionProgress.mock.calls.some(
-          ([value]) => typeof value.description === 'string'
-        )
-      ).toBe(true)
-      expect(git('rev-parse', 'refs/remotes/--test/main')).toBe(
-        execFileSync('git', ['-C', source, 'rev-parse', 'HEAD'], {
-          encoding: 'utf8',
-        }).trim()
-      )
-      expect(
-        await readFile(path.join(repository, '.git', 'FETCH_HEAD'), 'utf8')
-      ).toContain('branch')
-      const repositoryModel = {
-        path: repository,
-        gitHubRepository: null,
-      } as Repository
-      const { getAuthors } = await import('../../src/lib/git/log')
-      const head = git('rev-parse', 'refs/remotes/--test/main')
-      const previous = git('rev-parse', `${head}^`)
-      expect(
-        (await getAuthors(repositoryModel, [head.toUpperCase(), previous])).map(
-          author => author.name
-        )
-      ).toEqual(['Second', 'Test'])
-      await expect(
-        getAuthors(repositoryModel, [head, head.toUpperCase()])
-      ).rejects.toThrow('Commit to author mismatch')
-      await expect(
-        getAuthors(repositoryModel, ['refs/remotes/--test/main'])
-      ).rejects.toThrow()
-      const { updateRemoteHEAD } = await import('../../src/lib/git/remote')
-      git('symbolic-ref', '--delete', 'refs/remotes/--test/HEAD')
-      await updateRemoteHEAD(
-        repositoryModel,
-        { name: '--test', url: source },
-        true
-      )
-      expect(git('symbolic-ref', 'refs/remotes/--test/HEAD')).toBe(
-        'refs/remotes/--test/main'
-      )
-      await fetchRefspec(
-        repositoryModel,
-        { name: '--test', url: source },
-        'refs/heads/main:refs/remotes/--test/review'
-      )
-      expect(git('rev-parse', 'refs/remotes/--test/review')).toBe(
-        git('rev-parse', 'refs/remotes/--test/main')
-      )
-      await expect(
-        fetchRefspec(
-          repositoryModel,
-          { name: '--test', url: source },
-          'refs/heads/missing'
-        )
-      ).resolves.toBeUndefined()
-      const missing = path.join(directory, 'missing-remote')
-      git('remote', 'add', 'missing', missing)
-      await expect(
-        fetchRemote(
-          { path: repository, gitHubRepository: null } as Repository,
-          { name: 'missing', url: missing }
-        )
-      ).rejects.toMatchObject({
-        name: 'GitError',
-        result: { exitCode: expect.any(Number) },
-      })
-    }, 90_000)
-
-    it('fast-forwards reviewed tracking branches without touching FETCH_HEAD', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-ff-bridge-'))
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      const sessionUrl = line.startsWith('Open ') ? line.slice(5) : ''
-      expect(sessionUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#token=/)
-      dom = new JSDOM('', { url: sessionUrl })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      const repository = path.join(directory, 'repository')
-      await client.request('init_repository', { path: repository })
-      await client.selectBrowserRepository(repository)
-      const git = (...args: string[]) =>
-        execFileSync('git', ['-C', repository, ...args], {
-          encoding: 'utf8',
-        }).trim()
-      git('config', 'user.name', 'Test')
-      git('config', 'user.email', 'test@example.invalid')
-      git('config', 'commit.gpgsign', 'false')
-      await writeFile(path.join(repository, 'file'), 'base\n')
-      git('add', 'file')
-      git('commit', '-qm', 'base')
-      const sha = git('rev-parse', 'HEAD')
-      git('branch', 'tracking', sha)
-      await writeFile(path.join(repository, 'file'), 'new\n')
-      git('commit', '-qam', 'new')
-      const upstreamSha = git('rev-parse', 'HEAD')
-      git('config', 'remote.origin.url', 'https://example.invalid/repo')
-      git(
-        'config',
-        'remote.origin.fetch',
-        '+refs/heads/*:refs/remotes/origin/*'
-      )
-      git('config', 'branch.tracking.remote', 'origin')
-      git('config', 'branch.tracking.merge', 'refs/heads/topic')
-      git('update-ref', 'refs/remotes/origin/topic', upstreamSha)
-      await writeFile(path.join(repository, '.git', 'FETCH_HEAD'), 'keep\n')
-      const branches = [
-        {
-          ref: 'refs/heads/tracking',
-          sha,
-          upstreamRef: 'refs/remotes/origin/topic',
-          upstreamSha,
-        },
-      ]
-      await expect(
-        client.fastForwardRepositoryBranches(
-          repository,
-          [{ ...branches[0], sha: '0'.repeat(40) }],
-          false
-        )
-      ).rejects.toThrow()
-      await client.fastForwardRepositoryBranches(repository, branches, false)
-      expect(git('rev-parse', 'tracking')).toBe(upstreamSha)
-      expect(
-        await readFile(path.join(repository, '.git', 'FETCH_HEAD'), 'utf8')
-      ).toBe('keep\n')
-    }, 90_000)
-
-    it('performs reviewed mixed reset without changing working bytes', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-reset-bridge-'))
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: { ...process.env, HOME: directory, GIT_CONFIG_NOSYSTEM: '1' },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const line = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      const sessionUrl = line.startsWith('Open ') ? line.slice(5) : ''
-      expect(sessionUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/#token=/)
-      dom = new JSDOM('', { url: sessionUrl })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      const repository = path.join(directory, 'repository')
-      await client.request('init_repository', { path: repository })
-      await client.selectBrowserRepository(repository)
-      execFileSync('git', [
-        '-C',
-        repository,
-        'config',
-        'commit.gpgsign',
-        'false',
-      ])
-      await writeFile(path.join(repository, 'file'), 'base\n')
-      execFileSync('git', ['-C', repository, 'add', 'file'])
-      execFileSync('git', [
-        '-C',
-        repository,
-        '-c',
-        'user.name=Test',
-        '-c',
-        'user.email=test@example.invalid',
-        'commit',
-        '-qm',
-        'base',
-      ])
-      const target = execFileSync(
-        'git',
-        ['-C', repository, 'rev-parse', 'HEAD'],
-        { encoding: 'utf8' }
-      ).trim()
-      await writeFile(path.join(repository, 'file'), 'commit\n')
-      execFileSync('git', [
-        '-C',
-        repository,
-        '-c',
-        'user.name=Test',
-        '-c',
-        'user.email=test@example.invalid',
-        'commit',
-        '-qam',
-        'change',
-      ])
-      const head = execFileSync(
-        'git',
-        ['-C', repository, 'rev-parse', 'HEAD'],
-        { encoding: 'utf8' }
-      ).trim()
-      const branch = execFileSync(
-        'git',
-        ['-C', repository, 'symbolic-ref', 'HEAD'],
-        { encoding: 'utf8' }
-      ).trim()
-      await writeFile(path.join(repository, 'file'), 'working\n')
-      const request = { target, head, branch, undo: true }
-      await expect(
-        client.mixedResetRepository(repository, { ...request, target: head })
-      ).rejects.toThrow()
-      await client.mixedResetRepository(repository, request)
-      expect(
-        execFileSync('git', ['-C', repository, 'rev-parse', 'HEAD'], {
-          encoding: 'utf8',
-        }).trim()
-      ).toBe(target)
-      expect(
-        execFileSync('git', ['-C', repository, 'show', ':file'], {
-          encoding: 'utf8',
-        })
-      ).toBe('base\n')
-      expect(await readFile(path.join(repository, 'file'), 'utf8')).toBe(
-        'working\n'
-      )
-    }, 90_000)
-
-    // This journey exercises many real Git and bridge workflows; slower hosts
-    // can exceed the smaller timeout even while every operation is progressing.
     it('authenticates, cancels work, delivers events and reconnects without replay', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-websocket-test-'))
-      const bin = path.join(directory, 'gh')
-      const marker = path.join(directory, 'gh.pid')
+      state.directory = await mkdtemp(
+        path.join(tmpdir(), 'desktop-websocket-test-')
+      )
+      const bin = path.join(state.directory, 'gh')
+      const marker = path.join(state.directory, 'gh.pid')
       await writeFile(
         bin,
         '#!/bin/sh\nprintf "%s\\n" "$$" >> "$BRIDGE_GH_PID"\nexec sleep 60\n'
       )
       await chmod(bin, 0o700)
       await writeFile(
-        path.join(directory, 'git config with spaces'),
+        path.join(state.directory, 'git config with spaces'),
         '[user]\n\tname = Bridge Test\n\temail = bridge@example.invalid\n[core]\n\tautocrlf = input\n'
       )
-      server = spawn(
+      state.server = spawn(
         path.resolve('rust/target/debug/desktop-rs'),
         [
           '--config',
-          path.join(directory, 'registry.json'),
+          path.join(state.directory, 'registry.json'),
           'serve',
           '--empty',
           '--port',
@@ -2859,12 +83,15 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         {
           env: {
             ...process.env,
-            HOME: directory,
-            PATH: `${directory}${path.delimiter}${process.env.PATH ?? ''}`,
+            HOME: state.directory,
+            PATH: `${state.directory}${path.delimiter}${process.env.PATH ?? ''}`,
             BRIDGE_GH_PID: marker,
             GIT_CONFIG_NOSYSTEM: '1',
             GIT_EDITOR: 'false',
-            GIT_CONFIG_GLOBAL: path.join(directory, 'git config with spaces'),
+            GIT_CONFIG_GLOBAL: path.join(
+              state.directory,
+              'git config with spaces'
+            ),
             GIT_AUTHOR_NAME: 'Environment Author',
             GIT_AUTHOR_EMAIL: 'environment@example.invalid',
             GIT_COMMITTER_NAME: undefined,
@@ -2873,34 +100,34 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           stdio: ['ignore', 'ignore', 'pipe'],
         }
       )
-      const lines = createInterface({ input: server.stderr! })
+      const lines = createInterface({ input: state.server.stderr! })
       const line = await bounded(
         new Promise<string>((resolve, reject) => {
           lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
+          state.server!.once('error', reject)
+          state.server!.once('exit', code =>
             reject(new Error(`bridge exited before startup: ${code}`))
           )
         })
       )
       const sessionUrl = line.startsWith('Open ') ? line.slice(5) : ''
       expect(/^http:\/\/127\.0\.0\.1:\d+\/#token=/.test(sessionUrl)).toBe(true)
-      dom = new JSDOM('', { url: sessionUrl })
+      state.dom = new JSDOM('', { url: sessionUrl })
       const sockets: WebSocket[] = []
-      const NativeSocket = dom.window.WebSocket
+      const NativeSocket = state.dom.window.WebSocket
       class TrackedSocket extends NativeSocket {
         constructor(url: string | URL, protocols?: string | string[]) {
           super(url, protocols)
           sockets.push(this as unknown as WebSocket)
         }
       }
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
+      vi.stubGlobal('window', state.dom.window)
+      vi.stubGlobal('sessionStorage', state.dom.window.sessionStorage)
       vi.stubGlobal('WebSocket', TrackedSocket)
       const client = new BackendClient()
-      clients.push(client)
+      state.clients.push(client)
       expect((await bounded(client.waitReady())).version).toBe(3)
-      const configPath = path.join(directory, 'git config with spaces')
+      const configPath = path.join(state.directory, 'git config with spaces')
       const savedConfig = await readFile(configPath)
       await unlink(configPath)
       expect(await client.globalGitConfigPath()).toBe(configPath)
@@ -2973,31 +200,31 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           })
         )
       ).toMatchObject({ values: { 'user.name': 'Bridge Test' } })
-      expect(dom.window.location.hash).toBe('')
+      expect(state.dom.window.location.hash).toBe('')
       await expect(bounded(client.snapshot())).resolves.toBeNull()
-      const beforeSelection = path.join(directory, 'before selection')
+      const beforeSelection = path.join(state.directory, 'before selection')
       await client.initializeDesktopRepository(beforeSelection, 'main')
       expect(
         await readFile(path.join(beforeSelection, '.git', 'HEAD'), 'utf8')
       ).toBe('ref: refs/heads/main\n')
       await expect(client.snapshot()).resolves.toBeNull()
-      await expect(client.directoryExists(directory)).resolves.toBe(true)
-      await expect(client.pathExists(directory)).resolves.toBe(true)
-      const relativeDirectory = path.relative(process.cwd(), directory)
+      await expect(client.directoryExists(state.directory)).resolves.toBe(true)
+      await expect(client.pathExists(state.directory)).resolves.toBe(true)
+      const relativeDirectory = path.relative(process.cwd(), state.directory)
       await expect(client.directoryExists(relativeDirectory)).resolves.toBe(
         true
       )
       await expect(client.pathExists(relativeDirectory)).resolves.toBe(true)
       await expect(
-        client.directoryExists(path.join(directory, 'missing'))
+        client.directoryExists(path.join(state.directory, 'missing'))
       ).resolves.toBe(false)
       await expect(
-        client.pathExists(path.join(directory, 'missing'))
+        client.pathExists(path.join(state.directory, 'missing'))
       ).resolves.toBe(false)
-      const dangling = path.join(directory, 'dangling')
-      await symlink(path.join(directory, 'missing'), dangling)
+      const dangling = path.join(state.directory, 'dangling')
+      await symlink(path.join(state.directory, 'missing'), dangling)
       await expect(client.pathExists(dangling)).resolves.toBe(false)
-      const bare = path.join(directory, 'bare.git')
+      const bare = path.join(state.directory, 'bare.git')
       execFileSync('git', ['init', '--bare', '-q', bare])
       execFileSync('git', [
         '-C',
@@ -3010,17 +237,17 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         { name: 'origin', url: 'https://example.invalid/bare' },
       ])
       await expect(
-        client.repositorySafeFetchRemotes(directory)
+        client.repositorySafeFetchRemotes(state.directory)
       ).resolves.toEqual([])
       await expect(client.repositoryType(bare)).resolves.toEqual({
         kind: 'bare',
       })
       await expect(
-        client.repositoryType(path.join(directory, 'missing'))
+        client.repositoryType(path.join(state.directory, 'missing'))
       ).resolves.toEqual({ kind: 'missing' })
 
-      const firstRepository = path.join(directory, 'first')
-      const secondRepository = path.join(directory, 'second')
+      const firstRepository = path.join(state.directory, 'first')
+      const secondRepository = path.join(state.directory, 'second')
       await bounded(
         client.request('init_repository', { path: firstRepository })
       )
@@ -3134,7 +361,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       ])
       await unlink(invalidName)
       const initialSelection = await client.snapshot()
-      const existingFolder = path.join(directory, 'existing folder')
+      const existingFolder = path.join(state.directory, 'existing folder')
       await mkdir(existingFolder)
       await writeFile(path.join(existingFolder, 'keep.txt'), 'existing content')
       await client.initializeDesktopRepository(existingFolder, 'trunk')
@@ -3160,10 +387,10 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         await client.repositoryGitIgnore(existingFolder, { type: 'read' })
       ).toBeNull()
       await symlink(
-        path.join(directory, 'keep-outside'),
+        path.join(state.directory, 'keep-outside'),
         path.join(existingFolder, '.gitignore')
       )
-      await writeFile(path.join(directory, 'keep-outside'), 'untouched')
+      await writeFile(path.join(state.directory, 'keep-outside'), 'untouched')
       await expect(
         client.repositoryGitIgnore(existingFolder, { type: 'read' })
       ).rejects.toThrow()
@@ -3173,9 +400,9 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           text: 'bad',
         })
       ).rejects.toThrow()
-      expect(await readFile(path.join(directory, 'keep-outside'), 'utf8')).toBe(
-        'untouched'
-      )
+      expect(
+        await readFile(path.join(state.directory, 'keep-outside'), 'utf8')
+      ).toBe('untouched')
       await unlink(path.join(existingFolder, '.gitignore'))
       expect(await client.snapshot()).toEqual(initialSelection)
       expect(
@@ -3433,7 +660,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       await expect(
         client.createInitialCommit(existingFolder, ['keep.txt'])
       ).rejects.toThrow()
-      const nestedNew = path.join(directory, 'new parent', 'new child')
+      const nestedNew = path.join(state.directory, 'new parent', 'new child')
       await client.initializeDesktopRepository(nestedNew, 'feature/main')
       expect(await readFile(path.join(nestedNew, '.git', 'HEAD'), 'utf8')).toBe(
         'ref: refs/heads/feature/main\n'
@@ -3451,7 +678,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           { encoding: 'utf8' }
         )
       ).toBe('staged\n')
-      const failedCommit = path.join(directory, 'failed commit')
+      const failedCommit = path.join(state.directory, 'failed commit')
       await client.initializeDesktopRepository(failedCommit, 'trunk')
       execFileSync('git', [
         '-C',
@@ -3484,7 +711,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           { encoding: 'utf8' }
         )
       ).toBe('file\n')
-      const filteredCommit = path.join(directory, 'filtered commit')
+      const filteredCommit = path.join(state.directory, 'filtered commit')
       await client.initializeDesktopRepository(filteredCommit, 'trunk')
       execFileSync('git', [
         '-C',
@@ -3534,8 +761,8 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         await readFile(path.join(insideRepository, '.git', 'HEAD'), 'utf8')
       ).toBe('ref: refs/heads/nested\n')
       await rm(insideRepository, { recursive: true, force: true })
-      const blockedFolder = path.join(directory, 'blocked')
-      const protectedFolder = path.join(directory, 'protected')
+      const blockedFolder = path.join(state.directory, 'blocked')
+      const protectedFolder = path.join(state.directory, 'protected')
       await mkdir(blockedFolder)
       await mkdir(protectedFolder)
       await writeFile(path.join(protectedFolder, 'keep'), 'protected')
@@ -3546,7 +773,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       expect(await readFile(path.join(protectedFolder, 'keep'), 'utf8')).toBe(
         'protected'
       )
-      const invalidNew = path.join(directory, 'invalid branch')
+      const invalidNew = path.join(state.directory, 'invalid branch')
       await expect(
         client.initializeDesktopRepository(invalidNew, 'bad..branch')
       ).rejects.toThrow()
@@ -3555,7 +782,10 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         client.initializeDesktopRepository(bare, 'trunk')
       ).rejects.toThrow()
       await expect(
-        client.initializeDesktopRepository(path.parse(directory).root, 'trunk')
+        client.initializeDesktopRepository(
+          path.parse(state.directory).root,
+          'trunk'
+        )
       ).rejects.toThrow()
       expect(await client.snapshot()).toEqual(initialSelection)
       execFileSync('git', [
@@ -3586,12 +816,12 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         client.repositoryGitDescription(firstRepository)
       ).resolves.toBe('  Publish this repository\n')
       await writeFile(
-        path.join(directory, 'private-description'),
+        path.join(state.directory, 'private-description'),
         'private synthetic text'
       )
       await unlink(path.join(firstRepository, '.git', 'description'))
       await symlink(
-        path.join(directory, 'private-description'),
+        path.join(state.directory, 'private-description'),
         path.join(firstRepository, '.git', 'description')
       )
       await expect(
@@ -3601,14 +831,17 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         client.setRepositoryGitDescription(firstRepository, 'unsafe')
       ).rejects.toThrow()
       expect(
-        await readFile(path.join(directory, 'private-description'), 'utf8')
+        await readFile(
+          path.join(state.directory, 'private-description'),
+          'utf8'
+        )
       ).toBe('private synthetic text')
       await unlink(path.join(firstRepository, '.git', 'description'))
       await writeFile(
         path.join(firstRepository, '.git', 'description'),
         '  Publish this repository\n'
       )
-      const unselected = path.join(directory, 'unselected')
+      const unselected = path.join(state.directory, 'unselected')
       execFileSync('git', ['init', '-q', unselected])
       await mkdir(path.join(unselected, 'nested'))
       await writeFile(
@@ -3685,7 +918,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       ).resolves.toEqual([
         expect.objectContaining({ path: unselected, type: 'main' }),
       ])
-      const worktreesBare = path.join(directory, 'worktrees-bare.git')
+      const worktreesBare = path.join(state.directory, 'worktrees-bare.git')
       execFileSync('git', ['init', '--bare', '-q', worktreesBare])
       await expect(client.repositoryWorktrees(worktreesBare)).resolves.toEqual([
         expect.objectContaining({ path: worktreesBare, type: 'main' }),
@@ -4361,7 +1594,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         initialBranch,
       ])
       execFileSync('git', ['-C', firstRepository, 'branch', '-D', 'recent-new'])
-      const linked = path.join(directory, 'linked\nworktree')
+      const linked = path.join(state.directory, 'linked\nworktree')
       execFileSync('git', [
         '-C',
         firstRepository,
@@ -4385,7 +1618,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           path.join(firstRepository, '.git'),
         ])
       )
-      const shared = path.join(directory, 'shared-clone')
+      const shared = path.join(state.directory, 'shared-clone')
       execFileSync('git', ['clone', '-q', '--shared', firstRepository, shared])
       const protectedShared = await client.repositoryProtectedResources(shared)
       expect(protectedShared.objectDirectories).toContain(
@@ -4419,7 +1652,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         }),
       ])
       execFileSync('git', ['-C', firstRepository, 'worktree', 'unlock', linked])
-      const temporarilyMoved = path.join(directory, 'temporarily-moved')
+      const temporarilyMoved = path.join(state.directory, 'temporarily-moved')
       await rename(linked, temporarilyMoved)
       expect(await client.repositoryWorktrees(firstRepository)).toEqual(
         expect.arrayContaining([
@@ -5531,7 +2764,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       await expect(
         client.repositoryResetSubmodules(firstRepository, ['../outside'])
       ).rejects.toThrow()
-      const moduleSource = path.join(directory, 'module-source')
+      const moduleSource = path.join(state.directory, 'module-source')
       execFileSync('git', ['init', '-q', moduleSource])
       await writeFile(path.join(moduleSource, 'tracked'), 'original\n')
       execFileSync('git', ['-C', moduleSource, 'add', 'tracked'])
@@ -5923,7 +3156,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           client.repositoryBranches(firstRepository, ['refs/heads'])
         )
       ).toHaveLength(1)
-      const alias = path.join(directory, 'repository alias')
+      const alias = path.join(state.directory, 'repository alias')
       await symlink(firstRepository, alias, 'dir')
       await expect(client.directoryExists(alias)).resolves.toBe(true)
       await expect(
@@ -5936,14 +3169,14 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       await expect(
         client.canonicalMutationPath(path.join(alias, 'nested', 'new', 'deep'))
       ).resolves.toBe(path.join(firstRepository, 'nested', 'new', 'deep'))
-      const nestedAlias = path.join(directory, 'nested alias')
+      const nestedAlias = path.join(state.directory, 'nested alias')
       await symlink(path.join(firstRepository, 'nested'), nestedAlias, 'dir')
       await expect(
         client.canonicalMutationPath(`${nestedAlias}/../.git/HEAD`)
       ).resolves.toBe(path.join(firstRepository, '.git', 'HEAD'))
       await expect(
-        client.canonicalMutationPath(`${directory}/absent/.`)
-      ).resolves.toBe(directory)
+        client.canonicalMutationPath(`${state.directory}/absent/.`)
+      ).resolves.toBe(state.directory)
       await expect(
         client.canonicalMutationPath(
           path.join(firstRepository, '.git', 'HEAD', 'child')
@@ -6430,7 +3663,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         bounded(client.request('get_preferences', {}))
       ).resolves.toMatchObject({ theme: 'dark' })
 
-      const renameRepository = path.join(directory, 'partial-rename')
+      const renameRepository = path.join(state.directory, 'partial-rename')
       await client.request('init_repository', { path: renameRepository })
       await writeFile(path.join(renameRepository, 'old'), 'before\n')
       execFileSync('git', ['-C', renameRepository, 'add', 'old'])
@@ -6564,7 +3797,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         })
       ).toBe('replacement\n')
 
-      const commitRepository = path.join(directory, 'selected-commit')
+      const commitRepository = path.join(state.directory, 'selected-commit')
       await client.request('init_repository', { path: commitRepository })
       execFileSync('git', [
         '-C',
@@ -6773,7 +4006,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
           )
         ).some(name => name.startsWith('hook-trace-'))
       ).toBe(false)
-      const configuredTrace = path.join(directory, 'user-trace')
+      const configuredTrace = path.join(state.directory, 'user-trace')
       execFileSync('git', [
         '-C',
         commitRepository,
@@ -6807,7 +4040,7 @@ describe.skipIf(!enabled || process.platform === 'win32')(
         ).trim()
       ).toBe(configuredTrace)
 
-      const undoRepository = path.join(directory, 'undo-first')
+      const undoRepository = path.join(state.directory, 'undo-first')
       await client.request('init_repository', { path: undoRepository })
       await writeFile(path.join(undoRepository, 'file'), 'preserve')
       execFileSync('git', ['-C', undoRepository, 'add', 'file'])
@@ -6897,83 +4130,23 @@ describe.skipIf(!enabled || process.platform === 'win32')(
       )
 
       const restored = new BackendClient()
-      clients.push(restored)
+      state.clients.push(restored)
       expect(restored.transportKind).toBe('ws')
       expect((await bounded(restored.waitReady())).ready).toBe(true)
       restored.close()
-      dom.window.sessionStorage.setItem('desktopBridgeToken', 'wrong-token')
+      state.dom.window.sessionStorage.setItem(
+        'desktopBridgeToken',
+        'wrong-token'
+      )
       const invalid = new BackendClient()
-      clients.push(invalid)
+      state.clients.push(invalid)
       await expect(bounded(invalid.waitReady())).rejects.toMatchObject({
         code: 'unauthorized',
         retryable: false,
       })
-      expect(dom.window.sessionStorage.getItem('desktopBridgeToken')).toBeNull()
-    }, 180_000)
-
-    it('initializes the requested directory even when Git environment points elsewhere', async () => {
-      directory = await mkdtemp(path.join(tmpdir(), 'desktop-init-env-'))
-      const decoy = path.join(directory, 'decoy')
-      const destination = path.join(directory, 'destination')
-      execFileSync('git', ['init', '-q', decoy])
-      const originalHead = await readFile(
-        path.join(decoy, '.git', 'HEAD'),
-        'utf8'
-      )
-      server = spawn(
-        path.resolve('rust/target/debug/desktop-rs'),
-        [
-          '--config',
-          path.join(directory, 'registry.json'),
-          'serve',
-          '--empty',
-          '--port',
-          '0',
-        ],
-        {
-          env: {
-            ...process.env,
-            HOME: directory,
-            GIT_CONFIG_GLOBAL: path.join(directory, 'gitconfig'),
-            GIT_CONFIG_NOSYSTEM: '1',
-            GIT_DIR: path.join(decoy, '.git'),
-            GIT_WORK_TREE: decoy,
-            GIT_COMMON_DIR: path.join(decoy, '.git'),
-            GIT_INDEX_FILE: path.join(decoy, '.git', 'index'),
-            GIT_OBJECT_DIRECTORY: path.join(decoy, '.git', 'objects'),
-          },
-          stdio: ['ignore', 'ignore', 'pipe'],
-        }
-      )
-      const lines = createInterface({ input: server.stderr! })
-      const announcement = await bounded(
-        new Promise<string>((resolve, reject) => {
-          lines.once('line', resolve)
-          server!.once('error', reject)
-          server!.once('exit', code =>
-            reject(new Error(`bridge exited before startup: ${code}`))
-          )
-        })
-      )
-      const sessionUrl = announcement.startsWith('Open ')
-        ? announcement.slice(5)
-        : ''
-      expect(/^http:\/\/127\.0\.0\.1:\d+\/#token=/.test(sessionUrl)).toBe(true)
-      dom = new JSDOM('', { url: sessionUrl })
-      vi.stubGlobal('window', dom.window)
-      vi.stubGlobal('sessionStorage', dom.window.sessionStorage)
-      vi.stubGlobal('WebSocket', dom.window.WebSocket)
-      const client = new BackendClient()
-      clients.push(client)
-      await bounded(client.waitReady())
-      await client.initializeDesktopRepository(destination, 'trunk')
       expect(
-        await readFile(path.join(destination, '.git', 'HEAD'), 'utf8')
-      ).toBe('ref: refs/heads/trunk\n')
-      expect(await readFile(path.join(decoy, '.git', 'HEAD'), 'utf8')).toBe(
-        originalHead
-      )
-      await expect(client.snapshot()).resolves.toBeNull()
-    }, 30_000)
+        state.dom.window.sessionStorage.getItem('desktopBridgeToken')
+      ).toBeNull()
+    }, 180_000)
   }
 )

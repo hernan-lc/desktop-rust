@@ -192,7 +192,7 @@ jobs:
       - name: Build the Rust backend used by integration tests
         run: cargo build -p desktop-cli --locked
       - name: Exercise the frontend transport against the real bridge
-        run: DESKTOP_TEST_BRIDGE=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts app/test/unit/backend-websocket-integration-test.ts rust/tests/github-adapter.test.ts
+        run: DESKTOP_TEST_BRIDGE=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts app/test/unit/backend-websocket*integration-test.ts rust/tests/github-adapter.test.ts
       - name: Exercise the installed GitHub CLI against a local HTTPS API
         run: DESKTOP_TEST_REAL_GH=1 node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/github-cli.test.ts
       - name: Verify installed Git LFS
