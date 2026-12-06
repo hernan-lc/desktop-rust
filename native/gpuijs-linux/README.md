@@ -19,6 +19,7 @@ Evidence:
 - `commit-success.png` — successful native commit in a temporary repository.
 - `history-commit-diff.png` — committed file diff in History.
 - `virtualized-scrolling.png` — wheel scrolling through a virtualized list of 81 changed files.
+- `syntax-highlighting.png` — worker-backed syntax highlighting in a JavaScript diff.
 
 This demonstrates that Linux-only migration is much further along than a visual shell prototype. It is still not a complete migration.
 
@@ -32,13 +33,13 @@ This demonstrates that Linux-only migration is much further along than a visual 
 - DOM event-handler properties needed by ReactDOM 16 capability detection;
 - separation of the internal element tag (`.tag`) from the DOM control `.type` property, fixing React controlled inputs;
 - `select.options`, `DOMRect`, default string `value`, and basic selection properties for form controls;
-- document-delegated event wiring so ReactDOM-style document listeners are visible to the host and reach the innermost hit target; this makes wheel scrolling work in virtualized lists.
+- document-delegated event wiring so ReactDOM-style document listeners are visible to the host and reach the innermost hit target; this makes wheel scrolling work in virtualized lists;
+- local public asset resolution for worker scripts, enabling the diff syntax highlighter.
 
 The gpuijs JavaScript suite passes locally after these changes: 92 passed, 2 skipped, 0 failed.
 
 ## Remaining blockers and risks
 
-- **Syntax highlighting is unavailable.** The app tries to load `http://127.0.0.1:9418/highlighter.js` as a module/worker entry and gpuijs/Bun reports `ModuleNotFound`; diffs render as plain text.
 - **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
 - **xterm/WebGL is unvalidated and high risk.** gpuijs WebGL tests are currently skipped on Linux.
 - **CodeMirror/deep editor behavior is unvalidated.** The read-only diff path works, but full editor integration is separate.
