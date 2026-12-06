@@ -65,10 +65,6 @@ import {
   WryBridge,
   WryTransport,
   bridgeToken,
-  isBackendGitPath,
-  isCopilotCommitDiff,
-  rewriteUncertainSideEffectError,
-  toBackendError,
   registerAskpassPromptHandler,
   invalidResponse,
   backendFailure,
@@ -92,6 +88,15 @@ import { MergeBackend } from './client-merge'
 import { CheckoutBackend } from './client-checkout'
 import { StashBackend } from './client-stash'
 import { BlobBackend } from './client-blob'
+import { RepositoryPathBackend } from './client-repository-paths'
+import { RepositoryRefsBackend } from './client-repository-refs'
+import { RefMutationBackend } from './client-ref-mutations'
+import { DiscardRecoveryBackend } from './client-discard-recovery'
+import {
+  assertReleaseChangelogLimit,
+  parseReleaseChangelog,
+  revealRegisteredRepository,
+} from './client-release-host'
 export * from './client-support'
 export class BackendClient {
   private wry: WryTransport | null = null
@@ -495,40 +500,12 @@ export class BackendClient {
     repositoryPath: string,
     options: BackendRequestOptions = {}
   ): Promise<void> {
-    try {
-      const value =
-        this.transport === 'wry'
-          ? await this.request(
-              'git_info',
-              {
-                operation: {
-                  type: 'reveal_repository',
-                  repository_path: repositoryPath,
-                },
-              },
-              options
-            )
-          : await this.request(
-              'reveal_repository',
-              { repository_path: repositoryPath },
-              options
-            )
-      if (!isRecord(value) || value.launched !== true) {
-        throw new BackendError({
-          code: 'invalid_response',
-          message:
-            'Invalid file manager response. The file manager may have opened; check before retrying.',
-          retryable: false,
-        })
-      }
-    } catch (error) {
-      const rewritten = rewriteUncertainSideEffectError(
-        error,
-        'The file manager may have opened; check before retrying.'
-      )
-      if (rewritten === undefined) throw error
-      throw rewritten
-    }
+    return revealRegisteredRepository(
+      this.transport,
+      (method, params, opts) => this.request(method, params, opts),
+      repositoryPath,
+      options
+    )
   }
 
   /** Read the public Desktop changelog through the Rust host. */
@@ -536,12 +513,7 @@ export class BackendClient {
     channel: 'beta' | 'test' | null,
     limit?: number
   ): Promise<ReadonlyArray<ReleaseMetadata>> {
-    if (
-      limit !== undefined &&
-      (!Number.isInteger(limit) || limit < 0 || limit > 250)
-    ) {
-      throw backendFailure('invalid_request', 'Invalid changelog limit')
-    }
+    assertReleaseChangelogLimit(limit)
 
     let value: unknown
     if (this.transport === 'wry') {
@@ -584,21 +556,7 @@ export class BackendClient {
         'Changelog requires a Rust backend transport'
       )
     }
-    if (
-      !Array.isArray(value) ||
-      !value.every(
-        entry =>
-          isRecord(entry) &&
-          typeof entry.name === 'string' &&
-          typeof entry.pub_date === 'string' &&
-          typeof entry.version === 'string' &&
-          Array.isArray(entry.notes) &&
-          entry.notes.every((note: unknown) => typeof note === 'string')
-      )
-    ) {
-      throw invalidResponse('Invalid changelog response')
-    }
-    return value
+    return parseReleaseChangelog(value)
   }
 
   /** Find graphical editors using the Rust host's fixed discovery list. */
@@ -2075,6 +2033,14 @@ export class BackendClient {
   }
 
   /** Read the assisted-commit HEAD identity and Git directory through Rust. */
+  // Ref, identity and branch-query domain — delegated to the extracted RepositoryRefsBackend module.
+  private readonly repositoryRefsBackend = new RepositoryRefsBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
+
   /** Read the validated paths and expected value for a parent-owned ref lock. */
   async repositoryRefLockContext(
     repositoryPath: string,
@@ -2084,28 +2050,11 @@ export class BackendClient {
     readonly paths: ReadonlyArray<string>
     readonly matches: boolean
   }> {
-    const value = await this.repositoryRead(
+    return this.repositoryRefsBackend.repositoryRefLockContext(
       repositoryPath,
-      'ref_lock_context',
-      {
-        reference,
-        expected_value: expectedValue,
-      }
+      reference,
+      expectedValue
     )
-    if (
-      !isRecord(value) ||
-      !Array.isArray(value.paths) ||
-      value.paths.length < 1 ||
-      value.paths.length > 2 ||
-      !value.paths.every(
-        path =>
-          typeof path === 'string' && path.length > 0 && path.length <= 65536
-      ) ||
-      typeof value.matches !== 'boolean'
-    ) {
-      throw invalidResponse('Invalid ref lock context response')
-    }
-    return { paths: value.paths, matches: value.matches }
   }
 
   /** Run one typed assisted-commit file operation through the host. */
@@ -2137,19 +2086,10 @@ export class BackendClient {
     repositoryPath: string,
     reference: string
   ): Promise<string | null> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(repositoryPath, 'symbolic_ref', {
-            reference,
-          })
-        : await this.request('repository_symbolic_ref', {
-            path: repositoryPath,
-            reference,
-          })
-    if (value !== null && (typeof value !== 'string' || value.length > 65536)) {
-      throw invalidResponse('Invalid symbolic ref response')
-    }
-    return value
+    return this.repositoryRefsBackend.repositorySymbolicRef(
+      repositoryPath,
+      reference
+    )
   }
 
   /** Read a repository's local or inherited Git identity through Rust. */
@@ -2158,18 +2098,11 @@ export class BackendClient {
     key: 'user.name' | 'user.email',
     onlyLocal: boolean
   ): Promise<string | null> {
-    const value = await this.repositoryRead(
+    return this.repositoryRefsBackend.repositoryGitIdentityValue(
       repositoryPath,
-      'git_identity_value',
-      {
-        key,
-        only_local: onlyLocal,
-      }
+      key,
+      onlyLocal
     )
-    if (value !== null && typeof value !== 'string') {
-      throw invalidResponse('Invalid repository Git identity response')
-    }
-    return value
   }
 
   /** Update or remove one local identity field for the intended repository. */
@@ -2178,25 +2111,20 @@ export class BackendClient {
     key: 'user.name' | 'user.email',
     value: string | null
   ): Promise<void> {
-    if (this.transport === 'wry') {
-      const operation =
-        value === null
-          ? { type: 'unset_repository', repository_path: repositoryPath, key }
-          : {
-              type: 'set_repository',
-              repository_path: repositoryPath,
-              key,
-              value,
-            }
-      await this.request('git_info', { operation }, {})
-      return
-    }
-    await this.repositoryRead(repositoryPath, 'set_git_setting', {
-      scope: 'local',
+    return this.repositoryRefsBackend.setRepositoryGitIdentityValue(
+      repositoryPath,
       key,
-      value,
-    })
+      value
+    )
   }
+
+  // Repository path and classification domain — delegated to the extracted RepositoryPathBackend module.
+  private readonly repositoryPathBackend = new RepositoryPathBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
 
   /** Classify a directory before it has been selected as a repository. */
   async repositoryType(
@@ -2206,52 +2134,17 @@ export class BackendClient {
     | { kind: 'regular'; topLevelWorkingDirectory: string; gitDir: string }
     | { kind: 'unsafe'; path: string }
   > {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(path, 'repository_type', {})
-        : await this.request('repository_type', { path })
-    if (isRecord(value)) {
-      if (value.kind === 'bare' || value.kind === 'missing')
-        return { kind: value.kind }
-      if (value.kind === 'unsafe' && typeof value.path === 'string')
-        return { kind: 'unsafe', path: value.path }
-      if (
-        value.kind === 'regular' &&
-        typeof value.topLevelWorkingDirectory === 'string' &&
-        typeof value.gitDir === 'string'
-      ) {
-        return {
-          kind: 'regular',
-          topLevelWorkingDirectory: value.topLevelWorkingDirectory,
-          gitDir: value.gitDir,
-        }
-      }
-    }
-    throw invalidResponse('Invalid repository type response')
+    return this.repositoryPathBackend.repositoryType(path)
   }
 
   /** Check a directory independently of the currently selected repository. */
   async directoryExists(path: string): Promise<boolean> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(path, 'directory_exists', {})
-        : await this.request('directory_exists', { path })
-    if (typeof value !== 'boolean') {
-      throw invalidResponse('Invalid directory check response')
-    }
-    return value
+    return this.repositoryPathBackend.directoryExists(path)
   }
 
   /** Check for a file or directory without selecting a repository. */
   async pathExists(path: string): Promise<boolean> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(path, 'path_exists', {})
-        : await this.request('path_exists', { path })
-    if (typeof value !== 'boolean') {
-      throw invalidResponse('Invalid path check response')
-    }
-    return value
+    return this.repositoryPathBackend.pathExists(path)
   }
 
   /** Describe a clone destination without selecting a repository. */
@@ -2320,25 +2213,12 @@ export class BackendClient {
 
   /** Resolve an existing path or a prospective destination through Rust. */
   async canonicalMutationPath(path: string): Promise<string> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(path, 'canonical_mutation_path', {})
-        : await this.request('canonical_mutation_path', { path })
-    if (typeof value !== 'string') {
-      throw invalidResponse('Invalid canonical path response')
-    }
-    return value
+    return this.repositoryPathBackend.canonicalMutationPath(path)
   }
 
   /** Trust one repository root after the user confirms the exception. */
   async trustRepository(path: string): Promise<void> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(path, 'trust_repository', {})
-        : await this.request('trust_repository', { path })
-    if (!isRecord(value) || value.trusted !== true) {
-      throw invalidResponse('Invalid repository trust response')
-    }
+    return this.repositoryPathBackend.trustRepository(path)
   }
 
   /** Fetch Git's disambiguated branches for one explicit repository. */
@@ -2346,29 +2226,10 @@ export class BackendClient {
     repositoryPath: string,
     prefixes: ReadonlyArray<string>
   ): Promise<ReadonlyArray<IBackendBranch>> {
-    const value = await this.repositoryRead(
+    return this.repositoryRefsBackend.repositoryBranches(
       repositoryPath,
-      'branch_enumeration',
-      { prefixes }
+      prefixes
     )
-    if (
-      !Array.isArray(value) ||
-      !value.every(
-        branch =>
-          branch !== null &&
-          typeof branch === 'object' &&
-          typeof branch.ref === 'string' &&
-          typeof branch.name === 'string' &&
-          (branch.upstream === null || typeof branch.upstream === 'string') &&
-          (branch.upstream_ref === null ||
-            typeof branch.upstream_ref === 'string') &&
-          typeof branch.current === 'boolean' &&
-          typeof branch.oid === 'string'
-      )
-    ) {
-      throw invalidResponse('Invalid branch enumeration response')
-    }
-    return value
   }
 
   /** Fetch local refs merged into a selected branch. */
@@ -2376,62 +2237,30 @@ export class BackendClient {
     repositoryPath: string,
     branch: string
   ): Promise<ReadonlyArray<IBackendBranchRef>> {
-    const value = await this.repositoryRead(repositoryPath, 'branch_merged', {
-      branch,
-    })
-    if (
-      !Array.isArray(value) ||
-      !value.every(
-        item =>
-          item !== null &&
-          typeof item === 'object' &&
-          typeof item.ref === 'string' &&
-          typeof item.oid === 'string'
-      )
-    ) {
-      throw invalidResponse('Invalid merged branches response')
-    }
-    return value
+    return this.repositoryRefsBackend.mergedRepositoryBranches(
+      repositoryPath,
+      branch
+    )
   }
 
   async branchesPointingAt(
     repositoryPath: string,
     commitish: string
   ): Promise<ReadonlyArray<string> | null> {
-    const value = await this.repositoryRead(
+    return this.repositoryRefsBackend.branchesPointingAt(
       repositoryPath,
-      'branch_points_at',
-      { commitish }
+      commitish
     )
-    if (
-      value !== null &&
-      (!Array.isArray(value) || !value.every(item => typeof item === 'string'))
-    ) {
-      throw invalidResponse('Invalid branches pointing at response')
-    }
-    return value
   }
 
   async repositoryAheadBehind(
     repositoryPath: string,
     range: string
   ): Promise<{ readonly ahead: number; readonly behind: number } | null> {
-    const value = await this.repositoryRead(repositoryPath, 'ahead_behind', {
-      range,
-    })
-    if (value === null) return null
-    if (
-      !isRecord(value) ||
-      typeof value.ahead !== 'number' ||
-      typeof value.behind !== 'number' ||
-      !Number.isSafeInteger(value.ahead) ||
-      !Number.isSafeInteger(value.behind) ||
-      value.ahead < 0 ||
-      value.behind < 0
-    ) {
-      throw invalidResponse('Invalid ahead/behind response')
-    }
-    return { ahead: value.ahead, behind: value.behind }
+    return this.repositoryRefsBackend.repositoryAheadBehind(
+      repositoryPath,
+      range
+    )
   }
 
   /** Fetch the renderer's rebase-ordered revision list. */
@@ -2439,14 +2268,19 @@ export class BackendClient {
     repositoryPath: string,
     range: string
   ): Promise<string | null> {
-    const value = await this.repositoryRead(repositoryPath, 'revision_list', {
-      range,
-    })
-    if (value !== null && typeof value !== 'string') {
-      throw invalidResponse('Invalid revision list response')
-    }
-    return value
+    return this.repositoryRefsBackend.repositoryRevisionList(
+      repositoryPath,
+      range
+    )
   }
+
+  // Worktree, tag and reset domain — delegated to the extracted RefMutationBackend module.
+  private readonly refMutationBackend = new RefMutationBackend(
+    () => this.transport,
+    (method, params, opts) => this.request(method, params, opts),
+    (repositoryPath, method, params, options) =>
+      this.repositoryRead(repositoryPath, method, params, options)
+  )
 
   async mutateRepositoryWorktree(
     repositoryPath: string,
@@ -2460,68 +2294,10 @@ export class BackendClient {
       | { kind: 'remove'; path: string; force: boolean }
       | { kind: 'move'; from: string; to: string }
   ): Promise<void> {
-    const call = (
-      method: 'renderer_worktree_preview' | 'renderer_worktree_apply',
-      extra: Record<string, unknown> = {}
-    ) =>
-      this.transport === 'wry'
-        ? this.request('git_info', {
-            operation: {
-              type: 'worktree_mutation',
-              repository_path: repositoryPath,
-              operation: { method, action, ...extra },
-            },
-          })
-        : this.repositoryRead(repositoryPath, method, { action, ...extra })
-    let preview: unknown
-    try {
-      preview = await call('renderer_worktree_preview')
-    } catch (error) {
-      throw backendFailure(
-        'worktree_review_failed',
-        `Unable to review worktree; refresh before retrying: ${toBackendError(error).message}`
-      )
-    }
-    if (
-      !isRecord(preview) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
+    return this.refMutationBackend.mutateRepositoryWorktree(
+      repositoryPath,
+      action
     )
-      throw backendFailure(
-        'worktree_review_failed',
-        'Invalid worktree review; refresh before retrying'
-      )
-    let result: unknown
-    try {
-      result = await call('renderer_worktree_apply', { basis: preview.basis })
-    } catch (error) {
-      throw backendFailure(
-        'worktree_outcome_uncertain',
-        `Worktree outcome is uncertain; inspect its location before retrying: ${toBackendError(error).message}`
-      )
-    }
-    if (
-      isRecord(result) &&
-      result.kind === 'refused' &&
-      typeof result.message === 'string'
-    )
-      throw backendFailure('git_error', result.message)
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      typeof result.stderr !== 'string'
-    )
-      throw new BackendError({
-        code: 'worktree_outcome_uncertain',
-        message:
-          'Worktree outcome is uncertain; inspect its location before retrying',
-        retryable: false,
-      })
-    if (result.code !== 0)
-      throw backendFailure(
-        'worktree_outcome_uncertain',
-        `Worktree operation failed; inspect its location before retrying: ${result.stderr || 'Git reported an error'}`
-      )
   }
 
   /** Read staged paths without losing Git's filename boundaries. */
@@ -2531,42 +2307,7 @@ export class BackendClient {
       readonly status: 'A' | 'D' | 'M' | 'T' | 'U' | 'X'
     }>
   > {
-    const value = await this.repositoryRead(repositoryPath, 'index_changes', {})
-    if (!Array.isArray(value)) {
-      throw invalidResponse('Invalid index changes response')
-    }
-    const seen = new Set<string>()
-    return value.map(entry => {
-      if (
-        !isRecord(entry) ||
-        !isBackendGitPath(entry.path) ||
-        typeof entry.status !== 'string' ||
-        !['A', 'D', 'M', 'T', 'U', 'X'].includes(entry.status)
-      ) {
-        throw invalidResponse('Invalid index changes response')
-      }
-      let path: string
-      try {
-        path =
-          typeof entry.path === 'string'
-            ? entry.path
-            : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
-                new Uint8Array(entry.path.bytes)
-              )
-      } catch {
-        throw new BackendError({
-          code: 'unsupported_path',
-          message:
-            'A staged filename cannot be represented safely; inspect the index before discarding changes',
-          retryable: false,
-        })
-      }
-      if (path.length === 0 || path.includes('\0') || seen.has(path)) {
-        throw invalidResponse('Invalid or duplicate staged path')
-      }
-      seen.add(path)
-      return { path, status: entry.status as 'A' | 'D' | 'M' | 'T' | 'U' | 'X' }
-    })
+    return this.repositoryPathBackend.repositoryIndexChanges(repositoryPath)
   }
 
   async repositoryAuthors(
@@ -2575,44 +2316,10 @@ export class BackendClient {
   ): Promise<
     ReadonlyArray<{ readonly oid: string; readonly identity: string }>
   > {
-    const value = await this.repositoryRead(
+    return this.repositoryRefsBackend.repositoryAuthors(
       repositoryPath,
-      'renderer_authors',
-      { revisions }
+      revisions
     )
-    const invalid = () => invalidResponse('Invalid author response')
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (
-      !isRecord(value) ||
-      !Array.isArray(value.resolved) ||
-      value.resolved.length !== revisions.length ||
-      !Array.isArray(value.authors) ||
-      value.authors.length > 500
-    )
-      throw invalid()
-    const resolved: string[] = []
-    for (const [index, id] of value.resolved.entries()) {
-      if (typeof id !== 'string' || !oid.test(id)) throw invalid()
-      if (
-        /^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/.test(revisions[index]) &&
-        revisions[index].toLowerCase() !== id
-      )
-        throw invalid()
-      resolved.push(id)
-    }
-    const expected = Array.from(new Set(resolved))
-    if (value.authors.length !== expected.length) throw invalid()
-    return value.authors.map((entry, index) => {
-      if (
-        !isRecord(entry) ||
-        typeof entry.oid !== 'string' ||
-        entry.oid !== expected[index] ||
-        typeof entry.identity !== 'string' ||
-        entry.identity.length > 131072
-      )
-        throw invalid()
-      return { oid: entry.oid, identity: entry.identity }
-    })
   }
 
   async repositoryProtectedResources(repositoryPath: string): Promise<{
@@ -2620,40 +2327,9 @@ export class BackendClient {
     readonly objectDirectories: ReadonlyArray<string>
     readonly objectRoutingDiagnostics: string
   }> {
-    const value =
-      this.transport === 'wry'
-        ? await this.repositoryRead(repositoryPath, 'protected_resources', {})
-        : await this.request('repository_protected_resources', {
-            path: repositoryPath,
-          })
-    if (
-      !isRecord(value) ||
-      !Array.isArray(value.paths) ||
-      !Array.isArray(value.object_directories) ||
-      typeof value.object_routing_diagnostics !== 'string' ||
-      value.paths.length < 4 ||
-      value.paths.length > 32768 ||
-      value.object_directories.length < 1 ||
-      value.object_directories.length > 16384 ||
-      ![...value.paths, ...value.object_directories].every(
-        path =>
-          typeof path === 'string' && path.length > 0 && !path.includes('\0')
-      )
+    return this.repositoryPathBackend.repositoryProtectedResources(
+      repositoryPath
     )
-      throw invalidResponse('Invalid repository resource paths')
-    const paths = value.paths as string[]
-    const objectDirectories = value.object_directories as string[]
-    if (
-      paths.length !== 2 * (3 + objectDirectories.length) ||
-      paths[0] !== repositoryPath ||
-      !objectDirectories.every((path, index) => paths[3 + index] === path)
-    )
-      throw invalidResponse('Incomplete repository resource paths')
-    return {
-      paths,
-      objectDirectories,
-      objectRoutingDiagnostics: value.object_routing_diagnostics,
-    }
   }
 
   // Checkout domain — delegated to the extracted CheckoutBackend module.
@@ -3158,57 +2834,10 @@ export class BackendClient {
         }
       | { readonly method: 'tag_delete'; readonly name: string }
   ): Promise<void> {
-    if (
-      operation.name.length === 0 ||
-      operation.name.length > 4096 ||
-      operation.name.includes('\0') ||
-      (operation.method === 'tag_create_annotated' &&
-        (operation.target.length === 0 ||
-          operation.target.length > 4096 ||
-          operation.target.includes('\0')))
+    return this.refMutationBackend.mutateRepositoryTag(
+      repositoryPath,
+      operation
     )
-      throw backendFailure('invalid_request', 'Invalid tag request')
-    let value: unknown
-    try {
-      value =
-        this.transport === 'wry'
-          ? await this.request('git_info', {
-              operation: {
-                type: 'tag_mutation',
-                repository_path: repositoryPath,
-                operation,
-              },
-            })
-          : await this.repositoryRead(
-              repositoryPath,
-              operation.method,
-              operation
-            )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect tags before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(value) ||
-      !Number.isSafeInteger(value.code) ||
-      typeof value.stdout !== 'string' ||
-      typeof value.stderr !== 'string'
-    )
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Tag operation outcome is uncertain; inspect tags before retrying',
-        retryable: false,
-      })
-    if (value.code !== 0)
-      throw backendFailure(
-        'git_error',
-        value.stderr || 'Git tag operation failed'
-      )
   }
 
   // Branch-lifecycle domain — delegated to the extracted BranchBackend module.
@@ -3401,77 +3030,40 @@ export class BackendClient {
     )
   }
 
+  // Discard-recovery domain — delegated to the extracted DiscardRecoveryBackend module.
+  private readonly discardRecoveryBackend = new DiscardRecoveryBackend(
+    (repositoryPath, method, params) =>
+      this.repositoryRendererRequest(repositoryPath, method, params)
+  )
+
   async repositoryWorkingDiff(
     repositoryPath: string,
     path: string
   ): Promise<ICopilotCommitDiff> {
-    const result = await this.repositoryRendererRequest(
+    return this.discardRecoveryBackend.repositoryWorkingDiff(
       repositoryPath,
-      'diff_detail',
-      { path, staged: false }
+      path
     )
-    if (!isCopilotCommitDiff(result))
-      throw invalidResponse('Invalid working diff response')
-    return result
   }
 
   async undoRepositoryDiscard(
     repositoryPath: string,
     undoId: string
   ): Promise<void> {
-    let result: unknown
-    try {
-      result = await this.repositoryRendererRequest(
-        repositoryPath,
-        'undo_discard',
-        { undo_id: undoId }
-      )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect the file and recovery history before retrying`,
-        retryable: false,
-        recoveryId: cause.recoveryId,
-      })
-    }
-    if (!isRecord(result) || result.code !== 0) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Undo outcome is uncertain; inspect the file and recovery history',
-        retryable: false,
-      })
-    }
+    return this.discardRecoveryBackend.undoRepositoryDiscard(
+      repositoryPath,
+      undoId
+    )
   }
 
   async forgetRepositoryDiscard(
     repositoryPath: string,
     undoId: string
   ): Promise<void> {
-    let result: unknown
-    try {
-      result = await this.repositoryRendererRequest(
-        repositoryPath,
-        'forget_discard',
-        { undo_id: undoId }
-      )
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect recovery history before retrying`,
-        retryable: false,
-      })
-    }
-    if (!isRecord(result) || result.code !== 0) {
-      throw new BackendError({
-        code: 'invalid_response',
-        message:
-          'Backup deletion outcome is uncertain; inspect recovery history',
-        retryable: false,
-      })
-    }
+    return this.discardRecoveryBackend.forgetRepositoryDiscard(
+      repositoryPath,
+      undoId
+    )
   }
 
   /** Complete an existing merge or squash with Git's prepared message. */
@@ -3487,72 +3079,7 @@ export class BackendClient {
     target: string,
     mode: 'hard' | 'soft'
   ): Promise<void> {
-    if (
-      target.length === 0 ||
-      target.length > 1024 ||
-      target.includes('\0') ||
-      (mode !== 'hard' && mode !== 'soft')
-    )
-      throw backendFailure(
-        'invalid_request',
-        'A valid reset target and mode are required'
-      )
-    const call = (
-      method: 'renderer_reset_preview' | 'renderer_reset',
-      extra: Record<string, unknown> = {}
-    ) =>
-      this.transport === 'wry'
-        ? this.request('git_info', {
-            operation: {
-              type: 'reset',
-              repository_path: repositoryPath,
-              operation: { method, target, mode, ...extra },
-            },
-          })
-        : this.repositoryRead(repositoryPath, method, {
-            target,
-            mode,
-            ...extra,
-          })
-    const preview = await call('renderer_reset_preview')
-    if (
-      !isRecord(preview) ||
-      preview.target !== target ||
-      preview.mode !== mode ||
-      typeof preview.resolved !== 'string' ||
-      !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(preview.resolved) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid reset review')
-    let result: unknown
-    try {
-      result = await call('renderer_reset', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect HEAD, index and working files before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      result.target !== target ||
-      result.mode !== mode ||
-      result.resolved !== preview.resolved ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse(
-        'Reset outcome is uncertain; inspect the repository'
-      )
-    if (result.code !== 0)
-      throw backendFailure(
-        'git_error',
-        `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`
-      )
+    return this.refMutationBackend.resetRepository(repositoryPath, target, mode)
   }
 
   /** Reset HEAD and the index after reviewing the exact current repository state. */
@@ -3565,67 +3092,7 @@ export class BackendClient {
       readonly undo: boolean
     }
   ): Promise<void> {
-    const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
-    if (
-      !oid.test(request.target) ||
-      !oid.test(request.head) ||
-      request.target.length !== request.head.length ||
-      (request.branch !== null && !request.branch.startsWith('refs/heads/'))
-    )
-      throw backendFailure(
-        'invalid_request',
-        'Reviewed current and target commits are required'
-      )
-    const call = (
-      method: 'renderer_mixed_reset_preview' | 'renderer_mixed_reset',
-      extra: Record<string, unknown> = {}
-    ) =>
-      this.transport === 'wry'
-        ? this.request('git_info', {
-            operation: {
-              type: 'mixed_reset',
-              repository_path: repositoryPath,
-              operation: { method, request, ...extra },
-            },
-          })
-        : this.repositoryRead(repositoryPath, method, { request, ...extra })
-    const preview = await call('renderer_mixed_reset_preview')
-    if (
-      !isRecord(preview) ||
-      !isRecord(preview.request) ||
-      typeof preview.basis !== 'string' ||
-      !/^[a-f0-9]{64}$/.test(preview.basis)
-    )
-      throw invalidResponse('Invalid reset review')
-    const reviewed = preview.request
-    if (Object.entries(request).some(([key, value]) => reviewed[key] !== value))
-      throw invalidResponse('Invalid reset review')
-    let result: unknown
-    try {
-      result = await call('renderer_mixed_reset', { basis: preview.basis })
-    } catch (error) {
-      const cause = toBackendError(error)
-      throw new BackendError({
-        code: cause.code,
-        message: `${cause.message}; inspect HEAD, index and working files before retrying`,
-        retryable: false,
-      })
-    }
-    if (
-      !isRecord(result) ||
-      !Number.isSafeInteger(result.code) ||
-      result.target !== request.target ||
-      typeof result.stdout !== 'string' ||
-      typeof result.stderr !== 'string'
-    )
-      throw invalidResponse(
-        'Reset outcome is uncertain; inspect the repository'
-      )
-    if (result.code !== 0)
-      throw backendFailure(
-        'git_error',
-        `${result.stderr || 'Unable to reset'}; inspect HEAD and index before retrying`
-      )
+    return this.refMutationBackend.mixedResetRepository(repositoryPath, request)
   }
 
   /** Start a reviewed merge without replaying an uncertain result. */
