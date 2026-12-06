@@ -55,6 +55,9 @@ export interface IGitResult {
   /** The human-readable error description, based on `gitError`. */
   readonly gitErrorDescription: string | null
 
+  /** Initialized submodule roots that can be moved aside for pull recovery. */
+  readonly submoduleTransitions?: ReadonlyArray<string>
+
   /**
    * The path that the Git command was executed from, i.e. the
    * process working directory (not to be confused with the Git

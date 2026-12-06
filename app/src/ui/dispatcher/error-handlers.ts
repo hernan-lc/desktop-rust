@@ -580,6 +580,9 @@ export async function localChangesOverwrittenHandler(
     repository,
     retryAction,
     files,
+    ...(gitError.result.submoduleTransitions === undefined
+      ? {}
+      : { submoduleTransitions: gitError.result.submoduleTransitions }),
   })
 
   return null

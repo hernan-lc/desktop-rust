@@ -355,6 +355,7 @@ export type PopupDetail =
       repository: Repository
       retryAction: RetryAction
       files: ReadonlyArray<string>
+      submoduleTransitions?: ReadonlyArray<string>
     }
   | { type: PopupType.MoveToApplicationsFolder }
   | { type: PopupType.ChangeRepositoryAlias; repository: Repository }

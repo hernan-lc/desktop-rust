@@ -34,9 +34,15 @@ interface ILocalChangesOverwrittenDialogProps {
    * that would be overwritten.
    */
   readonly files: ReadonlyArray<string>
+
+  /**
+   * Initialized submodule roots that the incoming pull replaces with ordinary
+   * files. These working copies can be moved aside rather than stashed.
+   */
+  readonly submoduleTransitions?: ReadonlyArray<string>
 }
 interface ILocalChangesOverwrittenDialogState {
-  readonly stashing: boolean
+  readonly working: boolean
 }
 
 export class LocalChangesOverwrittenDialog extends React.Component<
@@ -45,7 +51,7 @@ export class LocalChangesOverwrittenDialog extends React.Component<
 > {
   public constructor(props: ILocalChangesOverwrittenDialogProps) {
     super(props)
-    this.state = { stashing: false }
+    this.state = { working: false }
   }
 
   public render() {
@@ -58,8 +64,8 @@ export class LocalChangesOverwrittenDialog extends React.Component<
       <Dialog
         title="Error"
         id="local-changes-overwritten"
-        loading={this.state.stashing}
-        disabled={this.state.stashing}
+        loading={this.state.working}
+        disabled={this.state.working}
         onDismissed={this.onDismissPopup}
         onSubmit={this.onSubmit}
         type="error"
@@ -68,12 +74,18 @@ export class LocalChangesOverwrittenDialog extends React.Component<
       >
         <DialogContent>
           <div id="local-changes-error-description">
-            <p>
-              Unable to {this.getRetryActionName()} when changes are present on
-              your branch.{overwrittenText}
-            </p>
-            {this.renderFiles()}
-            {this.renderStashText()}
+            {this.canRecoverSubmoduleTransitions ? (
+              this.renderSubmoduleRecoveryText()
+            ) : (
+              <>
+                <p>
+                  Unable to {this.getRetryActionName()} when changes are present
+                  on your branch.{overwrittenText}
+                </p>
+                {this.renderFiles()}
+                {this.renderStashText()}
+              </>
+            )}
           </div>
         </DialogContent>
         {this.renderFooter()}
@@ -100,10 +112,45 @@ export class LocalChangesOverwrittenDialog extends React.Component<
     )
   }
 
+  private get canRecoverSubmoduleTransitions() {
+    return (
+      this.props.retryAction.type === RetryActionType.Pull &&
+      (this.props.submoduleTransitions?.length ?? 0) > 0
+    )
+  }
+
+  private renderSubmoduleRecoveryText() {
+    const paths = this.props.submoduleTransitions ?? []
+    return (
+      <>
+        <p>
+          Unable to pull because the incoming changes replace initialized
+          submodules with regular files:
+        </p>
+        <div className="files-list">
+          <ul>
+            {paths.map(path => (
+              <li key={path}>
+                <PathText path={path} />
+              </li>
+            ))}
+          </ul>
+        </div>
+        <p>
+          Desktop can move these submodule working copies to backup folders
+          named with a <code>.pre-pull-backup</code> suffix next to their
+          original locations and unregister them, then continue the pull.
+          Nothing in those backup folders is deleted.
+        </p>
+      </>
+    )
+  }
+
   private get canStashChanges() {
     return (
+      !this.canRecoverSubmoduleTransitions &&
       !this.props.hasExistingStash &&
-      !this.state.stashing &&
+      !this.state.working &&
       this.props.retryAction.type !== RetryActionType.PopStash
     )
   }
@@ -117,6 +164,22 @@ export class LocalChangesOverwrittenDialog extends React.Component<
   }
 
   private renderFooter() {
+    if (this.canRecoverSubmoduleTransitions) {
+      return (
+        <DialogFooter>
+          <OkCancelButtonGroup
+            okButtonText={
+              __DARWIN__
+                ? 'Move Submodules Aside and Continue'
+                : 'Move submodules aside and continue'
+            }
+            okButtonTitle="The submodule working copies will be moved to backup folders before pulling again."
+            cancelButtonText="Close"
+          />
+        </DialogFooter>
+      )
+    }
+
     if (!this.canStashChanges) {
       return <DefaultDialogFooter />
     }
@@ -139,6 +202,19 @@ export class LocalChangesOverwrittenDialog extends React.Component<
   private onSubmit = async () => {
     const { hasExistingStash, repository, dispatcher, retryAction } = this.props
 
+    if (
+      this.canRecoverSubmoduleTransitions &&
+      retryAction.type === RetryActionType.Pull
+    ) {
+      this.setState({ working: true })
+      this.props.onDismissed()
+      await dispatcher.performRetry({
+        ...retryAction,
+        moveSubmodulesAside: true,
+      })
+      return
+    }
+
     if (hasExistingStash) {
       // When there's an existing stash we don't let the user stash the changes
       // and we only show a "Close" button on the modal. In that case, the
@@ -147,7 +223,7 @@ export class LocalChangesOverwrittenDialog extends React.Component<
       return
     }
 
-    this.setState({ stashing: true })
+    this.setState({ working: true })
 
     // We know that there's no stash for the current branch so we can safely
     // tell createStashForCurrentBranch not to show a confirmation dialog which

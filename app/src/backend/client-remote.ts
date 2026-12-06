@@ -279,6 +279,7 @@ export class RemoteBackend {
       readonly require_hook_callbacks: boolean
       readonly expected_saml_owner?: string
       readonly proxy?: RemoteProxy
+      readonly move_submodules_aside?: boolean
     },
     onProgress?: (chunk: FetchProgressChunk) => void,
     onReviewed?: () => void
@@ -384,14 +385,32 @@ export class RemoteBackend {
     ) {
       throw invalidResponse('Pull outcome is uncertain; inspect the repository')
     }
+    if (
+      result.submodule_transitions !== undefined &&
+      (!Array.isArray(result.submodule_transitions) ||
+        result.submodule_transitions.length > 1000 ||
+        !result.submodule_transitions.every(
+          path =>
+            typeof path === 'string' &&
+            path.length > 0 &&
+            path.length <= 4096 &&
+            !path.includes('\0')
+        ))
+    ) {
+      throw invalidResponse('Invalid pull submodule recovery metadata')
+    }
     if (result.code === 0) {
       if (result.error_kind !== null)
         throw invalidResponse('Invalid pull result; inspect the repository')
       return
     }
+    const submoduleTransitions = result.submodule_transitions as
+      | ReadonlyArray<string>
+      | undefined
     return {
       exitCode: result.code as number,
       errorKind: result.error_kind as PullFailure['errorKind'],
+      ...(submoduleTransitions === undefined ? {} : { submoduleTransitions }),
     }
   }
 

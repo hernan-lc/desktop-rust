@@ -778,7 +778,9 @@ export class Dispatcher extends DispatcherHistoryOperations {
         return this.push(retryAction.repository)
 
       case RetryActionType.Pull:
-        return this.pull(retryAction.repository)
+        return this.appStore._pull(retryAction.repository, {
+          moveSubmodulesAside: retryAction.moveSubmodulesAside === true,
+        })
 
       case RetryActionType.Fetch:
         return this.fetch(retryAction.repository, FetchType.UserInitiatedTask)

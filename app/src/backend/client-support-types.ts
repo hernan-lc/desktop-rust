@@ -507,6 +507,8 @@ export interface PullFailure {
     | 'no_existing_remote_branch'
     | 'missing_upstream'
     | null
+  /** Initialized submodule roots replaced upstream by ordinary files. */
+  readonly submoduleTransitions?: ReadonlyArray<string>
 }
 export const pushErrorKinds = [
   'push_non_fast_forward',

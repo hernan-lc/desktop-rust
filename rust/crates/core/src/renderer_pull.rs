@@ -2,8 +2,8 @@
 //!
 //! Pull can update tracking refs, the index and the worktree even on failure.
 //! Never automatically retry a failed or cancelled invocation.
-use crate::{RendererFetchRequest, Repository, args, process};
-use anyhow::{Result, ensure};
+use crate::{GitPath, RendererFetchRequest, Repository, args, process, validate_path};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -87,6 +87,11 @@ pub struct RendererPullRequest {
     pub expected_saml_owner: Option<String>,
     #[serde(default)]
     pub proxy: Option<crate::RendererProxy>,
+    /// Move initialized submodules aside when the upstream commit replaces
+    /// their gitlinks with ordinary files. This is only enabled by an explicit
+    /// user-approved recovery retry; failed pulls are never retried implicitly.
+    #[serde(default)]
+    pub move_submodules_aside: bool,
 }
 
 impl std::fmt::Debug for RendererPullRequest {
@@ -98,7 +103,22 @@ impl std::fmt::Debug for RendererPullRequest {
             .field("report_progress", &self.report_progress)
             .field("require_hook_callbacks", &self.require_hook_callbacks)
             .field("proxy", &self.proxy)
+            .field("move_submodules_aside", &self.move_submodules_aside)
             .finish()
+    }
+}
+
+fn parse_ls_tree_entry(output: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let first = output.split(|byte| *byte == 0).next()?;
+    let tab = first.iter().position(|byte| *byte == b'\t')?;
+    let metadata = &first[..tab];
+    let mut fields = metadata.split(|byte| *byte == b' ');
+    let mode = fields.next()?;
+    let kind = fields.next()?;
+    if mode.is_empty() || kind.is_empty() {
+        None
+    } else {
+        Some((mode.to_vec(), kind.to_vec()))
     }
 }
 
@@ -184,6 +204,190 @@ impl Repository {
         Ok(json!({"remote": request.remote, "basis": basis}))
     }
 
+    /// Find initialized submodules whose HEAD gitlink is replaced by ordinary
+    /// content at the same path in the current upstream commit.
+    ///
+    /// The comparison is structural and deliberately independent from Git's
+    /// merge diagnostics: localization or future wording changes cannot hide
+    /// this migration case. Only paths which are gitlinks in HEAD and become a
+    /// non-gitlink entry upstream are returned; deletion of a submodule does
+    /// not obstruct checkout and therefore is not a recovery candidate.
+    async fn submodule_transition_paths(&self, remote: &str) -> Result<Vec<std::ffi::OsString>> {
+        let Some(upstream) = self.upstream_pull_commit(remote).await? else {
+            return Ok(Vec::new());
+        };
+        let submodules = self.submodules().await?;
+        let mut paths = Vec::new();
+        for module in submodules.as_array().into_iter().flatten() {
+            if module.get("initialized").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            let Some(path_value) = module.get("path").cloned() else {
+                continue;
+            };
+            let path = validate_path(serde_json::from_value::<GitPath>(path_value)?)?;
+            let head_entry = self.tree_entry("HEAD", &path).await?;
+            let upstream_entry = self.tree_entry(&upstream, &path).await?;
+            if head_entry.is_some_and(|(_, kind)| kind == b"commit")
+                && upstream_entry.is_some_and(|(_, kind)| kind != b"commit")
+            {
+                paths.push(path);
+            }
+        }
+        Ok(paths)
+    }
+
+    /// Resolve the upstream commit, but only when it belongs to the reviewed
+    /// remote rather than to a local branch or another remote.
+    async fn upstream_pull_commit(&self, remote: &str) -> Result<Option<String>> {
+        let symbolic = self
+            .run(&args(&[
+                "rev-parse",
+                "--symbolic-full-name",
+                "--verify",
+                "--quiet",
+                "@{upstream}",
+            ]))
+            .await?;
+        if symbolic.code != 0 {
+            return Ok(None);
+        }
+        let reference = String::from_utf8_lossy(&symbolic.stdout).trim().to_owned();
+        if !reference.starts_with(&format!("refs/remotes/{remote}/")) {
+            return Ok(None);
+        }
+        let commit = self
+            .run(&args(&[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "@{upstream}^{commit}",
+            ]))
+            .await?;
+        if commit.code != 0 {
+            return Ok(None);
+        }
+        let commit = String::from_utf8_lossy(&commit.stdout).trim().to_owned();
+        let valid_hex =
+            matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+        Ok(valid_hex.then_some(commit))
+    }
+
+    /// Read the object type for one exact path in a revision. A missing or
+    /// unresolvable revision is treated as no entry because this information is
+    /// only supplemental recovery metadata.
+    async fn tree_entry(
+        &self,
+        revision: &str,
+        path: &std::ffi::OsString,
+    ) -> Result<Option<(Vec<u8>, Vec<u8>)>> {
+        let mut command = args(&["--literal-pathspecs", "ls-tree", "-z", revision, "--"]);
+        command.push(path.clone());
+        let output = self.run(&command).await?;
+        if output.code != 0 {
+            return Ok(None);
+        }
+        Ok(parse_ls_tree_entry(&output.stdout))
+    }
+
+    /// Move each obstructing submodule working copy to a collision-free sibling
+    /// backup. Moving (rather than deinitializing) preserves uncommitted,
+    /// ignored, and unpushed content in the submodule. Backup names remain at
+    /// the same depth so relative `.git` gitdir links remain valid.
+    async fn move_submodule_transitions_aside(&self, remote: &str) -> Result<()> {
+        let paths = self.submodule_transition_paths(remote).await?;
+        let mut moved = Vec::new();
+        for path in &paths {
+            match self.move_submodule_aside(path) {
+                Ok(pair) => moved.push(pair),
+                Err(error) => {
+                    // A multi-submodule recovery should not strand a subset in
+                    // the backup location when a later move cannot be made.
+                    for (source, backup) in moved.iter().rev() {
+                        let _ = std::fs::rename(backup, source);
+                    }
+                    return Err(error);
+                }
+            }
+        }
+
+        // Fetch recursion treats any registered initialized submodule as a
+        // child repository and would fail to chdir to the path we just moved.
+        // Unregister only the transitioned submodules after preserving their
+        // working copies; unaffected registered submodules continue to use the
+        // pull's normal recursive behavior. These submodules are removed from
+        // .gitmodules upstream, so unregistration also matches the target state.
+        for path in paths {
+            let mut command = args(&[
+                "--literal-pathspecs",
+                "submodule",
+                "deinit",
+                "--force",
+                "--",
+            ]);
+            command.push(path);
+            let output = self.run(&command).await?;
+            ensure!(
+                output.code == 0,
+                "Unable to unregister a submodule after preserving it"
+            );
+        }
+        Ok(())
+    }
+
+    fn move_submodule_aside(
+        &self,
+        path: &std::ffi::OsString,
+    ) -> Result<(std::path::PathBuf, std::path::PathBuf)> {
+        let relative = std::path::Path::new(path);
+        let mut cursor = self.path.clone();
+        for component in relative.components() {
+            cursor.push(component.as_os_str());
+            let metadata = std::fs::symlink_metadata(&cursor)
+                .with_context(|| format!("inspect submodule path {}", relative.display()))?;
+            if metadata.file_type().is_symlink() {
+                bail!("submodule path must not traverse a symlink");
+            }
+        }
+        let source = self.path.join(relative);
+        if !source.is_dir() {
+            bail!("initialized submodule working copy is missing");
+        }
+        let parent = source
+            .parent()
+            .context("submodule path must have a parent directory")?;
+        let name = source
+            .file_name()
+            .context("submodule path must have a final component")?;
+        let mut backup = None;
+        for attempt in 0..100 {
+            let mut candidate_name = name.to_os_string();
+            if attempt == 0 {
+                candidate_name.push(".pre-pull-backup");
+            } else {
+                candidate_name.push(format!(".pre-pull-backup-{attempt}"));
+            }
+            let candidate = parent.join(candidate_name);
+            match std::fs::symlink_metadata(&candidate) {
+                Ok(_) => continue,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    backup = Some(candidate);
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let backup = backup.context("could not find an unused submodule backup name")?;
+        std::fs::rename(&source, &backup).with_context(|| {
+            format!(
+                "move submodule {} aside as {}",
+                relative.display(),
+                backup.display()
+            )
+        })?;
+        Ok((source, backup))
+    }
+
     /// Execute one Git pull, preserving configured merge/rebase behavior.
     /// Renderer-owned hook interception is supported through the typed hook
     /// environment; interactive failure callbacks are refused before mutation.
@@ -210,6 +414,10 @@ impl Repository {
             command.push("--no-verify".into());
         }
         command.extend(args(&["--", &request.remote]));
+        if request.move_submodules_aside {
+            self.move_submodule_transitions_aside(&request.remote)
+                .await?;
+        }
         let output = process::run_bound_remote_pull(
             &self.path,
             &command,
@@ -239,7 +447,20 @@ impl Repository {
                 )
             }
         };
-        Ok(json!({"code": output.code, "error_kind": error_kind}))
+        let mut result = json!({"code": output.code, "error_kind": error_kind});
+        if output.code != 0 && error_kind == Some("local_changes_overwritten") {
+            if let Ok(paths) = self.submodule_transition_paths(&request.remote).await {
+                if !paths.is_empty() {
+                    result["submodule_transitions"] = json!(
+                        paths
+                            .iter()
+                            .map(|path| path.to_string_lossy().into_owned())
+                            .collect::<Vec<_>>()
+                    );
+                }
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -369,6 +590,7 @@ mod tests {
                 require_hook_callbacks: false,
                 expected_saml_owner: None,
                 proxy: None,
+                move_submodules_aside: false,
             }
         }
         fn commit(&self, directory: &Path, name: &str, contents: &str) {
@@ -761,6 +983,99 @@ mod tests {
         assert_eq!(
             classify_pull_failure(&output.stderr, &output.stdout, None),
             Some("config_lock_exists")
+        );
+    }
+
+    #[tokio::test]
+    async fn submodule_replaced_by_files_can_be_moved_aside_and_pulled() {
+        if isolated("submodule_replaced_by_files_can_be_moved_aside_and_pulled") {
+            return;
+        }
+        let f = Fixture::new();
+        let nested = f.0.join("nested-source");
+        fs::create_dir(&nested).unwrap();
+        git(&nested, &["init", "-q", "-b", "main", "--template="]);
+        git(&nested, &["config", "user.name", "Test"]);
+        git(&nested, &["config", "user.email", "test@example.invalid"]);
+        f.commit(&nested, "file", "submodule original\n");
+        git(
+            &f.source(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                nested.to_str().unwrap(),
+                "child",
+            ],
+        );
+        git(&f.source(), &["commit", "-qm", "add child"]);
+        git(
+            &f.target(),
+            &[
+                "pull",
+                "-q",
+                "--ff-only",
+                "--no-recurse-submodules",
+                "--",
+                "origin",
+            ],
+        );
+        git(
+            &f.target(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+                "-q",
+            ],
+        );
+        fs::write(f.target().join("child/untracked"), "preserve me\n").unwrap();
+
+        git(&f.source(), &["rm", "-q", "child"]);
+        if f.source().join(".gitmodules").exists() {
+            git(&f.source(), &["rm", "-q", "-f", ".gitmodules"]);
+        }
+        fs::create_dir(f.source().join("child")).unwrap();
+        fs::write(f.source().join("child/file"), "vendored replacement\n").unwrap();
+        git(&f.source(), &["add", "child/file"]);
+        git(&f.source(), &["commit", "-qm", "replace child with files"]);
+
+        let repo = Repository::open(&f.target()).await.unwrap();
+        let request = f.request();
+        let preview = repo.renderer_pull_preview(&request).await.unwrap();
+        let first = repo
+            .renderer_pull(&request, preview["basis"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_ne!(first["code"], 0);
+        assert_eq!(first["error_kind"], "local_changes_overwritten");
+        assert_eq!(first["submodule_transitions"], json!(["child"]));
+        assert!(f.target().join("child/.git").exists());
+
+        let mut recovery = request.clone();
+        recovery.move_submodules_aside = true;
+        let preview = repo.renderer_pull_preview(&recovery).await.unwrap();
+        let second = repo
+            .renderer_pull(&recovery, preview["basis"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(second["code"], 0);
+        assert_eq!(
+            fs::read_to_string(f.target().join("child/file")).unwrap(),
+            "vendored replacement\n"
+        );
+        assert!(!f.target().join("child/.git").exists());
+        assert_eq!(
+            fs::read_to_string(f.target().join("child.pre-pull-backup/file")).unwrap(),
+            "submodule original\n"
+        );
+        assert_eq!(
+            fs::read_to_string(f.target().join("child.pre-pull-backup/untracked")).unwrap(),
+            "preserve me\n"
         );
     }
 
