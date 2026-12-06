@@ -1,0 +1,2256 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 06f174a..0ff6780 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -6982,8 +6982,6 @@ checksum = "ea6fc2961e4ef194dcbfe56bb845534d0dc8098940c7e5c012a258bfec6701bd"
+ [[package]]
+ name = "xattr"
+ version = "0.2.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6d1526bbe5aaeb5eb06885f4d987bcdfa5e23187055de9b83fe00156a821fabc"
+ dependencies = [
+  "libc",
+ ]
+diff --git a/Cargo.toml b/Cargo.toml
+index f175c51..64f302d 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -70,7 +70,13 @@ taffy = "=0.9.0"
+ #   (color.rs, style.rs, platform/mac/shaders.metal; Linux's shaders.wgsl isn't updated); CSS
+ #   `filter`, `Style::filter`: the box drawn as a group, blurred by the backdrop passes and
+ #   recolored by a color matrix as it is composited (style.rs, scene.rs, window.rs,
+-#   platform/mac/metal_renderer.rs, shaders.metal).
++#   platform/mac/metal_renderer.rs, shaders.metal); initial Linux rendering: Blade WGSL storage
++#   layouts matching the patched scene structs, explicit host-side GPU layouts where WGSL vector
++#   alignment differs from Rust scalar alignment (platform/blade/blade_renderer.rs, shaders.wgsl),
++#   and an opaque X11 visual for opaque windows so Vulkan presentation does not depend on
++#   compositor alpha support (platform/linux/x11/window.rs).
++# - xattr: `ENODATA` as the Linux/Android `ENOATTR` equivalent (src/sys/mod.rs).
+ [patch.crates-io]
+ taffy = { path = "vendor/taffy" }
++xattr = { path = "vendor/xattr" }
+ gpui = { path = "vendor/gpui" }
+diff --git a/js/src/env.js b/js/src/env.js
+index 430fb02..32a5ef6 100644
+--- a/js/src/env.js
++++ b/js/src/env.js
+@@ -2,6 +2,7 @@
+ // (Radix, floating-ui, MUI, Recharts, ApexCharts, react-router, sonner, axios) to run outside a
+ // browser. Elements themselves are gpuijs host nodes; this file only fills in the globals around them.
+ // shortcut: a fixed desktop pointer media query and no real focus; replace as gpuijs grows window APIs.
++import { existsSync, readFileSync, statSync } from "node:fs";
+ import path from "node:path";
+ import {
+   ResizeObserver,
+@@ -49,6 +50,13 @@ const classList = {
+   remove: (...c) => (c.forEach((x) => classes.delete(x)), setClasses()),
+   contains: (c) => classes.has(c),
+   forEach: (f) => [...classes].forEach(f),
++  get length() {
++    return classes.size;
++  },
++  item: (i) => [...classes][i] ?? null,
++  *[Symbol.iterator]() {
++    yield* classes;
++  },
+ };
+ // Other attributes on <html> (MUI's `data-mui-color-scheme`) go there too.
+ const rootAttrs = new Map();
+@@ -330,7 +338,7 @@ g.Document = class {
+ // hidden native inputs, which borrow the prototype's `value`/`checked` setters; host nodes are never instances.
+ // The setters are no-ops: Radix sets a hidden input through them, then dispatches the event itself.
+ for (const name of ["FileList", "ShadowRoot"]) g[name] ??= class {};
+-for (const [name, tag] of [["HTMLInputElement", "input"], ["HTMLSelectElement", "select"], ["HTMLTextAreaElement", "textarea"], ["HTMLFormElement", "form"]]) {
++for (const [name, tag] of [["HTMLInputElement", "input"], ["HTMLSelectElement", "select"], ["HTMLTextAreaElement", "textarea"], ["HTMLFormElement", "form"], ["HTMLIFrameElement", "iframe"]]) {
+   g[name] = class {
+     set value(_) {}
+     set checked(_) {}
+@@ -444,6 +452,10 @@ g.document = target({
+   set location(url) {
+     g.location.href = url;
+   },
++  // Assets resolved with `new URL(path, document.baseURI)` (Vite's static asset helper).
++  get baseURI() {
++    return g.location.href;
++  },
+   get scrollingElement() {
+     return g.document.documentElement;
+   },
+@@ -493,6 +505,7 @@ g.document = target({
+   get hidden() {
+     return visibilityState() === "hidden";
+   },
++  hasFocus: () => Window.getAllWindows()[0]?.isFocused() ?? true,
+   // The document is its own root, as in a browser: MUI X charts listen for pointer events there.
+   getRootNode: () => g.document,
+   querySelector: (selector) => queryAll(selector)[0] ?? null,
+@@ -549,6 +562,39 @@ setTimeout(() => {
+   g.dispatchEvent(new Event("load"));
+ });
+ 
++// A dev server would serve public/ at the page origin. Resolve relative URLs like a browser and
++// answer root-relative files that exist there; API paths still go to the real origin.
++{
++  const nativeFetch = g.fetch?.bind(g);
++  const NativeRequest = g.Request;
++  const resolve = (input) => {
++    if (typeof input !== "string") return input;
++    return new URL(input, g.location.href).href;
++  };
++  if (NativeRequest) {
++    g.Request = class Request extends NativeRequest {
++      constructor(input, init) {
++        super(resolve(input), init);
++      }
++    };
++  }
++  const publicFile = (input) => {
++    const raw = typeof input === "string" ? input : input?.url;
++    if (!raw || !process.env.GPUIJS_PUBLIC) return null;
++    const url = new URL(resolve(raw), g.location.href);
++    if (url.origin !== g.location.origin) return null;
++    const file = path.join(process.env.GPUIJS_PUBLIC, decodeURIComponent(url.pathname));
++    return existsSync(file) && statSync(file).isFile() ? file : null;
++  };
++  if (nativeFetch) {
++    g.fetch = (input, init) => {
++      const file = publicFile(input);
++      if (file) return Promise.resolve(new Response(readFileSync(file)));
++      return nativeFetch(resolve(input), init);
++    };
++  }
++}
++
+ g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
+ g.navigator ??= {};
+ g.navigator.language ??= "en-US";
+diff --git a/js/src/renderer.js b/js/src/renderer.js
+index 3634664..405b012 100644
+--- a/js/src/renderer.js
++++ b/js/src/renderer.js
+@@ -1496,12 +1496,20 @@ export function createRenderer(send, sheets) {
+       if (!restyled.size) queueMicrotask(flushStyleWrites);
+       restyled.add(n);
+     };
++    const list = () => className(n).split(/\s+/).filter(Boolean);
+     return {
+       add: (...cs) => cs.forEach((c) => edit(c, true)),
+       remove: (...cs) => cs.forEach((c) => edit(c, false)),
+       toggle: (c, force) => (edit(c, force ?? !has(c)), has(c)),
+       replace: (a, b) => has(a) && (edit(a, false), edit(b, true), true),
+       contains: has,
++      get length() {
++        return list().length;
++      },
++      item: (i) => list()[i] ?? null,
++      *[Symbol.iterator]() {
++        yield* list();
++      },
+     };
+   }
+   function className(inst) {
+@@ -2308,7 +2316,10 @@ export function createRenderer(send, sheets) {
+     if (formId) form = [...instances.values()].find((i) => i.type === "form" && i.props.id === formId);
+     else for (let n = source.parent; n && !form; n = n.parent) if (n.type === "form") form = n;
+     if (!form) return;
+-    const submitted = fire(form, "submit");
++    // Dispatch the DOM event as well as gpuijs's React handlers: a react-dom app (rather than
++    // gpuijs's own reconciler) listens for `submit` through its root listener.
++    const domSubmitted = domEvent("submit", form, {}, true);
++    const submitted = fire(form, "submit", {}, domSubmitted.defaultPrevented);
+     // `<form method="dialog">` closes its dialog instead, returning the submit button's value.
+     if (submitted.defaultPrevented || String(form.props.method ?? "").toLowerCase() !== "dialog") return;
+     let dialog = form.parent;
+diff --git a/js/src/webgl.test.js b/js/src/webgl.test.js
+index 195d82a..8fe9f49 100644
+--- a/js/src/webgl.test.js
++++ b/js/src/webgl.test.js
+@@ -1,4 +1,7 @@
+ import { expect, test } from "bun:test";
++
++// The software WebGL context is a macOS OpenGL/CGL bridge for now.
++const glTest = process.platform === "darwin" ? test : test.skip;
+ import { createWebGLContext, translateShader } from "./webgl.js";
+ 
+ // A stand-in <canvas>: what a context reads of its element.
+@@ -29,7 +32,7 @@ function leftHalf(gl, p) {
+ }
+ const pixel = ({ width, data }, x, y) => [...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)];
+ 
+-test("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first", () => {
++glTest("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first", () => {
+   const el = canvas(4, 2);
+   const gl = createWebGLContext(el, "webgl2", { antialias: false });
+   expect(gl.getParameter(gl.VERSION)).toStartWith("WebGL 2.0");
+@@ -57,7 +60,7 @@ test("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first",
+   expect(gl.getParameter(gl.FRAMEBUFFER_BINDING)).toBeNull();
+ });
+ 
+-test("WebGL1: ESSL 1.00, a vertex array object from its extension, and a flipped luminance texture", () => {
++glTest("WebGL1: ESSL 1.00, a vertex array object from its extension, and a flipped luminance texture", () => {
+   const el = canvas(2, 2);
+   const gl = createWebGLContext(el, "webgl", { antialias: true });
+   expect(gl.getContextAttributes().antialias).toBe(true);
+diff --git a/src/input.rs b/src/input.rs
+index dc6fc4e..9cf3c3d 100644
+--- a/src/input.rs
++++ b/src/input.rs
+@@ -53,9 +53,13 @@ pub fn bindings() -> Vec<KeyBinding> {
+         KeyBinding::new("shift-left", SelectLeft, ctx),
+         KeyBinding::new("shift-right", SelectRight, ctx),
+         KeyBinding::new("cmd-a", SelectAll, ctx),
++        KeyBinding::new("ctrl-a", SelectAll, ctx),
+         KeyBinding::new("cmd-v", Paste, ctx),
++        KeyBinding::new("ctrl-v", Paste, ctx),
+         KeyBinding::new("cmd-c", Copy, ctx),
++        KeyBinding::new("ctrl-c", Copy, ctx),
+         KeyBinding::new("cmd-x", Cut, ctx),
++        KeyBinding::new("ctrl-x", Cut, ctx),
+         KeyBinding::new("home", Home, ctx),
+         KeyBinding::new("end", End, ctx),
+         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, ctx),
+diff --git a/src/main.rs b/src/main.rs
+index d14c9ac..e5bc366 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -4,6 +4,10 @@ mod css;
+ mod cull;
+ mod editing;
+ mod input;
++#[cfg(target_os = "macos")]
++mod media;
++#[cfg(not(target_os = "macos"))]
++#[path = "media_stub.rs"]
+ mod media;
+ mod native;
+ mod protocol;
+diff --git a/src/media_stub.rs b/src/media_stub.rs
+new file mode 100644
+index 0000000..80679bb
+--- /dev/null
++++ b/src/media_stub.rs
+@@ -0,0 +1,36 @@
++//! Non-macOS media placeholder: media elements keep their layout and controls, but playback is
++//! unavailable until the platform has a video decoding backend.
++
++use serde_json::Value;
++
++pub struct Player {
++    pub src: String,
++    pub frame: Option<()>,
++    pub looping: bool,
++}
++
++impl Player {
++    pub fn open(src: &str, _video: bool) -> Option<Player> {
++        Some(Player { src: src.to_owned(), frame: None, looping: false })
++    }
++
++    pub fn play(&mut self) {}
++    pub fn pause(&mut self) {}
++    pub fn seek(&mut self, _seconds: f64) {}
++    pub fn set_volume(&mut self, _volume: f64) {}
++    pub fn set_rate(&mut self, _rate: f64) {}
++    pub fn set_muted(&mut self, _muted: bool) {}
++    pub fn playing(&self) -> bool { false }
++    pub fn current_time(&self) -> f64 { 0.0 }
++    pub fn duration(&self) -> f64 { f64::NAN }
++    pub fn natural_size(&self) -> Option<(f32, f32)> { None }
++    pub fn poll(&mut self, events: &mut Vec<Value>) -> bool {
++        events.push(serde_json::json!({ "event": "error" }));
++        false
++    }
++}
++
++pub fn clock(seconds: f64) -> String {
++    let s = if seconds.is_finite() { seconds.max(0.0) as u64 } else { 0 };
++    format!("{}:{:02}", s / 60, s % 60)
++}
+diff --git a/src/render.rs b/src/render.rs
+index 90a88a7..c2dc837 100644
+--- a/src/render.rs
++++ b/src/render.rs
+@@ -1370,6 +1370,7 @@ impl Root {
+         };
+         let mut el = self.boxed(id, c);
+         natural_size(el.style(), size);
++        #[cfg(target_os = "macos")]
+         if let Some(frame) = player.and_then(|p| p.frame.clone()) {
+             // CSS's initial `fill` would stretch it; a video keeps its shape unless styled to.
+             let fit = match c.image.fit {
+diff --git a/vendor/gpui/src/platform/blade/blade_renderer.rs b/vendor/gpui/src/platform/blade/blade_renderer.rs
+index d00fbdc..f59ccbf 100644
+--- a/vendor/gpui/src/platform/blade/blade_renderer.rs
++++ b/vendor/gpui/src/platform/blade/blade_renderer.rs
+@@ -3,8 +3,9 @@
+ 
+ use super::{BladeAtlas, BladeContext};
+ use crate::{
+-    Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point, PolychromeSprite,
+-    PrimitiveBatch, Quad, ScaledPixels, Scene, Shadow, Size, Underline,
++    Background, Bounds, ContentMask, Corners, DevicePixels, DrawOrder, GpuSpecs, Hsla,
++    MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels, Scene,
++    Shadow, Size, Underline,
+ };
+ use blade_graphics as gpu;
+ use blade_util::{BufferBelt, BufferBeltDescriptor};
+@@ -98,6 +99,15 @@ struct ShaderPolySpritesData {
+     b_poly_sprites: gpu::BufferPiece,
+ }
+ 
++fn check_shader_struct_size<T>(shader: &gpu::Shader, name: &str) {
++    let host = std::mem::size_of::<T>();
++    let shader_size = shader.get_struct_size(name) as usize;
++    assert_eq!(
++        host, shader_size,
++        "Host struct '{name}' size doesn't match the shader"
++    );
++}
++
+ #[derive(blade_macros::ShaderData)]
+ struct ShaderSurfacesData {
+     globals: GlobalParams,
+@@ -113,13 +123,84 @@ struct PathSprite {
+     bounds: Bounds<ScaledPixels>,
+ }
+ 
++// gpuijs patch: WGSL aligns geometric vector types to 8 bytes, while these scene structs
++// are scalar-aligned in Rust. Upload explicit GPU layouts instead of relying on the scene
++// structs' sizes and padding.
++#[derive(Clone, Debug)]
++#[repr(C)]
++struct BladeQuad {
++    quad: Quad,
++    pad: u32,
++}
++
++#[derive(Clone, Debug)]
++#[repr(C)]
++struct BladeShadow {
++    order: DrawOrder,
++    blur_radius: ScaledPixels,
++    bounds: Bounds<ScaledPixels>,
++    corner_radii: Corners<ScaledPixels>,
++    content_mask: ContentMask<ScaledPixels>,
++    color: Hsla,
++    inset: u32,
++    pad: u32,
++    clip_bounds: Bounds<ScaledPixels>,
++    clip_radii: Corners<ScaledPixels>,
++}
++
++impl From<Shadow> for BladeShadow {
++    fn from(shadow: Shadow) -> Self {
++        Self {
++            order: shadow.order,
++            blur_radius: shadow.blur_radius,
++            bounds: shadow.bounds,
++            corner_radii: shadow.corner_radii,
++            content_mask: shadow.content_mask,
++            color: shadow.color,
++            inset: shadow.inset,
++            pad: 0,
++            clip_bounds: shadow.clip_bounds,
++            clip_radii: shadow.clip_radii,
++        }
++    }
++}
++
+ #[derive(Clone, Debug)]
+ #[repr(C)]
+-struct PathRasterizationVertex {
++struct BladePathRasterizationVertex {
+     xy_position: Point<ScaledPixels>,
+     st_position: Point<f32>,
+     color: Background,
++    pad: u32,
++    bounds: Bounds<ScaledPixels>,
++}
++
++#[derive(Clone, Debug)]
++#[repr(C)]
++struct BladePolychromeSprite {
++    order: DrawOrder,
++    pad: u32,
++    grayscale: u32,
++    opacity: f32,
+     bounds: Bounds<ScaledPixels>,
++    content_mask: ContentMask<ScaledPixels>,
++    corner_radii: Corners<ScaledPixels>,
++    tile: crate::AtlasTile,
++}
++
++impl From<PolychromeSprite> for BladePolychromeSprite {
++    fn from(sprite: PolychromeSprite) -> Self {
++        Self {
++            order: sprite.order,
++            pad: sprite.pad,
++            grayscale: sprite.grayscale as u32,
++            opacity: sprite.opacity,
++            bounds: sprite.bounds,
++            content_mask: sprite.content_mask,
++            corner_radii: sprite.corner_radii,
++            tile: sprite.tile,
++        }
++    }
+ }
+ 
+ struct BladePipelines {
+@@ -144,15 +225,19 @@ impl BladePipelines {
+         let shader = gpu.create_shader(gpu::ShaderDesc {
+             source: include_str!("shaders.wgsl"),
+         });
+-        shader.check_struct_size::<GlobalParams>();
+-        shader.check_struct_size::<SurfaceParams>();
+-        shader.check_struct_size::<Quad>();
+-        shader.check_struct_size::<Shadow>();
+-        shader.check_struct_size::<PathRasterizationVertex>();
+-        shader.check_struct_size::<PathSprite>();
+-        shader.check_struct_size::<Underline>();
+-        shader.check_struct_size::<MonochromeSprite>();
+-        shader.check_struct_size::<PolychromeSprite>();
++
++        check_shader_struct_size::<GlobalParams>(&shader, "GlobalParams");
++        check_shader_struct_size::<SurfaceParams>(&shader, "SurfaceParams");
++        check_shader_struct_size::<BladeQuad>(&shader, "Quad");
++        check_shader_struct_size::<BladeShadow>(&shader, "Shadow");
++        check_shader_struct_size::<BladePathRasterizationVertex>(
++            &shader,
++            "PathRasterizationVertex",
++        );
++        check_shader_struct_size::<PathSprite>(&shader, "PathSprite");
++        check_shader_struct_size::<Underline>(&shader, "Underline");
++        check_shader_struct_size::<MonochromeSprite>(&shader, "MonochromeSprite");
++        check_shader_struct_size::<BladePolychromeSprite>(&shader, "PolychromeSprite");
+ 
+         // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
+         let blend_mode = match surface_info.alpha {
+@@ -602,10 +687,11 @@ impl BladeRenderer {
+ 
+             let mut vertices = Vec::new();
+             for path in paths {
+-                vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
++                vertices.extend(path.vertices.iter().map(|v| BladePathRasterizationVertex {
+                     xy_position: v.xy_position,
+                     st_position: v.st_position,
+                     color: path.color,
++                    pad: 0,
+                     bounds: path.clipped_bounds(),
+                 }));
+             }
+@@ -678,7 +764,12 @@ impl BladeRenderer {
+         for batch in scene.batches() {
+             match batch {
+                 PrimitiveBatch::Quads(quads) => {
+-                    let instance_buf = unsafe { self.instance_belt.alloc_typed(quads, &self.gpu) };
++                    let quads: Vec<_> = quads
++                        .iter()
++                        .cloned()
++                        .map(|quad| BladeQuad { quad, pad: 0 })
++                        .collect();
++                    let instance_buf = unsafe { self.instance_belt.alloc_typed(&quads, &self.gpu) };
+                     let mut encoder = pass.with(&self.pipelines.quads);
+                     encoder.bind(
+                         0,
+@@ -690,8 +781,9 @@ impl BladeRenderer {
+                     encoder.draw(0, 4, 0, quads.len() as u32);
+                 }
+                 PrimitiveBatch::Shadows(shadows) => {
++                    let shadows: Vec<_> = shadows.iter().cloned().map(BladeShadow::from).collect();
+                     let instance_buf =
+-                        unsafe { self.instance_belt.alloc_typed(shadows, &self.gpu) };
++                        unsafe { self.instance_belt.alloc_typed(&shadows, &self.gpu) };
+                     let mut encoder = pass.with(&self.pipelines.shadows);
+                     encoder.bind(
+                         0,
+@@ -799,8 +891,13 @@ impl BladeRenderer {
+                     sprites,
+                 } => {
+                     let tex_info = self.atlas.get_texture_info(texture_id);
++                    let sprites: Vec<_> = sprites
++                        .iter()
++                        .cloned()
++                        .map(BladePolychromeSprite::from)
++                        .collect();
+                     let instance_buf =
+-                        unsafe { self.instance_belt.alloc_typed(sprites, &self.gpu) };
++                        unsafe { self.instance_belt.alloc_typed(&sprites, &self.gpu) };
+                     let mut encoder = pass.with(&self.pipelines.poly_sprites);
+                     encoder.bind(
+                         0,
+diff --git a/vendor/gpui/src/platform/blade/shaders.wgsl b/vendor/gpui/src/platform/blade/shaders.wgsl
+index c98511b..7bb5c3c 100644
+--- a/vendor/gpui/src/platform/blade/shaders.wgsl
++++ b/vendor/gpui/src/platform/blade/shaders.wgsl
+@@ -84,6 +84,11 @@ struct Corners {
+     bottom_left: f32,
+ }
+ 
++struct ContentMask {
++    bounds: Bounds,
++    corner_radii: Corners,
++}
++
+ struct Edges {
+     top: f32,
+     right: f32,
+@@ -113,8 +118,9 @@ struct Background {
+     color_space: u32,
+     solid: Hsla,
+     gradient_angle_or_pattern_height: f32,
+-    colors: array<LinearColorStop, 2>,
+-    pad: u32,
++    colors: array<LinearColorStop, 8>,
++    stop_count: u32,
++    repeat: f32,
+ }
+ 
+ struct AtlasTextureId {
+@@ -479,7 +485,7 @@ struct Quad {
+     order: u32,
+     border_style: u32,
+     bounds: Bounds,
+-    content_mask: Bounds,
++    content_mask: ContentMask,
+     background: Background,
+     border_color: Hsla,
+     corner_radii: Corners,
+@@ -510,14 +516,14 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
+         quad.background.tag,
+         quad.background.color_space,
+         quad.background.solid,
+-        quad.background.colors
++        array<LinearColorStop, 2>(quad.background.colors[0], quad.background.colors[1])
+     );
+     out.background_solid = gradient.solid;
+     out.background_color0 = gradient.color0;
+     out.background_color1 = gradient.color1;
+     out.border_color = hsla_to_rgba(quad.border_color);
+     out.quad_id = instance_id;
+-    out.clip_distances = distance_from_clip_rect(unit_vertex, quad.bounds, quad.content_mask);
++    out.clip_distances = distance_from_clip_rect(unit_vertex, quad.bounds, quad.content_mask.bounds);
+     return out;
+ }
+ 
+@@ -912,7 +918,7 @@ struct Shadow {
+     blur_radius: f32,
+     bounds: Bounds,
+     corner_radii: Corners,
+-    content_mask: Bounds,
++    content_mask: ContentMask,
+     color: Hsla,
+     inset: u32,
+     clip_bounds: Bounds,
+@@ -943,7 +949,7 @@ fn vs_shadow(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) ins
+     out.position = to_device_position(unit_vertex, shadow.bounds);
+     out.color = hsla_to_rgba(shadow.color);
+     out.shadow_id = instance_id;
+-    out.clip_distances = distance_from_clip_rect(unit_vertex, shadow.bounds, shadow.content_mask);
++    out.clip_distances = distance_from_clip_rect(unit_vertex, shadow.bounds, shadow.content_mask.bounds);
+     return out;
+ }
+ 
+@@ -1038,7 +1044,7 @@ fn fs_path_rasterization(input: PathRasterizationVarying) -> @location(0) vec4<f
+         background.tag,
+         background.color_space,
+         background.solid,
+-        background.colors,
++        array<LinearColorStop, 2>(background.colors[0], background.colors[1]),
+     );
+     let color = gradient_color(background, input.position.xy, bounds,
+         gradient_color.solid, gradient_color.color0, gradient_color.color1);
+@@ -1086,7 +1092,7 @@ struct Underline {
+     order: u32,
+     pad: u32,
+     bounds: Bounds,
+-    content_mask: Bounds,
++    content_mask: ContentMask,
+     color: Hsla,
+     thickness: f32,
+     wavy: u32,
+@@ -1110,7 +1116,7 @@ fn vs_underline(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index)
+     out.position = to_device_position(unit_vertex, underline.bounds);
+     out.color = hsla_to_rgba(underline.color);
+     out.underline_id = instance_id;
+-    out.clip_distances = distance_from_clip_rect(unit_vertex, underline.bounds, underline.content_mask);
++    out.clip_distances = distance_from_clip_rect(unit_vertex, underline.bounds, underline.content_mask.bounds);
+     return out;
+ }
+ 
+@@ -1152,7 +1158,7 @@ struct MonochromeSprite {
+     order: u32,
+     pad: u32,
+     bounds: Bounds,
+-    content_mask: Bounds,
++    content_mask: ContentMask,
+     color: Hsla,
+     tile: AtlasTile,
+     transformation: TransformationMatrix,
+@@ -1176,7 +1182,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
+ 
+     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+     out.color = hsla_to_rgba(sprite.color);
+-    out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
++    out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask.bounds, sprite.transformation);
+     return out;
+ }
+ 
+@@ -1202,7 +1208,7 @@ struct PolychromeSprite {
+     grayscale: u32,
+     opacity: f32,
+     bounds: Bounds,
+-    content_mask: Bounds,
++    content_mask: ContentMask,
+     corner_radii: Corners,
+     tile: AtlasTile,
+ }
+@@ -1224,7 +1230,7 @@ fn vs_poly_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
+     out.position = to_device_position(unit_vertex, sprite.bounds);
+     out.tile_position = to_tile_position(unit_vertex, sprite.tile);
+     out.sprite_id = instance_id;
+-    out.clip_distances = distance_from_clip_rect(unit_vertex, sprite.bounds, sprite.content_mask);
++    out.clip_distances = distance_from_clip_rect(unit_vertex, sprite.bounds, sprite.content_mask.bounds);
+     return out;
+ }
+ 
+diff --git a/vendor/gpui/src/platform/linux/x11/window.rs b/vendor/gpui/src/platform/linux/x11/window.rs
+index fe197a6..b248b78 100644
+--- a/vendor/gpui/src/platform/linux/x11/window.rs
++++ b/vendor/gpui/src/platform/linux/x11/window.rs
+@@ -402,13 +402,9 @@ impl X11WindowState {
+ 
+         let visual_set = find_visuals(xcb, x_screen_index);
+ 
+-        let visual = match visual_set.transparent {
+-            Some(visual) => visual,
+-            None => {
+-                log::warn!("Unable to find a transparent visual",);
+-                visual_set.inherit
+-            }
+-        };
++        // gpuijs patch: use an opaque visual for opaque windows; a transparent visual makes
++        // Vulkan compositing depend on alpha support the X11 compositor may not provide.
++        let visual = visual_set.opaque.unwrap_or(visual_set.inherit);
+         log::info!("Using {:?}", visual);
+ 
+         let colormap = if visual.colormap != 0 {
+diff --git a/vendor/xattr/.cargo-ok b/vendor/xattr/.cargo-ok
+new file mode 100644
+index 0000000..5f8b795
+--- /dev/null
++++ b/vendor/xattr/.cargo-ok
+@@ -0,0 +1 @@
++{"v":1}
+\ No newline at end of file
+diff --git a/vendor/xattr/.cargo_vcs_info.json b/vendor/xattr/.cargo_vcs_info.json
+new file mode 100644
+index 0000000..8802ebe
+--- /dev/null
++++ b/vendor/xattr/.cargo_vcs_info.json
+@@ -0,0 +1,6 @@
++{
++  "git": {
++    "sha1": "e42c1da499b72103a9c9ef5693ff31f998ad31e6"
++  },
++  "path_in_vcs": ""
++}
+\ No newline at end of file
+diff --git a/vendor/xattr/.cirrus.yml b/vendor/xattr/.cirrus.yml
+new file mode 100644
+index 0000000..0dae36a
+--- /dev/null
++++ b/vendor/xattr/.cirrus.yml
+@@ -0,0 +1,19 @@
++freebsd_instance:
++  image: freebsd-11-2-release-amd64
++
++task:
++  name: cargo test
++  # Record some info about the test environment
++  sysinfo_script:
++    - mount
++    - df -h
++    - sysctl hw.model hw.ncpu hw.physmem
++    - freebsd-version
++  # Install Rust
++  setup_script:
++    - pkg install -y curl
++    - curl https://sh.rustup.rs -sSf --output rustup.sh
++    - sh rustup.sh -y
++  test_script:
++    - . $HOME/.cargo/env
++    - cargo test
+diff --git a/vendor/xattr/.gitignore b/vendor/xattr/.gitignore
+new file mode 100644
+index 0000000..a9d37c5
+--- /dev/null
++++ b/vendor/xattr/.gitignore
+@@ -0,0 +1,2 @@
++target
++Cargo.lock
+diff --git a/vendor/xattr/.travis.yml b/vendor/xattr/.travis.yml
+new file mode 100644
+index 0000000..5789dcf
+--- /dev/null
++++ b/vendor/xattr/.travis.yml
+@@ -0,0 +1,9 @@
++language: rust
++sudo: false
++rust:
++  - nightly
++  - beta
++  - stable
++os:
++  - linux
++  - osx
+diff --git a/vendor/xattr/Cargo.toml b/vendor/xattr/Cargo.toml
+new file mode 100644
+index 0000000..0bd3a3b
+--- /dev/null
++++ b/vendor/xattr/Cargo.toml
+@@ -0,0 +1,34 @@
++# THIS FILE IS AUTOMATICALLY GENERATED BY CARGO
++#
++# When uploading crates to the registry Cargo will automatically
++# "normalize" Cargo.toml files for maximal compatibility
++# with all versions of Cargo and also rewrite `path` dependencies
++# to registry (e.g., crates.io) dependencies.
++#
++# If you are reading this file be aware that the original Cargo.toml
++# will likely look very different (and much more reasonable).
++# See Cargo.toml.orig for the original contents.
++
++[package]
++name = "xattr"
++version = "0.2.3"
++authors = ["Steven Allen <steven@stebalien.com>"]
++description = "unix extended filesystem attributes"
++documentation = "https://docs.rs/xattr"
++keywords = [
++    "xattr",
++    "filesystem",
++    "unix",
++]
++license = "MIT/Apache-2.0"
++repository = "https://github.com/Stebalien/xattr"
++
++[dependencies.libc]
++version = "0.2"
++
++[dev-dependencies.tempfile]
++version = "3"
++
++[features]
++default = ["unsupported"]
++unsupported = []
+diff --git a/vendor/xattr/Cargo.toml.orig b/vendor/xattr/Cargo.toml.orig
+new file mode 100644
+index 0000000..c0529b2
+--- /dev/null
++++ b/vendor/xattr/Cargo.toml.orig
+@@ -0,0 +1,26 @@
++[package]
++name = "xattr"
++version = "0.2.3"
++authors = ["Steven Allen <steven@stebalien.com>"]
++description = "unix extended filesystem attributes"
++
++documentation = "https://docs.rs/xattr"
++repository = "https://github.com/Stebalien/xattr"
++keywords = ["xattr", "filesystem", "unix"]
++license = "MIT/Apache-2.0"
++
++[features]
++default = ["unsupported"]
++# Adds a dummy implementation for unsupported platforms. This is useful when
++# developing platform-independent code that doesn't absolutely need xattr
++# support.
++#
++# You can disable this feature if you want compilation to fail on unsupported
++# platforms. This would make sense if you absolutely need xattr support.
++unsupported = []
++
++[dependencies]
++libc = "0.2"
++
++[dev-dependencies]
++tempfile = "3"
+diff --git a/vendor/xattr/LICENSE-APACHE b/vendor/xattr/LICENSE-APACHE
+new file mode 100644
+index 0000000..16fe87b
+--- /dev/null
++++ b/vendor/xattr/LICENSE-APACHE
+@@ -0,0 +1,201 @@
++                              Apache License
++                        Version 2.0, January 2004
++                     http://www.apache.org/licenses/
++
++TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
++
++1. Definitions.
++
++   "License" shall mean the terms and conditions for use, reproduction,
++   and distribution as defined by Sections 1 through 9 of this document.
++
++   "Licensor" shall mean the copyright owner or entity authorized by
++   the copyright owner that is granting the License.
++
++   "Legal Entity" shall mean the union of the acting entity and all
++   other entities that control, are controlled by, or are under common
++   control with that entity. For the purposes of this definition,
++   "control" means (i) the power, direct or indirect, to cause the
++   direction or management of such entity, whether by contract or
++   otherwise, or (ii) ownership of fifty percent (50%) or more of the
++   outstanding shares, or (iii) beneficial ownership of such entity.
++
++   "You" (or "Your") shall mean an individual or Legal Entity
++   exercising permissions granted by this License.
++
++   "Source" form shall mean the preferred form for making modifications,
++   including but not limited to software source code, documentation
++   source, and configuration files.
++
++   "Object" form shall mean any form resulting from mechanical
++   transformation or translation of a Source form, including but
++   not limited to compiled object code, generated documentation,
++   and conversions to other media types.
++
++   "Work" shall mean the work of authorship, whether in Source or
++   Object form, made available under the License, as indicated by a
++   copyright notice that is included in or attached to the work
++   (an example is provided in the Appendix below).
++
++   "Derivative Works" shall mean any work, whether in Source or Object
++   form, that is based on (or derived from) the Work and for which the
++   editorial revisions, annotations, elaborations, or other modifications
++   represent, as a whole, an original work of authorship. For the purposes
++   of this License, Derivative Works shall not include works that remain
++   separable from, or merely link (or bind by name) to the interfaces of,
++   the Work and Derivative Works thereof.
++
++   "Contribution" shall mean any work of authorship, including
++   the original version of the Work and any modifications or additions
++   to that Work or Derivative Works thereof, that is intentionally
++   submitted to Licensor for inclusion in the Work by the copyright owner
++   or by an individual or Legal Entity authorized to submit on behalf of
++   the copyright owner. For the purposes of this definition, "submitted"
++   means any form of electronic, verbal, or written communication sent
++   to the Licensor or its representatives, including but not limited to
++   communication on electronic mailing lists, source code control systems,
++   and issue tracking systems that are managed by, or on behalf of, the
++   Licensor for the purpose of discussing and improving the Work, but
++   excluding communication that is conspicuously marked or otherwise
++   designated in writing by the copyright owner as "Not a Contribution."
++
++   "Contributor" shall mean Licensor and any individual or Legal Entity
++   on behalf of whom a Contribution has been received by Licensor and
++   subsequently incorporated within the Work.
++
++2. Grant of Copyright License. Subject to the terms and conditions of
++   this License, each Contributor hereby grants to You a perpetual,
++   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++   copyright license to reproduce, prepare Derivative Works of,
++   publicly display, publicly perform, sublicense, and distribute the
++   Work and such Derivative Works in Source or Object form.
++
++3. Grant of Patent License. Subject to the terms and conditions of
++   this License, each Contributor hereby grants to You a perpetual,
++   worldwide, non-exclusive, no-charge, royalty-free, irrevocable
++   (except as stated in this section) patent license to make, have made,
++   use, offer to sell, sell, import, and otherwise transfer the Work,
++   where such license applies only to those patent claims licensable
++   by such Contributor that are necessarily infringed by their
++   Contribution(s) alone or by combination of their Contribution(s)
++   with the Work to which such Contribution(s) was submitted. If You
++   institute patent litigation against any entity (including a
++   cross-claim or counterclaim in a lawsuit) alleging that the Work
++   or a Contribution incorporated within the Work constitutes direct
++   or contributory patent infringement, then any patent licenses
++   granted to You under this License for that Work shall terminate
++   as of the date such litigation is filed.
++
++4. Redistribution. You may reproduce and distribute copies of the
++   Work or Derivative Works thereof in any medium, with or without
++   modifications, and in Source or Object form, provided that You
++   meet the following conditions:
++
++   (a) You must give any other recipients of the Work or
++       Derivative Works a copy of this License; and
++
++   (b) You must cause any modified files to carry prominent notices
++       stating that You changed the files; and
++
++   (c) You must retain, in the Source form of any Derivative Works
++       that You distribute, all copyright, patent, trademark, and
++       attribution notices from the Source form of the Work,
++       excluding those notices that do not pertain to any part of
++       the Derivative Works; and
++
++   (d) If the Work includes a "NOTICE" text file as part of its
++       distribution, then any Derivative Works that You distribute must
++       include a readable copy of the attribution notices contained
++       within such NOTICE file, excluding those notices that do not
++       pertain to any part of the Derivative Works, in at least one
++       of the following places: within a NOTICE text file distributed
++       as part of the Derivative Works; within the Source form or
++       documentation, if provided along with the Derivative Works; or,
++       within a display generated by the Derivative Works, if and
++       wherever such third-party notices normally appear. The contents
++       of the NOTICE file are for informational purposes only and
++       do not modify the License. You may add Your own attribution
++       notices within Derivative Works that You distribute, alongside
++       or as an addendum to the NOTICE text from the Work, provided
++       that such additional attribution notices cannot be construed
++       as modifying the License.
++
++   You may add Your own copyright statement to Your modifications and
++   may provide additional or different license terms and conditions
++   for use, reproduction, or distribution of Your modifications, or
++   for any such Derivative Works as a whole, provided Your use,
++   reproduction, and distribution of the Work otherwise complies with
++   the conditions stated in this License.
++
++5. Submission of Contributions. Unless You explicitly state otherwise,
++   any Contribution intentionally submitted for inclusion in the Work
++   by You to the Licensor shall be under the terms and conditions of
++   this License, without any additional terms or conditions.
++   Notwithstanding the above, nothing herein shall supersede or modify
++   the terms of any separate license agreement you may have executed
++   with Licensor regarding such Contributions.
++
++6. Trademarks. This License does not grant permission to use the trade
++   names, trademarks, service marks, or product names of the Licensor,
++   except as required for reasonable and customary use in describing the
++   origin of the Work and reproducing the content of the NOTICE file.
++
++7. Disclaimer of Warranty. Unless required by applicable law or
++   agreed to in writing, Licensor provides the Work (and each
++   Contributor provides its Contributions) on an "AS IS" BASIS,
++   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
++   implied, including, without limitation, any warranties or conditions
++   of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
++   PARTICULAR PURPOSE. You are solely responsible for determining the
++   appropriateness of using or redistributing the Work and assume any
++   risks associated with Your exercise of permissions under this License.
++
++8. Limitation of Liability. In no event and under no legal theory,
++   whether in tort (including negligence), contract, or otherwise,
++   unless required by applicable law (such as deliberate and grossly
++   negligent acts) or agreed to in writing, shall any Contributor be
++   liable to You for damages, including any direct, indirect, special,
++   incidental, or consequential damages of any character arising as a
++   result of this License or out of the use or inability to use the
++   Work (including but not limited to damages for loss of goodwill,
++   work stoppage, computer failure or malfunction, or any and all
++   other commercial damages or losses), even if such Contributor
++   has been advised of the possibility of such damages.
++
++9. Accepting Warranty or Additional Liability. While redistributing
++   the Work or Derivative Works thereof, You may choose to offer,
++   and charge a fee for, acceptance of support, warranty, indemnity,
++   or other liability obligations and/or rights consistent with this
++   License. However, in accepting such obligations, You may act only
++   on Your own behalf and on Your sole responsibility, not on behalf
++   of any other Contributor, and only if You agree to indemnify,
++   defend, and hold each Contributor harmless for any liability
++   incurred by, or claims asserted against, such Contributor by reason
++   of your accepting any such warranty or additional liability.
++
++END OF TERMS AND CONDITIONS
++
++APPENDIX: How to apply the Apache License to your work.
++
++   To apply the Apache License to your work, attach the following
++   boilerplate notice, with the fields enclosed by brackets "[]"
++   replaced with your own identifying information. (Don't include
++   the brackets!)  The text should be enclosed in the appropriate
++   comment syntax for the file format. We also recommend that a
++   file or class name and description of purpose be included on the
++   same "printed page" as the copyright notice for easier
++   identification within third-party archives.
++
++Copyright [yyyy] [name of copyright owner]
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++	http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
+diff --git a/vendor/xattr/LICENSE-MIT b/vendor/xattr/LICENSE-MIT
+new file mode 100644
+index 0000000..0c3270f
+--- /dev/null
++++ b/vendor/xattr/LICENSE-MIT
+@@ -0,0 +1,25 @@
++Copyright (c) 2015 Steven Allen
++
++Permission is hereby granted, free of charge, to any
++person obtaining a copy of this software and associated
++documentation files (the "Software"), to deal in the
++Software without restriction, including without
++limitation the rights to use, copy, modify, merge,
++publish, distribute, sublicense, and/or sell copies of
++the Software, and to permit persons to whom the Software
++is furnished to do so, subject to the following
++conditions:
++
++The above copyright notice and this permission notice
++shall be included in all copies or substantial portions
++of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
++ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
++TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
++PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
++SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
++CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
++OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
++IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
++DEALINGS IN THE SOFTWARE.
+diff --git a/vendor/xattr/README.md b/vendor/xattr/README.md
+new file mode 100644
+index 0000000..ca1616f
+--- /dev/null
++++ b/vendor/xattr/README.md
+@@ -0,0 +1,22 @@
++xattr
++=====
++
++[![Build Status](https://travis-ci.org/Stebalien/xattr.svg?branch=master)](https://travis-ci.org/Stebalien/xattr)
++[![Build Status](https://api.cirrus-ci.com/github/Stebalien/xattr.svg)](https://cirrus-ci.com/github/Stebalien/xattr)
++
++A small library for setting, getting, and listing extended attributes.
++
++Supported Platforms: Android, Linux, MacOS, FreeBSD, and NetBSD.
++
++API Documentation: https://stebalien.github.com/xattr/xattr/
++
++Unsupported Platforms
++--------------------------
++
++This library includes no-op support for unsupported platforms. That is, it will
++build on *all* platforms but always fail on unsupported platforms.
++
++1. You can turn this off by disabling the default `unsupported` feature. If you
++   do so, this library will fail to compile on unsupported platforms.
++2. Alternatively, you can detect unsupported platforms at runtime by checking
++   the `xattr::SUPPORTED_PLATFORM` boolean.
+diff --git a/vendor/xattr/src/error.rs b/vendor/xattr/src/error.rs
+new file mode 100644
+index 0000000..f17503e
+--- /dev/null
++++ b/vendor/xattr/src/error.rs
+@@ -0,0 +1,28 @@
++use std::error::Error;
++use std::fmt;
++
++/// The error type returned on unsupported platforms.
++///
++/// On unsupported platforms, all operations will fail with an `io::Error` with
++/// a kind `io::ErrorKind::Other` and an `UnsupportedPlatformError` error as the inner error.
++/// While you *could* check the inner error, it's probably simpler just to check
++/// `xattr::SUPPORTED_PLATFORM`.
++///
++/// This error mostly exists for pretty error messages.
++#[derive(Copy, Clone, Debug)]
++pub struct UnsupportedPlatformError;
++
++impl Error for UnsupportedPlatformError {
++    fn description(&self) -> &str {
++        "unsupported platform"
++    }
++}
++
++impl fmt::Display for UnsupportedPlatformError {
++    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
++        write!(
++            f,
++            "unsupported platform, please file a bug at `https://github.com/Stebalien/xattr'"
++        )
++    }
++}
+diff --git a/vendor/xattr/src/lib.rs b/vendor/xattr/src/lib.rs
+new file mode 100644
+index 0000000..bf00b37
+--- /dev/null
++++ b/vendor/xattr/src/lib.rs
+@@ -0,0 +1,116 @@
++//! A pure-Rust library to manage extended attributes.
++//!
++//! It provides support for manipulating extended attributes
++//! (`xattrs`) on modern Unix filesystems. See the `attr(5)`
++//! manpage for more details.
++//!
++//! An extension trait [`FileExt`](::FileExt) is provided to directly work with
++//! standard `File` objects and file descriptors.
++//!
++//! NOTE: In case of a symlink as path argument, all methods
++//! in this library work on the symlink itself **without**
++//! de-referencing it.
++//!
++//! ```rust
++//! let mut xattrs = xattr::list("/").unwrap().peekable();
++//!
++//! if xattrs.peek().is_none() {
++//!     println!("no xattr set on root");
++//!     return;
++//! }
++//!
++//! println!("Extended attributes:");
++//! for attr in xattrs {
++//!     println!(" - {:?}", attr);
++//! }
++//! ```
++
++extern crate libc;
++
++mod error;
++mod sys;
++mod util;
++
++use std::ffi::OsStr;
++use std::fs::File;
++use std::io;
++use std::os::unix::io::AsRawFd;
++use std::path::Path;
++
++pub use error::UnsupportedPlatformError;
++pub use sys::{XAttrs, SUPPORTED_PLATFORM};
++
++/// Get an extended attribute for the specified file.
++pub fn get<N, P>(path: P, name: N) -> io::Result<Option<Vec<u8>>>
++where
++    P: AsRef<Path>,
++    N: AsRef<OsStr>,
++{
++    util::extract_noattr(sys::get_path(path.as_ref(), name.as_ref()))
++}
++
++/// Set an extended attribute on the specified file.
++pub fn set<N, P>(path: P, name: N, value: &[u8]) -> io::Result<()>
++where
++    P: AsRef<Path>,
++    N: AsRef<OsStr>,
++{
++    sys::set_path(path.as_ref(), name.as_ref(), value)
++}
++
++/// Remove an extended attribute from the specified file.
++pub fn remove<N, P>(path: P, name: N) -> io::Result<()>
++where
++    P: AsRef<Path>,
++    N: AsRef<OsStr>,
++{
++    sys::remove_path(path.as_ref(), name.as_ref())
++}
++
++/// List extended attributes attached to the specified file.
++///
++/// Note: this may not list *all* attributes. Speficially, it definitely won't list any trusted
++/// attributes unless you are root and it may not list system attributes.
++pub fn list<P>(path: P) -> io::Result<XAttrs>
++where
++    P: AsRef<Path>,
++{
++    sys::list_path(path.as_ref())
++}
++
++/// Extension trait to manipulate extended attributes on `File`-like objects.
++pub trait FileExt: AsRawFd {
++    /// Get an extended attribute for the specified file.
++    fn get_xattr<N>(&self, name: N) -> io::Result<Option<Vec<u8>>>
++    where
++        N: AsRef<OsStr>,
++    {
++        util::extract_noattr(sys::get_fd(self.as_raw_fd(), name.as_ref()))
++    }
++
++    /// Set an extended attribute on the specified file.
++    fn set_xattr<N>(&self, name: N, value: &[u8]) -> io::Result<()>
++    where
++        N: AsRef<OsStr>,
++    {
++        sys::set_fd(self.as_raw_fd(), name.as_ref(), value)
++    }
++
++    /// Remove an extended attribute from the specified file.
++    fn remove_xattr<N>(&self, name: N) -> io::Result<()>
++    where
++        N: AsRef<OsStr>,
++    {
++        sys::remove_fd(self.as_raw_fd(), name.as_ref())
++    }
++
++    /// List extended attributes attached to the specified file.
++    ///
++    /// Note: this may not list *all* attributes. Speficially, it definitely won't list any trusted
++    /// attributes unless you are root and it may not list system attributes.
++    fn list_xattr(&self) -> io::Result<XAttrs> {
++        sys::list_fd(self.as_raw_fd())
++    }
++}
++
++impl FileExt for File {}
+diff --git a/vendor/xattr/src/sys/bsd.rs b/vendor/xattr/src/sys/bsd.rs
+new file mode 100644
+index 0000000..910fbbd
+--- /dev/null
++++ b/vendor/xattr/src/sys/bsd.rs
+@@ -0,0 +1,367 @@
++//! FreeBSD and NetBSD xattr support.
++
++use std::ffi::{CString, OsStr, OsString};
++use std::io;
++use std::mem;
++use std::os::unix::ffi::{OsStrExt, OsStringExt};
++use std::os::unix::io::RawFd;
++use std::path::Path;
++
++use libc::{c_char, c_int, c_void, size_t, ssize_t, EPERM};
++use util::{allocate_loop, path_to_c};
++
++const EXTATTR_NAMESPACE_USER_STRING: &'static str = "user";
++const EXTATTR_NAMESPACE_SYSTEM_STRING: &'static str = "system";
++const EXTATTR_NAMESPACE_NAMES: [&'static str; 3] = [
++    "empty",
++    EXTATTR_NAMESPACE_USER_STRING,
++    EXTATTR_NAMESPACE_SYSTEM_STRING,
++];
++const EXTATTR_NAMESPACE_USER: c_int = 1;
++const EXTATTR_NAMESPACE_SYSTEM: c_int = 2;
++
++extern "C" {
++    pub fn extattr_list_fd(
++        fd: c_int,
++        attrnamespace: c_int,
++        data: *mut c_void,
++        nbytes: size_t,
++    ) -> ssize_t;
++    pub fn extattr_get_fd(
++        fd: c_int,
++        attrnamespace: c_int,
++        attrname: *const c_char,
++        data: *mut c_void,
++        nbytes: size_t,
++    ) -> ssize_t;
++    pub fn extattr_delete_fd(fd: c_int, attrname: c_int, attrname: *const c_char) -> c_int;
++    pub fn extattr_set_fd(
++        fd: c_int,
++        attrname: c_int,
++        attrname: *const c_char,
++        data: *const c_void,
++        nbytes: size_t,
++    ) -> ssize_t;
++
++    pub fn extattr_list_link(
++        path: *const c_char,
++        attrnamespace: c_int,
++        data: *mut c_void,
++        nbytes: size_t,
++    ) -> ssize_t;
++    pub fn extattr_get_link(
++        path: *const c_char,
++        attrnamespace: c_int,
++        attrname: *const c_char,
++        data: *mut c_void,
++        nbytes: size_t,
++    ) -> ssize_t;
++    pub fn extattr_delete_link(
++        path: *const c_char,
++        attrname: c_int,
++        attrname: *const c_char,
++    ) -> c_int;
++    pub fn extattr_set_link(
++        path: *const c_char,
++        attrname: c_int,
++        attrname: *const c_char,
++        data: *const c_void,
++        nbytes: size_t,
++    ) -> ssize_t;
++}
++
++/// An iterator over a set of extended attributes names.
++pub struct XAttrs {
++    user_attrs: Box<[u8]>,
++    system_attrs: Box<[u8]>,
++    offset: usize,
++}
++
++impl Clone for XAttrs {
++    fn clone(&self) -> Self {
++        XAttrs {
++            user_attrs: Vec::from(&*self.user_attrs).into_boxed_slice(),
++            system_attrs: Vec::from(&*self.system_attrs).into_boxed_slice(),
++            offset: self.offset,
++        }
++    }
++
++    fn clone_from(&mut self, other: &XAttrs) {
++        self.offset = other.offset;
++
++        let mut data = mem::replace(&mut self.user_attrs, Box::new([])).into_vec();
++        data.extend(other.user_attrs.iter().cloned());
++        self.user_attrs = data.into_boxed_slice();
++
++        data = mem::replace(&mut self.system_attrs, Box::new([])).into_vec();
++        data.extend(other.system_attrs.iter().cloned());
++        self.system_attrs = data.into_boxed_slice();
++    }
++}
++
++impl Iterator for XAttrs {
++    type Item = OsString;
++    fn next(&mut self) -> Option<OsString> {
++        if self.user_attrs.is_empty() && self.system_attrs.is_empty() {
++            return None;
++        }
++
++        if self.offset == self.user_attrs.len() + self.system_attrs.len() {
++            return None;
++        }
++
++        let data = if self.offset < self.system_attrs.len() {
++            &self.system_attrs[self.offset..]
++        } else {
++            &self.user_attrs[self.offset - self.system_attrs.len()..]
++        };
++
++        let siz = data[0] as usize;
++
++        self.offset += siz + 1;
++        if self.offset < self.system_attrs.len() {
++            Some(prefix_namespace(
++                OsStr::from_bytes(&data[1..siz + 1]),
++                EXTATTR_NAMESPACE_SYSTEM,
++            ))
++        } else {
++            Some(prefix_namespace(
++                OsStr::from_bytes(&data[1..siz + 1]),
++                EXTATTR_NAMESPACE_USER,
++            ))
++        }
++    }
++
++    fn size_hint(&self) -> (usize, Option<usize>) {
++        if self.user_attrs.len() + self.system_attrs.len() == self.offset {
++            (0, Some(0))
++        } else {
++            (1, None)
++        }
++    }
++}
++
++fn name_to_ns(name: &OsStr) -> io::Result<(c_int, CString)> {
++    let mut groups = name.as_bytes().splitn(2, |&b| b == b'.').take(2);
++    let nsname = match groups.next() {
++        Some(s) => s,
++        None => {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "couldn't find namespace",
++            ))
++        }
++    };
++
++    let propname = match groups.next() {
++        Some(s) => s,
++        None => {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "couldn't find attribute",
++            ))
++        }
++    };
++
++    let ns_int = match EXTATTR_NAMESPACE_NAMES
++        .iter()
++        .position(|&s| s.as_bytes() == nsname)
++    {
++        Some(i) => i,
++        None => {
++            return Err(io::Error::new(
++                io::ErrorKind::InvalidInput,
++                "no matching namespace",
++            ))
++        }
++    };
++
++    Ok((ns_int as c_int, CString::new(propname)?))
++}
++
++fn prefix_namespace(attr: &OsStr, ns: c_int) -> OsString {
++    let nsname = EXTATTR_NAMESPACE_NAMES[ns as usize];
++    let mut v = Vec::with_capacity(nsname.as_bytes().len() + attr.as_bytes().len() + 1);
++    v.extend(nsname.as_bytes());
++    v.extend(".".as_bytes());
++    v.extend(attr.as_bytes());
++    OsString::from_vec(v)
++}
++
++pub fn get_fd(fd: RawFd, name: &OsStr) -> io::Result<Vec<u8>> {
++    let (ns, name) = name_to_ns(name)?;
++    unsafe {
++        allocate_loop(|buf, len| {
++            extattr_get_fd(fd, ns, name.as_ptr(), buf as *mut c_void, len as size_t)
++        })
++    }
++}
++
++pub fn set_fd(fd: RawFd, name: &OsStr, value: &[u8]) -> io::Result<()> {
++    let (ns, name) = name_to_ns(name)?;
++    let ret = unsafe {
++        extattr_set_fd(
++            fd,
++            ns,
++            name.as_ptr(),
++            value.as_ptr() as *const c_void,
++            value.len() as size_t,
++        )
++    };
++    if ret == -1 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(())
++    }
++}
++
++pub fn remove_fd(fd: RawFd, name: &OsStr) -> io::Result<()> {
++    let (ns, name) = name_to_ns(name)?;
++    let ret = unsafe { extattr_delete_fd(fd, ns, name.as_ptr()) };
++    if ret != 0 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(())
++    }
++}
++
++pub fn list_fd(fd: RawFd) -> io::Result<XAttrs> {
++    let sysvec = unsafe {
++        let res = allocate_loop(|buf, len| {
++            extattr_list_fd(
++                fd,
++                EXTATTR_NAMESPACE_SYSTEM,
++                buf as *mut c_void,
++                len as size_t,
++            )
++        });
++        // On FreeBSD, system attributes require root privileges to view. However,
++        // to mimic the behavior of listxattr in linux and osx, we need to query
++        // them anyway and return empty results if we get EPERM
++        match res {
++            Ok(v) => v,
++            Err(err) => {
++                if err.raw_os_error() == Some(EPERM) {
++                    Vec::new()
++                } else {
++                    return Err(err);
++                }
++            }
++        }
++    };
++
++    let uservec = unsafe {
++        let res = allocate_loop(|buf, len| {
++            extattr_list_fd(
++                fd,
++                EXTATTR_NAMESPACE_USER,
++                buf as *mut c_void,
++                len as size_t,
++            )
++        });
++        match res {
++            Ok(v) => v,
++            Err(err) => return Err(err),
++        }
++    };
++
++    Ok(XAttrs {
++        system_attrs: sysvec.into_boxed_slice(),
++        user_attrs: uservec.into_boxed_slice(),
++        offset: 0,
++    })
++}
++
++pub fn get_path(path: &Path, name: &OsStr) -> io::Result<Vec<u8>> {
++    let (ns, name) = name_to_ns(name)?;
++    let path = path_to_c(path)?;
++    unsafe {
++        allocate_loop(|buf, len| {
++            extattr_get_link(
++                path.as_ptr(),
++                ns,
++                name.as_ptr(),
++                buf as *mut c_void,
++                len as size_t,
++            )
++        })
++    }
++}
++
++pub fn set_path(path: &Path, name: &OsStr, value: &[u8]) -> io::Result<()> {
++    let (ns, name) = name_to_ns(name)?;
++    let path = path_to_c(path)?;
++    let ret = unsafe {
++        extattr_set_link(
++            path.as_ptr(),
++            ns,
++            name.as_ptr(),
++            value.as_ptr() as *const c_void,
++            value.len() as size_t,
++        )
++    };
++    if ret == -1 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(())
++    }
++}
++
++pub fn remove_path(path: &Path, name: &OsStr) -> io::Result<()> {
++    let (ns, name) = name_to_ns(name)?;
++    let path = path_to_c(path)?;
++    let ret = unsafe { extattr_delete_link(path.as_ptr(), ns, name.as_ptr()) };
++    if ret != 0 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(())
++    }
++}
++
++pub fn list_path(path: &Path) -> io::Result<XAttrs> {
++    let path = path_to_c(path)?;
++    let sysvec = unsafe {
++        let res = allocate_loop(|buf, len| {
++            extattr_list_link(
++                path.as_ptr(),
++                EXTATTR_NAMESPACE_SYSTEM,
++                buf as *mut c_void,
++                len as size_t,
++            )
++        });
++        // On FreeBSD, system attributes require root privileges to view. However,
++        // to mimic the behavior of listxattr in linux and osx, we need to query
++        // them anyway and return empty results if we get EPERM
++        match res {
++            Ok(v) => v,
++            Err(err) => {
++                if err.raw_os_error() == Some(EPERM) {
++                    Vec::new()
++                } else {
++                    return Err(err);
++                }
++            }
++        }
++    };
++
++    let uservec = unsafe {
++        let res = allocate_loop(|buf, len| {
++            extattr_list_link(
++                path.as_ptr(),
++                EXTATTR_NAMESPACE_USER,
++                buf as *mut c_void,
++                len as size_t,
++            )
++        });
++        match res {
++            Ok(v) => v,
++            Err(err) => return Err(err),
++        }
++    };
++
++    Ok(XAttrs {
++        system_attrs: sysvec.into_boxed_slice(),
++        user_attrs: uservec.into_boxed_slice(),
++        offset: 0,
++    })
++}
+diff --git a/vendor/xattr/src/sys/linux_macos/linux.rs b/vendor/xattr/src/sys/linux_macos/linux.rs
+new file mode 100644
+index 0000000..6f23fc3
+--- /dev/null
++++ b/vendor/xattr/src/sys/linux_macos/linux.rs
+@@ -0,0 +1,52 @@
++use libc::{c_char, c_int, c_void, size_t, ssize_t};
++
++extern "C" {
++    pub fn flistxattr(fd: c_int, buf: *mut c_char, size: size_t) -> ssize_t;
++    pub fn fgetxattr(fd: c_int, name: *const c_char, value: *mut c_void, size: size_t) -> ssize_t;
++    pub fn fremovexattr(fd: c_int, name: *const c_char) -> c_int;
++
++    pub fn llistxattr(path: *const c_char, buf: *mut c_char, size: size_t) -> ssize_t;
++    pub fn lgetxattr(
++        path: *const c_char,
++        name: *const c_char,
++        value: *mut c_void,
++        size: size_t,
++    ) -> ssize_t;
++    pub fn lremovexattr(path: *const c_char, name: *const c_char) -> c_int;
++}
++
++pub unsafe fn fsetxattr(
++    fd: c_int,
++    name: *const c_char,
++    value: *const c_void,
++    size: size_t,
++) -> ssize_t {
++    extern "C" {
++        fn fsetxattr(
++            fd: c_int,
++            name: *const c_char,
++            value: *const c_void,
++            size: size_t,
++            flags: c_int,
++        ) -> ssize_t;
++    }
++    fsetxattr(fd, name, value, size, 0)
++}
++
++pub unsafe fn lsetxattr(
++    path: *const c_char,
++    name: *const c_char,
++    value: *const c_void,
++    size: size_t,
++) -> ssize_t {
++    extern "C" {
++        fn lsetxattr(
++            path: *const c_char,
++            name: *const c_char,
++            value: *const c_void,
++            size: size_t,
++            flags: c_int,
++        ) -> ssize_t;
++    }
++    lsetxattr(path, name, value, size, 0)
++}
+diff --git a/vendor/xattr/src/sys/linux_macos/macos.rs b/vendor/xattr/src/sys/linux_macos/macos.rs
+new file mode 100644
+index 0000000..734dd88
+--- /dev/null
++++ b/vendor/xattr/src/sys/linux_macos/macos.rs
+@@ -0,0 +1,120 @@
++use libc::{c_char, c_int, c_void, size_t, ssize_t, uint32_t};
++
++const XATTR_NOFOLLOW: c_int = 0x0001;
++
++#[inline(always)]
++pub unsafe fn fremovexattr(fd: c_int, name: *const c_char) -> c_int {
++    extern "C" {
++        fn fremovexattr(fd: c_int, name: *const c_char, options: c_int) -> c_int;
++    }
++    fremovexattr(fd, name, 0)
++}
++
++#[inline(always)]
++pub unsafe fn fsetxattr(
++    fd: c_int,
++    name: *const c_char,
++    value: *const c_void,
++    size: size_t,
++) -> ssize_t {
++    extern "C" {
++        fn fsetxattr(
++            fd: c_int,
++            name: *const c_char,
++            value: *const c_void,
++            size: size_t,
++            position: uint32_t,
++            options: c_int,
++        ) -> ssize_t;
++    }
++    fsetxattr(fd, name, value, size, 0, 0)
++}
++
++#[inline(always)]
++pub unsafe fn fgetxattr(
++    fd: c_int,
++    name: *const c_char,
++    value: *mut c_void,
++    size: size_t,
++) -> ssize_t {
++    extern "C" {
++        fn fgetxattr(
++            fd: c_int,
++            name: *const c_char,
++            value: *mut c_void,
++            size: size_t,
++            position: uint32_t,
++            options: c_int,
++        ) -> ssize_t;
++    }
++    fgetxattr(fd, name, value, size, 0, 0)
++}
++
++#[inline(always)]
++pub unsafe fn flistxattr(fd: c_int, buf: *mut c_char, size: size_t) -> ssize_t {
++    extern "C" {
++        fn flistxattr(fd: c_int, buf: *mut c_char, size: size_t, options: c_int) -> ssize_t;
++    }
++    flistxattr(fd, buf, size, 0)
++}
++
++#[inline(always)]
++pub unsafe fn lremovexattr(path: *const c_char, name: *const c_char) -> c_int {
++    extern "C" {
++        fn removexattr(path: *const c_char, name: *const c_char, options: c_int) -> c_int;
++    }
++    removexattr(path, name, XATTR_NOFOLLOW)
++}
++
++#[inline(always)]
++pub unsafe fn lsetxattr(
++    path: *const c_char,
++    name: *const c_char,
++    value: *const c_void,
++    size: size_t,
++) -> ssize_t {
++    extern "C" {
++        fn setxattr(
++            path: *const c_char,
++            name: *const c_char,
++            value: *const c_void,
++            size: size_t,
++            position: uint32_t,
++            options: c_int,
++        ) -> ssize_t;
++    }
++    setxattr(path, name, value, size, 0, XATTR_NOFOLLOW)
++}
++
++#[inline(always)]
++pub unsafe fn lgetxattr(
++    path: *const c_char,
++    name: *const c_char,
++    value: *mut c_void,
++    size: size_t,
++) -> ssize_t {
++    extern "C" {
++        fn getxattr(
++            path: *const c_char,
++            name: *const c_char,
++            value: *mut c_void,
++            size: size_t,
++            position: uint32_t,
++            options: c_int,
++        ) -> ssize_t;
++    }
++    getxattr(path, name, value, size, 0, XATTR_NOFOLLOW)
++}
++
++#[inline(always)]
++pub unsafe fn llistxattr(path: *const c_char, buf: *mut c_char, size: size_t) -> ssize_t {
++    extern "C" {
++        fn listxattr(
++            path: *const c_char,
++            buf: *mut c_char,
++            size: size_t,
++            options: c_int,
++        ) -> ssize_t;
++    }
++    listxattr(path, buf, size, XATTR_NOFOLLOW)
++}
+diff --git a/vendor/xattr/src/sys/linux_macos/mod.rs b/vendor/xattr/src/sys/linux_macos/mod.rs
+new file mode 100644
+index 0000000..c0e86fe
+--- /dev/null
++++ b/vendor/xattr/src/sys/linux_macos/mod.rs
+@@ -0,0 +1,168 @@
++#[cfg(any(target_os = "linux", target_os = "android"))]
++mod linux;
++
++#[cfg(any(target_os = "linux", target_os = "android"))]
++use self::linux::*;
++
++#[cfg(target_os = "macos")]
++mod macos;
++
++#[cfg(target_os = "macos")]
++use self::macos::*;
++
++use std::ffi::{OsStr, OsString};
++use std::io;
++use std::mem;
++use std::os::unix::ffi::OsStrExt;
++use std::os::unix::io::RawFd;
++use std::path::Path;
++
++use libc::{c_char, c_void, size_t};
++
++use util::{allocate_loop, name_to_c, path_to_c};
++
++/// An iterator over a set of extended attributes names.
++pub struct XAttrs {
++    data: Box<[u8]>,
++    offset: usize,
++}
++
++impl Clone for XAttrs {
++    fn clone(&self) -> Self {
++        XAttrs {
++            data: Vec::from(&*self.data).into_boxed_slice(),
++            offset: self.offset,
++        }
++    }
++    fn clone_from(&mut self, other: &XAttrs) {
++        self.offset = other.offset;
++
++        let mut data = mem::replace(&mut self.data, Box::new([])).into_vec();
++        data.extend(other.data.iter().cloned());
++        self.data = data.into_boxed_slice();
++    }
++}
++
++// Yes, I could avoid these allocations on linux/macos. However, if we ever want to be freebsd
++// compatible, we need to be able to prepend the namespace to the extended attribute names.
++// Furthermore, borrowing makes the API messy.
++impl Iterator for XAttrs {
++    type Item = OsString;
++    fn next(&mut self) -> Option<OsString> {
++        let data = &self.data[self.offset..];
++        if data.is_empty() {
++            None
++        } else {
++            // always null terminated (unless empty).
++            let end = data.iter().position(|&b| b == 0u8).unwrap();
++            self.offset += end + 1;
++            Some(OsStr::from_bytes(&data[..end]).to_owned())
++        }
++    }
++
++    fn size_hint(&self) -> (usize, Option<usize>) {
++        if self.data.len() == self.offset {
++            (0, Some(0))
++        } else {
++            (1, None)
++        }
++    }
++}
++
++pub fn get_fd(fd: RawFd, name: &OsStr) -> io::Result<Vec<u8>> {
++    let name = name_to_c(name)?;
++    unsafe {
++        allocate_loop(|buf, len| fgetxattr(fd, name.as_ptr(), buf as *mut c_void, len as size_t))
++    }
++}
++
++pub fn set_fd(fd: RawFd, name: &OsStr, value: &[u8]) -> io::Result<()> {
++    let name = name_to_c(name)?;
++    let ret = unsafe {
++        fsetxattr(
++            fd,
++            name.as_ptr(),
++            value.as_ptr() as *const c_void,
++            value.len() as size_t,
++        )
++    };
++    if ret != 0 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(())
++    }
++}
++
++pub fn remove_fd(fd: RawFd, name: &OsStr) -> io::Result<()> {
++    let name = name_to_c(name)?;
++    let ret = unsafe { fremovexattr(fd, name.as_ptr()) };
++    if ret != 0 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(())
++    }
++}
++
++pub fn list_fd(fd: RawFd) -> io::Result<XAttrs> {
++    let vec =
++        unsafe { allocate_loop(|buf, len| flistxattr(fd, buf as *mut c_char, len as size_t))? };
++    Ok(XAttrs {
++        data: vec.into_boxed_slice(),
++        offset: 0,
++    })
++}
++
++pub fn get_path(path: &Path, name: &OsStr) -> io::Result<Vec<u8>> {
++    let name = name_to_c(name)?;
++    let path = path_to_c(path)?;
++    unsafe {
++        allocate_loop(|buf, len| {
++            lgetxattr(
++                path.as_ptr(),
++                name.as_ptr(),
++                buf as *mut c_void,
++                len as size_t,
++            )
++        })
++    }
++}
++
++pub fn set_path(path: &Path, name: &OsStr, value: &[u8]) -> io::Result<()> {
++    let name = name_to_c(name)?;
++    let path = path_to_c(path)?;
++    let ret = unsafe {
++        lsetxattr(
++            path.as_ptr(),
++            name.as_ptr(),
++            value.as_ptr() as *const c_void,
++            value.len() as size_t,
++        )
++    };
++    if ret != 0 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(())
++    }
++}
++
++pub fn remove_path(path: &Path, name: &OsStr) -> io::Result<()> {
++    let name = name_to_c(name)?;
++    let path = path_to_c(path)?;
++    let ret = unsafe { lremovexattr(path.as_ptr(), name.as_ptr()) };
++    if ret != 0 {
++        Err(io::Error::last_os_error())
++    } else {
++        Ok(())
++    }
++}
++
++pub fn list_path(path: &Path) -> io::Result<XAttrs> {
++    let path = path_to_c(path)?;
++    let vec = unsafe {
++        allocate_loop(|buf, len| llistxattr(path.as_ptr(), buf as *mut c_char, len as size_t))?
++    };
++    Ok(XAttrs {
++        data: vec.into_boxed_slice(),
++        offset: 0,
++    })
++}
+diff --git a/vendor/xattr/src/sys/mod.rs b/vendor/xattr/src/sys/mod.rs
+new file mode 100644
+index 0000000..8434022
+--- /dev/null
++++ b/vendor/xattr/src/sys/mod.rs
+@@ -0,0 +1,45 @@
++#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "netbsd"))]
++pub(crate) use libc::ENOATTR as PLATFORM_ENOATTR;
++#[cfg(any(target_os = "android", target_os = "linux"))]
++pub(crate) use libc::ENODATA as PLATFORM_ENOATTR;
++
++macro_rules! platforms {
++    ($($($platform:expr);* => $module:ident),*) => {
++        $(
++            #[cfg(any($(target_os = $platform),*))]
++            #[cfg_attr(not(any($(target_os = $platform),*)), allow(dead_code))]
++            mod $module;
++
++            #[cfg(any($(target_os = $platform),*))]
++            pub use self::$module::*;
++
++            #[cfg(any($(target_os = $platform),*))]
++            pub const ENOATTR: ::libc::c_int = PLATFORM_ENOATTR;
++        )*
++
++        #[cfg(all(feature = "unsupported", not(any($($(target_os = $platform),*),*))))]
++        #[cfg_attr(any($($(target_os = $platform),*),*), allow(dead_code))]
++        mod unsupported;
++
++        #[cfg(all(feature = "unsupported", not(any($($(target_os = $platform),*),*))))]
++        pub use self::unsupported::*;
++        #[cfg(all(feature = "unsupported", not(any($($(target_os = $platform),*),*))))]
++        pub const ENOATTR: ::libc::c_int = 0;
++
++
++        /// A constant indicating whether or not the target platform is supported.
++        ///
++        /// To make programmer's lives easier, this library builds on all platforms.
++        /// However, all function calls on unsupported platforms will return
++        /// `io::Error`s.
++        ///
++        /// Note: If you would like compilation to simply fail on unsupported platforms,
++        /// turn of the `unsupported` feature.
++        pub const SUPPORTED_PLATFORM: bool = cfg!(any($($(target_os = $platform),*),*));
++    }
++}
++
++platforms! {
++    "android"; "linux"; "macos" => linux_macos,
++    "freebsd"; "netbsd" => bsd
++}
+diff --git a/vendor/xattr/src/sys/unsupported.rs b/vendor/xattr/src/sys/unsupported.rs
+new file mode 100644
+index 0000000..7eb48a5
+--- /dev/null
++++ b/vendor/xattr/src/sys/unsupported.rs
+@@ -0,0 +1,77 @@
++use std::ffi::{OsStr, OsString};
++use std::io;
++use std::os::unix::io::RawFd;
++use std::path::Path;
++
++use UnsupportedPlatformError;
++
++/// An iterator over a set of extended attributes names.
++#[derive(Clone, Debug)]
++pub struct XAttrs;
++
++impl Iterator for XAttrs {
++    type Item = OsString;
++    fn next(&mut self) -> Option<OsString> {
++        unreachable!("this should never exist")
++    }
++
++    fn size_hint(&self) -> (usize, Option<usize>) {
++        unreachable!("this should never exist")
++    }
++}
++
++pub fn get_fd(_: RawFd, _: &OsStr) -> io::Result<Vec<u8>> {
++    Err(io::Error::new(
++        io::ErrorKind::Other,
++        UnsupportedPlatformError,
++    ))
++}
++
++pub fn set_fd(_: RawFd, _: &OsStr, _: &[u8]) -> io::Result<()> {
++    Err(io::Error::new(
++        io::ErrorKind::Other,
++        UnsupportedPlatformError,
++    ))
++}
++
++pub fn remove_fd(_: RawFd, _: &OsStr) -> io::Result<()> {
++    Err(io::Error::new(
++        io::ErrorKind::Other,
++        UnsupportedPlatformError,
++    ))
++}
++
++pub fn list_fd(_: RawFd) -> io::Result<XAttrs> {
++    Err(io::Error::new(
++        io::ErrorKind::Other,
++        UnsupportedPlatformError,
++    ))
++}
++
++pub fn get_path(_: &Path, _: &OsStr) -> io::Result<Vec<u8>> {
++    Err(io::Error::new(
++        io::ErrorKind::Other,
++        UnsupportedPlatformError,
++    ))
++}
++
++pub fn set_path(_: &Path, _: &OsStr, _: &[u8]) -> io::Result<()> {
++    Err(io::Error::new(
++        io::ErrorKind::Other,
++        UnsupportedPlatformError,
++    ))
++}
++
++pub fn remove_path(_: &Path, _: &OsStr) -> io::Result<()> {
++    Err(io::Error::new(
++        io::ErrorKind::Other,
++        UnsupportedPlatformError,
++    ))
++}
++
++pub fn list_path(_: &Path) -> io::Result<XAttrs> {
++    Err(io::Error::new(
++        io::ErrorKind::Other,
++        UnsupportedPlatformError,
++    ))
++}
+diff --git a/vendor/xattr/src/util.rs b/vendor/xattr/src/util.rs
+new file mode 100644
+index 0000000..d107694
+--- /dev/null
++++ b/vendor/xattr/src/util.rs
+@@ -0,0 +1,65 @@
++use std::ffi::CString;
++use std::ffi::OsStr;
++use std::io;
++use std::os::unix::ffi::OsStrExt;
++use std::path::Path;
++use std::ptr;
++
++use libc::{ssize_t, ERANGE};
++
++// Need to use this one as libc only defines this on supported platforms. Given
++// that we want to at least compile on unsupported platforms, we define this in
++// our platform-specific modules.
++use sys::ENOATTR;
++
++#[allow(dead_code)]
++pub fn name_to_c(name: &OsStr) -> io::Result<CString> {
++    match CString::new(name.as_bytes()) {
++        Ok(name) => Ok(name),
++        Err(_) => Err(io::Error::new(
++            io::ErrorKind::InvalidInput,
++            "name must not contain null bytes",
++        )),
++    }
++}
++
++pub fn path_to_c(path: &Path) -> io::Result<CString> {
++    match CString::new(path.as_os_str().as_bytes()) {
++        Ok(name) => Ok(name),
++        Err(_) => Err(io::Error::new(io::ErrorKind::NotFound, "file not found")),
++    }
++}
++
++pub fn extract_noattr(result: io::Result<Vec<u8>>) -> io::Result<Option<Vec<u8>>> {
++    result.map(Some).or_else(|e| match e.raw_os_error() {
++        Some(ENOATTR) => Ok(None),
++        _ => Err(e),
++    })
++}
++
++pub unsafe fn allocate_loop<F: FnMut(*mut u8, usize) -> ssize_t>(mut f: F) -> io::Result<Vec<u8>> {
++    let mut vec: Vec<u8> = Vec::new();
++    loop {
++        let ret = (f)(ptr::null_mut(), 0);
++        if ret < 0 {
++            return Err(io::Error::last_os_error());
++        } else if ret == 0 {
++            break;
++        }
++        vec.reserve_exact(ret as usize);
++
++        let ret = (f)(vec.as_mut_ptr(), vec.capacity());
++        if ret >= 0 {
++            vec.set_len(ret as usize);
++            break;
++        } else {
++            let error = io::Error::last_os_error();
++            if error.raw_os_error() == Some(ERANGE) {
++                continue;
++            }
++            return Err(error);
++        }
++    }
++    vec.shrink_to_fit();
++    Ok(vec)
++}
+diff --git a/vendor/xattr/tests/main.rs b/vendor/xattr/tests/main.rs
+new file mode 100644
+index 0000000..0c43678
+--- /dev/null
++++ b/vendor/xattr/tests/main.rs
+@@ -0,0 +1,115 @@
++extern crate tempfile;
++extern crate xattr;
++
++use std::collections::BTreeSet;
++use std::ffi::OsStr;
++use xattr::FileExt;
++
++use tempfile::{tempfile_in, NamedTempFile};
++
++#[test]
++#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos"))]
++fn test_fd() {
++    use std::os::unix::ffi::OsStrExt;
++    // Only works on "real" filesystems.
++    let tmp = tempfile_in("/var/tmp").unwrap();
++    assert!(tmp.get_xattr("user.test").unwrap().is_none());
++    assert_eq!(
++        tmp.list_xattr()
++            .unwrap()
++            .filter(|x| x.as_bytes().starts_with(b"user."))
++            .count(),
++        0
++    );
++
++    tmp.set_xattr("user.test", b"my test").unwrap();
++    assert_eq!(tmp.get_xattr("user.test").unwrap().unwrap(), b"my test");
++    assert_eq!(
++        tmp.list_xattr()
++            .unwrap()
++            .filter(|x| x.as_bytes().starts_with(b"user."))
++            .collect::<Vec<_>>(),
++        vec![OsStr::new("user.test")]
++    );
++
++    tmp.remove_xattr("user.test").unwrap();
++    assert!(tmp.get_xattr("user.test").unwrap().is_none());
++    assert_eq!(
++        tmp.list_xattr()
++            .unwrap()
++            .filter(|x| x.as_bytes().starts_with(b"user."))
++            .count(),
++        0
++    );
++}
++
++#[test]
++#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos"))]
++fn test_path() {
++    use std::os::unix::ffi::OsStrExt;
++    // Only works on "real" filesystems.
++    let tmp = NamedTempFile::new_in("/var/tmp").unwrap();
++    assert!(xattr::get(tmp.path(), "user.test").unwrap().is_none());
++    assert_eq!(
++        xattr::list(tmp.path())
++            .unwrap()
++            .filter(|x| x.as_bytes().starts_with(b"user."))
++            .count(),
++        0
++    );
++
++    xattr::set(tmp.path(), "user.test", b"my test").unwrap();
++    assert_eq!(
++        xattr::get(tmp.path(), "user.test").unwrap().unwrap(),
++        b"my test"
++    );
++    assert_eq!(
++        xattr::list(tmp.path())
++            .unwrap()
++            .filter(|x| x.as_bytes().starts_with(b"user."))
++            .collect::<Vec<_>>(),
++        vec![OsStr::new("user.test")]
++    );
++
++    xattr::remove(tmp.path(), "user.test").unwrap();
++    assert!(xattr::get(tmp.path(), "user.test").unwrap().is_none());
++    assert_eq!(
++        xattr::list(tmp.path())
++            .unwrap()
++            .filter(|x| x.as_bytes().starts_with(b"user."))
++            .count(),
++        0
++    );
++}
++
++#[test]
++#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos"))]
++fn test_missing() {
++    assert!(xattr::get("/var/empty/does-not-exist", "user.test").is_err());
++}
++
++#[test]
++#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "macos"))]
++fn test_multi() {
++    use std::os::unix::ffi::OsStrExt;
++    // Only works on "real" filesystems.
++    let tmp = tempfile_in("/var/tmp").unwrap();
++    let mut items: BTreeSet<_> = [
++        OsStr::new("user.test1"),
++        OsStr::new("user.test2"),
++        OsStr::new("user.test3"),
++    ].iter()
++        .cloned()
++        .collect();
++
++    for it in &items {
++        tmp.set_xattr(it, b"value").unwrap();
++    }
++    for it in tmp.list_xattr()
++        .unwrap()
++        .filter(|x| x.as_bytes().starts_with(&*b"user."))
++    {
++        assert!(items.remove(&*it));
++    }
++    assert!(items.is_empty());
++}
