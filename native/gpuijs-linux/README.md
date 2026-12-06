@@ -48,7 +48,7 @@ The gpuijs JavaScript suite passes locally after these changes: 93 passed, 2 ski
 - **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
 - **xterm is partially validated.** Basic DOM rendering and measurement now work; WebGL tests are currently skipped on Linux and interactive terminal behavior remains unvalidated.
 - **CodeMirror/deep editor behavior is unvalidated.** The read-only diff path works, but full editor integration is separate.
-- **Native shell APIs are incomplete**: shell/editor integration, window controls, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; the directory picker is a host-native KDialog/Zenity bridge.
+- **Native shell APIs are incomplete**: external-editor integration, window controls, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.
 - **CSS gaps remain**: `direction` and `accent-color` are unsupported.
 - React 16 through real ReactDOM remains an unsupported gpuijs configuration even though it now gets surprisingly far.
 - Advanced GPUI shader features (multi-stop gradients, group compositing, backdrop blur, filters) are incomplete on Linux.

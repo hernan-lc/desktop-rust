@@ -418,6 +418,22 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
     const result = await execFile('xdg-open', [value])
     return result !== null && result !== undefined
   }
+  const saveNativePath = async (options: unknown): Promise<string | null> => {
+    if (!Reflect.get(window, '__GPUIJS_NATIVE__')) return null
+    const paths = Reflect.get(window, '__GPUIJS_PATHS__') as
+      | Record<string, string>
+      | undefined
+    const home = paths?.home ?? '/tmp'
+    for (const [command, args] of [
+      ['kdialog', ['--getsavefilename', home]],
+      ['zenity', ['--file-selection', '--save', '--confirm-overwrite']],
+    ] as Array<[string, string[]]>) {
+      const result = await execFile(command, args)
+      if (result !== undefined && result !== '') return result
+      if (result === null) return null
+    }
+    return null
+  }
 
   const executeShellMenuItem = (id: string) => {
     const event =
@@ -497,6 +513,20 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
           }
           case 'show-open-dialog':
             return pickNativePath(args[0])
+          case 'show-save-dialog':
+            return saveNativePath(args[0])
+          case 'show-item-in-folder': {
+            const [value] = args
+            if (typeof value !== 'string') return false
+            const directory = value.replace(/\/[^/]*$/, '') || '/'
+            return openNativeExternal(directory)
+          }
+          case 'move-to-trash': {
+            const [value] = args
+            if (typeof value !== 'string') return false
+            const result = await execFile('gio', ['trash', value])
+            return result !== null && result !== undefined
+          }
           case 'open-external': {
             const [value] = args
             if (typeof value !== 'string') {
