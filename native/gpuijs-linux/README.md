@@ -12,7 +12,7 @@ The experiment now reaches a working Linux-native prototype of the core local re
 - history selection renders the commit file list and diff (`history-commit-diff.png`);
 - branch dropdown, focus-trapped dialogs and New Branch flow render; branch creation reaches the switch-branch confirmation (`branch-dropdown.png`, `branch-create-switch.png`);
 - the loopback application-menu shim renders File/Edit/View/Repository/Branch/Help in-app, menu items execute renderer menu events, and keyboard accelerators such as Ctrl+N open their dialogs;
-- Create Repository loads bundled gitignore templates and licenses, accepts native path defaults, and successfully creates and opens a real initialized repository;
+- Create Repository loads bundled gitignore templates and licenses, accepts native path defaults, opens a real KDialog/Zenity directory picker, and successfully creates and opens a real initialized repository;
 - xterm loads, writes and renders readable terminal text with correct Linux monospace measurement;
 - the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket.
 
@@ -48,7 +48,7 @@ The gpuijs JavaScript suite passes locally after these changes: 93 passed, 2 ski
 - **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
 - **xterm is partially validated.** Basic DOM rendering and measurement now work; WebGL tests are currently skipped on Linux and interactive terminal behavior remains unvalidated.
 - **CodeMirror/deep editor behavior is unvalidated.** The read-only diff path works, but full editor integration is separate.
-- **Native shell APIs are incomplete**: file picker, shell/editor integration, window controls, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu.
+- **Native shell APIs are incomplete**: shell/editor integration, window controls, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; the directory picker is a host-native KDialog/Zenity bridge.
 - **CSS gaps remain**: `direction` and `accent-color` are unsupported.
 - React 16 through real ReactDOM remains an unsupported gpuijs configuration even though it now gets surprisingly far.
 - Advanced GPUI shader features (multi-stop gradients, group compositing, backdrop blur, filters) are incomplete on Linux.
