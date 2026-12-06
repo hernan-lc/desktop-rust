@@ -16,8 +16,10 @@ import { bannerTransitionTimeout } from './app-constants'
  * on Windows.
  */
 export function renderAppMenuBar(app: AppRenderHost) {
-  // We only render the app menu bar on Windows
-  if (!__WIN32__) {
+  // Native Windows uses the in-app menu bar. The loopback/gpuijs host has no
+  // native menu either, so expose the same menu there; the Tao/Wry shell keeps
+  // its platform menu outside the renderer.
+  if (!__WIN32__ && (window as any).__desktop?.__transport !== 'ws') {
     return null
   }
 
@@ -58,9 +60,9 @@ export function renderTitlebar(app: AppRenderHost) {
     app.state.currentFoldout &&
     app.state.currentFoldout.type === FoldoutType.AppMenu
 
-  // As Linux still uses the classic menu, we are opting out of the
-  // custom menu that is shown as part of the title bar below
-  if (__LINUX__) {
+  // Linux normally uses the classic native menu. The loopback/gpuijs host has
+  // no native menu, so it uses the same in-app menu bar as Windows instead.
+  if (__LINUX__ && (window as any).__desktop?.__transport !== 'ws') {
     return null
   }
 

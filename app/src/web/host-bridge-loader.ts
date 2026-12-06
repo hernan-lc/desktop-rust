@@ -21,6 +21,369 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
     Map<(...args: unknown[]) => void, () => void>
   >()
 
+  type ShellMenuItem = {
+    id: string
+    label?: string
+    type: 'menuItem' | 'separator' | 'submenuItem'
+    enabled?: boolean
+    visible?: boolean
+    accelerator?: string | null
+    accessKey?: string | null
+    checked?: boolean
+    menu?: { id: string; type: 'menu'; items: ShellMenuItem[] }
+  }
+
+  const accessKey = (label: string) => label.match(/&([^&])/)?.[1] ?? null
+  const shellItem = (
+    id: string,
+    label: string,
+    accelerator: string | null = null
+  ): ShellMenuItem => ({
+    id,
+    label,
+    type: 'menuItem',
+    enabled: true,
+    visible: true,
+    accelerator,
+    accessKey: accessKey(label),
+  })
+  const shellSeparator = (id: string): ShellMenuItem => ({
+    id,
+    type: 'separator',
+    visible: true,
+  })
+  const shellSubmenu = (
+    id: string,
+    label: string,
+    items: ShellMenuItem[]
+  ): ShellMenuItem => ({
+    id,
+    label,
+    type: 'submenuItem',
+    enabled: true,
+    visible: true,
+    accessKey: accessKey(label),
+    menu: { id, type: 'menu', items },
+  })
+  const defaultShellMenuItems = (): ShellMenuItem[] => [
+    shellSubmenu('file', '&File', [
+      shellItem('new-repository', 'New &repository…', 'CmdOrCtrl+N'),
+      shellSeparator('file-separator-1'),
+      shellItem(
+        'add-local-repository',
+        'Add &local repository…',
+        'CmdOrCtrl+O'
+      ),
+      shellItem('clone-repository', 'Clo&ne repository…', 'CmdOrCtrl+Shift+O'),
+      shellSeparator('file-separator-2'),
+      shellItem('preferences', '&Options…', 'CmdOrCtrl+,'),
+      shellSeparator('file-separator-3'),
+      shellItem('quit', 'E&xit', 'CmdOrCtrl+Q'),
+    ]),
+    shellSubmenu('edit', '&Edit', [
+      shellItem('edit-undo', '&Undo'),
+      shellItem('edit-redo', '&Redo'),
+      shellSeparator('edit-separator-1'),
+      shellItem('edit-cut', 'Cu&t'),
+      shellItem('edit-copy', '&Copy'),
+      shellItem('edit-paste', '&Paste'),
+      shellItem('edit-select-all', 'Select &all', 'CmdOrCtrl+A'),
+      shellSeparator('edit-separator-2'),
+      shellItem('find', '&Find', 'CmdOrCtrl+F'),
+    ]),
+    shellSubmenu('view', '&View', [
+      shellItem('show-changes', '&Changes', 'CmdOrCtrl+1'),
+      shellItem('show-history', '&History', 'CmdOrCtrl+2'),
+      shellItem('show-repository-list', 'Repository &list', 'CmdOrCtrl+T'),
+      shellItem('show-branches-list', '&Branches list', 'CmdOrCtrl+B'),
+      shellItem('show-worktrees-list', 'Wor&ktrees list', 'CmdOrCtrl+Alt+W'),
+      shellSeparator('view-separator-1'),
+      shellItem('go-to-commit-message', 'Go to &Summary', 'CmdOrCtrl+G'),
+      shellItem('toggle-stashed-changes', 'Sho&w stashed changes', 'Ctrl+H'),
+      shellItem(
+        'toggle-changes-filter',
+        'Hide Toggle Chan&ges Filter',
+        'CmdOrCtrl+L'
+      ),
+      shellItem('toggle-full-screen', 'Toggle &full screen', 'F11'),
+      shellSeparator('view-separator-2'),
+      shellItem('zoom-reset', 'Reset zoom', 'CmdOrCtrl+0'),
+      shellItem('zoom-in', 'Zoom in', 'CmdOrCtrl+='),
+      shellItem('zoom-out', 'Zoom out', 'CmdOrCtrl+-'),
+      shellItem(
+        'increase-active-resizable-width',
+        'Expand active resizable',
+        'CmdOrCtrl+9'
+      ),
+      shellItem(
+        'decrease-active-resizable-width',
+        'Contract active resizable',
+        'CmdOrCtrl+8'
+      ),
+    ]),
+    shellSubmenu('repository', '&Repository', [
+      shellItem('push', 'P&ush', 'CmdOrCtrl+P'),
+      shellItem('pull', 'Pu&ll', 'CmdOrCtrl+Shift+P'),
+      shellItem('fetch', '&Fetch', 'CmdOrCtrl+Shift+T'),
+      shellItem('remove-repository', '&Remove…', 'CmdOrCtrl+Backspace'),
+      shellSeparator('repository-separator-1'),
+      shellItem(
+        'view-repository-on-github',
+        '&View on GitHub',
+        'CmdOrCtrl+Shift+G'
+      ),
+      shellItem('open-in-shell', 'O&pen in shell', 'Ctrl+`'),
+      shellItem(
+        'open-working-directory',
+        'Show in your File Manager',
+        'CmdOrCtrl+Shift+F'
+      ),
+      shellItem(
+        'open-external-editor',
+        '&Open in external editor',
+        'CmdOrCtrl+Shift+A'
+      ),
+      shellItem(
+        'open-with-external-editor',
+        'Open &with…',
+        'CmdOrCtrl+Shift+Alt+A'
+      ),
+      shellSeparator('repository-separator-2'),
+      shellItem(
+        'create-issue-in-repository-on-github',
+        'Create &issue on GitHub',
+        'CmdOrCtrl+I'
+      ),
+      shellSeparator('repository-separator-3'),
+      shellItem('create-worktree', 'New work&tree…', 'CmdOrCtrl+Shift+W'),
+      shellSeparator('repository-separator-4'),
+      shellItem('show-repository-settings', 'Repository &settings…'),
+    ]),
+    shellSubmenu('branch', '&Branch', [
+      shellItem('create-branch', 'New &branch…', 'CmdOrCtrl+Shift+N'),
+      shellItem('rename-branch', '&Rename…', 'CmdOrCtrl+Shift+R'),
+      shellItem('delete-branch', '&Delete…', 'CmdOrCtrl+Shift+D'),
+      shellSeparator('branch-separator-1'),
+      shellItem(
+        'discard-all-changes',
+        'Discard all changes…',
+        'CmdOrCtrl+Shift+Backspace'
+      ),
+      shellItem(
+        'stash-all-changes',
+        '&Stash all changes…',
+        'CmdOrCtrl+Shift+S'
+      ),
+      shellSeparator('branch-separator-2'),
+      shellItem(
+        'update-branch-with-contribution-target-branch',
+        '&Update from default branch',
+        'CmdOrCtrl+Shift+U'
+      ),
+      shellItem('compare-to-branch', '&Compare to branch', 'CmdOrCtrl+Shift+B'),
+      shellItem(
+        'merge-branch',
+        '&Merge into current branch…',
+        'CmdOrCtrl+Shift+M'
+      ),
+      shellItem(
+        'squash-and-merge-branch',
+        'Squas&h and merge into current branch…',
+        'CmdOrCtrl+Shift+H'
+      ),
+      shellItem(
+        'rebase-branch',
+        'R&ebase current branch…',
+        'CmdOrCtrl+Shift+E'
+      ),
+      shellSeparator('branch-separator-3'),
+      shellItem('compare-on-github', 'Compare on &GitHub', 'CmdOrCtrl+Shift+C'),
+      shellItem('branch-on-github', 'View branch on GitHub', 'CmdOrCtrl+Alt+B'),
+      shellItem(
+        'preview-pull-request',
+        'Preview pull request',
+        'CmdOrCtrl+Alt+P'
+      ),
+      shellItem('create-pull-request', 'Create &pull request', 'CmdOrCtrl+R'),
+    ]),
+    shellSubmenu('help', '&Help', [
+      shellItem('help-report-issue', 'Report issue…'),
+      shellItem('help-contact-support', '&Contact GitHub support…'),
+      shellItem('help-user-guides', 'Show User Guides'),
+      shellItem('help-keyboard-shortcuts', 'Show keyboard shortcuts'),
+      shellItem('help-show-logs', 'S&how logs in your File Manager'),
+      shellSeparator('help-separator-1'),
+      shellItem('about', '&About GitHub Desktop'),
+    ]),
+  ]
+
+  const cloneShellMenu = () =>
+    JSON.parse(
+      JSON.stringify({ type: 'menu', items: defaultShellMenuItems() })
+    ) as {
+      type: 'menu'
+      items: ShellMenuItem[]
+    }
+  let shellMenu = cloneShellMenu()
+
+  const visitMenuItems = (
+    items: ShellMenuItem[],
+    visit: (item: ShellMenuItem) => boolean
+  ): boolean => {
+    let changed = false
+    for (const item of items) {
+      changed = visit(item) || changed
+      if (item.menu) changed = visitMenuItems(item.menu.items, visit) || changed
+    }
+    return changed
+  }
+
+  const applyShellMenuState = (updates: unknown): boolean => {
+    if (!Array.isArray(updates)) return false
+    let changed = false
+    for (const update of updates) {
+      if (
+        typeof update !== 'object' ||
+        update === null ||
+        typeof (update as { id?: unknown }).id !== 'string' ||
+        typeof (update as { state?: unknown }).state !== 'object' ||
+        (update as { state?: unknown }).state === null
+      ) {
+        continue
+      }
+      const { id, state } = update as {
+        id: string
+        state: { enabled?: unknown }
+      }
+      if (typeof state.enabled !== 'boolean') continue
+      const enabled = state.enabled
+      visitMenuItems(shellMenu.items, item => {
+        if (item.id !== id || item.enabled === enabled) return false
+        item.enabled = enabled
+        changed = true
+        return true
+      })
+    }
+    return changed
+  }
+
+  const emitLocal = (channel: string, ...args: unknown[]) => {
+    for (const listener of subscriptions.get(channel)?.keys() ?? []) {
+      try {
+        listener({ sender: null }, ...args)
+      } catch (error) {
+        console.error(error)
+      }
+    }
+  }
+
+  const acceleratorMatches = (
+    accelerator: string,
+    event: KeyboardEvent
+  ): boolean => {
+    const parts = accelerator.split('+')
+    const key = parts.pop()?.toLowerCase()
+    if (!key) return false
+    const modifiers = new Set(parts.map(part => part.toLowerCase()))
+    const command = modifiers.has('cmdorctrl') || modifiers.has('ctrl')
+    if (command !== (event.ctrlKey || event.metaKey)) return false
+    if (modifiers.has('shift') !== event.shiftKey) return false
+    if (modifiers.has('alt') !== event.altKey) return false
+    const eventKey = event.key.toLowerCase()
+    return eventKey === key || event.code.toLowerCase() === `key${key}`
+  }
+
+  const findMenuItem = (
+    items: ShellMenuItem[],
+    predicate: (item: ShellMenuItem) => boolean
+  ): ShellMenuItem | undefined => {
+    for (const item of items) {
+      if (predicate(item)) return item
+      const child = item.menu
+        ? findMenuItem(item.menu.items, predicate)
+        : undefined
+      if (child) return child
+    }
+    return undefined
+  }
+
+  const menuEvents: Record<string, string> = {
+    'new-repository': 'create-repository',
+    preferences: 'show-preferences',
+    find: 'find-text',
+    'edit-select-all': 'select-all',
+    'show-repository-list': 'choose-repository',
+    'show-branches-list': 'show-branches',
+    'show-worktrees-list': 'show-worktrees',
+    about: 'show-about',
+    'create-pull-request': 'open-pull-request',
+  }
+  const sameNameMenuEvents = new Set([
+    'add-local-repository',
+    'clone-repository',
+    'show-changes',
+    'show-history',
+    'go-to-commit-message',
+    'toggle-changes-filter',
+    'increase-active-resizable-width',
+    'decrease-active-resizable-width',
+    'push',
+    'pull',
+    'fetch',
+    'remove-repository',
+    'view-repository-on-github',
+    'open-in-shell',
+    'open-working-directory',
+    'open-external-editor',
+    'open-with-external-editor',
+    'create-issue-in-repository-on-github',
+    'create-worktree',
+    'show-repository-settings',
+    'create-branch',
+    'rename-branch',
+    'delete-branch',
+    'discard-all-changes',
+    'stash-all-changes',
+    'update-branch-with-contribution-target-branch',
+    'compare-to-branch',
+    'merge-branch',
+    'squash-and-merge-branch',
+    'rebase-branch',
+    'compare-on-github',
+    'branch-on-github',
+    'preview-pull-request',
+  ])
+
+  const executeShellMenuItem = (id: string) => {
+    const event =
+      menuEvents[id] ?? (sameNameMenuEvents.has(id) ? id : undefined)
+    if (event !== undefined) emitLocal('menu-event', event)
+  }
+
+  if (client.transportKind === 'ws') {
+    document.addEventListener(
+      'keydown',
+      event => {
+        if (event.repeat) return
+        const item = findMenuItem(shellMenu.items, item => {
+          if (
+            item.enabled === false ||
+            typeof item.accelerator !== 'string' ||
+            item.accelerator === 'CmdOrCtrl+A'
+          ) {
+            return false
+          }
+          return acceleratorMatches(item.accelerator, event)
+        })
+        if (item) {
+          event.preventDefault()
+          executeShellMenuItem(item.id)
+        }
+      },
+      true
+    )
+  }
+
   const shim = {
     __transport: client.transportKind,
     invoke: async (channel: string, ...args: unknown[]) => {
@@ -40,6 +403,18 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
             return BundleRoot
           case 'is-window-focused':
             return document.hasFocus()
+          case 'get-path': {
+            const [kind] = args
+            const paths = Reflect.get(window, '__GPUIJS_PATHS__') as
+              | Record<string, string>
+              | undefined
+            if (typeof kind === 'string' && paths?.[kind]) {
+              return paths[kind]
+            }
+            // The loopback browser cannot enumerate the host profile. Use the
+            // native harness value when present and a writable fallback otherwise.
+            return paths?.home ?? '/tmp'
+          }
           case 'should-use-dark-colors':
             return (
               window.matchMedia?.('(prefers-color-scheme: dark)').matches ??
@@ -101,6 +476,26 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
             if (target) {
               window.getSelection()?.selectAllChildren(target)
             }
+          }
+          return
+        }
+        if (channel === 'get-app-menu') {
+          shellMenu = cloneShellMenu()
+          queueMicrotask(() => emitLocal('app-menu', shellMenu))
+          return
+        }
+        if (channel === 'update-menu-state') {
+          if (applyShellMenuState(args[0])) {
+            emitLocal('app-menu', shellMenu)
+          }
+          return
+        }
+        if (channel === 'execute-menu-item-by-id') {
+          const [id] = args
+          if (typeof id === 'string') {
+            const event =
+              menuEvents[id] ?? (sameNameMenuEvents.has(id) ? id : undefined)
+            if (event !== undefined) executeShellMenuItem(id)
           }
           return
         }

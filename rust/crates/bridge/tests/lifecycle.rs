@@ -173,6 +173,35 @@ async fn dropping_handle_stops_listener_without_ctrl_c() {
 }
 
 #[tokio::test]
+async fn websocket_accepts_missing_origin_and_rejects_wrong_origin() {
+    let directory =
+        std::env::temp_dir().join(format!("desktop-lifecycle-{}", uuid::Uuid::new_v4()));
+    let server = start(None, Registry::new(directory.join("registry.json")), 0)
+        .await
+        .unwrap();
+    let url = server.session_url();
+    let (http_url, _token) = url.split_once("/#token=").unwrap();
+    let address = http_url.strip_prefix("http://").unwrap().to_owned();
+    let request = format!("ws://{address}/ws").into_client_request().unwrap();
+    connect_async(request).await.unwrap();
+
+    let mut wrong = format!("ws://{address}/ws").into_client_request().unwrap();
+    wrong
+        .headers_mut()
+        .insert("Origin", "http://attacker.invalid".parse().unwrap());
+    match connect_async(wrong).await {
+        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+            assert_eq!(response.status(), 403)
+        }
+        _ => panic!("wrong websocket origin was accepted"),
+    }
+    server.shutdown().await.unwrap();
+    if directory.exists() {
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[tokio::test]
 async fn unauthenticated_connections_are_bounded_and_shutdown_drains_them() {
     let directory =
         std::env::temp_dir().join(format!("desktop-lifecycle-{}", uuid::Uuid::new_v4()));

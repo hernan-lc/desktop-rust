@@ -180,6 +180,114 @@ describe('loopback bridge event shim', () => {
     expect(request).not.toHaveBeenCalled()
     editable.remove()
   })
+  const findMenuItem = (items: any[], id: string): any => {
+    for (const item of items) {
+      if (item.id === id) return item
+      const child = item.menu ? findMenuItem(item.menu.items, id) : undefined
+      if (child) return child
+    }
+    return undefined
+  }
+
+  it('serves and updates a local application menu over the loopback bridge', async () => {
+    await import('../../src/web/host-bridge-loader')
+    const shim = Reflect.get(window, '__desktop') as IShim
+    const onAppMenu = vi.fn()
+    shim.on('app-menu', onAppMenu)
+    shim.send('get-app-menu')
+    await Promise.resolve()
+    expect(onAppMenu).toHaveBeenCalledOnce()
+    const menu = onAppMenu.mock.calls[0][1]
+    expect(menu.type).toBe('menu')
+    expect(findMenuItem(menu.items, 'open-working-directory')).toMatchObject({
+      enabled: true,
+    })
+    shim.send('update-menu-state', [
+      { id: 'push', state: { enabled: false } },
+      { id: 'missing-menu-item', state: { enabled: false } },
+    ])
+    expect(onAppMenu).toHaveBeenCalledTimes(2)
+    const updated = onAppMenu.mock.calls[1][1]
+    expect(findMenuItem(updated.items, 'push')).toMatchObject({
+      enabled: false,
+    })
+    expect(findMenuItem(updated.items, 'open-working-directory')).toMatchObject(
+      {
+        enabled: true,
+      }
+    )
+    shim.send('update-menu-state', [{ id: 'push', state: { enabled: false } }])
+    expect(onAppMenu).toHaveBeenCalledTimes(2)
+  })
+
+  it('translates executable menu items into renderer menu events', async () => {
+    await import('../../src/web/host-bridge-loader')
+    const shim = Reflect.get(window, '__desktop') as IShim
+    const onMenuEvent = vi.fn()
+    shim.on('menu-event', onMenuEvent)
+    shim.send('execute-menu-item-by-id', 'open-working-directory')
+    expect(onMenuEvent).toHaveBeenCalledWith(
+      { sender: null },
+      'open-working-directory'
+    )
+    shim.send('execute-menu-item-by-id', 'new-repository')
+    expect(onMenuEvent).toHaveBeenLastCalledWith(
+      { sender: null },
+      'create-repository'
+    )
+    shim.send('execute-menu-item-by-id', 'not-a-menu-item')
+    expect(onMenuEvent).toHaveBeenCalledTimes(2)
+  })
+
+  it('uses native harness path values for shell path queries', async () => {
+    Reflect.set(window, '__GPUIJS_PATHS__', {
+      home: '/home/native',
+      documents: '/home/native/Documents',
+    })
+    await import('../../src/web/host-bridge-loader')
+    const shim = Reflect.get(window, '__desktop') as IShim
+    await expect(shim.invoke('get-path', 'documents')).resolves.toBe(
+      '/home/native/Documents'
+    )
+    await expect(shim.invoke('get-path', 'downloads')).resolves.toBe(
+      '/home/native'
+    )
+    expect(request).not.toHaveBeenCalled()
+    Reflect.deleteProperty(window, '__GPUIJS_PATHS__')
+  })
+
+  it('executes enabled local menu accelerators from keydown events', async () => {
+    await import('../../src/web/host-bridge-loader')
+    const shim = Reflect.get(window, '__desktop') as IShim
+    const onMenuEvent = vi.fn()
+    shim.on('menu-event', onMenuEvent)
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'n',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+    )
+    expect(onMenuEvent).toHaveBeenCalledWith(
+      { sender: null },
+      'create-repository'
+    )
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'n',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+    )
+    expect(onMenuEvent).toHaveBeenLastCalledWith(
+      { sender: null },
+      'create-branch'
+    )
+  })
+
   it('selects the document contents when no editable element is focused', async () => {
     document.body.textContent = 'page text'
     await import('../../src/web/host-bridge-loader')

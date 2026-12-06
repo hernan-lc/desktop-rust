@@ -37,7 +37,7 @@ index 0395845..1d049b1 100644
 @@ -8,7 +8,7 @@
  // The renderer's node primitives and events (see `createEditing`).
  let dom = null;
- 
+
 -const isText = (n) => n != null && typeof n.text === "string" && n.type === undefined && n.nodeType !== 8;
 +const isText = (n) => n != null && typeof n.text === "string" && n.tag === undefined && n.nodeType !== 8;
  const kidsOf = (n) => n?.kids ?? [];
@@ -67,7 +67,7 @@ index 0395845..1d049b1 100644
  }
 -const hasContent = (block) => leaves(block).some((n) => n.type === "br" || n.text.length);
 +const hasContent = (block) => leaves(block).some((n) => n.tag === "br" || n.text.length);
- 
+
  const segmenters = {};
  const segmenter = (granularity) => (segmenters[granularity] ??= new Intl.Segmenter(undefined, { granularity }));
 @@ -589,15 +589,15 @@ function leafPoint(node, offset) {
@@ -86,7 +86,7 @@ index 0395845..1d049b1 100644
  // A (text node | <br>, offset) as a DOM point.
 -const domPoint = (leaf, offset) => (leaf.type === "br" ? [leaf.parent, indexOf(leaf) + offset] : [leaf, offset]);
 +const domPoint = (leaf, offset) => (leaf.tag === "br" ? [leaf.parent, indexOf(leaf) + offset] : [leaf, offset]);
- 
+
  /** Where the caret goes from `point`, one `granularity` step on: null at the host's end. */
  function moved([node, offset], forward, granularity, host) {
 @@ -617,7 +617,7 @@ function moved([node, offset], forward, granularity, host) {
@@ -136,21 +136,23 @@ index d8d9a84..e2f210d 100644
 -  expect(records.some((r) => r.type === "childList" && r.target === root && r.addedNodes[0]?.type === "p")).toBe(true);
 +  expect(records.some((r) => r.type === "childList" && r.target === root && r.addedNodes[0]?.tag === "p")).toBe(true);
  });
- 
+
  test("Range: text across nodes, deleting, comparing, and the selection kept live", async () => {
 diff --git a/js/src/env.js b/js/src/env.js
-index 430fb02..cb5fdf1 100644
+index 430fb02..aab8c1d 100644
 --- a/js/src/env.js
 +++ b/js/src/env.js
-@@ -2,6 +2,7 @@
+@@ -2,7 +2,9 @@
  // (Radix, floating-ui, MUI, Recharts, ApexCharts, react-router, sonner, axios) to run outside a
  // browser. Elements themselves are gpuijs host nodes; this file only fills in the globals around them.
  // shortcut: a fixed desktop pointer media query and no real focus; replace as gpuijs grows window APIs.
 +import { existsSync, readFileSync, statSync } from "node:fs";
  import path from "node:path";
++import { pathToFileURL } from "node:url";
  import {
    ResizeObserver,
-@@ -49,6 +50,13 @@ const classList = {
+   Window,
+@@ -49,6 +51,13 @@ const classList = {
    remove: (...c) => (c.forEach((x) => classes.delete(x)), setClasses()),
    contains: (c) => classes.has(c),
    forEach: (f) => [...classes].forEach(f),
@@ -164,7 +166,7 @@ index 430fb02..cb5fdf1 100644
  };
  // Other attributes on <html> (MUI's `data-mui-color-scheme`) go there too.
  const rootAttrs = new Map();
-@@ -87,6 +95,19 @@ for (const m of ["scrollTo", "scroll", "scrollBy"]) g[m] = (...a) => html()[m](.
+@@ -87,6 +96,19 @@ for (const m of ["scrollTo", "scroll", "scrollBy"]) g[m] = (...a) => html()[m](.
  g.ResizeObserver = ResizeObserver;
  // Real ones over host nodes, for editors that watch their DOM (editing.js).
  Object.assign(g, { MutationObserver, Range, Selection, StaticRange, DataTransfer });
@@ -184,7 +186,7 @@ index 430fb02..cb5fdf1 100644
  // addListener/removeListener: the deprecated pair MUI's color-scheme provider still calls.
  // A desktop's pointer is a mouse, which hovers: MUI X Charts places its tooltip for one.
  // `prefers-color-scheme` follows the system appearance, and its lists hear when that changes.
-@@ -330,7 +351,7 @@ g.Document = class {
+@@ -330,7 +352,7 @@ g.Document = class {
  // hidden native inputs, which borrow the prototype's `value`/`checked` setters; host nodes are never instances.
  // The setters are no-ops: Radix sets a hidden input through them, then dispatches the event itself.
  for (const name of ["FileList", "ShadowRoot"]) g[name] ??= class {};
@@ -193,7 +195,7 @@ index 430fb02..cb5fdf1 100644
    g[name] = class {
      set value(_) {}
      set checked(_) {}
-@@ -400,7 +421,7 @@ function createTreeWalker(root, _show, filter) {
+@@ -400,7 +422,7 @@ function createTreeWalker(root, _show, filter) {
    const order = [];
    const visit = (n) => {
      for (const k of n.kids ?? []) {
@@ -202,7 +204,7 @@ index 430fb02..cb5fdf1 100644
        const verdict = filter?.acceptNode(k) ?? 1;
        if (verdict === 1) order.push(k);
        if (verdict !== 2) visit(k);
-@@ -444,6 +465,10 @@ g.document = target({
+@@ -444,6 +466,10 @@ g.document = target({
    set location(url) {
      g.location.href = url;
    },
@@ -213,7 +215,7 @@ index 430fb02..cb5fdf1 100644
    get scrollingElement() {
      return g.document.documentElement;
    },
-@@ -493,6 +518,7 @@ g.document = target({
+@@ -493,6 +519,7 @@ g.document = target({
    get hidden() {
      return visibilityState() === "hidden";
    },
@@ -221,9 +223,9 @@ index 430fb02..cb5fdf1 100644
    // The document is its own root, as in a browser: MUI X charts listen for pointer events there.
    getRootNode: () => g.document,
    querySelector: (selector) => queryAll(selector)[0] ?? null,
-@@ -524,6 +550,25 @@ g.document = target({
+@@ -524,6 +551,25 @@ g.document = target({
  });
- 
+
  phased(g.document);
 +// react-dom delegates most events at the document instead of putting props on host nodes. gpuijs
 +// only asks the host for events something in the tree listens for, so mirror document listener
@@ -247,10 +249,10 @@ index 430fb02..cb5fdf1 100644
  // An event dispatched on `document` is captured by `window` first and, if it bubbles, reaches it after.
  {
    const doc = g.document;
-@@ -549,6 +594,39 @@ setTimeout(() => {
+@@ -549,6 +595,48 @@ setTimeout(() => {
    g.dispatchEvent(new Event("load"));
  });
- 
+
 +// A dev server would serve public/ at the page origin. Resolve relative URLs like a browser and
 +// answer root-relative files that exist there; API paths still go to the real origin.
 +{
@@ -282,6 +284,15 @@ index 430fb02..cb5fdf1 100644
 +      return nativeFetch(resolve(input), init);
 +    };
 +  }
++  if (g.Worker) {
++    const NativeWorker = g.Worker;
++    g.Worker = class Worker extends NativeWorker {
++      constructor(input, options) {
++        const file = publicFile(input);
++        super(file ? pathToFileURL(file).href : resolve(String(input)), options);
++      }
++    };
++  }
 +}
 +
  g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
@@ -301,7 +312,7 @@ index 9c2e060..5323042 100644
    play() {
      if (this.media.paused) {
 diff --git a/js/src/renderer.js b/js/src/renderer.js
-index 3634664..9f1f088 100644
+index 3634664..a1941e5 100644
 --- a/js/src/renderer.js
 +++ b/js/src/renderer.js
 @@ -243,9 +243,9 @@ const escapeText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace
@@ -327,7 +338,7 @@ index 3634664..9f1f088 100644
 +  const kids = n.tag === "template" ? n.content.childNodes : n.childNodes;
 +  return out + kids.map(serialize).join("") + `</${n.tag}>`;
  }
- 
+
  // Bun clears an event's stop flags when a native dispatch ends, and gpuijs dispatches one event
 @@ -298,7 +298,7 @@ function propagate(event, target, outerCaptured = false) {
    trackStops(event);
@@ -347,7 +358,7 @@ index 3634664..9f1f088 100644
    },
    get nodeName() {
      return this.tagName;
-@@ -334,12 +334,32 @@ const HostNode = {
+@@ -334,12 +334,35 @@ const HostNode = {
    },
    // An input's text. A script writing it (flatpickr shows the picked dates) shows it in the host.
    get value() {
@@ -375,13 +386,16 @@ index 3634664..9f1f088 100644
 +    this.selectionStart = start;
 +    this.selectionEnd = end;
 +  },
++  select() {
++    this.setSelectionRange(0, String(this.value ?? "").length);
++  },
 +  get options() {
 +    return this.tag === "select" ? (this.kids ?? []).filter((k) => k.tag === "option") : undefined;
 +  },
    get parentNode() {
      return this.parent;
    },
-@@ -350,12 +370,12 @@ const HostNode = {
+@@ -350,12 +373,12 @@ const HostNode = {
    get isConnected() {
      let n = this;
      while (n.parent) n = n.parent;
@@ -396,7 +410,7 @@ index 3634664..9f1f088 100644
    },
    // Real listeners: libraries dispatch their own events on nodes (Radix "pointer down outside").
    addEventListener(type, listener, options) {
-@@ -464,7 +484,7 @@ const HostNode = {
+@@ -464,7 +487,7 @@ const HostNode = {
      return this.children.at(-1) ?? null;
    },
    get localName() {
@@ -405,7 +419,7 @@ index 3634664..9f1f088 100644
    },
    // Reflected attributes, as the DOM's IDL properties are.
    get id() {
-@@ -493,7 +513,7 @@ const HostNode = {
+@@ -493,7 +516,7 @@ const HostNode = {
    },
    get tabIndex() {
      const v = parseInt(this.getAttribute("tabindex"));
@@ -414,7 +428,7 @@ index 3634664..9f1f088 100644
    },
    set tabIndex(v) {
      this.setAttribute("tabindex", v);
-@@ -505,7 +525,7 @@ const HostNode = {
+@@ -505,7 +528,7 @@ const HostNode = {
      this.textContent = text;
    },
    get children() {
@@ -423,7 +437,7 @@ index 3634664..9f1f088 100644
    },
    get firstChild() {
      return this.kids?.[0] ?? null;
-@@ -530,7 +550,7 @@ const HostNode = {
+@@ -530,7 +553,7 @@ const HostNode = {
      if (text != null && text !== "") this.appendChild(this.dom.createText(String(text)));
    },
    get innerHTML() {
@@ -432,7 +446,7 @@ index 3634664..9f1f088 100644
    },
    get outerHTML() {
      return serialize(this);
-@@ -544,7 +564,7 @@ const HostNode = {
+@@ -544,7 +567,7 @@ const HostNode = {
      const t = this.dom.createElement(this.svg ? "g" : "template", this.svg);
      t.innerHTML = markup;
      const frag = this.dom.createFragment();
@@ -441,7 +455,7 @@ index 3634664..9f1f088 100644
      this.insertAdjacentElement(where, frag);
    },
    insertAdjacentText(where, text) {
-@@ -552,7 +572,7 @@ const HostNode = {
+@@ -552,7 +575,7 @@ const HostNode = {
    },
    set innerHTML(markup) {
      // A <template>'s markup goes to its `content`, exactly: Solid and Vue clone from it and walk it.
@@ -450,7 +464,7 @@ index 3634664..9f1f088 100644
      const into = template ? this.content : this;
      // On a React node this only clears what libraries added (jsVectorMap empties its container
      // before drawing again); React's own children stay.
-@@ -570,7 +590,7 @@ const HostNode = {
+@@ -570,7 +593,7 @@ const HostNode = {
      for (const n of parseMarkup(String(markup ?? ""), template)) into.appendChild(build(n, this.svg));
    },
    get content() {
@@ -459,7 +473,26 @@ index 3634664..9f1f088 100644
    },
    get className() {
      return this.getAttribute("class") ?? "";
-@@ -636,7 +656,7 @@ const HostNode = {
+@@ -605,12 +628,16 @@ const HostNode = {
+     return this.insertBefore(el, null);
+   },
+   insertBefore(el, before) {
+-    if (el?.nodeType === 11) for (const k of [...el.childNodes]) this.insertBefore(k, before);
++    // A runtime-injected <style> styles the whole document wherever it is inserted. gpuijs keeps
++    // those sheets in document.head, even when a library (xterm) nests the element in its own DOM.
++    if (el?.nodeType === 1 && el.hid == null && el.sheet !== undefined) globalThis.document?.head?.appendChild(el);
++    else if (el?.nodeType === 11) for (const k of [...el.childNodes]) this.insertBefore(k, before);
+     else if (el && el !== before && (el.imperative || (el.fiber && (this.imperative || el.parent?.imperative)))) this.dom.insert(this, el, before);
+     return el;
+   },
+   removeChild(el) {
+-    if (el?.imperative && el.parent === this) this.dom.remove(this, el);
++    if (el?.nodeType === 1 && el.hid == null && el.sheet !== undefined) el.parentNode?.removeChild(el);
++    else if (el?.imperative && el.parent === this) this.dom.remove(this, el);
+     return el;
+   },
+   replaceChild(next, old) {
+@@ -636,7 +663,7 @@ const HostNode = {
    ...CHILD_NODE,
    cloneNode(deep = false) {
      if (!this.imperative) return this;
@@ -468,7 +501,7 @@ index 3634664..9f1f088 100644
      for (const [k, v] of Object.entries(this.props)) if (typeof v === "string") copy.setAttribute(k === "className" ? "class" : k, v);
      copy.style.cssText = this.style.cssText;
      if (deep) for (const k of this.kids ?? []) copy.appendChild(k.cloneNode(true));
-@@ -646,7 +666,7 @@ const HostNode = {
+@@ -646,7 +673,7 @@ const HostNode = {
      return parseSelector(selector).some((complex) => matchComplex(this, complex));
    },
    closest(selector) {
@@ -477,7 +510,7 @@ index 3634664..9f1f088 100644
      return null;
    },
    querySelector(selector) {
-@@ -657,7 +677,7 @@ const HostNode = {
+@@ -657,7 +684,7 @@ const HostNode = {
      const out = [];
      const walk = (n) => {
        for (const k of n.kids ?? []) {
@@ -486,7 +519,7 @@ index 3634664..9f1f088 100644
          if (list.some((complex) => matchComplex(k, complex))) out.push(k);
          walk(k);
        }
-@@ -717,7 +737,7 @@ const HostNode = {
+@@ -717,7 +744,7 @@ const HostNode = {
      this.dom.touch(this);
    },
    get namespaceURI() {
@@ -495,7 +528,7 @@ index 3634664..9f1f088 100644
    },
    // SVG geometry from attributes (ApexCharts sizes labels with a hidden <text>'s box).
    getBBox() {
-@@ -737,7 +757,7 @@ const HostNode = {
+@@ -737,7 +764,7 @@ const HostNode = {
    },
    getBoundingClientRect() {
      // Inside an <svg> (drawn as one image) a box comes from its attributes, placed in the svg's.
@@ -504,7 +537,7 @@ index 3634664..9f1f088 100644
      if (svg) {
        const at = svg.getBoundingClientRect();
        const [k, ox, oy] = viewBoxScale(svg, at);
-@@ -747,7 +767,7 @@ const HostNode = {
+@@ -747,11 +774,14 @@ const HostNode = {
      return domRect(this.rect && !this.dom?.stylesPending() ? this.rect : this.laidOut());
    },
    closestSvg() {
@@ -513,7 +546,15 @@ index 3634664..9f1f088 100644
      return null;
    },
    getClientRects() {
-@@ -946,7 +966,7 @@ function parseCompound(text) {
+-    return this.rect ? [domRect(this.rect)] : [];
++    // Tabbable/focus-trap probes treat zero client rects as hidden. Force the same synchronous
++    // layout getBoundingClientRect uses before answering for a node that has just mounted.
++    const rect = this.laidOut();
++    return this.rect ? [domRect(rect)] : [];
+   },
+   get offsetWidth() {
+     return this.laidOut().width ?? 0;
+@@ -946,7 +976,7 @@ function parseCompound(text) {
    const re = new RegExp(COMPOUND);
    for (let m; re.lastIndex < text.length && (m = re.exec(text)); ) {
      const [, tag, id, cls, attr, v1, v2, v3, not, child] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
@@ -522,7 +563,7 @@ index 3634664..9f1f088 100644
      else if (id) tests.push((n) => n.getAttribute("id") === id);
      else if (cls) tests.push((n) => String(n.props.className ?? "").split(/\s+/).includes(cls));
      else if (attr) {
-@@ -974,7 +994,7 @@ function parseCompound(text) {
+@@ -974,7 +1004,7 @@ function parseCompound(text) {
  function matchComplex(node, steps, i = steps.length - 1) {
    if (!steps[i]?.test(node)) return false;
    if (i === 0) return true;
@@ -531,7 +572,7 @@ index 3634664..9f1f088 100644
    const before = (n) => {
      const kin = n.parent?.children ?? [];
      return kin.slice(0, kin.indexOf(n)).reverse();
-@@ -998,18 +1018,18 @@ const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSett
+@@ -998,18 +1028,18 @@ const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSett
  // Host-drawn text fields, which report their own keys.
  const FIELDS = new Set(["input", "textarea", "select"]);
  const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
@@ -549,13 +590,13 @@ index 3634664..9f1f088 100644
 +  for (let e = n; e?.tag; e = e.parent) if (e.tag === "svg") svg = e;
    return svg;
  }
- 
+
 -const REFLECTED = ["type", "value", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
 +const REFLECTED = ["type", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
  const BOOLEAN = new Set(["checked", "disabled"]);
  // A boolean prop or attribute is on: React's `true`, or a script's `disabled=""`.
  const on = (v) => v === "" || Boolean(v);
-@@ -1037,6 +1057,9 @@ const TextNode = {
+@@ -1037,6 +1067,9 @@ const TextNode = {
    set nodeValue(text) {
      this.data = text;
    },
@@ -565,7 +606,7 @@ index 3634664..9f1f088 100644
    get parentNode() {
      return this.parent;
    },
-@@ -1247,14 +1270,14 @@ export function createRenderer(send, sheets) {
+@@ -1247,14 +1280,14 @@ export function createRenderer(send, sheets) {
          });
        }
        const name = n.getAttribute("name");
@@ -582,7 +623,7 @@ index 3634664..9f1f088 100644
        (inside.find((k) => k.props.autoFocus || k.hasAttribute("autofocus")) ?? inside.find(focusable) ?? n).focus();
      },
      dialogClosed(n) {
-@@ -1326,9 +1349,9 @@ export function createRenderer(send, sheets) {
+@@ -1326,9 +1359,9 @@ export function createRenderer(send, sheets) {
      insert(parent, child, before) {
        before?.parent === parent ? insert(parent, child, before) : append(parent, child);
        // A drawing JS hit-tests needs its place on screen; and its listeners may come along.
@@ -594,7 +635,7 @@ index 3634664..9f1f088 100644
            n.drawing = true;
            restyled.add(n);
          }
-@@ -1363,12 +1386,12 @@ export function createRenderer(send, sheets) {
+@@ -1363,12 +1396,12 @@ export function createRenderer(send, sheets) {
      },
      createElement(tag, svg = false) {
        const type = svg ? tag : tag.toLowerCase();
@@ -610,7 +651,7 @@ index 3634664..9f1f088 100644
            set: (v) => (typeof v === "boolean" ? (v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop)) : inst.setAttribute(prop, v)),
          });
        }
-@@ -1479,7 +1502,7 @@ export function createRenderer(send, sheets) {
+@@ -1479,7 +1512,7 @@ export function createRenderer(send, sheets) {
    }
    const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, img: ImageNode };
    for (const [type, api] of Object.entries(kinds)) kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
@@ -619,7 +660,7 @@ index 3634664..9f1f088 100644
    // `el.classList.add("vaul-dragging")`: imperative class edits apply over React's `className`
    // until React sets a new one, as in a browser.
    function writableClassList(n) {
-@@ -1496,12 +1519,20 @@ export function createRenderer(send, sheets) {
+@@ -1496,12 +1529,20 @@ export function createRenderer(send, sheets) {
        if (!restyled.size) queueMicrotask(flushStyleWrites);
        restyled.add(n);
      };
@@ -640,7 +681,7 @@ index 3634664..9f1f088 100644
      };
    }
    function className(inst) {
-@@ -1559,8 +1590,8 @@ export function createRenderer(send, sheets) {
+@@ -1559,8 +1600,8 @@ export function createRenderer(send, sheets) {
      const { rects } = waitForHost();
      for (const [id, rect] of Object.entries(rects)) dispatch({ type: "resize", id: Number(id), rect, sync: true });
    }
@@ -651,7 +692,7 @@ index 3634664..9f1f088 100644
    instances.set(0, html).set(1, body);
    // `<body class>` from the app's index.html, which `gpuijs dev` passes on.
    for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean)) body.classList.add(c);
-@@ -1578,7 +1609,7 @@ export function createRenderer(send, sheets) {
+@@ -1578,7 +1619,7 @@ export function createRenderer(send, sheets) {
      }
      // An <svg> is one image to the host: it reports what its elements listen for, and JS finds
      // the element under the pointer (see `svgTarget`).
@@ -660,7 +701,7 @@ index 3634664..9f1f088 100644
      for (const n of listening) {
        if (!n.listeners && !n.delegated) continue;
        const handled = Object.entries(n.listeners ?? {}).filter(([, list]) => list.length);
-@@ -1586,14 +1617,19 @@ export function createRenderer(send, sheets) {
+@@ -1586,14 +1627,19 @@ export function createRenderer(send, sheets) {
        for (const [domType] of handled) {
          // Crossing into a drawing's elements fires over/out, which the host can't see: it
          // reports the moves over the drawing instead.
@@ -683,7 +724,7 @@ index 3634664..9f1f088 100644
      for (const [k, v] of Object.entries(props)) {
        if (v == null || typeof v === "function" || typeof v === "object") continue;
        // A false boolean attribute (`required={false}`) is absent, as react-dom leaves it.
-@@ -1618,9 +1654,9 @@ export function createRenderer(send, sheets) {
+@@ -1618,9 +1664,9 @@ export function createRenderer(send, sheets) {
      const editable = props.contentEditable ?? props.contenteditable;
      if (editable != null) out.attrs.contenteditable = String(editable);
      // The host matches `:checked` on it (`.radio:checked ~ .box`).
@@ -695,7 +736,7 @@ index 3634664..9f1f088 100644
        inst.wiredSrc = props.src;
        inst._image = inst._size = undefined;
        const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
-@@ -1629,11 +1665,11 @@ export function createRenderer(send, sheets) {
+@@ -1629,11 +1675,11 @@ export function createRenderer(send, sheets) {
      if (props.src != null) {
        out.src = assetPath(String(props.src));
        // Not downloaded yet: show it once it is. Media streams from the URL instead.
@@ -710,7 +751,7 @@ index 3634664..9f1f088 100644
      if (inst.isModal) out.modal = true;
      // Pointer-tracking code reads the element's rect on every move (Recharts' tooltip).
      if (inst.observers?.size || inst.measured || out.events.includes("mousemove")) out.measure = true;
-@@ -1648,7 +1684,7 @@ export function createRenderer(send, sheets) {
+@@ -1648,7 +1694,7 @@ export function createRenderer(send, sheets) {
    // A React-rendered <style> (shadcn's ChartStyle) styles the window like one in document.head,
    // while it is mounted.
    function syncStyle(inst) {
@@ -719,9 +760,9 @@ index 3634664..9f1f088 100644
      const { dangerouslySetInnerHTML: html, children } = inst.props;
      inst.sheet ??= sheets.createStyle();
      inst.sheet.textContent = html?.__html ?? (typeof children === "string" ? children : "");
-@@ -1752,10 +1788,10 @@ export function createRenderer(send, sheets) {
+@@ -1752,10 +1798,10 @@ export function createRenderer(send, sheets) {
      preparePortalMount() {},
- 
+
      createInstance(type, props, _root, _context, fiber) {
 -      const inst = node({ hid: nextId++, type, props, fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
 -      // `type` is the tag; `input.type = "text"` (flatpickr) writes an attribute React owns.
@@ -733,7 +774,7 @@ index 3634664..9f1f088 100644
        instances.set(inst.hid, inst);
        inst.wired = wire(inst);
        ops.push({ el: [inst.hid, type, inst.wired] });
-@@ -2066,7 +2102,7 @@ export function createRenderer(send, sheets) {
+@@ -2066,7 +2112,7 @@ export function createRenderer(send, sheets) {
          // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
          const { t, id, type, ...init } = msg;
          const dom = Object.assign(new Event(type, { bubbles: true, cancelable: true }), init);
@@ -742,7 +783,7 @@ index 3634664..9f1f088 100644
          if (!el) {
            propagate(dom, body);
            return void keyDefault(msg, dom.defaultPrevented);
-@@ -2087,7 +2123,7 @@ export function createRenderer(send, sheets) {
+@@ -2087,7 +2133,7 @@ export function createRenderer(send, sheets) {
        // up to `document`, all before any effect React runs for it (Radix registers outside-press
        // listeners after opening). Cancelling in capture cancels for React too: Radix Select ignores
        // the release of the press that opened it that way.
@@ -751,7 +792,7 @@ index 3634664..9f1f088 100644
        const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
        for (const e of dom) captureOutside(e);
        const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
-@@ -2104,7 +2140,7 @@ export function createRenderer(send, sheets) {
+@@ -2104,7 +2150,7 @@ export function createRenderer(send, sheets) {
    // The element under the pointer inside an <svg> at or below `node`: the host draws the svg as
    // one image and only knows its box, so the element is found by geometry. Null off any drawing.
    function svgTarget(node, x, y) {
@@ -760,7 +801,7 @@ index 3634664..9f1f088 100644
      for (const svg of svgs.reverse()) {
        // The pointer can reach a drawing that nothing measured yet (the listener is its container):
        // its box is asked for and reported by the next frame. Laying out on the spot would block
-@@ -2129,16 +2165,16 @@ export function createRenderer(send, sheets) {
+@@ -2129,16 +2175,16 @@ export function createRenderer(send, sheets) {
      flush();
      const chain = (n) => {
        const out = [];
@@ -780,7 +821,7 @@ index 3634664..9f1f088 100644
      if (prev) for (const type of ["pointerout", "mouseout"]) domEvent(type, prev, msg, true);
      for (const n of from.filter((n) => !to.includes(n))) {
        for (const type of ["pointerleave", "mouseleave"]) domEvent(type, n, msg, false);
-@@ -2247,14 +2283,14 @@ export function createRenderer(send, sheets) {
+@@ -2247,14 +2293,14 @@ export function createRenderer(send, sheets) {
    // A click's default actions for checkable inputs: one toggles itself, and a label clicks its
    // control (a radio hidden `sr-only` behind a styled dot) or focuses a text field.
    function activate(target) {
@@ -798,7 +839,7 @@ index 3634664..9f1f088 100644
          const id = n.props.htmlFor;
          const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
          if (control && checkable(control)) {
-@@ -2264,7 +2300,7 @@ export function createRenderer(send, sheets) {
+@@ -2264,7 +2310,7 @@ export function createRenderer(send, sheets) {
          return;
        }
        // A button or link inside a label is what was clicked.
@@ -807,14 +848,14 @@ index 3634664..9f1f088 100644
      }
    }
    function toggle(input) {
-@@ -2290,30 +2326,33 @@ export function createRenderer(send, sheets) {
+@@ -2290,30 +2336,33 @@ export function createRenderer(send, sheets) {
    // A key's default action once its listeners let it: Escape closes the topmost modal dialog.
    function keyDefault(msg, prevented) {
      if (prevented || editing.keydown(msg) || msg.key !== "Escape") return;
 -    [...instances.values()].findLast((n) => n.type === "dialog" && n.isModal)?.requestClose();
 +    [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
    }
- 
+
    // The browser's default actions that submit a form: clicking a submit button, or Enter in a text field.
    function submitFrom(target, msg) {
      let source = null;
@@ -847,10 +888,10 @@ index 3634664..9f1f088 100644
 +    while (dialog && dialog.tag !== "dialog") dialog = dialog.parent;
 +    dialog?.close(source.tag === "button" ? (source.getAttribute("value") ?? undefined) : undefined);
    }
- 
+
    return {
 diff --git a/js/src/renderer.test.js b/js/src/renderer.test.js
-index 4783290..47e8ebe 100644
+index 4783290..a850778 100644
 --- a/js/src/renderer.test.js
 +++ b/js/src/renderer.test.js
 @@ -103,10 +103,10 @@ test("a re-render with equal props sends nothing; a changed prop is sent", async
@@ -864,7 +905,7 @@ index 4783290..47e8ebe 100644
 -  expect(sent.flatMap((m) => m.ops).filter((op) => op.set)).toHaveLength(1);
 +  expect(sent.flatMap((m) => m.ops ?? []).filter((op) => op.set)).toHaveLength(1);
  });
- 
+
  test("click bubbles to ancestors until stopPropagation", async () => {
 @@ -275,10 +275,10 @@ test("host nodes answer querySelectorAll, matches and closest", async () => {
    expect(root.querySelector("div.g.x > div")).toBe(item);
@@ -888,7 +929,32 @@ index 4783290..47e8ebe 100644
    expect(wired(inner.hid)).toEqual(["mouseleave"]);
    expect(wired(outer.hid)).toEqual(["mouseleave"]);
    r.dispatch({ t: "event", type: "mouseleave", id: inner.hid, clientX: 12, clientY: 34 });
-@@ -663,9 +663,9 @@ test("pointer events over a library-built <svg> reach the element under the poin
+@@ -613,6 +613,24 @@ test("svg elements keep their tag's case in nodeName, html ones are uppercased",
+   expect(r.createElement("div").nodeName).toBe("DIV");
+ });
+
++test("a runtime style inserted into library DOM styles the whole document", async () => {
++  let box;
++  const sent = [];
++  const sheets = createHead((msg) => sent.push(msg));
++  const r = createRenderer((msg) => msg.t !== "settled" && sent.push(msg), sheets);
++  r.render(h("div", { ref: (n) => (box = n) }));
++  await tick();
++  sent.length = 0;
++  globalThis.document = { head: sheets.head };
++  const style = sheets.createStyle();
++  style.textContent = ".xterm-rows{color:#fff}";
++  box.appendChild(style);
++  await tick();
++  expect(style.parentNode).not.toBeNull();
++  expect(sent.some((m) => m.t === "styles" && m.sheets.includes(".xterm-rows{color:#fff}"))).toBe(true);
++  delete globalThis.document;
++});
++
+ test("library-built DOM reaches the host once attached, and detaches without being freed", async () => {
+   let box;
+   const { r, sent } = setup(h("div", { ref: (n) => (box = n) }));
+@@ -663,9 +681,9 @@ test("pointer events over a library-built <svg> reach the element under the poin
    // jsVectorMap delegates from its container: `e.target.matches(".jvm-element")`.
    box.addEventListener("mouseover", (e) => seen.push(`over ${e.target.getAttribute("class")}`));
    box.addEventListener("mouseout", (e) => seen.push(`out ${e.target.getAttribute("class")}`));
@@ -900,7 +966,7 @@ index 4783290..47e8ebe 100644
    expect(wired(box.hid).events).toContain("mousemove");
    expect(wired(svg.hid).measure).toBe(true);
    r.dispatch({ t: "event", type: "resize", id: svg.hid, rect: { x: 100, y: 100, width: 50, height: 20 } });
-@@ -688,7 +688,7 @@ test("the pointer over a container measures an <svg> nothing measured yet", asyn
+@@ -688,7 +706,7 @@ test("the pointer over a container measures an <svg> nothing measured yet", asyn
      h("div", { ref: (n) => (box = n), onMouseMove() {} }, h("svg", { ref: (n) => (svg = n), viewBox: "0 0 50 20" }, h("rect", { width: 10, height: 10, onPointerEnter: () => entered.push("slice") }))),
    );
    await tick();
@@ -915,12 +981,12 @@ index 61f514d..b1ab920 100644
 +++ b/js/src/svg-geometry.js
 @@ -156,7 +156,7 @@ function arc(x1, y1, rx, ry, deg, large, sweep, x2, y2) {
  }
- 
+
  const attr = (n, k) => parseFloat(n.props?.[k]) || 0;
 -const elements = (n) => (n.kids ?? []).filter((k) => k.type);
 +const elements = (n) => (n.kids ?? []).filter((k) => k.tag);
  const ownTransform = (n) => parseTransform(n.props?.transform);
- 
+
  function boundsOf(points) {
 @@ -176,7 +176,7 @@ const corners = ({ x, y, width, height }) => [[x, y], [x + width, y], [x, y + he
   * shortcut: tspan offsets (dx/dy) and text on a path are left out.
@@ -939,10 +1005,10 @@ index 61f514d..b1ab920 100644
 +  for (let e = n; e?.tag && e.tag !== "svg"; e = e.parent) m = multiply(ownTransform(e), m);
    return m;
  }
- 
+
 @@ -241,14 +241,14 @@ function insidePolylines(lines, x, y) {
  }
- 
+
  function contains(n, x, y) {
 -  switch (n.type) {
 +  switch (n.tag) {
@@ -964,7 +1030,7 @@ index 2e11c64..99731e4 100644
 @@ -1,9 +1,9 @@
  import { expect, test } from "bun:test";
  import { apply, bbox, hitTest, parseTransform, pathPolylines, rootBox } from "./svg-geometry.js";
- 
+
 -// Host-node-like elements: type, props, kids, parent.
 -const el = (type, props = {}, kids = []) => {
 -  const n = { type, props, kids };
@@ -999,12 +1065,12 @@ index 195d82a..8fe9f49 100644
 +// The software WebGL context is a macOS OpenGL/CGL bridge for now.
 +const glTest = process.platform === "darwin" ? test : test.skip;
  import { createWebGLContext, translateShader } from "./webgl.js";
- 
+
  // A stand-in <canvas>: what a context reads of its element.
 @@ -29,7 +32,7 @@ function leftHalf(gl, p) {
  }
  const pixel = ({ width, data }, x, y) => [...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)];
- 
+
 -test("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first", () => {
 +glTest("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first", () => {
    const el = canvas(4, 2);
@@ -1013,12 +1079,31 @@ index 195d82a..8fe9f49 100644
 @@ -57,7 +60,7 @@ test("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first",
    expect(gl.getParameter(gl.FRAMEBUFFER_BINDING)).toBeNull();
  });
- 
+
 -test("WebGL1: ESSL 1.00, a vertex array object from its extension, and a flipped luminance texture", () => {
 +glTest("WebGL1: ESSL 1.00, a vertex array object from its extension, and a flipped luminance texture", () => {
    const el = canvas(2, 2);
    const gl = createWebGLContext(el, "webgl", { antialias: true });
    expect(gl.getContextAttributes().antialias).toBe(true);
+diff --git a/src/css/props.rs b/src/css/props.rs
+index 249c4e3..93d6bfc 100644
+--- a/src/css/props.rs
++++ b/src/css/props.rs
+@@ -2003,7 +2003,13 @@ impl<'f> Builder<'f> {
+                     | GenericFontFamily::SystemUI
+                     | GenericFontFamily::UISansSerif
+                     | GenericFontFamily::UIRounded => ".SystemUIFont".into(),
+-                    GenericFontFamily::Monospace | GenericFontFamily::UIMonospace => "Menlo".into(),
++                    GenericFontFamily::Monospace | GenericFontFamily::UIMonospace => {
++                        if cfg!(target_os = "linux") {
++                            "DejaVu Sans Mono".into()
++                        } else {
++                            "Menlo".into()
++                        }
++                    }
+                     GenericFontFamily::Serif | GenericFontFamily::UISerif => {
+                         "Times New Roman".into()
+                     }
 diff --git a/src/input.rs b/src/input.rs
 index dc6fc4e..9cf3c3d 100644
 --- a/src/input.rs
@@ -1111,7 +1196,7 @@ index d00fbdc..f59ccbf 100644
 --- a/vendor/gpui/src/platform/blade/blade_renderer.rs
 +++ b/vendor/gpui/src/platform/blade/blade_renderer.rs
 @@ -3,8 +3,9 @@
- 
+
  use super::{BladeAtlas, BladeContext};
  use crate::{
 -    Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point, PolychromeSprite,
@@ -1125,7 +1210,7 @@ index d00fbdc..f59ccbf 100644
 @@ -98,6 +99,15 @@ struct ShaderPolySpritesData {
      b_poly_sprites: gpu::BufferPiece,
  }
- 
+
 +fn check_shader_struct_size<T>(shader: &gpu::Shader, name: &str) {
 +    let host = std::mem::size_of::<T>();
 +    let shader_size = shader.get_struct_size(name) as usize;
@@ -1141,7 +1226,7 @@ index d00fbdc..f59ccbf 100644
 @@ -113,13 +123,84 @@ struct PathSprite {
      bounds: Bounds<ScaledPixels>,
  }
- 
+
 +// gpuijs patch: WGSL aligns geometric vector types to 8 bytes, while these scene structs
 +// are scalar-aligned in Rust. Upload explicit GPU layouts instead of relying on the scene
 +// structs' sizes and padding.
@@ -1222,7 +1307,7 @@ index d00fbdc..f59ccbf 100644
 +        }
 +    }
  }
- 
+
  struct BladePipelines {
 @@ -144,15 +225,19 @@ impl BladePipelines {
          let shader = gpu.create_shader(gpu::ShaderDesc {
@@ -1250,11 +1335,11 @@ index d00fbdc..f59ccbf 100644
 +        check_shader_struct_size::<Underline>(&shader, "Underline");
 +        check_shader_struct_size::<MonochromeSprite>(&shader, "MonochromeSprite");
 +        check_shader_struct_size::<BladePolychromeSprite>(&shader, "PolychromeSprite");
- 
+
          // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
          let blend_mode = match surface_info.alpha {
 @@ -602,10 +687,11 @@ impl BladeRenderer {
- 
+
              let mut vertices = Vec::new();
              for path in paths {
 -                vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
@@ -1313,7 +1398,7 @@ index c98511b..7bb5c3c 100644
 @@ -84,6 +84,11 @@ struct Corners {
      bottom_left: f32,
  }
- 
+
 +struct ContentMask {
 +    bounds: Bounds,
 +    corner_radii: Corners,
@@ -1332,7 +1417,7 @@ index c98511b..7bb5c3c 100644
 +    stop_count: u32,
 +    repeat: f32,
  }
- 
+
  struct AtlasTextureId {
 @@ -479,7 +485,7 @@ struct Quad {
      order: u32,
@@ -1359,7 +1444,7 @@ index c98511b..7bb5c3c 100644
 +    out.clip_distances = distance_from_clip_rect(unit_vertex, quad.bounds, quad.content_mask.bounds);
      return out;
  }
- 
+
 @@ -912,7 +918,7 @@ struct Shadow {
      blur_radius: f32,
      bounds: Bounds,
@@ -1377,7 +1462,7 @@ index c98511b..7bb5c3c 100644
 +    out.clip_distances = distance_from_clip_rect(unit_vertex, shadow.bounds, shadow.content_mask.bounds);
      return out;
  }
- 
+
 @@ -1038,7 +1044,7 @@ fn fs_path_rasterization(input: PathRasterizationVarying) -> @location(0) vec4<f
          background.tag,
          background.color_space,
@@ -1404,7 +1489,7 @@ index c98511b..7bb5c3c 100644
 +    out.clip_distances = distance_from_clip_rect(unit_vertex, underline.bounds, underline.content_mask.bounds);
      return out;
  }
- 
+
 @@ -1152,7 +1158,7 @@ struct MonochromeSprite {
      order: u32,
      pad: u32,
@@ -1415,14 +1500,14 @@ index c98511b..7bb5c3c 100644
      tile: AtlasTile,
      transformation: TransformationMatrix,
 @@ -1176,7 +1182,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
- 
+
      out.tile_position = to_tile_position(unit_vertex, sprite.tile);
      out.color = hsla_to_rgba(sprite.color);
 -    out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
 +    out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask.bounds, sprite.transformation);
      return out;
  }
- 
+
 @@ -1202,7 +1208,7 @@ struct PolychromeSprite {
      grayscale: u32,
      opacity: f32,
@@ -1440,15 +1525,15 @@ index c98511b..7bb5c3c 100644
 +    out.clip_distances = distance_from_clip_rect(unit_vertex, sprite.bounds, sprite.content_mask.bounds);
      return out;
  }
- 
+
 diff --git a/vendor/gpui/src/platform/linux/x11/window.rs b/vendor/gpui/src/platform/linux/x11/window.rs
 index fe197a6..b248b78 100644
 --- a/vendor/gpui/src/platform/linux/x11/window.rs
 +++ b/vendor/gpui/src/platform/linux/x11/window.rs
 @@ -402,13 +402,9 @@ impl X11WindowState {
- 
+
          let visual_set = find_visuals(xcb, x_screen_index);
- 
+
 -        let visual = match visual_set.transparent {
 -            Some(visual) => visual,
 -            None => {
@@ -1460,7 +1545,7 @@ index fe197a6..b248b78 100644
 +        // Vulkan compositing depend on alpha support the X11 compositor may not provide.
 +        let visual = visual_set.opaque.unwrap_or(visual_set.inherit);
          log::info!("Using {:?}", visual);
- 
+
          let colormap = if visual.colormap != 0 {
 diff --git a/vendor/xattr/.cargo-ok b/vendor/xattr/.cargo-ok
 new file mode 100644
