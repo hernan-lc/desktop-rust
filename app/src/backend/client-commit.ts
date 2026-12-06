@@ -7,19 +7,14 @@
 import {
   CommitCheckpointInspection,
   SelectedCommitSelection,
-  hostPathResult,
-  serializeGitEnvironment,
   AssistedCommitConfigEntry,
   AssistedCommitHeadResult,
-  AssistedCommitPathLayoutError,
   AssistedCommitRef,
   CommitCheckpoint,
   BackendError,
   backendFailure,
   invalidResponse,
   isBackendGitPath,
-  isLowercaseGitObjectId,
-  toBackendError,
 } from './client-support'
 import type {
   BackendGitPath,
@@ -34,6 +29,9 @@ import type { CopilotTransportKind, CopilotRequestFn } from './client-copilot'
 import type { ComparisonSession } from './client-comparison-session'
 import type { RepositoryReadFn } from './client-branch'
 import { CommitCheckpointBackend } from './client-commit-checkpoints'
+import { CommitConfigHostBackend } from './client-commit-config-host'
+import { CommitObjectBackend } from './client-commit-objects'
+import { CommitPrivateFileBackend } from './client-commit-private-files'
 
 export type RepositoryMutateIndexFn = (
   repositoryPath: string,
@@ -51,7 +49,7 @@ export class CommitBackend {
       method: string,
       params: Record<string, unknown>
     ) => Promise<unknown>,
-    private readonly respondHookDecisionFn: (
+    respondHookDecisionFn: (
       requestId: unknown,
       decisionId: string,
       ignore: boolean
@@ -63,9 +61,26 @@ export class CommitBackend {
       requestFn,
       repositoryReadFn
     )
+    this.commitConfigHost = new CommitConfigHostBackend(
+      rendererRequestFn,
+      repositoryReadFn
+    )
+    this.commitObjects = new CommitObjectBackend(
+      repositoryReadFn,
+      respondHookDecisionFn,
+      comparisonSession
+    )
+    this.commitPrivateFiles = new CommitPrivateFileBackend(
+      transportKind,
+      requestFn,
+      repositoryReadFn
+    )
   }
 
   private readonly checkpoints: CommitCheckpointBackend
+  private readonly commitConfigHost: CommitConfigHostBackend
+  private readonly commitObjects: CommitObjectBackend
+  private readonly commitPrivateFiles: CommitPrivateFileBackend
 
   async createInitialCommit(
     repositoryPath: string,
@@ -120,71 +135,17 @@ export class CommitBackend {
   async repositoryAssistedCommitConfig(
     repositoryPath: string
   ): Promise<ReadonlyArray<AssistedCommitConfigEntry>> {
-    const value = await this.repositoryReadFn(
-      repositoryPath,
-      'assisted_commit_config',
-      {}
-    )
-    if (
-      isRecord(value) &&
-      Array.isArray(value.entries) &&
-      value.entries.every(
-        entry =>
-          isRecord(entry) &&
-          typeof entry.section === 'string' &&
-          entry.section.length <= 1024 &&
-          (entry.subsection === null ||
-            (typeof entry.subsection === 'string' &&
-              entry.subsection.length <= 16 * 1024 * 1024)) &&
-          typeof entry.name === 'string' &&
-          entry.name.length <= 1024 &&
-          (entry.value === null ||
-            (typeof entry.value === 'string' &&
-              entry.value.length <= 16 * 1024 * 1024))
-      )
-    ) {
-      return value.entries.map(entry => ({
-        section: entry.section as string,
-        subsection: entry.subsection as string | null,
-        name: entry.name as string,
-        value: entry.value as string | null,
-      }))
-    }
-    throw invalidResponse('Invalid assisted-commit configuration response')
+    return this.commitConfigHost.repositoryAssistedCommitConfig(repositoryPath)
   }
 
   async repositoryAssistedCommitPushConfiguration(
     repositoryPath: string,
     environment?: Record<string, string | undefined>
   ): Promise<ReadonlyArray<{ origin: string; key: string; value: string }>> {
-    const value = await this.repositoryReadFn(
+    return this.commitConfigHost.repositoryAssistedCommitPushConfiguration(
       repositoryPath,
-      'assisted_commit_push_config',
-      { environment: serializeGitEnvironment(environment) }
+      environment
     )
-    if (
-      isRecord(value) &&
-      Array.isArray(value.entries) &&
-      value.entries.every(
-        entry =>
-          isRecord(entry) &&
-          typeof entry.origin === 'string' &&
-          entry.origin.length > 0 &&
-          entry.origin.length <= 16 * 1024 * 1024 &&
-          typeof entry.key === 'string' &&
-          entry.key.length > 0 &&
-          entry.key.length <= 16 * 1024 * 1024 &&
-          typeof entry.value === 'string' &&
-          entry.value.length <= 16 * 1024 * 1024
-      )
-    ) {
-      return value.entries.map(entry => ({
-        origin: entry.origin as string,
-        key: entry.key as string,
-        value: entry.value as string,
-      }))
-    }
-    throw invalidResponse('Invalid assisted push configuration response')
   }
 
   async repositoryAssistedCommitConfigValues(
@@ -192,23 +153,11 @@ export class CommitBackend {
     key: string,
     environment?: Record<string, string | undefined>
   ): Promise<ReadonlyArray<string>> {
-    if (key.length === 0 || key.length > 4096 || key.includes('\0'))
-      throw backendFailure('invalid_request', 'Invalid configuration key')
-    const value = await this.repositoryReadFn(
+    return this.commitConfigHost.repositoryAssistedCommitConfigValues(
       repositoryPath,
-      'assisted_commit_config_values',
-      { key, environment: serializeGitEnvironment(environment) }
+      key,
+      environment
     )
-    if (
-      isRecord(value) &&
-      Array.isArray(value.values) &&
-      value.values.every(
-        item => typeof item === 'string' && item.length <= 16 * 1024 * 1024
-      )
-    ) {
-      return value.values as string[]
-    }
-    throw invalidResponse('Invalid assisted configuration values response')
   }
 
   async repositoryAssistedCommitAttributeSource(
@@ -220,26 +169,11 @@ export class CommitBackend {
     readonly stdout: string
     readonly stderr: string
   }> {
-    const value = await this.repositoryReadFn(
+    return this.commitConfigHost.repositoryAssistedCommitAttributeSource(
       repositoryPath,
-      'assisted_commit_attribute_source',
-      { variable, environment: serializeGitEnvironment(environment) }
+      variable,
+      environment
     )
-    if (
-      isRecord(value) &&
-      (value.exit_code === 0 || value.exit_code === 1) &&
-      typeof value.stdout === 'string' &&
-      value.stdout.length <= 65536 &&
-      typeof value.stderr === 'string' &&
-      value.stderr.length <= 65536
-    ) {
-      return {
-        exitCode: value.exit_code,
-        stdout: value.stdout,
-        stderr: value.stderr,
-      }
-    }
-    throw invalidResponse('Invalid attribute source response')
   }
 
   async repositoryAssistedCommitConfigPath(
@@ -247,40 +181,21 @@ export class CommitBackend {
     variable: 'GIT_CONFIG_SYSTEM' | 'GIT_CONFIG_GLOBAL',
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    const value = await this.repositoryReadFn(
+    return this.commitConfigHost.repositoryAssistedCommitConfigPath(
       repositoryPath,
-      'assisted_commit_config_path',
-      { variable, environment: serializeGitEnvironment(environment) }
+      variable,
+      environment
     )
-    if (
-      isRecord(value) &&
-      typeof value.stdout === 'string' &&
-      value.stdout.length <= 65536
-    ) {
-      return value.stdout
-    }
-    throw invalidResponse('Invalid configuration path response')
   }
 
   async repositoryAssistedCommitRefFormat(
     repositoryPath: string,
     reference: string
   ): Promise<boolean> {
-    if (
-      reference.length === 0 ||
-      reference.length > 4096 ||
-      reference.includes('\0')
-    )
-      throw backendFailure('invalid_request', 'Invalid reference name')
-    const value = await this.repositoryReadFn(
+    return this.commitConfigHost.repositoryAssistedCommitRefFormat(
       repositoryPath,
-      'assisted_commit_ref_format',
-      { reference }
+      reference
     )
-    if (isRecord(value) && typeof value.valid === 'boolean') {
-      return value.valid
-    }
-    throw invalidResponse('Invalid reference format response')
   }
 
   async repositoryAssistedCommitStagedConfigValues(
@@ -289,122 +204,26 @@ export class CommitBackend {
     input: Buffer,
     environment?: Record<string, string | undefined>
   ): Promise<ReadonlyArray<string>> {
-    if (key.length === 0 || key.length > 4096 || key.includes('\0'))
-      throw backendFailure('invalid_request', 'Invalid configuration key')
-    if (input.length > 64 * 1024 * 1024)
-      throw backendFailure(
-        'invalid_request',
-        'Configuration contents exceed the supported size'
-      )
-    const upload = await this.rendererRequestFn(
+    return this.commitConfigHost.repositoryAssistedCommitStagedConfigValues(
       repositoryPath,
-      'renderer_resolution_begin',
-      {}
+      key,
+      input,
+      environment
     )
-    if (
-      !isRecord(upload) ||
-      upload.kind !== 'snapshot' ||
-      upload.size !== 0 ||
-      typeof upload.id !== 'string' ||
-      !/^[0-9a-f-]{36}$/.test(upload.id)
-    )
-      throw invalidResponse('Invalid configuration upload')
-    const uploadId = upload.id
-    try {
-      for (let offset = 0; offset < input.length; ) {
-        const chunk = input.subarray(offset, offset + 24 * 1024)
-        const data = btoa(String.fromCharCode(...chunk))
-        const result = await this.rendererRequestFn(
-          repositoryPath,
-          'renderer_resolution_append',
-          { snapshot_id: uploadId, offset, data }
-        )
-        offset += chunk.length
-        if (!isRecord(result) || result.size !== offset)
-          throw invalidResponse('Invalid configuration upload progress')
-      }
-      const value = await this.repositoryReadFn(
-        repositoryPath,
-        'assisted_commit_staged_config_values',
-        {
-          key,
-          snapshot_id: uploadId,
-          size: input.length,
-          environment: serializeGitEnvironment(environment),
-        }
-      )
-      if (
-        isRecord(value) &&
-        Array.isArray(value.values) &&
-        value.values.every(
-          item => typeof item === 'string' && item.length <= 16 * 1024 * 1024
-        )
-      ) {
-        return value.values as string[]
-      }
-      throw invalidResponse('Invalid staged configuration values response')
-    } catch (error) {
-      try {
-        await this.rendererRequestFn(
-          repositoryPath,
-          'renderer_compare_diff_release',
-          { snapshot_id: uploadId }
-        )
-      } catch {}
-      throw error
-    }
   }
 
   async repositoryAssistedCommitRefs(
     repositoryPath: string
   ): Promise<ReadonlyArray<AssistedCommitRef>> {
-    const value = await this.repositoryReadFn(
-      repositoryPath,
-      'assisted_commit_refs',
-      {}
-    )
-    if (
-      isRecord(value) &&
-      Array.isArray(value.refs) &&
-      value.refs.every(
-        reference =>
-          isRecord(reference) &&
-          typeof reference.object_id === 'string' &&
-          [40, 64].includes(reference.object_id.length) &&
-          typeof reference.name === 'string' &&
-          reference.name.startsWith('refs/') &&
-          reference.name.length <= 4096 &&
-          (reference.target === null ||
-            (typeof reference.target === 'string' &&
-              reference.target.startsWith('refs/') &&
-              reference.target.length <= 4096))
-      )
-    ) {
-      return value.refs.map(reference => ({
-        objectId: reference.object_id as string,
-        name: reference.name as string,
-        target: reference.target as string | null,
-      }))
-    }
-    throw invalidResponse('Invalid assisted-commit refs response')
+    return this.commitConfigHost.repositoryAssistedCommitRefs(repositoryPath)
   }
 
   async repositoryAssistedCommitIndexEntries(
     repositoryPath: string
   ): Promise<Buffer> {
-    const value = await this.repositoryReadFn(
-      repositoryPath,
-      'assisted_commit_index_entries',
-      {}
+    return this.commitConfigHost.repositoryAssistedCommitIndexEntries(
+      repositoryPath
     )
-    if (
-      isRecord(value) &&
-      typeof value.entries_base64 === 'string' &&
-      value.entries_base64.length <= 512 * 1024 * 1024
-    ) {
-      return Buffer.from(value.entries_base64, 'base64')
-    }
-    throw invalidResponse('Invalid assisted-commit index entries response')
   }
 
   async repositoryAssistedCommitIndexState(
@@ -422,138 +241,30 @@ export class CommitBackend {
       }
     | { readonly kind: 'invalid'; readonly message: string }
   > {
-    const value = await this.repositoryReadFn(
+    return this.commitConfigHost.repositoryAssistedCommitIndexState(
       repositoryPath,
-      'assisted_commit_index_state',
-      { path }
+      path
     )
-    if (!isRecord(value) || typeof value.kind !== 'string') {
-      throw invalidResponse('Invalid assisted-commit index state response')
-    }
-    if (
-      value.kind === 'invalid' &&
-      typeof value.message === 'string' &&
-      value.message.length <= 4096
-    ) {
-      return { kind: 'invalid', message: value.message }
-    }
-    if (value.kind !== 'ok') {
-      throw invalidResponse('Invalid assisted-commit index state response')
-    }
-    if (value.state === null) {
-      return { kind: 'ok', state: null }
-    }
-    const state = value.state
-    if (
-      !isRecord(state) ||
-      typeof state.bytes_base64 !== 'string' ||
-      state.bytes_base64.length > 512 * 1024 * 1024 ||
-      !Number.isSafeInteger(state.mode) ||
-      (state.mode as number) < 0 ||
-      (state.mode as number) > 0o777 ||
-      typeof state.atime_ms !== 'number' ||
-      !Number.isFinite(state.atime_ms) ||
-      typeof state.mtime_ms !== 'number' ||
-      !Number.isFinite(state.mtime_ms)
-    ) {
-      throw invalidResponse('Invalid assisted-commit index state response')
-    }
-    return {
-      kind: 'ok',
-      state: {
-        bytesBase64: state.bytes_base64,
-        mode: state.mode as number,
-        atimeMs: state.atime_ms,
-        mtimeMs: state.mtime_ms,
-      },
-    }
-  }
-
-  private async assistedCommitHostPath(
-    repositoryPath: string,
-    method: string,
-    params: Record<string, unknown>
-  ): Promise<unknown> {
-    return this.repositoryReadFn(repositoryPath, method, params)
   }
 
   async repositoryAssistedCommitRealpath(
     repositoryPath: string,
     path: string
   ): Promise<string | null> {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_realpath',
-        {
-          path,
-        }
-      ),
-      'realpath'
+    return this.commitConfigHost.repositoryAssistedCommitRealpath(
+      repositoryPath,
+      path
     )
-    if (value.kind === 'missing') {
-      return null
-    }
-    if (value.kind === 'ok' && typeof value.path === 'string') {
-      return value.path
-    }
-    if (value.kind === 'invalid' && typeof value.message === 'string') {
-      throw new AssistedCommitPathLayoutError(value.message)
-    }
-    throw invalidResponse('Invalid realpath response')
   }
 
   async repositoryAssistedCommitStat(
     repositoryPath: string,
     path: string
   ): Promise<IHostFileStat | null> {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_stat',
-        {
-          path,
-        }
-      ),
-      'stat'
+    return this.commitConfigHost.repositoryAssistedCommitStat(
+      repositoryPath,
+      path
     )
-    if (value.kind === 'missing') {
-      return null
-    }
-    const stat = value.stat
-    if (
-      value.kind === 'ok' &&
-      isRecord(stat) &&
-      Number.isSafeInteger(stat.dev) &&
-      Number.isSafeInteger(stat.ino) &&
-      Number.isSafeInteger(stat.mode) &&
-      Number.isSafeInteger(stat.size) &&
-      Number.isSafeInteger(stat.nlink) &&
-      typeof stat.mtime_ms === 'number' &&
-      Number.isFinite(stat.mtime_ms) &&
-      typeof stat.ctime_ms === 'number' &&
-      Number.isFinite(stat.ctime_ms) &&
-      typeof stat.is_file === 'boolean' &&
-      typeof stat.is_directory === 'boolean' &&
-      typeof stat.is_symlink === 'boolean'
-    ) {
-      return {
-        dev: stat.dev as number,
-        ino: stat.ino as number,
-        mode: stat.mode as number,
-        size: stat.size as number,
-        nlink: stat.nlink as number,
-        mtimeMs: stat.mtime_ms,
-        ctimeMs: stat.ctime_ms,
-        isFile: stat.is_file,
-        isDirectory: stat.is_directory,
-        isSymlink: stat.is_symlink,
-      }
-    }
-    if (value.kind === 'invalid' && typeof value.message === 'string') {
-      throw new AssistedCommitPathLayoutError(value.message)
-    }
-    throw invalidResponse('Invalid stat response')
   }
 
   async repositoryAssistedCommitReadFile(
@@ -561,56 +272,21 @@ export class CommitBackend {
     path: string,
     maxBytes: number
   ): Promise<Buffer | null> {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_read_file',
-        { path, max_bytes: maxBytes }
-      ),
-      'read'
+    return this.commitConfigHost.repositoryAssistedCommitReadFile(
+      repositoryPath,
+      path,
+      maxBytes
     )
-    if (value.kind === 'missing') {
-      return null
-    }
-    if (
-      value.kind === 'ok' &&
-      typeof value.bytes_base64 === 'string' &&
-      value.bytes_base64.length <= Math.ceil((maxBytes * 4) / 3) + 8
-    ) {
-      return Buffer.from(value.bytes_base64, 'base64')
-    }
-    if (value.kind === 'invalid' && typeof value.message === 'string') {
-      throw new AssistedCommitPathLayoutError(value.message)
-    }
-    throw invalidResponse('Invalid read response')
   }
 
   async repositoryAssistedCommitReadLink(
     repositoryPath: string,
     path: string
   ): Promise<Buffer | null> {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_read_link',
-        { path }
-      ),
-      'readlink'
+    return this.commitConfigHost.repositoryAssistedCommitReadLink(
+      repositoryPath,
+      path
     )
-    if (value.kind === 'missing') {
-      return null
-    }
-    if (
-      value.kind === 'ok' &&
-      typeof value.bytes_base64 === 'string' &&
-      value.bytes_base64.length <= 256 * 1024
-    ) {
-      return Buffer.from(value.bytes_base64, 'base64')
-    }
-    if (value.kind === 'invalid' && typeof value.message === 'string') {
-      throw new AssistedCommitPathLayoutError(value.message)
-    }
-    throw invalidResponse('Invalid readlink response')
   }
 
   async repositoryAssistedCommitVerifiedRead(
@@ -621,37 +297,11 @@ export class CommitBackend {
     | { readonly physical: string; readonly bytes: Buffer }
     | { readonly physical: null; readonly bytes: null }
   > {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_verified_read',
-        { path, max_bytes: maxBytes }
-      ),
-      'verified read'
+    return this.commitConfigHost.repositoryAssistedCommitVerifiedRead(
+      repositoryPath,
+      path,
+      maxBytes
     )
-    if (
-      value.kind === 'missing_parent' ||
-      (value.kind === 'ok' &&
-        value.physical === null &&
-        value.bytes_base64 === null)
-    ) {
-      return { physical: null, bytes: null }
-    }
-    if (
-      value.kind === 'ok' &&
-      typeof value.physical === 'string' &&
-      typeof value.bytes_base64 === 'string' &&
-      value.bytes_base64.length <= Math.ceil((maxBytes * 4) / 3) + 8
-    ) {
-      return {
-        physical: value.physical,
-        bytes: Buffer.from(value.bytes_base64, 'base64'),
-      }
-    }
-    if (value.kind === 'invalid' && typeof value.message === 'string') {
-      throw new AssistedCommitPathLayoutError(value.message)
-    }
-    throw invalidResponse('Invalid verified read response')
   }
 
   async repositoryAssistedCommitVerifiedReadMany(
@@ -664,73 +314,19 @@ export class CommitBackend {
       | { readonly physical: null; readonly bytes: null }
     >
   > {
-    const value = await this.assistedCommitHostPath(
+    return this.commitConfigHost.repositoryAssistedCommitVerifiedReadMany(
       repositoryPath,
-      'assisted_commit_verified_read_many',
-      { paths, max_bytes: maxBytes }
+      paths,
+      maxBytes
     )
-    if (
-      !isRecord(value) ||
-      !Array.isArray(value.results) ||
-      value.results.length !== paths.length
-    ) {
-      throw invalidResponse('Invalid verified read-many response')
-    }
-    return value.results.map(entry => {
-      if (!isRecord(entry)) {
-        throw invalidResponse('Invalid verified read-many entry')
-      }
-      if (
-        entry.kind === 'missing_parent' ||
-        (entry.kind === 'ok' &&
-          entry.physical === null &&
-          entry.bytes_base64 === null)
-      ) {
-        return { physical: null, bytes: null }
-      }
-      if (
-        entry.kind === 'ok' &&
-        typeof entry.physical === 'string' &&
-        typeof entry.bytes_base64 === 'string' &&
-        entry.bytes_base64.length <= Math.ceil((maxBytes * 4) / 3) + 8
-      ) {
-        return {
-          physical: entry.physical,
-          bytes: Buffer.from(entry.bytes_base64, 'base64'),
-        }
-      }
-      if (entry.kind === 'invalid' && typeof entry.message === 'string') {
-        throw new AssistedCommitPathLayoutError(entry.message)
-      }
-      throw invalidResponse('Invalid verified read-many entry')
-    })
   }
 
   async repositoryAssistedCommitWorkspaceCreate(
     repositoryPath: string
   ): Promise<{ readonly path: string; readonly stat: IHostFileStat }> {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_workspace_create',
-        {}
-      ),
-      'workspace create'
+    return this.commitConfigHost.repositoryAssistedCommitWorkspaceCreate(
+      repositoryPath
     )
-    const stat = value.stat
-    if (
-      value.kind === 'ok' &&
-      typeof value.path === 'string' &&
-      isRecord(stat) &&
-      Number.isSafeInteger(stat.dev) &&
-      Number.isSafeInteger(stat.ino)
-    ) {
-      return {
-        path: value.path,
-        stat: stat as unknown as IHostFileStat,
-      }
-    }
-    throw invalidResponse('Invalid workspace create response')
   }
 
   async repositoryAssistedCommitWorkspaceRemove(
@@ -739,21 +335,12 @@ export class CommitBackend {
     dev: number,
     ino: number
   ): Promise<void> {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_workspace_remove',
-        { path, dev, ino }
-      ),
-      'workspace remove'
+    return this.commitConfigHost.repositoryAssistedCommitWorkspaceRemove(
+      repositoryPath,
+      path,
+      dev,
+      ino
     )
-    if (value.kind === 'ok') {
-      return
-    }
-    if (value.kind === 'invalid' && typeof value.message === 'string') {
-      throw new AssistedCommitPathLayoutError(value.message)
-    }
-    throw invalidResponse('Invalid workspace remove response')
   }
 
   async repositoryAssistedCommitRename(
@@ -761,13 +348,10 @@ export class CommitBackend {
     from: string,
     to: string
   ): Promise<void> {
-    await this.assistedCommitHostPath(
+    return this.commitConfigHost.repositoryAssistedCommitRename(
       repositoryPath,
-      'assisted_commit_rename',
-      {
-        from,
-        to,
-      }
+      from,
+      to
     )
   }
 
@@ -775,12 +359,9 @@ export class CommitBackend {
     repositoryPath: string,
     path: string
   ): Promise<void> {
-    await this.assistedCommitHostPath(
+    return this.commitConfigHost.repositoryAssistedCommitUnlink(
       repositoryPath,
-      'assisted_commit_unlink',
-      {
-        path,
-      }
+      path
     )
   }
 
@@ -804,80 +385,20 @@ export class CommitBackend {
         readonly ctimeMs: number
       }
   > {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_selected_file_state',
-        { path }
-      ),
-      'selected file state'
+    return this.commitConfigHost.repositoryAssistedCommitSelectedFileState(
+      repositoryPath,
+      path
     )
-    if (value.kind === 'missing') {
-      return { kind: 'missing' }
-    }
-    if (value.kind === 'directory' && typeof value.mode === 'number') {
-      return { kind: 'directory', mode: value.mode }
-    }
-    if (
-      (value.kind === 'file' || value.kind === 'symlink') &&
-      typeof value.mode === 'number' &&
-      typeof value.bytes_base64 === 'string' &&
-      Number.isSafeInteger(value.dev) &&
-      Number.isSafeInteger(value.ino) &&
-      typeof value.mtime_ms === 'number' &&
-      typeof value.ctime_ms === 'number'
-    ) {
-      return {
-        kind: value.kind,
-        mode: value.mode,
-        bytesBase64: value.bytes_base64,
-        dev: value.dev as number,
-        ino: value.ino as number,
-        mtimeMs: value.mtime_ms,
-        ctimeMs: value.ctime_ms,
-      }
-    }
-    if (
-      (value.kind === 'unsafe' || value.kind === 'changed') &&
-      typeof value.message === 'string' &&
-      value.message.length <= 4096
-    ) {
-      return { kind: value.kind, message: value.message }
-    }
-    throw invalidResponse('Invalid selected file state response')
   }
 
   async repositoryAssistedCommitReadDir(
     repositoryPath: string,
     path: string
   ): Promise<ReadonlyArray<string> | null> {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_read_dir',
-        {
-          path,
-        }
-      ),
-      'readdir'
+    return this.commitConfigHost.repositoryAssistedCommitReadDir(
+      repositoryPath,
+      path
     )
-    if (value.kind === 'missing') {
-      return null
-    }
-    if (
-      value.kind === 'ok' &&
-      Array.isArray(value.entries) &&
-      value.entries.length <= 100_000 &&
-      value.entries.every(
-        entry => typeof entry === 'string' && entry.length <= 4096
-      )
-    ) {
-      return value.entries as string[]
-    }
-    if (value.kind === 'invalid' && typeof value.message === 'string') {
-      throw new AssistedCommitPathLayoutError(value.message)
-    }
-    throw invalidResponse('Invalid readdir response')
   }
 
   async repositoryAssistedCommitPushParentsVerify(
@@ -886,25 +407,10 @@ export class CommitBackend {
   ): Promise<
     { readonly kind: 'ok' } | { readonly kind: 'unsafe'; readonly path: string }
   > {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_push_parents_verify',
-        { paths: [...paths] }
-      ),
-      'parents verify'
+    return this.commitConfigHost.repositoryAssistedCommitPushParentsVerify(
+      repositoryPath,
+      paths
     )
-    if (value.kind === 'ok') {
-      return { kind: 'ok' }
-    }
-    if (
-      value.kind === 'unsafe' &&
-      typeof value.path === 'string' &&
-      value.path.length <= 65536
-    ) {
-      return { kind: 'unsafe', path: value.path }
-    }
-    throw invalidResponse('Invalid parents verify response')
   }
 
   async repositoryAssistedCommitSelectedFilesVerify(
@@ -925,37 +431,10 @@ export class CommitBackend {
     | { readonly kind: 'mismatch'; readonly path: string }
     | { readonly kind: 'unsafe'; readonly path: string }
   > {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_selected_files_verify',
-        {
-          files: files.map(file => ({
-            path: file.path,
-            expected: {
-              kind: file.expected.kind,
-              mode: file.expected.mode,
-              dev: file.expected.dev,
-              ino: file.expected.ino,
-              mtime_ms: file.expected.mtimeMs,
-              ctime_ms: file.expected.ctimeMs,
-            },
-          })),
-        }
-      ),
-      'selected files verify'
+    return this.commitConfigHost.repositoryAssistedCommitSelectedFilesVerify(
+      repositoryPath,
+      files
     )
-    if (value.kind === 'ok') {
-      return { kind: 'ok' }
-    }
-    if (
-      (value.kind === 'mismatch' || value.kind === 'unsafe') &&
-      typeof value.path === 'string' &&
-      value.path.length <= 65536
-    ) {
-      return { kind: value.kind, path: value.path }
-    }
-    throw invalidResponse('Invalid selected files verify response')
   }
 
   async repositoryAssistedCommitPushDirectoryScan(
@@ -965,25 +444,10 @@ export class CommitBackend {
     | { readonly kind: 'ok' }
     | { readonly kind: 'mismatch'; readonly path: string }
   > {
-    const value = hostPathResult(
-      await this.assistedCommitHostPath(
-        repositoryPath,
-        'assisted_commit_push_directory_scan',
-        { path }
-      ),
-      'directory scan'
+    return this.commitConfigHost.repositoryAssistedCommitPushDirectoryScan(
+      repositoryPath,
+      path
     )
-    if (value.kind === 'ok') {
-      return { kind: 'ok' }
-    }
-    if (
-      value.kind === 'mismatch' &&
-      typeof value.path === 'string' &&
-      value.path.length <= 65536
-    ) {
-      return { kind: 'mismatch', path: value.path }
-    }
-    throw invalidResponse('Invalid directory scan response')
   }
 
   async repositoryAssistedCommitTreeEntry(
@@ -996,43 +460,12 @@ export class CommitBackend {
     | { readonly kind: 'unsupported' }
     | { readonly kind: 'entry'; readonly mode: string; readonly sha: string }
   > {
-    if (
-      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tree) ||
-      path.length === 0 ||
-      path.length > 65536 ||
-      path.includes('\0')
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted tree entry request'
-      )
-    }
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitTreeEntry(
       repositoryPath,
-      'assisted_commit_tree_entry',
-      {
-        tree,
-        path,
-        environment: serializeGitEnvironment(environment),
-      }
+      tree,
+      path,
+      environment
     )
-    if (isRecord(value) && value.kind === 'missing') {
-      return { kind: 'missing' }
-    }
-    if (isRecord(value) && value.kind === 'unsupported') {
-      return { kind: 'unsupported' }
-    }
-    if (
-      isRecord(value) &&
-      value.kind === 'entry' &&
-      typeof value.mode === 'string' &&
-      /^[0-7]{6}$/.test(value.mode) &&
-      typeof value.sha === 'string' &&
-      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.sha)
-    ) {
-      return { kind: 'entry', mode: value.mode, sha: value.sha }
-    }
-    throw invalidResponse('Invalid assisted tree entry response')
   }
 
   async repositoryAssistedCommitTreeRevision(
@@ -1040,29 +473,11 @@ export class CommitBackend {
     revision: string,
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    if (
-      revision.length === 0 ||
-      revision.length > 4096 ||
-      revision.includes('\0')
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted tree revision request'
-      )
-    }
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitTreeRevision(
       repositoryPath,
-      'assisted_commit_tree_revision',
-      { revision, environment: serializeGitEnvironment(environment) }
+      revision,
+      environment
     )
-    if (
-      isRecord(value) &&
-      typeof value.tree === 'string' &&
-      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.tree)
-    ) {
-      return value.tree
-    }
-    throw invalidResponse('Invalid assisted tree revision response')
   }
 
   async repositoryAssistedCommitCaptureConfig(
@@ -1073,25 +488,10 @@ export class CommitBackend {
     readonly symlinks: boolean | null
     readonly filterOutput: string
   }> {
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitCaptureConfig(
       repositoryPath,
-      'assisted_commit_capture_config',
-      { environment: serializeGitEnvironment(environment) }
+      environment
     )
-    if (
-      isRecord(value) &&
-      (typeof value.filemode === 'boolean' || value.filemode === null) &&
-      (typeof value.symlinks === 'boolean' || value.symlinks === null) &&
-      typeof value.filter_output === 'string' &&
-      value.filter_output.length <= 4 * 1024 * 1024
-    ) {
-      return {
-        filemode: value.filemode,
-        symlinks: value.symlinks,
-        filterOutput: value.filter_output,
-      }
-    }
-    throw invalidResponse('Invalid assisted capture configuration response')
   }
 
   async repositoryAssistedCommitIndexTree(
@@ -1108,66 +508,11 @@ export class CommitBackend {
       readonly environment?: Record<string, string | undefined>
     } = {}
   ): Promise<{ readonly tree: string; readonly index: Buffer | null }> {
-    const entries = options.entries ?? []
-    if (
-      (base !== null && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(base)) ||
-      entries.length > 100000 ||
-      (options.indexEntries !== undefined && entries.length > 0) ||
-      (options.indexEntries !== undefined &&
-        options.indexEntries.length > 384 * 1024 * 1024) ||
-      (options.useEnvironmentIndex === true &&
-        (options.includeIndex === true ||
-          typeof options.environment?.GIT_INDEX_FILE !== 'string' ||
-          options.environment.GIT_INDEX_FILE.length === 0)) ||
-      entries.some(
-        entry =>
-          entry.path.length === 0 ||
-          entry.path.length > 65536 ||
-          entry.path.includes('\0') ||
-          (entry.entry === null
-            ? false
-            : !['100644', '100755', '120000'].includes(entry.entry.mode) ||
-              !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(entry.entry.sha))
-      )
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted index tree request'
-      )
-    }
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitIndexTree(
       repositoryPath,
-      'assisted_commit_index_tree',
-      {
-        base,
-        entries: entries.map(entry => ({
-          path: entry.path,
-          mode: entry.entry?.mode ?? null,
-          sha: entry.entry?.sha ?? null,
-        })),
-        index_entries_base64: options.indexEntries?.toString('base64') ?? null,
-        include_index: options.includeIndex === true,
-        use_environment_index: options.useEnvironmentIndex === true,
-        environment: serializeGitEnvironment(options.environment),
-      }
+      base,
+      options
     )
-    if (
-      isRecord(value) &&
-      typeof value.tree === 'string' &&
-      /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.tree) &&
-      (value.index_base64 === null ||
-        (typeof value.index_base64 === 'string' &&
-          value.index_base64.length <= 512 * 1024 * 1024))
-    ) {
-      return {
-        tree: value.tree,
-        index:
-          value.index_base64 === null
-            ? null
-            : Buffer.from(value.index_base64 as string, 'base64'),
-      }
-    }
-    throw invalidResponse('Invalid assisted index tree response')
   }
 
   async repositoryAssistedCommitDiffDriver(
@@ -1180,27 +525,11 @@ export class CommitBackend {
     | { readonly kind: 'textconv' }
     | { readonly kind: 'fallback-textconv' }
   > {
-    if (path.length === 0 || path.length > 65536 || path.includes('\0')) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted diff driver request'
-      )
-    }
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitDiffDriver(
       repositoryPath,
-      'assisted_commit_diff_driver',
-      { path, environment: serializeGitEnvironment(environment) }
+      path,
+      environment
     )
-    if (
-      isRecord(value) &&
-      (value.kind === 'safe' ||
-        value.kind === 'ambiguous-sentinel' ||
-        value.kind === 'textconv' ||
-        value.kind === 'fallback-textconv')
-    ) {
-      return { kind: value.kind }
-    }
-    throw invalidResponse('Invalid assisted diff driver response')
   }
 
   async repositoryAssistedCommitBlob(
@@ -1208,25 +537,11 @@ export class CommitBackend {
     sha: string,
     environment?: Record<string, string | undefined>
   ): Promise<Buffer> {
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) {
-      throw backendFailure('invalid_request', 'Invalid assisted blob request')
-    }
-    return this.comparisonSession.serializedComparison(async () => {
-      const value = await this.repositoryReadFn(
-        repositoryPath,
-        'assisted_commit_blob',
-        { sha, environment: serializeGitEnvironment(environment) }
-      )
-      const decoded = await this.comparisonSession.decodeComparisonSnapshot(
-        repositoryPath,
-        value,
-        false
-      )
-      if (decoded instanceof Uint8Array) {
-        return Buffer.from(decoded)
-      }
-      throw invalidResponse('Invalid assisted blob response')
-    })
+    return this.commitObjects.repositoryAssistedCommitBlob(
+      repositoryPath,
+      sha,
+      environment
+    )
   }
 
   async repositoryAssistedCommitHashBlob(
@@ -1235,38 +550,11 @@ export class CommitBackend {
     path: string | undefined,
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    if (
-      path !== undefined &&
-      (path.length === 0 || path.length > 65536 || path.includes('\0'))
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted hash blob request'
-      )
-    }
-    return this.comparisonSession.withUploadedSessionBytes(
+    return this.commitObjects.repositoryAssistedCommitHashBlob(
       repositoryPath,
       bytes,
-      'assisted blob',
-      async input => {
-        const value = await this.repositoryReadFn(
-          repositoryPath,
-          'assisted_commit_hash_blob',
-          {
-            ...input,
-            path: path ?? null,
-            environment: serializeGitEnvironment(environment),
-          }
-        )
-        if (
-          isRecord(value) &&
-          typeof value.sha === 'string' &&
-          /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.sha)
-        ) {
-          return value.sha
-        }
-        throw invalidResponse('Invalid assisted hash blob response')
-      }
+      path,
+      environment
     )
   }
 
@@ -1281,38 +569,13 @@ export class CommitBackend {
     readonly object: Buffer
     readonly hookIndexTree: string
   }> {
-    if (
-      !isLowercaseGitObjectId(sha) ||
-      (parent !== null && !isLowercaseGitObjectId(parent)) ||
-      !isLowercaseGitObjectId(tree)
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted commit verification request'
-      )
-    }
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitVerifyCreatedCommit(
       repositoryPath,
-      'assisted_commit_verify_created_commit',
-      { sha, parent, tree, environment: serializeGitEnvironment(environment) }
+      sha,
+      parent,
+      tree,
+      environment
     )
-    if (
-      isRecord(value) &&
-      typeof value.replacement_or_graft === 'boolean' &&
-      typeof value.object_base64 === 'string' &&
-      value.object_base64.length <= 24 * 1024 * 1024 &&
-      isLowercaseGitObjectId(value.hook_index_tree)
-    ) {
-      const object = Buffer.from(value.object_base64, 'base64')
-      if (object.length <= 16 * 1024 * 1024) {
-        return {
-          replacementOrGraft: value.replacement_or_graft,
-          object,
-          hookIndexTree: value.hook_index_tree,
-        }
-      }
-    }
-    throw invalidResponse('Invalid assisted commit verification response')
   }
 
   async repositoryAssistedCommitValidateMessages(
@@ -1324,67 +587,25 @@ export class CommitBackend {
     environment?: Record<string, string | undefined>,
     signal?: AbortSignal
   ): Promise<ReadonlyArray<Buffer>> {
-    const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
-    if (
-      (initialSha !== null && !objectId.test(initialSha)) ||
-      trees.length === 0 ||
-      trees.length > 512 ||
-      trees.length !== messages.length ||
-      trees.some(tree => !objectId.test(tree)) ||
-      messages.some(
-        message => message.length > 1024 * 1024 || message.includes('\0')
-      ) ||
-      messages.reduce((sum, message) => sum + message.length, 0) >
-        16 * 1024 * 1024
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted message validation request'
-      )
-    }
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitValidateMessages(
       repositoryPath,
-      'assisted_commit_validate_messages',
-      {
-        initial_sha: initialSha,
-        trees: [...trees],
-        messages: [...messages],
-        sign_off: signOff,
-        environment: serializeGitEnvironment(environment),
-      },
-      { signal }
+      initialSha,
+      trees,
+      messages,
+      signOff,
+      environment,
+      signal
     )
-    if (
-      isRecord(value) &&
-      Array.isArray(value.objects_base64) &&
-      value.objects_base64.length === trees.length &&
-      value.objects_base64.every(
-        object => typeof object === 'string' && object.length <= 2 * 1024 * 1024
-      )
-    ) {
-      return value.objects_base64.map(object => Buffer.from(object, 'base64'))
-    }
-    throw invalidResponse('Invalid assisted message validation response')
   }
 
   async repositoryAssistedCommitPrivateTip(
     repositoryPath: string,
     environment?: Record<string, string | undefined>
   ): Promise<string | null> {
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitPrivateTip(
       repositoryPath,
-      'assisted_commit_private_tip',
-      { environment: serializeGitEnvironment(environment) }
+      environment
     )
-    if (
-      isRecord(value) &&
-      (value.sha === null ||
-        (typeof value.sha === 'string' &&
-          /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value.sha)))
-    ) {
-      return value.sha
-    }
-    throw invalidResponse('Invalid assisted private tip response')
   }
 
   async repositoryAssistedCommitFrozenDiff(
@@ -1394,43 +615,13 @@ export class CommitBackend {
     paths: ReadonlyArray<string>,
     environment?: Record<string, string | undefined>
   ): Promise<Buffer> {
-    const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
-    if (
-      !objectId.test(base) ||
-      !objectId.test(tree) ||
-      paths.length === 0 ||
-      paths.length > 1024 ||
-      paths.some(
-        path => path.length === 0 || path.length > 65536 || path.includes('\0')
-      )
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted frozen diff request'
-      )
-    }
-    return this.comparisonSession.serializedComparison(async () => {
-      const value = await this.repositoryReadFn(
-        repositoryPath,
-        'assisted_commit_frozen_diff',
-        {
-          base,
-          tree,
-          paths: [...paths],
-          environment: serializeGitEnvironment(environment),
-        }
-      )
-      const decoded = await this.comparisonSession.decodeComparisonSnapshot(
-        repositoryPath,
-        value,
-        false,
-        64 * 1024 * 1024
-      )
-      if (decoded instanceof Uint8Array) {
-        return Buffer.from(decoded)
-      }
-      throw invalidResponse('Invalid assisted frozen diff response')
-    })
+    return this.commitObjects.repositoryAssistedCommitFrozenDiff(
+      repositoryPath,
+      base,
+      tree,
+      paths,
+      environment
+    )
   }
 
   async repositoryAssistedCommitCertifyDiff(
@@ -1439,39 +630,12 @@ export class CommitBackend {
     path: string,
     environment?: Record<string, string | undefined>
   ): Promise<Buffer> {
-    const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
-    if (
-      (base !== null && !objectId.test(base)) ||
-      path.length === 0 ||
-      path.length > 65536 ||
-      path.includes('\0')
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted certification diff request'
-      )
-    }
-    return this.comparisonSession.serializedComparison(async () => {
-      const value = await this.repositoryReadFn(
-        repositoryPath,
-        'assisted_commit_certify_diff',
-        {
-          base,
-          path,
-          environment: serializeGitEnvironment(environment),
-        }
-      )
-      const decoded = await this.comparisonSession.decodeComparisonSnapshot(
-        repositoryPath,
-        value,
-        false,
-        64 * 1024 * 1024
-      )
-      if (decoded instanceof Uint8Array) {
-        return Buffer.from(decoded)
-      }
-      throw invalidResponse('Invalid assisted certification diff response')
-    })
+    return this.commitObjects.repositoryAssistedCommitCertifyDiff(
+      repositoryPath,
+      base,
+      path,
+      environment
+    )
   }
 
   async repositoryAssistedCommitNativeFullConversion(
@@ -1484,48 +648,15 @@ export class CommitBackend {
     filterOutput: string,
     environment?: Record<string, string | undefined>
   ): Promise<string> {
-    const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
-    if (
-      !objectId.test(baseTree) ||
-      !objectId.test(revision) ||
-      path.length === 0 ||
-      path.length > 65536 ||
-      path.includes('\0') ||
-      !['100644', '100755'].includes(mode) ||
-      filterOutput.length > 2 * 1024 * 1024
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted native conversion request'
-      )
-    }
-    return this.comparisonSession.withUploadedSessionBytes(
+    return this.commitObjects.repositoryAssistedCommitNativeFullConversion(
       repositoryPath,
+      baseTree,
+      revision,
+      path,
       bytes,
-      'native conversion',
-      async input => {
-        const value = await this.repositoryReadFn(
-          repositoryPath,
-          'assisted_commit_native_full_conversion',
-          {
-            base: baseTree,
-            revision,
-            path,
-            ...input,
-            mode,
-            filter_output: filterOutput,
-            environment: serializeGitEnvironment(environment),
-          }
-        )
-        if (
-          isRecord(value) &&
-          typeof value.sha === 'string' &&
-          objectId.test(value.sha)
-        ) {
-          return value.sha
-        }
-        throw invalidResponse('Invalid assisted native conversion response')
-      }
+      mode,
+      filterOutput,
+      environment
     )
   }
 
@@ -1556,158 +687,21 @@ export class CommitBackend {
     readonly stdout: Buffer
     readonly stderr: Buffer
   }> {
-    if (message.length === 0 || message.length > 1024 * 1024) {
-      throw backendFailure('invalid_request', 'Invalid assisted commit message')
-    }
-    const decisions = new Set<string>()
-    let active = true
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitCreate(
       repositoryPath,
-      'assisted_commit_create',
-      {
-        message_base64: Buffer.from(message, 'utf8').toString('base64'),
-        skip_hooks: options.skipHooks,
-        sign_off: options.signOff,
-        allow_empty: options.allowEmpty,
-        environment: serializeGitEnvironment(options.environment),
-        ...(options.onHookFailure === undefined
-          ? {}
-          : { interactive_hook_decision: true }),
-      },
-      {
-        signal: options.signal,
-        deadlineMs: 3_600_000,
-        onCommitEvent: event => {
-          if (!isRecord(event)) return
-          if (event.event === 'hook_decision') {
-            const decisionId = event.decision_id
-            const requestId = event.request_id
-            if (
-              typeof decisionId !== 'string' ||
-              !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(
-                decisionId
-              ) ||
-              decisions.has(decisionId)
-            )
-              return
-            const respond = (ignore: boolean) => {
-              if (!active) return
-              this.respondHookDecisionFn(requestId, decisionId, ignore)
-            }
-            if (decisions.size >= 256) {
-              respond(false)
-              return
-            }
-            decisions.add(decisionId)
-            const hookName = event.hook_name
-            const output = event.output
-            if (
-              typeof hookName !== 'string' ||
-              !['pre-commit', 'prepare-commit-msg', 'commit-msg'].includes(
-                hookName
-              ) ||
-              typeof output !== 'string' ||
-              output.length > 32768 ||
-              !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-                output
-              ) ||
-              options.onHookFailure === undefined
-            ) {
-              respond(false)
-              return
-            }
-            const bytes = Uint8Array.from(atob(output), char =>
-              char.charCodeAt(0)
-            )
-            void Promise.resolve()
-              .then(() =>
-                active ? options.onHookFailure?.(hookName, bytes) : 'abort'
-              )
-              .then(
-                choice => respond(choice === 'ignore'),
-                () => respond(false)
-              )
-              .catch(() => {
-                /* A closed transport cannot receive a decision. */
-              })
-            return
-          }
-          if (
-            event.event === 'commit_hook_progress' &&
-            typeof event.checkpoint_id === 'string' &&
-            /^[a-f0-9-]{36}$/.test(event.checkpoint_id) &&
-            typeof event.hook_name === 'string' &&
-            [
-              'pre-commit',
-              'prepare-commit-msg',
-              'commit-msg',
-              'post-commit',
-              'post-rewrite',
-              'pre-auto-gc',
-            ].includes(event.hook_name) &&
-            (event.status === 'started' ||
-              event.status === 'finished' ||
-              event.status === 'failed')
-          ) {
-            options.onHookProgress?.({
-              hookName: event.hook_name,
-              status: event.status,
-            })
-            return
-          }
-          if (
-            event.event === 'commit_output' &&
-            (event.stream === 'stdout' || event.stream === 'stderr') &&
-            typeof event.data === 'string' &&
-            event.data.length <= 10924
-          ) {
-            const decoded = atob(event.data)
-            options.onOutput?.({
-              stream: event.stream,
-              bytes: Uint8Array.from(decoded, character =>
-                character.charCodeAt(0)
-              ),
-            })
-          }
-        },
-      }
-    ).finally(() => {
-      active = false
-    })
-    if (
-      isRecord(value) &&
-      typeof value.code === 'number' &&
-      Number.isInteger(value.code) &&
-      typeof value.stdout_base64 === 'string' &&
-      typeof value.stderr_base64 === 'string'
-    ) {
-      return {
-        code: value.code,
-        stdout: Buffer.from(value.stdout_base64, 'base64'),
-        stderr: Buffer.from(value.stderr_base64, 'base64'),
-      }
-    }
-    throw invalidResponse('Invalid assisted commit creation response')
+      message,
+      options
+    )
   }
 
   async repositoryAssistedCommitGitPath(
     repositoryPath: string,
     gitPath: string
   ): Promise<string> {
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitGitPath(
       repositoryPath,
-      'assisted_commit_git_path',
-      { git_path: gitPath }
+      gitPath
     )
-    if (
-      isRecord(value) &&
-      typeof value.path === 'string' &&
-      value.path.length > 0 &&
-      value.path.length <= 65536
-    ) {
-      return value.path
-    }
-    throw invalidResponse('Invalid assisted-commit Git path response')
   }
 
   async repositoryAssistedCommitPushPaths(
@@ -1724,49 +718,11 @@ export class CommitBackend {
     readonly grafts: string
     readonly replace: string
   }> {
-    if (
-      branchRef.length === 0 ||
-      branchRef.length > 4096 ||
-      branchRef.includes('\0')
-    ) {
-      throw backendFailure(
-        'invalid_request',
-        'Invalid assisted-commit branch ref'
-      )
-    }
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitPushPaths(
       repositoryPath,
-      'assisted_commit_push_paths',
-      {
-        branch_ref: branchRef,
-        environment: serializeGitEnvironment(environment),
-      }
+      branchRef,
+      environment
     )
-    const validPath = (input: unknown): input is string =>
-      typeof input === 'string' && input.length > 0 && input.length <= 65536
-    if (
-      isRecord(value) &&
-      validPath(value.git_directory) &&
-      validPath(value.config) &&
-      validPath(value.common_directory) &&
-      validPath(value.branch) &&
-      validPath(value.packed_refs) &&
-      validPath(value.shallow) &&
-      validPath(value.grafts) &&
-      validPath(value.replace)
-    ) {
-      return {
-        gitDirectory: value.git_directory,
-        config: value.config,
-        commonDirectory: value.common_directory,
-        branch: value.branch,
-        packedRefs: value.packed_refs,
-        shallow: value.shallow,
-        grafts: value.grafts,
-        replace: value.replace,
-      }
-    }
-    throw invalidResponse('Invalid assisted-commit push paths response')
   }
 
   async repositoryAssistedCommitSafety(
@@ -1775,122 +731,17 @@ export class CommitBackend {
     | { readonly kind: 'ok' }
     | { readonly kind: 'invalid'; readonly message: string }
   > {
-    const value = await this.repositoryReadFn(
-      repositoryPath,
-      'assisted_commit_safety',
-      {}
-    )
-    if (
-      isRecord(value) &&
-      ((value.kind === 'ok' && Object.keys(value).length === 1) ||
-        (value.kind === 'invalid' &&
-          typeof value.message === 'string' &&
-          value.message.length <= 4096))
-    ) {
-      return value as { kind: 'ok' } | { kind: 'invalid'; message: string }
-    }
-    throw invalidResponse('Invalid assisted-commit safety response')
+    return this.commitObjects.repositoryAssistedCommitSafety(repositoryPath)
   }
 
   async repositoryAssistedCommitHead(
     repositoryPath: string,
     environment?: Record<string, string | undefined>
   ): Promise<AssistedCommitHeadResult> {
-    const value = await this.repositoryReadFn(
+    return this.commitObjects.repositoryAssistedCommitHead(
       repositoryPath,
-      'assisted_commit_head',
-      { environment: serializeGitEnvironment(environment) }
+      environment
     )
-    if (!isRecord(value) || typeof value.kind !== 'string') {
-      throw invalidResponse('Invalid assisted-commit HEAD response')
-    }
-    if (
-      value.kind === 'invalid' &&
-      typeof value.message === 'string' &&
-      value.message.length <= 4096
-    ) {
-      return { kind: 'invalid', message: value.message }
-    }
-    if (
-      value.kind === 'ok' &&
-      typeof value.git_dir === 'string' &&
-      value.git_dir.length > 0 &&
-      value.git_dir.length <= 65536 &&
-      typeof value.worktree_root === 'string' &&
-      value.worktree_root.length > 0 &&
-      value.worktree_root.length <= 65536 &&
-      typeof value.ref_format === 'string' &&
-      value.ref_format.length > 0 &&
-      value.ref_format.length <= 128 &&
-      (value.ref === null || typeof value.ref === 'string') &&
-      (value.sha === null || typeof value.sha === 'string') &&
-      typeof value.canonical_git_dir === 'string' &&
-      typeof value.canonical_worktree_root === 'string' &&
-      typeof value.head_bytes_base64 === 'string' &&
-      value.head_bytes_base64.length <= 1024 * 1024
-    ) {
-      return {
-        kind: 'ok',
-        gitDir: value.git_dir,
-        worktreeRoot: value.worktree_root,
-        canonicalGitDir: value.canonical_git_dir,
-        canonicalWorktreeRoot: value.canonical_worktree_root,
-        headBytesBase64: value.head_bytes_base64,
-        refFormat: value.ref_format,
-        ref: value.ref,
-        sha: value.sha,
-      }
-    }
-    throw invalidResponse('Invalid assisted-commit HEAD response')
-  }
-
-  private async assistedCommitFile(
-    repositoryPath: string,
-    operation: Record<string, unknown>
-  ): Promise<unknown> {
-    try {
-      return this.transportKind() === 'wry'
-        ? await this.requestFn('git_info', {
-            operation: {
-              type: 'assisted_commit_file',
-              repository_path: repositoryPath,
-              operation,
-            },
-          })
-        : await this.repositoryReadFn(
-            repositoryPath,
-            operation.method as string,
-            operation
-          )
-    } catch (error) {
-      const result = toBackendError(error)
-      const fencePrefix = 'ASSISTED_COMMIT_FENCE_MISMATCH: '
-      if (result.message.startsWith(fencePrefix)) {
-        let path: unknown
-        try {
-          path = JSON.parse(result.message.slice(fencePrefix.length))
-        } catch {
-          // An invalid host payload remains an ordinary backend error.
-        }
-        if (typeof path === 'string') {
-          throw new BackendError({
-            code: 'assisted_commit_file_version_mismatch',
-            message: `Repository metadata changed before push entry: ${path}`,
-            retryable: false,
-            details: { path },
-          })
-        }
-      }
-      // The host prefixes lock failures with the Node-style errno the lock
-      // callers branch on (`EEXIST`, `ENOENT`, `EBADF`); surface it as `code`.
-      const errno = /^([A-Z][A-Z0-9]{1,15}): /.exec(result.message)?.[1]
-      throw new BackendError({
-        code: errno ?? result.code,
-        message: result.message,
-        retryable: result.retryable,
-        details: result.details,
-      })
-    }
   }
 
   async repositoryAssistedCommitFenceCapture(
@@ -1899,71 +750,42 @@ export class CommitBackend {
     mode: 'versions' | 'mutable_file' | 'mutable_tree' | 'object_tree',
     budget = 4096
   ): Promise<string> {
-    const value = await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_fence_capture',
+    return this.commitPrivateFiles.repositoryAssistedCommitFenceCapture(
+      repositoryPath,
       paths,
       mode,
-      budget,
-    })
-    if (
-      !isRecord(value) ||
-      typeof value.fence_id !== 'string' ||
-      !/^[0-9a-f-]{36}$/.test(value.fence_id)
-    ) {
-      throw invalidResponse('Invalid assisted-commit fence capture response')
-    }
-    return value.fence_id
+      budget
+    )
   }
 
   async repositoryAssistedCommitFenceVerify(
     repositoryPath: string,
     fenceId: string
   ): Promise<string | null> {
-    const value = await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_fence_verify',
-      fence_id: fenceId,
-    })
-    if (
-      !isRecord(value) ||
-      (value.mismatched_path !== null &&
-        typeof value.mismatched_path !== 'string')
-    ) {
-      throw invalidResponse('Invalid assisted-commit fence verify response')
-    }
-    return value.mismatched_path
+    return this.commitPrivateFiles.repositoryAssistedCommitFenceVerify(
+      repositoryPath,
+      fenceId
+    )
   }
 
   async repositoryAssistedCommitFenceVerifyMany(
     repositoryPath: string,
     fenceIds: ReadonlyArray<string>
   ): Promise<string | null> {
-    const value = await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_fence_verify_many',
-      fence_ids: fenceIds,
-    })
-    if (
-      !isRecord(value) ||
-      (value.mismatched_path !== null &&
-        typeof value.mismatched_path !== 'string')
-    ) {
-      throw invalidResponse(
-        'Invalid assisted-commit fence verify-many response'
-      )
-    }
-    return value.mismatched_path
+    return this.commitPrivateFiles.repositoryAssistedCommitFenceVerifyMany(
+      repositoryPath,
+      fenceIds
+    )
   }
 
   async repositoryAssistedCommitFenceRelease(
     repositoryPath: string,
     fenceId: string
   ): Promise<void> {
-    const value = await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_fence_release',
-      fence_id: fenceId,
-    })
-    if (!isRecord(value) || Object.keys(value).length !== 0) {
-      throw invalidResponse('Invalid assisted-commit fence release response')
-    }
+    return this.commitPrivateFiles.repositoryAssistedCommitFenceRelease(
+      repositoryPath,
+      fenceId
+    )
   }
 
   async repositoryAssistedCommitLockAcquire(
@@ -1977,28 +799,12 @@ export class CommitBackend {
     readonly ino: number
     readonly mode: number
   }> {
-    const value = await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_lock_acquire',
+    return this.commitPrivateFiles.repositoryAssistedCommitLockAcquire(
+      repositoryPath,
       path,
       mode,
-      create_parent: createParent,
-    })
-    if (
-      !isRecord(value) ||
-      !Number.isSafeInteger(value.lock_id) ||
-      (value.lock_id as number) < 1 ||
-      !Number.isSafeInteger(value.dev) ||
-      !Number.isSafeInteger(Number(value.ino)) ||
-      !Number.isSafeInteger(value.mode)
-    ) {
-      throw invalidResponse('Invalid assisted-commit lock acquire response')
-    }
-    return {
-      lockId: value.lock_id as number,
-      dev: value.dev as number,
-      ino: Number(value.ino),
-      mode: value.mode as number,
-    }
+      createParent
+    )
   }
 
   async repositoryAssistedCommitLockRelease(
@@ -2006,21 +812,21 @@ export class CommitBackend {
     lockId: number,
     closeOnly = false
   ): Promise<void> {
-    await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_lock_release',
-      lock_id: lockId,
-      close_only: closeOnly,
-    })
+    return this.commitPrivateFiles.repositoryAssistedCommitLockRelease(
+      repositoryPath,
+      lockId,
+      closeOnly
+    )
   }
 
   async repositoryAssistedCommitLockConsume(
     repositoryPath: string,
     lockId: number
   ): Promise<void> {
-    await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_lock_consume',
-      lock_id: lockId,
-    })
+    return this.commitPrivateFiles.repositoryAssistedCommitLockConsume(
+      repositoryPath,
+      lockId
+    )
   }
 
   async repositoryAssistedCommitLockWrite(
@@ -2034,22 +840,11 @@ export class CommitBackend {
       readonly sync?: boolean
     }
   ): Promise<void> {
-    await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_lock_write',
-      lock_id: lockId,
-      data_base64:
-        write.data === undefined
-          ? undefined
-          : Buffer.from(
-              write.data.buffer,
-              write.data.byteOffset,
-              write.data.byteLength
-            ).toString('base64'),
-      chmod: write.chmod,
-      atime_ms: write.atimeMs,
-      mtime_ms: write.mtimeMs,
-      sync: write.sync === true,
-    })
+    return this.commitPrivateFiles.repositoryAssistedCommitLockWrite(
+      repositoryPath,
+      lockId,
+      write
+    )
   }
 
   async repositoryAssistedCommitInstallFile(
@@ -2058,12 +853,12 @@ export class CommitBackend {
     targetPath: string,
     expectedPreState: 'unchanged' | 'may_exist' | 'missing'
   ): Promise<void> {
-    await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_install_file',
-      lock_id: lockId,
-      target_path: targetPath,
-      expected_pre_state: expectedPreState,
-    })
+    return this.commitPrivateFiles.repositoryAssistedCommitInstallFile(
+      repositoryPath,
+      lockId,
+      targetPath,
+      expectedPreState
+    )
   }
 
   async repositoryAssistedCommitInitializePrivate(
@@ -2083,56 +878,10 @@ export class CommitBackend {
       }
     | { readonly kind: 'invalid'; readonly message: string }
   > {
-    const value = await this.assistedCommitFile(repositoryPath, {
-      method: 'assisted_commit_initialize_private',
-      directory: input.directory,
-      work_tree: input.workTree,
-      head_base64: input.headBase64,
-      index_path: input.indexPath,
-      passthrough: serializeGitEnvironment(input.passthrough),
-      ...(input.externalAttributesBase64 === undefined
-        ? {}
-        : {
-            external_attributes_base64: input.externalAttributesBase64,
-          }),
-    })
-    if (!isRecord(value) || typeof value.kind !== 'string') {
-      throw invalidResponse(
-        'Invalid assisted-commit private directory response'
-      )
-    }
-    if (
-      value.kind === 'invalid' &&
-      typeof value.message === 'string' &&
-      value.message.length <= 4096
-    ) {
-      return { kind: 'invalid', message: value.message }
-    }
-    if (value.kind !== 'ok' || !isRecord(value.environment)) {
-      throw invalidResponse(
-        'Invalid assisted-commit private directory response'
-      )
-    }
-    const entries = Object.entries(value.environment)
-    if (entries.length > 64) {
-      throw invalidResponse(
-        'Invalid assisted-commit private directory response'
-      )
-    }
-    const environment: Record<string, string | undefined> = {}
-    for (const [key, entry] of entries) {
-      if (
-        key.length === 0 ||
-        key.length > 256 ||
-        (entry !== null && (typeof entry !== 'string' || entry.length > 65536))
-      ) {
-        throw invalidResponse(
-          'Invalid assisted-commit private directory response'
-        )
-      }
-      environment[key] = entry === null ? undefined : entry
-    }
-    return { kind: 'ok', environment }
+    return this.commitPrivateFiles.repositoryAssistedCommitInitializePrivate(
+      repositoryPath,
+      input
+    )
   }
 
   async repositoryHasMergeCommits(
