@@ -23,6 +23,11 @@ new Window({ width: 1180, height: 760, title: "GitHub Desktop (gpuijs native)" }
 
 process.on("uncaughtException", (error) => console.error("[harness] uncaught", error));
 process.on("unhandledRejection", (error) => console.error("[harness] unhandled", error));
+if (process.env.GPUIJS_DEBUG_EVENTS) {
+  for (const type of ["input", "change"]) {
+    document.addEventListener(type, (event) => console.log("[harness]", type, event.target?.type, JSON.stringify(event.target?.value)), true);
+  }
+}
 
 const container = document.createElement("div");
 container.id = "desktop-app-container";

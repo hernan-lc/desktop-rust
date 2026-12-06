@@ -14,7 +14,7 @@ Important limitations found so far:
 - Linux text input needed extra Ctrl+A/C/V/X bindings; Ctrl+A is now covered, but validation and copy/paste behavior still need deeper testing.
 - `accent-color` is ignored by gpuijs CSS.
 - Native shell APIs (menus, shell integration, window controls, auto-updater, deep links) are not wired to desktop-rust.
-- React 16 is running through ReactDOM's DOM API rather than gpuijs's supported React 19 host path. This experiment works surprisingly far, but it is not a supported gpuijs configuration. gpuijs needed a real bubbling DOM submit event for ReactDOM form handlers.
+- React 16 is running through ReactDOM's DOM API rather than gpuijs's supported React 19 host path. This experiment works surprisingly far, but it is not a supported gpuijs configuration. gpuijs needed a real bubbling DOM submit event for ReactDOM form handlers. A remaining hard blocker is controlled-input state: typing reaches document `input` listeners, but ReactDOM does not reliably turn those events into controlled state updates; the Add Existing Repository dialog visibly accepts text and then resets it when submitted.
 - Advanced GPUI shader features (multi-stop gradients, group compositing, backdrop blur, filters) are incomplete on Linux.
 
 ## Run it
