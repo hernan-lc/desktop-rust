@@ -40,20 +40,30 @@ committed.
 
 ## Build and run
 
+On a host with GTK 4.14 or newer, install dependencies and use Basalt's
+build-and-run command:
+
 ```sh
 pnpm install --ignore-scripts
 pnpm native:linux:build
-# or, on hosts with an older GTK such as Ubuntu 22.04:
-pnpm native:linux:docker-build
-
-pnpm native:linux
 ```
 
-Start Metro separately when iterating:
+`react-native run-linux --build` compiles the host and then starts the
+prototype in development mode. After that first build, `pnpm native:linux`
+starts the existing host without compiling it again.
+
+On hosts with an older GTK such as Ubuntu 22.04, use the Ubuntu 24.04
+container instead:
 
 ```sh
-pnpm native:linux:metro
+pnpm native:linux:docker-build
 ```
+
+Despite the script name, this command also starts the prototype inside the
+container after compiling it. Do not start the resulting container-built
+`basalt_gtk` binary directly on an Ubuntu 22.04 host: it is linked against the
+newer Ubuntu 24.04 GTK libraries. Start Metro separately when iterating with
+`pnpm native:linux:metro`.
 
 ## Backend smoke test
 
