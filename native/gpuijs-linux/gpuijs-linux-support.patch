@@ -30,8 +30,116 @@ index f175c51..64f302d 100644
  taffy = { path = "vendor/taffy" }
 +xattr = { path = "vendor/xattr" }
  gpui = { path = "vendor/gpui" }
+diff --git a/js/src/editing.js b/js/src/editing.js
+index 0395845..1d049b1 100644
+--- a/js/src/editing.js
++++ b/js/src/editing.js
+@@ -8,7 +8,7 @@
+ // The renderer's node primitives and events (see `createEditing`).
+ let dom = null;
+ 
+-const isText = (n) => n != null && typeof n.text === "string" && n.type === undefined && n.nodeType !== 8;
++const isText = (n) => n != null && typeof n.text === "string" && n.tag === undefined && n.nodeType !== 8;
+ const kidsOf = (n) => n?.kids ?? [];
+ const nodeLength = (n) => (isText(n) ? n.text.length : kidsOf(n).length);
+ const indexOf = (n) => kidsOf(n.parent).indexOf(n);
+@@ -72,7 +72,7 @@ const insertAt = (parent, offset, child) => dom.insert(parent, child, kidsOf(par
+ const removeNode = (n) => n.parent && dom.remove(n.parent, n);
+ function shallowClone(n) {
+   if (isText(n)) return dom.createText(n.text);
+-  const copy = dom.createElement(n.type, n.svg);
++  const copy = dom.createElement(n.tag, n.svg);
+   for (const [k, v] of Object.entries(n.props ?? {})) if (typeof v === "string" && k !== "children") copy.setAttribute(k === "className" ? "class" : k, v);
+   return copy;
+ }
+@@ -559,14 +559,14 @@ const plainOnly = (host) => editableAttr(host) === "plaintext-only";
+ const BLOCKS = new Set("address article aside blockquote dd div dl dt figcaption figure footer form h1 h2 h3 h4 h5 h6 header li main nav ol p pre section table td th tr ul".split(" "));
+ function blockOf(n, host) {
+   let x = isText(n) ? n.parent : n;
+-  while (x && x !== host && !BLOCKS.has(x.type)) x = x.parent;
++  while (x && x !== host && !BLOCKS.has(x.tag)) x = x.parent;
+   return x ?? host;
+ }
+ // The caret stops: text nodes and line breaks, in order.
+ function leaves(host) {
+-  return [...preorder(host)].filter((n) => isText(n) || n.type === "br");
++  return [...preorder(host)].filter((n) => isText(n) || n.tag === "br");
+ }
+-const hasContent = (block) => leaves(block).some((n) => n.type === "br" || n.text.length);
++const hasContent = (block) => leaves(block).some((n) => n.tag === "br" || n.text.length);
+ 
+ const segmenters = {};
+ const segmenter = (granularity) => (segmenters[granularity] ??= new Intl.Segmenter(undefined, { granularity }));
+@@ -589,15 +589,15 @@ function leafPoint(node, offset) {
+   if (isText(node)) return [node, offset];
+   const kids = kidsOf(node);
+   const at = kids[offset];
+-  if (at) return isText(at) || at.type === "br" ? [at, 0] : leafPoint(at, 0);
++  if (at) return isText(at) || at.tag === "br" ? [at, 0] : leafPoint(at, 0);
+   const before = kids[offset - 1];
+   if (!before) return [node, offset];
+   if (isText(before)) return [before, before.text.length];
+-  if (before.type === "br") return [before, 0];
++  if (before.tag === "br") return [before, 0];
+   return leafPoint(before, nodeLength(before));
+ }
+ // A (text node | <br>, offset) as a DOM point.
+-const domPoint = (leaf, offset) => (leaf.type === "br" ? [leaf.parent, indexOf(leaf) + offset] : [leaf, offset]);
++const domPoint = (leaf, offset) => (leaf.tag === "br" ? [leaf.parent, indexOf(leaf) + offset] : [leaf, offset]);
+ 
+ /** Where the caret goes from `point`, one `granularity` step on: null at the host's end. */
+ function moved([node, offset], forward, granularity, host) {
+@@ -617,7 +617,7 @@ function moved([node, offset], forward, granularity, host) {
+   let i = all.indexOf(leaf);
+   if (i < 0) return null;
+   // A line break is a step of its own: past it is the next line's start.
+-  if (leaf.type === "br" && forward) {
++  if (leaf.tag === "br" && forward) {
+     const next = all[i + 1];
+     return next ? (isText(next) ? [next, 0] : domPoint(next, 0)) : domPoint(leaf, 1);
+   }
+@@ -626,7 +626,7 @@ function moved([node, offset], forward, granularity, host) {
+     const n = all[i];
+     const crossed = blockOf(n, host) !== block;
+     // Past a line break in the same block is the next line's start; else the caret stops before it.
+-    if (n.type === "br") return domPoint(n, forward && !crossed ? 1 : 0);
++    if (n.tag === "br") return domPoint(n, forward && !crossed ? 1 : 0);
+     if (!n.text.length) continue;
+     // Into another block the step is the block boundary itself; within one it passes a character.
+     if (crossed) return [n, forward ? 0 : n.text.length];
+@@ -679,7 +679,7 @@ function deleteSelection(host) {
+ // `into` takes what is left of `from`, which goes (with ancestors it leaves empty).
+ function mergeBlocks(into, from) {
+   const last = kidsOf(into).at(-1);
+-  if (last?.type === "br") removeNode(last);
++  if (last?.tag === "br") removeNode(last);
+   for (const k of [...kidsOf(from)]) dom.insert(into, k, null);
+   let gone = from;
+   while (gone.parent && kidsOf(gone.parent).length === 1 && !isInclusiveAncestor(gone.parent, into)) gone = gone.parent;
+@@ -693,7 +693,7 @@ function insertText(host, text) {
+   // An empty block's line break only held it open; text takes its place.
+   const block = blockOf(node, host);
+   const last = leaves(block).at(-1);
+-  const placeholder = text && last?.type === "br" && !hasText(block) ? last : null;
++  const placeholder = text && last?.tag === "br" && !hasText(block) ? last : null;
+   if (!isText(node)) {
+     const kids = kidsOf(node);
+     const [before, after] = [kids[offset - 1], kids[offset]];
+diff --git a/js/src/editing.test.js b/js/src/editing.test.js
+index d8d9a84..e2f210d 100644
+--- a/js/src/editing.test.js
++++ b/js/src/editing.test.js
+@@ -104,7 +104,7 @@ test("MutationObserver reports text and child changes in a microtask", async ()
+   key("Enter");
+   await Promise.resolve();
+   expect(records[0]).toMatchObject({ type: "characterData", target: text(0), oldValue: "ab" });
+-  expect(records.some((r) => r.type === "childList" && r.target === root && r.addedNodes[0]?.type === "p")).toBe(true);
++  expect(records.some((r) => r.type === "childList" && r.target === root && r.addedNodes[0]?.tag === "p")).toBe(true);
+ });
+ 
+ test("Range: text across nodes, deleting, comparing, and the selection kept live", async () => {
 diff --git a/js/src/env.js b/js/src/env.js
-index 430fb02..bb5e080 100644
+index 430fb02..6b912c0 100644
 --- a/js/src/env.js
 +++ b/js/src/env.js
 @@ -2,6 +2,7 @@
@@ -56,7 +164,27 @@ index 430fb02..bb5e080 100644
  };
  // Other attributes on <html> (MUI's `data-mui-color-scheme`) go there too.
  const rootAttrs = new Map();
-@@ -330,7 +338,7 @@ g.Document = class {
+@@ -87,6 +95,19 @@ for (const m of ["scrollTo", "scroll", "scrollBy"]) g[m] = (...a) => html()[m](.
+ g.ResizeObserver = ResizeObserver;
+ // Real ones over host nodes, for editors that watch their DOM (editing.js).
+ Object.assign(g, { MutationObserver, Range, Selection, StaticRange, DataTransfer });
++g.DOMRect ??= class DOMRect {
++  constructor(x = 0, y = 0, width = 0, height = 0) {
++    Object.assign(this, { x, y, width, height });
++  }
++  static fromRect({ x = 0, y = 0, width = 0, height = 0 } = {}) {
++    return new DOMRect(x, y, width, height);
++  }
++  get left() { return this.x; }
++  get top() { return this.y; }
++  get right() { return this.x + this.width; }
++  get bottom() { return this.y + this.height; }
++  toJSON() { return { x: this.x, y: this.y, width: this.width, height: this.height }; }
++};
+ // addListener/removeListener: the deprecated pair MUI's color-scheme provider still calls.
+ // A desktop's pointer is a mouse, which hovers: MUI X Charts places its tooltip for one.
+ // `prefers-color-scheme` follows the system appearance, and its lists hear when that changes.
+@@ -330,7 +351,7 @@ g.Document = class {
  // hidden native inputs, which borrow the prototype's `value`/`checked` setters; host nodes are never instances.
  // The setters are no-ops: Radix sets a hidden input through them, then dispatches the event itself.
  for (const name of ["FileList", "ShadowRoot"]) g[name] ??= class {};
@@ -65,7 +193,16 @@ index 430fb02..bb5e080 100644
    g[name] = class {
      set value(_) {}
      set checked(_) {}
-@@ -444,6 +452,10 @@ g.document = target({
+@@ -400,7 +421,7 @@ function createTreeWalker(root, _show, filter) {
+   const order = [];
+   const visit = (n) => {
+     for (const k of n.kids ?? []) {
+-      if (!k.type) continue;
++      if (!k.tag) continue;
+       const verdict = filter?.acceptNode(k) ?? 1;
+       if (verdict === 1) order.push(k);
+       if (verdict !== 2) visit(k);
+@@ -444,6 +465,10 @@ g.document = target({
    set location(url) {
      g.location.href = url;
    },
@@ -76,7 +213,7 @@ index 430fb02..bb5e080 100644
    get scrollingElement() {
      return g.document.documentElement;
    },
-@@ -493,6 +505,7 @@ g.document = target({
+@@ -493,6 +518,7 @@ g.document = target({
    get hidden() {
      return visibilityState() === "hidden";
    },
@@ -84,10 +221,21 @@ index 430fb02..bb5e080 100644
    // The document is its own root, as in a browser: MUI X charts listen for pointer events there.
    getRootNode: () => g.document,
    querySelector: (selector) => queryAll(selector)[0] ?? null,
-@@ -524,6 +537,13 @@ g.document = target({
+@@ -524,6 +550,24 @@ g.document = target({
  });
  
  phased(g.document);
++// react-dom delegates most events at the document instead of putting props on host nodes. gpuijs
++// only asks the host for events something in the tree listens for, so mirror document listener
++// registration onto <body> with a no-op listener. The real listener still runs once at document.
++{
++  const add = g.document.addEventListener.bind(g.document);
++  const wiringNoop = () => {};
++  g.document.addEventListener = (type, listener, options) => {
++    if (typeof type === "string" && body().tag) body().addEventListener(type, wiringNoop);
++    return add(type, listener, options);
++  };
++}
 +// DOM event handler properties exist (initially null) on a browser document. React 16 uses
 +// `"oninput" in document` to decide whether input events are supported; without it it selects an
 +// IE propertychange/selectionchange polyfill and controlled inputs never update here.
@@ -98,7 +246,7 @@ index 430fb02..bb5e080 100644
  // An event dispatched on `document` is captured by `window` first and, if it bubbles, reaches it after.
  {
    const doc = g.document;
-@@ -549,6 +569,39 @@ setTimeout(() => {
+@@ -549,6 +593,39 @@ setTimeout(() => {
    g.dispatchEvent(new Event("load"));
  });
  
@@ -138,11 +286,339 @@ index 430fb02..bb5e080 100644
  g.localStorage = createStorage(process.env.GPUIJS_DATA_DIR && path.join(process.env.GPUIJS_DATA_DIR, "localStorage.json"));
  g.navigator ??= {};
  g.navigator.language ??= "en-US";
+diff --git a/js/src/media.js b/js/src/media.js
+index 9c2e060..5323042 100644
+--- a/js/src/media.js
++++ b/js/src/media.js
+@@ -152,7 +152,7 @@ export const MediaNode = {
+     return this.media.error;
+   },
+   get currentSrc() {
+-    return this.props.src ?? this.kids?.find((k) => k.type === "source")?.props.src ?? "";
++    return this.props.src ?? this.kids?.find((k) => k.tag === "source")?.props.src ?? "";
+   },
+   play() {
+     if (this.media.paused) {
 diff --git a/js/src/renderer.js b/js/src/renderer.js
-index 3634664..405b012 100644
+index 3634664..f2feb8f 100644
 --- a/js/src/renderer.js
 +++ b/js/src/renderer.js
-@@ -1496,12 +1496,20 @@ export function createRenderer(send, sheets) {
+@@ -243,9 +243,9 @@ const escapeText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace
+ // A node as markup, for `innerHTML`/`outerHTML` reads. React's text nodes are plain `{ text }`s.
+ function serialize(n) {
+   if (n.nodeType === 8) return `<!--${n.comment}-->`;
+-  if (!n.type) return escapeText(n.text ?? "");
++  if (!n.tag) return escapeText(n.text ?? "");
+   if (n.nodeType === 11) return n.childNodes.map(serialize).join("");
+-  let out = `<${n.type}`;
++  let out = `<${n.tag}`;
+   for (const [k, v] of Object.entries(n.props ?? {})) {
+     if (k === "style" || SKIP_ATTRS.has(k) || v == null || typeof v === "function" || typeof v === "object") continue;
+     if (v === false && !/^(data|aria)-/.test(k)) continue;
+@@ -254,9 +254,9 @@ function serialize(n) {
+   const css = styleToCss({ ...(typeof n.props?.style === "object" ? n.props.style : {}), ...n.styleWrites });
+   if (css) out += ` style="${css.split(";").map((d) => d.replace(":", ": ")).join("; ")};"`;
+   out += ">";
+-  if (VOID_TAGS.has(n.type)) return out;
+-  const kids = n.type === "template" ? n.content.childNodes : n.childNodes;
+-  return out + kids.map(serialize).join("") + `</${n.type}>`;
++  if (VOID_TAGS.has(n.tag)) return out;
++  const kids = n.tag === "template" ? n.content.childNodes : n.childNodes;
++  return out + kids.map(serialize).join("") + `</${n.tag}>`;
+ }
+ 
+ // Bun clears an event's stop flags when a native dispatch ends, and gpuijs dispatches one event
+@@ -298,7 +298,7 @@ function propagate(event, target, outerCaptured = false) {
+   trackStops(event);
+   const path = [];
+   for (let n = target; n; n = n.parent) path.push(n);
+-  const outer = path.at(-1).type === "html" ? [globalThis.document, globalThis].filter(Boolean) : [];
++  const outer = path.at(-1).tag === "html" ? [globalThis.document, globalThis].filter(Boolean) : [];
+   Object.defineProperty(event, "target", { value: target, configurable: true });
+   if (!Object.hasOwn(event, "composedPath")) Object.defineProperty(event, "composedPath", { value: () => [...path, ...outer], configurable: true });
+   if (!outerCaptured && outer.length) captureOutside(event);
+@@ -317,7 +317,7 @@ const HostNode = {
+   nodeType: 1,
+   get tagName() {
+     // As in a browser, only HTML names are uppercased (ApexCharts walks up to `nodeName === "svg"`).
+-    return this.svg || SVG_TAGS.has(this.type) ? this.type : this.type.toUpperCase();
++    return this.svg || SVG_TAGS.has(this.tag) ? this.tag : this.tag.toUpperCase();
+   },
+   get nodeName() {
+     return this.tagName;
+@@ -334,12 +334,32 @@ const HostNode = {
+   },
+   // An input's text. A script writing it (flatpickr shows the picked dates) shows it in the host.
+   get value() {
+-    return this._value;
++    const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
++    return this._value ?? (field ? "" : undefined);
+   },
+   set value(v) {
+     this._value = this.written = String(v);
+     this.dom.touch(this);
+   },
++  get selectionStart() {
++    return this._selectionStart ?? 0;
++  },
++  set selectionStart(v) {
++    this._selectionStart = Number(v) || 0;
++  },
++  get selectionEnd() {
++    return this._selectionEnd ?? 0;
++  },
++  set selectionEnd(v) {
++    this._selectionEnd = Number(v) || 0;
++  },
++  setSelectionRange(start, end) {
++    this.selectionStart = start;
++    this.selectionEnd = end;
++  },
++  get options() {
++    return this.tag === "select" ? (this.kids ?? []).filter((k) => k.tag === "option") : undefined;
++  },
+   get parentNode() {
+     return this.parent;
+   },
+@@ -350,12 +370,12 @@ const HostNode = {
+   get isConnected() {
+     let n = this;
+     while (n.parent) n = n.parent;
+-    return n.type === "html";
++    return n.tag === "html";
+   },
+   getRootNode() {
+     let n = this;
+     while (n.parent) n = n.parent;
+-    return n.type === "html" ? globalThis.document : n;
++    return n.tag === "html" ? globalThis.document : n;
+   },
+   // Real listeners: libraries dispatch their own events on nodes (Radix "pointer down outside").
+   addEventListener(type, listener, options) {
+@@ -464,7 +484,7 @@ const HostNode = {
+     return this.children.at(-1) ?? null;
+   },
+   get localName() {
+-    return this.type;
++    return this.tag;
+   },
+   // Reflected attributes, as the DOM's IDL properties are.
+   get id() {
+@@ -493,7 +513,7 @@ const HostNode = {
+   },
+   get tabIndex() {
+     const v = parseInt(this.getAttribute("tabindex"));
+-    return Number.isNaN(v) ? (INTERACTIVE.has(this.type) ? 0 : -1) : v;
++    return Number.isNaN(v) ? (INTERACTIVE.has(this.tag) ? 0 : -1) : v;
+   },
+   set tabIndex(v) {
+     this.setAttribute("tabindex", v);
+@@ -505,7 +525,7 @@ const HostNode = {
+     this.textContent = text;
+   },
+   get children() {
+-    return (this.kids ?? []).filter((k) => k.type);
++    return (this.kids ?? []).filter((k) => k.tag);
+   },
+   get firstChild() {
+     return this.kids?.[0] ?? null;
+@@ -530,7 +550,7 @@ const HostNode = {
+     if (text != null && text !== "") this.appendChild(this.dom.createText(String(text)));
+   },
+   get innerHTML() {
+-    return (this.type === "template" ? this.content : this).childNodes.map(serialize).join("");
++    return (this.tag === "template" ? this.content : this).childNodes.map(serialize).join("");
+   },
+   get outerHTML() {
+     return serialize(this);
+@@ -544,7 +564,7 @@ const HostNode = {
+     const t = this.dom.createElement(this.svg ? "g" : "template", this.svg);
+     t.innerHTML = markup;
+     const frag = this.dom.createFragment();
+-    frag.append(...(t.type === "template" ? t.content : t).childNodes);
++    frag.append(...(t.tag === "template" ? t.content : t).childNodes);
+     this.insertAdjacentElement(where, frag);
+   },
+   insertAdjacentText(where, text) {
+@@ -552,7 +572,7 @@ const HostNode = {
+   },
+   set innerHTML(markup) {
+     // A <template>'s markup goes to its `content`, exactly: Solid and Vue clone from it and walk it.
+-    const template = this.type === "template";
++    const template = this.tag === "template";
+     const into = template ? this.content : this;
+     // On a React node this only clears what libraries added (jsVectorMap empties its container
+     // before drawing again); React's own children stay.
+@@ -570,7 +590,7 @@ const HostNode = {
+     for (const n of parseMarkup(String(markup ?? ""), template)) into.appendChild(build(n, this.svg));
+   },
+   get content() {
+-    return this.type === "template" ? (this._content ??= this.dom.createFragment()) : undefined;
++    return this.tag === "template" ? (this._content ??= this.dom.createFragment()) : undefined;
+   },
+   get className() {
+     return this.getAttribute("class") ?? "";
+@@ -636,7 +656,7 @@ const HostNode = {
+   ...CHILD_NODE,
+   cloneNode(deep = false) {
+     if (!this.imperative) return this;
+-    const copy = this.dom.createElement(this.type, this.svg);
++    const copy = this.dom.createElement(this.tag, this.svg);
+     for (const [k, v] of Object.entries(this.props)) if (typeof v === "string") copy.setAttribute(k === "className" ? "class" : k, v);
+     copy.style.cssText = this.style.cssText;
+     if (deep) for (const k of this.kids ?? []) copy.appendChild(k.cloneNode(true));
+@@ -646,7 +666,7 @@ const HostNode = {
+     return parseSelector(selector).some((complex) => matchComplex(this, complex));
+   },
+   closest(selector) {
+-    for (let n = this; n?.type; n = n.parent) if (n.matches(selector)) return n;
++    for (let n = this; n?.tag; n = n.parent) if (n.matches(selector)) return n;
+     return null;
+   },
+   querySelector(selector) {
+@@ -657,7 +677,7 @@ const HostNode = {
+     const out = [];
+     const walk = (n) => {
+       for (const k of n.kids ?? []) {
+-        if (!k.type) continue;
++        if (!k.tag) continue;
+         if (list.some((complex) => matchComplex(k, complex))) out.push(k);
+         walk(k);
+       }
+@@ -717,7 +737,7 @@ const HostNode = {
+     this.dom.touch(this);
+   },
+   get namespaceURI() {
+-    return this.svg || SVG_TAGS.has(this.type) ? "http://www.w3.org/2000/svg" : "http://www.w3.org/1999/xhtml";
++    return this.svg || SVG_TAGS.has(this.tag) ? "http://www.w3.org/2000/svg" : "http://www.w3.org/1999/xhtml";
+   },
+   // SVG geometry from attributes (ApexCharts sizes labels with a hidden <text>'s box).
+   getBBox() {
+@@ -737,7 +757,7 @@ const HostNode = {
+   },
+   getBoundingClientRect() {
+     // Inside an <svg> (drawn as one image) a box comes from its attributes, placed in the svg's.
+-    const svg = this.type !== "svg" && this.closestSvg();
++    const svg = this.tag !== "svg" && this.closestSvg();
+     if (svg) {
+       const at = svg.getBoundingClientRect();
+       const [k, ox, oy] = viewBoxScale(svg, at);
+@@ -747,7 +767,7 @@ const HostNode = {
+     return domRect(this.rect && !this.dom?.stylesPending() ? this.rect : this.laidOut());
+   },
+   closestSvg() {
+-    for (let n = this.parent; n?.type; n = n.parent) if (n.type === "svg") return n;
++    for (let n = this.parent; n?.tag; n = n.parent) if (n.tag === "svg") return n;
+     return null;
+   },
+   getClientRects() {
+@@ -946,7 +966,7 @@ function parseCompound(text) {
+   const re = new RegExp(COMPOUND);
+   for (let m; re.lastIndex < text.length && (m = re.exec(text)); ) {
+     const [, tag, id, cls, attr, v1, v2, v3, not, child] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
+-    if (tag) tag !== "*" && tests.push((n) => n.type.toLowerCase() === tag.toLowerCase());
++    if (tag) tag !== "*" && tests.push((n) => n.tag.toLowerCase() === tag.toLowerCase());
+     else if (id) tests.push((n) => n.getAttribute("id") === id);
+     else if (cls) tests.push((n) => String(n.props.className ?? "").split(/\s+/).includes(cls));
+     else if (attr) {
+@@ -974,7 +994,7 @@ function parseCompound(text) {
+ function matchComplex(node, steps, i = steps.length - 1) {
+   if (!steps[i]?.test(node)) return false;
+   if (i === 0) return true;
+-  const inScope = (n) => !!n?.type;
++  const inScope = (n) => !!n?.tag;
+   const before = (n) => {
+     const kin = n.parent?.children ?? [];
+     return kin.slice(0, kin.indexOf(n)).reverse();
+@@ -998,18 +1018,18 @@ const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSett
+ // Host-drawn text fields, which report their own keys.
+ const FIELDS = new Set(["input", "textarea", "select"]);
+ const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
+-const LABELABLE = (n) => n.type === "input" || n.type === "select" || n.type === "textarea";
+-const checkable = (n) => n.type === "input" && (n.props.type === "checkbox" || n.props.type === "radio");
++const LABELABLE = (n) => n.tag === "input" || n.tag === "select" || n.tag === "textarea";
++const checkable = (n) => n.tag === "input" && (n.props.type === "checkbox" || n.props.type === "radio");
+ const POINTER = new Set(["mousemove", "mousedown", "mouseup", "click", "mouseenter", "mouseleave"]);
+ const HOVER = new Set(["mouseover", "mouseout", "pointerover", "pointerout"]);
+-const subtree = (n) => [n, ...(n.kids ?? []).filter((k) => k.type).flatMap(subtree)];
++const subtree = (n) => [n, ...(n.kids ?? []).filter((k) => k.tag).flatMap(subtree)];
+ function outermostSvg(n) {
+   let svg = null;
+-  for (let e = n; e?.type; e = e.parent) if (e.type === "svg") svg = e;
++  for (let e = n; e?.tag; e = e.parent) if (e.tag === "svg") svg = e;
+   return svg;
+ }
+ 
+-const REFLECTED = ["type", "value", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
++const REFLECTED = ["type", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
+ const BOOLEAN = new Set(["checked", "disabled"]);
+ // A boolean prop or attribute is on: React's `true`, or a script's `disabled=""`.
+ const on = (v) => v === "" || Boolean(v);
+@@ -1037,6 +1057,9 @@ const TextNode = {
+   set nodeValue(text) {
+     this.data = text;
+   },
++  get options() {
++    return this.tag === "select" ? (this.kids ?? []).filter((k) => k.tag === "option") : undefined;
++  },
+   get parentNode() {
+     return this.parent;
+   },
+@@ -1247,14 +1270,14 @@ export function createRenderer(send, sheets) {
+         });
+       }
+       const name = n.getAttribute("name");
+-      if (n.open && name) for (const o of instances.values()) if (o !== n && o.type === "details" && o.open && o.getAttribute("name") === name) o.open = false;
++      if (n.open && name) for (const o of instances.values()) if (o !== n && o.tag === "details" && o.open && o.getAttribute("name") === name) o.open = false;
+     },
+     // A dialog took focus to its `autofocus` or first focusable element, else itself; closing gives
+     // it back.
+     dialogOpened(n) {
+       n.restoreFocus = focused;
+       const inside = subtree(n).slice(1);
+-      const focusable = (k) => (INTERACTIVE.has(k.type) && !on(k.props.disabled)) || k.tabIndex >= 0;
++      const focusable = (k) => (INTERACTIVE.has(k.tag) && !on(k.props.disabled)) || k.tabIndex >= 0;
+       (inside.find((k) => k.props.autoFocus || k.hasAttribute("autofocus")) ?? inside.find(focusable) ?? n).focus();
+     },
+     dialogClosed(n) {
+@@ -1326,9 +1349,9 @@ export function createRenderer(send, sheets) {
+     insert(parent, child, before) {
+       before?.parent === parent ? insert(parent, child, before) : append(parent, child);
+       // A drawing JS hit-tests needs its place on screen; and its listeners may come along.
+-      if (child.type === "svg" && !outermostSvg(parent)) {
++      if (child.tag === "svg" && !outermostSvg(parent)) {
+         child.measured = true;
+-        for (let n = parent; n?.type; n = n.parent) {
++        for (let n = parent; n?.tag; n = n.parent) {
+           n.drawing = true;
+           restyled.add(n);
+         }
+@@ -1363,12 +1386,12 @@ export function createRenderer(send, sheets) {
+     },
+     createElement(tag, svg = false) {
+       const type = svg ? tag : tag.toLowerCase();
+-      const inst = node({ hid: nextId++, type, props: {}, fiber: null, parent: null, seq: 0, imperative: true, svg });
+-      // DOM properties reflect attributes (`input.type = "number"`); `type` stays the tag.
++      const inst = node({ hid: nextId++, tag: type, props: {}, fiber: null, parent: null, seq: 0, imperative: true, svg });
++      // DOM properties reflect attributes (`input.type = "number"`); the internal tag is separate.
+       for (const prop of REFLECTED) {
+         Object.defineProperty(inst, prop, {
+           // Boolean ones are the attribute's presence: `checked = true` writes `checked=""`.
+-          get: () => (prop === "type" ? type : BOOLEAN.has(prop) ? inst.hasAttribute(prop) : inst.props[prop]),
++          get: () => (prop === "type" ? (inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined)) : BOOLEAN.has(prop) ? inst.hasAttribute(prop) : inst.props[prop]),
+           set: (v) => (typeof v === "boolean" ? (v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop)) : inst.setAttribute(prop, v)),
+         });
+       }
+@@ -1479,7 +1502,7 @@ export function createRenderer(send, sheets) {
+   }
+   const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, img: ImageNode };
+   for (const [type, api] of Object.entries(kinds)) kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
+-  const node = (fields) => Object.assign(Object.create(kinds[fields.type] ?? Shared), fields);
++  const node = (fields) => Object.assign(Object.create(kinds[fields.tag] ?? Shared), fields);
+   // `el.classList.add("vaul-dragging")`: imperative class edits apply over React's `className`
+   // until React sets a new one, as in a browser.
+   function writableClassList(n) {
+@@ -1496,12 +1519,20 @@ export function createRenderer(send, sheets) {
        if (!restyled.size) queueMicrotask(flushStyleWrites);
        restyled.add(n);
      };
@@ -163,9 +639,194 @@ index 3634664..405b012 100644
      };
    }
    function className(inst) {
-@@ -2308,7 +2316,10 @@ export function createRenderer(send, sheets) {
-     if (formId) form = [...instances.values()].find((i) => i.type === "form" && i.props.id === formId);
-     else for (let n = source.parent; n && !form; n = n.parent) if (n.type === "form") form = n;
+@@ -1559,8 +1590,8 @@ export function createRenderer(send, sheets) {
+     const { rects } = waitForHost();
+     for (const [id, rect] of Object.entries(rects)) dispatch({ type: "resize", id: Number(id), rect, sync: true });
+   }
+-  const html = node({ hid: 0, type: "html", props: {}, parent: null, scrolled: [0, 0] });
+-  const body = node({ hid: 1, type: "body", props: {}, parent: html });
++  const html = node({ hid: 0, tag: "html", props: {}, parent: null, scrolled: [0, 0] });
++  const body = node({ hid: 1, tag: "body", props: {}, parent: html });
+   instances.set(0, html).set(1, body);
+   // `<body class>` from the app's index.html, which `gpuijs dev` passes on.
+   for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean)) body.classList.add(c);
+@@ -1578,7 +1609,7 @@ export function createRenderer(send, sheets) {
+     }
+     // An <svg> is one image to the host: it reports what its elements listen for, and JS finds
+     // the element under the pointer (see `svgTarget`).
+-    const listening = inst.type === "svg" ? subtree(inst) : [inst];
++    const listening = inst.tag === "svg" ? subtree(inst) : [inst];
+     for (const n of listening) {
+       if (!n.listeners && !n.delegated) continue;
+       const handled = Object.entries(n.listeners ?? {}).filter(([, list]) => list.length);
+@@ -1586,14 +1617,14 @@ export function createRenderer(send, sheets) {
+       for (const [domType] of handled) {
+         // Crossing into a drawing's elements fires over/out, which the host can't see: it
+         // reports the moves over the drawing instead.
+-        const drawing = inst.type === "svg" || inst.drawing;
++        const drawing = inst.tag === "svg" || inst.drawing;
+         const types = HOVER.has(domType) && drawing ? [WIRE_FOR_DOM[domType], "mousemove", "mouseleave"] : [WIRE_FOR_DOM[domType]];
+         for (const type of types) if (type && !out.events.includes(type)) out.events.push(type);
+       }
+     }
+     // Submit buttons need their clicks reported even without a handler: submitting is the default action.
+-    if (inst.type === "button" && (props.type ?? "submit") === "submit" && !out.events.includes("click")) out.events.push("click");
+-    const svg = inst.svg || SVG_TAGS.has(inst.type);
++    if (inst.tag === "button" && (props.type ?? "submit") === "submit" && !out.events.includes("click")) out.events.push("click");
++    const svg = inst.svg || SVG_TAGS.has(inst.tag);
+     for (const [k, v] of Object.entries(props)) {
+       if (v == null || typeof v === "function" || typeof v === "object") continue;
+       // A false boolean attribute (`required={false}`) is absent, as react-dom leaves it.
+@@ -1618,9 +1649,9 @@ export function createRenderer(send, sheets) {
+     const editable = props.contentEditable ?? props.contenteditable;
+     if (editable != null) out.attrs.contenteditable = String(editable);
+     // The host matches `:checked` on it (`.radio:checked ~ .box`).
+-    if (inst.type === "input" && inst.checked) out.attrs.checked = "";
++    if (inst.tag === "input" && inst.checked) out.attrs.checked = "";
+     // An <img> with a new source loads it for its listeners (`new Image()` preloaders, Three's ImageLoader).
+-    if (inst.type === "img" && inst.wiredSrc !== props.src) {
++    if (inst.tag === "img" && inst.wiredSrc !== props.src) {
+       inst.wiredSrc = props.src;
+       inst._image = inst._size = undefined;
+       const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
+@@ -1629,11 +1660,11 @@ export function createRenderer(send, sheets) {
+     if (props.src != null) {
+       out.src = assetPath(String(props.src));
+       // Not downloaded yet: show it once it is. Media streams from the URL instead.
+-      if (isRemote(out.src) && !STREAMED.has(inst.type)) fetchAsset(out.src).then((file) => file && inst.relisten());
++      if (isRemote(out.src) && !STREAMED.has(inst.tag)) fetchAsset(out.src).then((file) => file && inst.relisten());
+     }
+     // Its size, however it was set (`canvas.width = 600` too): the host's box before CSS sizes it.
+-    if (inst.type === "canvas") Object.assign(out.attrs, { width: String(inst.width), height: String(inst.height) });
+-    if (inst.type === "input") out.seq = inst.seq;
++    if (inst.tag === "canvas") Object.assign(out.attrs, { width: String(inst.width), height: String(inst.height) });
++    if (inst.tag === "input") out.seq = inst.seq;
+     if (inst.isModal) out.modal = true;
+     // Pointer-tracking code reads the element's rect on every move (Recharts' tooltip).
+     if (inst.observers?.size || inst.measured || out.events.includes("mousemove")) out.measure = true;
+@@ -1648,7 +1679,7 @@ export function createRenderer(send, sheets) {
+   // A React-rendered <style> (shadcn's ChartStyle) styles the window like one in document.head,
+   // while it is mounted.
+   function syncStyle(inst) {
+-    if (inst.type !== "style" || !sheets) return;
++    if (inst.tag !== "style" || !sheets) return;
+     const { dangerouslySetInnerHTML: html, children } = inst.props;
+     inst.sheet ??= sheets.createStyle();
+     inst.sheet.textContent = html?.__html ?? (typeof children === "string" ? children : "");
+@@ -1752,10 +1783,10 @@ export function createRenderer(send, sheets) {
+     preparePortalMount() {},
+ 
+     createInstance(type, props, _root, _context, fiber) {
+-      const inst = node({ hid: nextId++, type, props, fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
+-      // `type` is the tag; `input.type = "text"` (flatpickr) writes an attribute React owns.
++      const inst = node({ hid: nextId++, tag: type, props, fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
++      // DOM `type` is the control type; the internal tag is separate.
+       // Only elements with a DOM `type` get the read-only accessor; it slows every other node.
+-      if (TYPED.has(type)) Object.defineProperty(inst, "type", { get: () => type, set() {}, enumerable: true });
++      if (TYPED.has(type)) Object.defineProperty(inst, "type", { get: () => inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined), set() {}, enumerable: true });
+       instances.set(inst.hid, inst);
+       inst.wired = wire(inst);
+       ops.push({ el: [inst.hid, type, inst.wired] });
+@@ -2066,7 +2097,7 @@ export function createRenderer(send, sheets) {
+         // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
+         const { t, id, type, ...init } = msg;
+         const dom = Object.assign(new Event(type, { bubbles: true, cancelable: true }), init);
+-        const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.type) ? focused : null;
++        const el = focused && instances.has(focused.hid) && !FIELDS.has(focused.tag) ? focused : null;
+         if (!el) {
+           propagate(dom, body);
+           return void keyDefault(msg, dom.defaultPrevented);
+@@ -2087,7 +2118,7 @@ export function createRenderer(send, sheets) {
+       // up to `document`, all before any effect React runs for it (Radix registers outside-press
+       // listeners after opening). Cancelling in capture cancels for React too: Radix Select ignores
+       // the release of the press that opened it that way.
+-      const types = msg.type === "change" && target.type === "select" ? [...DOM_EVENTS.change, ["change", true]] : DOM_EVENTS[msg.type];
++      const types = msg.type === "change" && target.tag === "select" ? [...DOM_EVENTS.change, ["change", true]] : DOM_EVENTS[msg.type];
+       const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
+       for (const e of dom) captureOutside(e);
+       const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
+@@ -2104,7 +2135,7 @@ export function createRenderer(send, sheets) {
+   // The element under the pointer inside an <svg> at or below `node`: the host draws the svg as
+   // one image and only knows its box, so the element is found by geometry. Null off any drawing.
+   function svgTarget(node, x, y) {
+-    const svgs = node.type === "svg" ? [node] : subtree(node).filter((n) => n.type === "svg" && !outermostSvg(n.parent));
++    const svgs = node.tag === "svg" ? [node] : subtree(node).filter((n) => n.tag === "svg" && !outermostSvg(n.parent));
+     for (const svg of svgs.reverse()) {
+       // The pointer can reach a drawing that nothing measured yet (the listener is its container):
+       // its box is asked for and reported by the next frame. Laying out on the spot would block
+@@ -2129,16 +2160,16 @@ export function createRenderer(send, sheets) {
+     flush();
+     const chain = (n) => {
+       const out = [];
+-      for (let e = n; e?.type; e = e.parent) {
++      for (let e = n; e?.tag; e = e.parent) {
+         out.push(e);
+-        if (e.type === "svg" && !outermostSvg(e.parent)) break;
++        if (e.tag === "svg" && !outermostSvg(e.parent)) break;
+       }
+       return out;
+     };
+     const [from, to] = [chain(prev), chain(next)];
+     // React's onPointerEnter/Leave too (MUI X Charts highlights a pie slice so); the outermost
+     // <svg> is a box the host reports itself.
+-    const react = (n, type) => (n.type !== "svg" || outermostSvg(n.parent)) && fire(n, type, msg);
++    const react = (n, type) => (n.tag !== "svg" || outermostSvg(n.parent)) && fire(n, type, msg);
+     if (prev) for (const type of ["pointerout", "mouseout"]) domEvent(type, prev, msg, true);
+     for (const n of from.filter((n) => !to.includes(n))) {
+       for (const type of ["pointerleave", "mouseleave"]) domEvent(type, n, msg, false);
+@@ -2247,14 +2278,14 @@ export function createRenderer(send, sheets) {
+   // A click's default actions for checkable inputs: one toggles itself, and a label clicks its
+   // control (a radio hidden `sr-only` behind a styled dot) or focuses a text field.
+   function activate(target) {
+-    for (let n = target; n?.type; n = n.parent) {
++    for (let n = target; n?.tag; n = n.parent) {
+       if (checkable(n)) return toggle(n);
+       // A details' summary opens and closes it.
+-      if (n.type === "summary" && n.parent?.type === "details" && n.parent.kids?.find((k) => k.type) === n) {
++      if (n.tag === "summary" && n.parent?.tag === "details" && n.parent.kids?.find((k) => k.tag) === n) {
+         n.parent.open = !n.parent.open;
+         return flush();
+       }
+-      if (n.type === "label") {
++      if (n.tag === "label") {
+         const id = n.props.htmlFor;
+         const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
+         if (control && checkable(control)) {
+@@ -2264,7 +2295,7 @@ export function createRenderer(send, sheets) {
+         return;
+       }
+       // A button or link inside a label is what was clicked.
+-      if (INTERACTIVE.has(n.type)) return;
++      if (INTERACTIVE.has(n.tag)) return;
+     }
+   }
+   function toggle(input) {
+@@ -2290,30 +2321,33 @@ export function createRenderer(send, sheets) {
+   // A key's default action once its listeners let it: Escape closes the topmost modal dialog.
+   function keyDefault(msg, prevented) {
+     if (prevented || editing.keydown(msg) || msg.key !== "Escape") return;
+-    [...instances.values()].findLast((n) => n.type === "dialog" && n.isModal)?.requestClose();
++    [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
+   }
+ 
+   // The browser's default actions that submit a form: clicking a submit button, or Enter in a text field.
+   function submitFrom(target, msg) {
+     let source = null;
+     if (msg.type === "click") {
+-      for (let n = target; n && !source; n = n.parent) if (n.type === "button") source = n;
++      for (let n = target; n && !source; n = n.parent) if (n.tag === "button") source = n;
+       if (source && ((source.props.type ?? "submit") !== "submit" || source.props.disabled)) return;
+-    } else if (msg.type === "keydown" && msg.key === "Enter" && target.type === "input") {
++    } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
+       source = target;
+     }
+     if (!source) return;
+     const formId = source.props.form;
+     let form = null;
+-    if (formId) form = [...instances.values()].find((i) => i.type === "form" && i.props.id === formId);
+-    else for (let n = source.parent; n && !form; n = n.parent) if (n.type === "form") form = n;
++    if (formId) form = [...instances.values()].find((i) => i.tag === "form" && i.props.id === formId);
++    else for (let n = source.parent; n && !form; n = n.parent) if (n.tag === "form") form = n;
      if (!form) return;
 -    const submitted = fire(form, "submit");
 +    // Dispatch the DOM event as well as gpuijs's React handlers: a react-dom app (rather than
@@ -175,6 +836,153 @@ index 3634664..405b012 100644
      // `<form method="dialog">` closes its dialog instead, returning the submit button's value.
      if (submitted.defaultPrevented || String(form.props.method ?? "").toLowerCase() !== "dialog") return;
      let dialog = form.parent;
+-    while (dialog && dialog.type !== "dialog") dialog = dialog.parent;
+-    dialog?.close(source.type === "button" ? (source.getAttribute("value") ?? undefined) : undefined);
++    while (dialog && dialog.tag !== "dialog") dialog = dialog.parent;
++    dialog?.close(source.tag === "button" ? (source.getAttribute("value") ?? undefined) : undefined);
+   }
+ 
+   return {
+diff --git a/js/src/renderer.test.js b/js/src/renderer.test.js
+index 4783290..47e8ebe 100644
+--- a/js/src/renderer.test.js
++++ b/js/src/renderer.test.js
+@@ -103,10 +103,10 @@ test("a re-render with equal props sends nothing; a changed prop is sent", async
+   sent.length = 0;
+   set(1);
+   await tick();
+-  expect(sent.flatMap((m) => m.ops).filter((op) => op.set)).toEqual([]);
++  expect(sent.flatMap((m) => m.ops ?? []).filter((op) => op.set)).toEqual([]);
+   set(2);
+   await tick();
+-  expect(sent.flatMap((m) => m.ops).filter((op) => op.set)).toHaveLength(1);
++  expect(sent.flatMap((m) => m.ops ?? []).filter((op) => op.set)).toHaveLength(1);
+ });
+ 
+ test("click bubbles to ancestors until stopPropagation", async () => {
+@@ -275,10 +275,10 @@ test("host nodes answer querySelectorAll, matches and closest", async () => {
+   expect(root.querySelector("div.g.x > div")).toBe(item);
+   expect(root.querySelector("[cmdk-root] > [cmdk-item]")).toBe(root.children[1]); // not the nested one
+   expect(root.querySelector("[cmdk-group] + [cmdk-item]")).toBe(root.children[1]);
+-  expect(root.querySelector("[cmdk-group] ~ span")?.type).toBe("span");
++  expect(root.querySelector("[cmdk-group] ~ span")?.tagName).toBe("SPAN");
+   expect(root.querySelector("[cmdk-group]>*")).toBe(item);
+   expect(root.querySelector("[data\\:missing] > *")).toBeNull();
+-  expect(root.querySelector('span[data-value="a b"], #nope')?.type).toBe("span");
++  expect(root.querySelector('span[data-value="a b"], #nope')?.tagName).toBe("SPAN");
+   expect(item.matches("#one")).toBe(true);
+   expect(item.closest("[cmdk-root]")).toBe(root);
+ });
+@@ -383,7 +383,7 @@ test("DOM listeners on elements get pointer events with coordinates, and make th
+   inner.addEventListener("pointerleave", (e) => seen.push(`leave ${e.clientX},${e.clientY} ${e.currentTarget === inner}`));
+   outer.addEventListener("pointerout", (e) => seen.push(`out@outer target=${e.target === inner}`));
+   outer.addEventListener("pointerleave", () => seen.push("leave@outer (must not bubble)"));
+-  const wired = (id) => sent.flatMap((m) => m.ops).filter((op) => op.set?.[0] === id).at(-1).set[1].events;
++  const wired = (id) => sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === id).at(-1).set[1].events;
+   expect(wired(inner.hid)).toEqual(["mouseleave"]);
+   expect(wired(outer.hid)).toEqual(["mouseleave"]);
+   r.dispatch({ t: "event", type: "mouseleave", id: inner.hid, clientX: 12, clientY: 34 });
+@@ -663,9 +663,9 @@ test("pointer events over a library-built <svg> reach the element under the poin
+   // jsVectorMap delegates from its container: `e.target.matches(".jvm-element")`.
+   box.addEventListener("mouseover", (e) => seen.push(`over ${e.target.getAttribute("class")}`));
+   box.addEventListener("mouseout", (e) => seen.push(`out ${e.target.getAttribute("class")}`));
+-  box.addEventListener("mousemove", (e) => seen.push(`move ${e.target.type}`));
++  box.addEventListener("mousemove", (e) => seen.push(`move ${e.target.tagName}`));
+   await tick();
+-  const wired = (id) => sent.flatMap((m) => m.ops).filter((op) => op.set?.[0] === id).at(-1).set[1];
++  const wired = (id) => sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === id).at(-1).set[1];
+   expect(wired(box.hid).events).toContain("mousemove");
+   expect(wired(svg.hid).measure).toBe(true);
+   r.dispatch({ t: "event", type: "resize", id: svg.hid, rect: { x: 100, y: 100, width: 50, height: 20 } });
+@@ -688,7 +688,7 @@ test("the pointer over a container measures an <svg> nothing measured yet", asyn
+     h("div", { ref: (n) => (box = n), onMouseMove() {} }, h("svg", { ref: (n) => (svg = n), viewBox: "0 0 50 20" }, h("rect", { width: 10, height: 10, onPointerEnter: () => entered.push("slice") }))),
+   );
+   await tick();
+-  const wired = (id) => sent.flatMap((m) => m.ops).filter((op) => op.set?.[0] === id || op.el?.[0] === id).at(-1);
++  const wired = (id) => sent.flatMap((m) => m.ops ?? []).filter((op) => op.set?.[0] === id || op.el?.[0] === id).at(-1);
+   expect((wired(svg.hid).set ?? wired(svg.hid).el)[1].measure).toBeUndefined();
+   const move = () => r.dispatch({ t: "event", type: "mousemove", id: box.hid, clientX: 105, clientY: 105 });
+   move();
+diff --git a/js/src/svg-geometry.js b/js/src/svg-geometry.js
+index 61f514d..b1ab920 100644
+--- a/js/src/svg-geometry.js
++++ b/js/src/svg-geometry.js
+@@ -156,7 +156,7 @@ function arc(x1, y1, rx, ry, deg, large, sweep, x2, y2) {
+ }
+ 
+ const attr = (n, k) => parseFloat(n.props?.[k]) || 0;
+-const elements = (n) => (n.kids ?? []).filter((k) => k.type);
++const elements = (n) => (n.kids ?? []).filter((k) => k.tag);
+ const ownTransform = (n) => parseTransform(n.props?.transform);
+ 
+ function boundsOf(points) {
+@@ -176,7 +176,7 @@ const corners = ({ x, y, width, height }) => [[x, y], [x + width, y], [x, y + he
+  * shortcut: tspan offsets (dx/dy) and text on a path are left out.
+  */
+ export function bbox(n) {
+-  switch (n.type) {
++  switch (n.tag) {
+     case "text":
+     case "tspan": {
+       const font = { fontSize: n.props["font-size"] ?? n.styleWrites?.fontSize, fontWeight: n.props["font-weight"] ?? n.styleWrites?.fontWeight };
+@@ -218,7 +218,7 @@ const points = (n) => {
+ /** From `n`'s user space to its root <svg>'s: the transforms of `n` and its ancestors below it. */
+ export function toRoot(n) {
+   let m = IDENTITY;
+-  for (let e = n; e?.type && e.type !== "svg"; e = e.parent) m = multiply(ownTransform(e), m);
++  for (let e = n; e?.tag && e.tag !== "svg"; e = e.parent) m = multiply(ownTransform(e), m);
+   return m;
+ }
+ 
+@@ -241,14 +241,14 @@ function insidePolylines(lines, x, y) {
+ }
+ 
+ function contains(n, x, y) {
+-  switch (n.type) {
++  switch (n.tag) {
+     case "path":
+       return insidePolylines(pathPolylines(n.props.d), x, y);
+     case "polygon":
+       return insidePolylines([points(n)], x, y);
+     case "circle":
+     case "ellipse": {
+-      const [rx, ry] = n.type === "circle" ? [attr(n, "r"), attr(n, "r")] : [attr(n, "rx"), attr(n, "ry")];
++      const [rx, ry] = n.tag === "circle" ? [attr(n, "r"), attr(n, "r")] : [attr(n, "rx"), attr(n, "ry")];
+       return rx > 0 && ry > 0 && ((x - attr(n, "cx")) / rx) ** 2 + ((y - attr(n, "cy")) / ry) ** 2 <= 1;
+     }
+     case "rect":
+diff --git a/js/src/svg-geometry.test.js b/js/src/svg-geometry.test.js
+index 2e11c64..99731e4 100644
+--- a/js/src/svg-geometry.test.js
++++ b/js/src/svg-geometry.test.js
+@@ -1,9 +1,9 @@
+ import { expect, test } from "bun:test";
+ import { apply, bbox, hitTest, parseTransform, pathPolylines, rootBox } from "./svg-geometry.js";
+ 
+-// Host-node-like elements: type, props, kids, parent.
+-const el = (type, props = {}, kids = []) => {
+-  const n = { type, props, kids };
++// Host-node-like elements: tag, props, kids, parent.
++const el = (tag, props = {}, kids = []) => {
++  const n = { tag, props, kids };
+   kids.forEach((k) => (k.parent = n));
+   return n;
+ };
+diff --git a/js/src/webgl.js b/js/src/webgl.js
+index adf4893..31da4d9 100644
+--- a/js/src/webgl.js
++++ b/js/src/webgl.js
+@@ -267,8 +267,8 @@ export function translateShader(source, vertex) {
+ // shortcut: no <video> frames; read them from the host when a scene textures one.
+ function sourcePixels(source) {
+   if (source?.data && source.width != null && !source.dom) return { width: source.width, height: source.height, data: bytes(source.data) };
+-  if (source?.type === "canvas" && source.dom) return source.pixels() ?? { width: 0, height: 0, data: new Uint8Array(0) };
+-  const image = source?.type === "img" && source.dom ? source.decoded() : source;
++  if (source?.tag === "canvas" && source.dom) return source.pixels() ?? { width: 0, height: 0, data: new Uint8Array(0) };
++  const image = source?.tag === "img" && source.dom ? source.decoded() : source;
+   if (!image?.width) throw new TypeError("gpuijs: this texture source has no pixels (a <video>, or an image still loading)");
+   const { createCanvas } = skia();
+   const canvas = createCanvas(image.width, image.height);
 diff --git a/js/src/webgl.test.js b/js/src/webgl.test.js
 index 195d82a..8fe9f49 100644
 --- a/js/src/webgl.test.js

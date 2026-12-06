@@ -2,21 +2,49 @@
 
 This directory contains a throwaway harness for evaluating whether the existing web renderer can run under [gpuijs](https://github.com/Gpuijs/gpuijs) without a WebView. It is not production packaging and does not change the Tao/Wry shell.
 
-## Status
+## Current result
 
-The compiled production renderer boots and renders under gpuijs on Linux/X11. The welcome flow is visible, images and theme classes render, pointer clicks work, text input works including Ctrl+A replacement, and the real Rust backend is reached through the authenticated browser-serve WebSocket. Submitting Configure Git reaches the repository onboarding screen shown in `lets-get-started.png`. This is a promising compatibility result, not a completed migration.
+The experiment now reaches a working Linux-native prototype of the core local repository workflow:
 
-Important limitations found so far:
+- the compiled production renderer boots under gpuijs without WebView;
+- onboarding, controlled text inputs, form submission, repository addition, Changes/History tabs, file lists, commit form, working-tree diffs and commit diffs render;
+- typing in the summary and description fields works, and a real commit was created successfully in a temporary repository (`commit-success.png`);
+- history selection renders the commit file list and diff (`history-commit-diff.png`);
+- the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket.
 
-- gpuijs Linux support is local experimental work; upstream is still macOS-first.
-- IndexedDB is shimmed with `fake-indexeddb`, so browser storage is memory-backed in this harness.
-- WebGL tests in gpuijs are macOS-only; xterm/WebGL-heavy views remain high risk.
-- Linux text input needed extra Ctrl+A/C/V/X bindings; Ctrl+A is now covered, but validation and copy/paste behavior still need deeper testing.
-- `accent-color` is ignored by gpuijs CSS.
-- Native shell APIs (menus, shell integration, window controls, auto-updater, deep links) are not wired to desktop-rust.
-- React 16 is running through ReactDOM's DOM API rather than gpuijs's supported React 19 host path. This experiment works surprisingly far, but it is not a supported gpuijs configuration. gpuijs needed a real bubbling DOM submit event for ReactDOM form handlers.
-- Controlled-input state is the first structural blocker. ReactDOM 16 ignores text `input` events because gpuijs host nodes use `.type` for the element tag (`"input"`), while the real DOM uses `.type` for the control type (`"text"`, `"email"`, etc.). React's `isTextInputElement` therefore returns false. The events themselves reach `document`, and nodes do carry React internal keys; the semantics of `.type` are the incompatibility. Fixing this requires separating gpuijs's internal tag field from the DOM `.type` property across the renderer, not a small harness shim.
-- gpuijs also lacked DOM event-handler properties such as `oninput`; without them React 16 selected its legacy input-event polyfill. That is fixed in the patch, but controlled inputs still hit the `.type` blocker above.
+Evidence:
+
+- `main-changes.png` — repository view, changed-file list and commit form.
+- `history-diff.png` — history commit diff on the desktop-rust repository.
+- `commit-success.png` — successful native commit in a temporary repository.
+- `history-commit-diff.png` — committed file diff in History.
+
+This demonstrates that Linux-only migration is much further along than a visual shell prototype. It is still not a complete migration.
+
+## gpuijs fixes included in the patch
+
+`gpuijs-linux-support.patch` contains local upstream-candidate work on gpuijs, including:
+
+- Linux/X11 host support and WGSL/Rust layout fixes;
+- Ctrl+A/C/V/X bindings;
+- bubbling DOM submit events;
+- DOM event-handler properties needed by ReactDOM 16 capability detection;
+- separation of the internal element tag (`.tag`) from the DOM control `.type` property, fixing React controlled inputs;
+- `select.options`, `DOMRect`, default string `value`, and basic selection properties for form controls;
+- document-delegated event wiring so ReactDOM-style document listeners are visible to the host.
+
+The gpuijs JavaScript suite passes locally after these changes: 92 passed, 2 skipped, 0 failed.
+
+## Remaining blockers and risks
+
+- **Virtualized scrolling is not functional enough.** Wheel input did not move the large Changes/History lists in the desktop-rust repository. This is currently the most important interactive blocker.
+- **Syntax highlighting is unavailable.** The app tries to load `http://127.0.0.1:9418/highlighter.js` as a module/worker entry and gpuijs/Bun reports `ModuleNotFound`; diffs render as plain text.
+- **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
+- **xterm/WebGL is unvalidated and high risk.** gpuijs WebGL tests are currently skipped on Linux.
+- **CodeMirror/deep editor behavior is unvalidated.** The read-only diff path works, but full editor integration is separate.
+- **Native shell APIs are incomplete**: menus (`open-working-directory` warnings), shell integration, window controls, auto-updater and deep links are not wired.
+- **CSS gaps remain**: `direction` and `accent-color` are unsupported.
+- React 16 through real ReactDOM remains an unsupported gpuijs configuration even though it now gets surprisingly far.
 - Advanced GPUI shader features (multi-stop gradients, group compositing, backdrop blur, filters) are incomplete on Linux.
 
 ## Run it
@@ -49,5 +77,7 @@ GPUIJS_BUN=$(command -v bun) \
 GPUIJS_DESKTOP_TOKEN="$token" \
 ../gpuijs/target/debug/gpuijs native/gpuijs-linux/harness.js
 ```
+
+For repeatable evaluation, `GPUIJS_AUTOPILOT_REPO=/path/to/repo` skips onboarding and adds that repository automatically.
 
 The harness intentionally keeps running after uncaught renderer exceptions so missing APIs are visible in logs instead of ending the experiment at the first failure.
