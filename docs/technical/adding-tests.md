@@ -12,7 +12,7 @@ into these subdirectories:
    the majority of our tests.
    - the subdirectories defined here are intended to match the layout of the
      `app/src/` directory, but this has not been rigorously defined and will be
-     affected by our plans in [#5645](https://github.com/desktop/desktop/pull/5645)
+     affected by our plans in [#5645](https://github.com/hernan-lc/desktop-rust/pull/5645)
      to evolve the source layout
  - `integration` - these tests are for end-to-end testing and involve launching
     and driving the app using UI automation
@@ -64,7 +64,7 @@ tests to exercise your work.
 
 ### Adding tests to a test module
 
-Feel free to borrow ideas from our [current test suite](https://github.com/desktop/desktop/tree/development/app/test/unit),
+Feel free to borrow ideas from our [current test suite](https://github.com/hernan-lc/desktop-rust/tree/development/app/test/unit),
 but here are some guidelines to help you figure out what to test.
 
  - focus on a specific module or function when writing unit tests - complex unit
@@ -97,7 +97,7 @@ This has some important benefits:
    much easier to test
 
 An example of this is `updateChangedFiles` in
-[`app/src/lib/stores/updates/changes-state.ts`](https://github.com/desktop/desktop/blob/15294ad41016e2fe393ffe942d48ca36cec144e5/app/src/lib/stores/updates/changes-state.ts#L22)
+[`app/src/lib/stores/updates/changes-state.ts`](https://github.com/hernan-lc/desktop-rust/blob/15294ad41016e2fe393ffe942d48ca36cec144e5/app/src/lib/stores/updates/changes-state.ts#L22)
 which updates the repository state to ensure selection state is remembered
 correctly.
 

@@ -1,55 +1,30 @@
-# Migration removals
-
-This file tracks what is out of the active flow, which compatibility pieces
-remain temporarily, and what evidence is required before deleting them.
-
-## Removal rule
+# Migration removals and retained compatibility
 
 A removal is complete only when the replacement path is exercised at runtime.
-Source counts, renamed files, or the existence of a typed Rust operation are
-not enough. Where relevant, evidence must cover failure, cancellation,
-recovery, progress, security, and byte-exact behavior.
+Source counts or renamed files are not evidence. Where relevant, evidence must
+cover failure, cancellation, recovery, progress, security, and byte-exact
+behavior.
 
-## Out of the active flow
+## Removed from the active flow
 
 - Electron main-process source, launchers, packagers, installers, type
   declarations, crash shell, and Electron-only test harnesses.
 - Webpack and esbuild renderer builds and their exclusive dependencies.
-- The root npm lockfile, `app/package-lock.json`, ESLint/Prettier tooling,
-  and explicit Vitest suite routing.
-- Python smoke/integration paths replaced by Rust or Vitest coverage.
-- Renderer-driven Git command execution measured by `pnpm migration:status`.
-- `dugite`, `desktop-trampoline`, `keytar`, `registry-js`, `fs-admin`, and
-  the renderer Node-API shim stack.
-- The `node:test` compatibility layer and node-style mock compatibility
-  helper; unit suites use Vitest directly.
-- `desktop-shell-core-legacy`; its remaining behavior was absorbed into
-  `rust/crates/desktop-app` or removed with its unused consumers.
-- Legacy hook interception machinery. Commit and push hooks are host-owned in
-  Rust with progress and decision callbacks streamed through typed operations.
+- Nested npm lockfiles, ESLint/Prettier tooling, and explicit Vitest suite routing.
+- Renderer-driven Git command execution and the renderer Node-API shim stack.
+- `dugite`, `desktop-trampoline`, `keytar`, `registry-js`, and `fs-admin`.
+- `desktop-shell-core-legacy` and the legacy independent `rust/crates/native` host.
+- Legacy hook interception machinery; hooks are host-owned in Rust.
+- Upstream issue/PR triage automation that depended on Desktop organization
+  shared workflows and secrets.
+- Git submodules for static resources. Required emoji, gitignore templates,
+  and license texts are vendored in the runtime subset actually bundled.
 
-## Temporary compatibility pieces
+## Retained intentionally
 
-| Piece | Current state | Final removal condition |
-| --- | --- | --- |
-| `printenvz` | Vendored helper remains for hook shell-environment capture. | Hook environment capture is Rust-owned or removed. |
+- `vendor/printenvz` for hook shell-environment capture.
+- React/Primer components, current styles and assets, syntax highlighting,
+  license templates, provenance notices, oracle fixtures, and current tests.
 
-## Structural removal candidates
-
-| Candidate | Required before deletion |
-| --- | --- |
-| `rust/crates/native` as an independent host | The definitive shell is validated on supported platforms and required executable compatibility is represented explicitly. |
-| Residual release scripts | Versioning, packaging, signing, updates, and license inventory are validated without them. |
-
-## Preserved intentionally
-
-React/Primer components, current styles and assets, syntax highlighting,
-`gemoji`, `gitignore`, license templates, provenance notices, useful oracle
-fixtures, and current tests are not legacy merely because they are old. Do not
-remove them without a product or migration reason.
-
-## Live evidence
-
-Use `pnpm migration:status` for the numeric baseline. Detailed historical
-evidence lives in commit history and focused tests rather than in a second
-ledger here.
+Do not remove retained pieces without a product or migration reason and runtime
+evidence for the replacement.

@@ -9,7 +9,7 @@ import type { StatsPayload } from '../../src/lib/stats/stats-store'
 
 describe('usage data example', () => {
   it('matches the request body sent by StatsStore', async () => {
-    const examplePath = resolve('docs/process/usage-data.json')
+    const examplePath = resolve('docs/technical/usage-data.json')
     const checkedInExample = await readFile(examplePath, 'utf8')
     const generatedExample = generateUsageDataExample()
     const expected = `${JSON.stringify(generatedExample, null, 2)}\n`

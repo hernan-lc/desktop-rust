@@ -249,11 +249,10 @@ export function copyGitignoreTemplates(
 }
 
 /**
- * The git submodules the renderer's static resources come from. Without them
- * the bundle would silently miss emoji and gitignore templates, so the build
- * stops here with the command that fixes it.
+ * Vendored upstream resources used by the renderer. Without them the bundle
+ * would silently miss emoji and gitignore templates, so the build stops here.
  */
-function requireSubmodules(): Plugin {
+function requireVendoredStaticResources(): Plugin {
   return {
     name: 'desktop-require-submodules',
     apply: 'build',
@@ -264,8 +263,8 @@ function requireSubmodules(): Plugin {
       ].filter(file => !existsSync(path.resolve(__dirname, file)))
       if (missing.length > 0) {
         this.error(
-          `Missing git submodule content: ${missing.join(', ')}. ` +
-            'Run `git submodule update --init --recursive` from the repository root.'
+          `Missing vendored static content: ${missing.join(', ')}. ` +
+            'Restore the vendored gemoji and gitignore resources.'
         )
       }
     },
@@ -489,7 +488,7 @@ export default defineConfig({
   plugins: [
     react(),
     copilotJsonRpcNodeEntry(path.resolve(__dirname, 'app')),
-    requireSubmodules(),
+    requireVendoredStaticResources(),
     oauthCallbackMetadata(),
     copyStaticResources(),
     moveSourceMaps(),

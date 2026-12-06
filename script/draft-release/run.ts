@@ -57,10 +57,9 @@ function parseChannel(arg: string): Channel {
  */
 function printInstructions(nextVersion: string, entries: Array<string>) {
   const baseSteps = [
-    'Revise the release notes according to https://github.com/desktop/desktop/blob/development/docs/process/writing-release-notes.md',
+    'Revise the release notes according to https://github.com/hernan-lc/desktop-rust/blob/development/.github/release-notes-instructions.md',
     'Lint them with: pnpm draft-release:format',
     'Commit these changes (on a "release" branch) and push them to GitHub',
-    'See the deploy repo for details on performing the release: https://github.com/desktop/deploy',
   ]
   // if an empty list, we assume the new entries have already been
   // written to the changelog file

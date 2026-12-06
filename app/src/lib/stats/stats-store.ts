@@ -76,7 +76,7 @@ const StatsEndpoint =
 
 /** The URL to the stats samples page. */
 export const SamplesURL =
-  'https://github.com/desktop/desktop/blob/development/docs/process/usage-data.md'
+  'https://github.com/hernan-lc/desktop-rust/blob/development/docs/technical/usage-data.md'
 
 const LastDailyStatsReportKey = 'last-daily-stats-report'
 

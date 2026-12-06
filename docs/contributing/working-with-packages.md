@@ -12,7 +12,6 @@ updates `app/package.json` directly.
 ## Install dependencies
 
 ```sh
-git submodule update --init --recursive
 pnpm install --frozen-lockfile --ignore-scripts
 ```
 

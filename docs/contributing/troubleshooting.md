@@ -8,7 +8,6 @@ while working on GitHub Desktop.
 Use the pinned package manager from the repository root:
 
 ```sh
-git submodule update --init --recursive
 pnpm install --frozen-lockfile --ignore-scripts
 ```
 

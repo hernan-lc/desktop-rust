@@ -30,7 +30,6 @@ TypeScript 7 is the `typescript` package and the `tsc` binary in
 ## Debugging the desktop shell
 
 ```sh
-git submodule update --init --recursive
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm start
 ```
