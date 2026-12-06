@@ -7,6 +7,14 @@ on:
       - 'rust/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'app/src/**'
+      - 'app/static/**'
+      - 'app/styles/**'
+      - 'app/index.html'
+      - 'app/package.json'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'vite.config.ts'
       - '.github/workflows/platform.yml'
   pull_request:
     branches: [development]
@@ -14,6 +22,14 @@ on:
       - 'rust/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'app/src/**'
+      - 'app/static/**'
+      - 'app/styles/**'
+      - 'app/index.html'
+      - 'app/package.json'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'vite.config.ts'
       - '.github/workflows/platform.yml'
   workflow_dispatch:
 
