@@ -16,6 +16,12 @@ if ! docker image inspect desktop-rust-basalt-linux >/dev/null 2>&1; then
 fi
 
 repo="$PWD"
+xauthority="${XAUTHORITY:-$HOME/.Xauthority}"
+if [[ ! -r "$xauthority" ]]; then
+  echo "Xauthority file is not readable: $xauthority" >&2
+  exit 1
+fi
+
 exec docker run --rm \
   --network host \
   --ipc host \
@@ -25,7 +31,7 @@ exec docker run --rm \
   -e XAUTHORITY=/tmp/.Xauthority \
   -v "$repo:$repo" \
   -v /tmp/.X11-unix:/tmp/.X11-unix \
-  -v "$HOME/.Xauthority:/tmp/.Xauthority:ro" \
+  -v "$xauthority:/tmp/.Xauthority:ro" \
   -w "$repo" \
   desktop-rust-basalt-linux \
   bash -lc 'cd native/basalt-linux && ./node_modules/.bin/react-native run-linux --build'
