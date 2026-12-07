@@ -103,6 +103,7 @@ export class CommitMessage extends React.Component<
   private wrapperRef = React.createRef<HTMLDivElement>()
   private manualFieldsRef = React.createRef<HTMLDivElement>()
   private assistedOptionsRef = React.createRef<HTMLDivElement>()
+  private copilotPanelContainerRef = React.createRef<HTMLDivElement>()
   private commitModeButtonRef = React.createRef<DropdownSelectButton>()
   private summaryGroupRef = React.createRef<HTMLDivElement>()
   private summaryTextInput: HTMLInputElement | null = null
@@ -1408,6 +1409,7 @@ export class CommitMessage extends React.Component<
       this.props,
       isCopilotCommitMode,
       this.assistedOptionsRef,
+      this.copilotPanelContainerRef,
       this.renderCommitOptionsButton()
     )
   }

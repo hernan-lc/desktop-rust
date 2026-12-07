@@ -107,6 +107,8 @@ export class App extends React.Component<IAppProps, IAppState> {
   private updateIntervalHandle?: number
 
   private repositoryViewRef = React.createRef<RepositoryView>()
+  private readonly popupTransitionNodeRef: React.RefObject<HTMLDialogElement | null> =
+    { current: null }
 
   /**
    * Gets a value indicating whether or not we're currently showing a
@@ -128,14 +130,41 @@ export class App extends React.Component<IAppProps, IAppState> {
   public constructor(props: IAppProps) {
     super(props)
 
-    props.dispatcher.loadInitialState().then(() => {
+    this.state = props.appStore.getState()
+  }
+
+  public componentWillUnmount() {
+    window.clearInterval(this.updateIntervalHandle)
+    window.removeEventListener(
+      'desktop-native-file-drop',
+      this.onNativeFileDrop
+    )
+
+    if (__DARWIN__) {
+      window.removeEventListener('keydown', this.onMacOSWindowKeyDown)
+    }
+  }
+
+  private showAddLocalRepo = () => showAddLocalRepo(this)
+
+  private showCreateRepository = () => showCreateRepository(this)
+
+  private showCloneRepo = (cloneUrl?: string) => showCloneRepo(this, cloneUrl)
+
+  private showCreateTutorialRepositoryPopup = () =>
+    showCreateTutorialRepositoryPopup(this)
+
+  private onResumeTutorialRepository = () => onResumeTutorialRepository(this)
+
+  public componentDidMount() {
+    this.props.dispatcher.loadInitialState().then(() => {
       this.loading = false
       this.forceUpdate()
 
       requestIdleCallback(
         () => {
           const now = performance.now()
-          sendReady(now - props.startTime)
+          sendReady(now - this.props.startTime)
 
           requestIdleCallback(() => {
             performDeferredLaunchActions(this)
@@ -145,13 +174,12 @@ export class App extends React.Component<IAppProps, IAppState> {
       )
     })
 
-    this.state = props.appStore.getState()
-    props.appStore.onDidUpdate(state => {
+    this.props.appStore.onDidUpdate(state => {
       this.setState(state)
     })
 
-    props.appStore.onDidError(error => {
-      props.dispatcher.postError(error)
+    this.props.appStore.onDidError(error => {
+      this.props.dispatcher.postError(error)
     })
 
     ipcRenderer.on('menu-event', (_, name) =>
@@ -203,32 +231,7 @@ export class App extends React.Component<IAppProps, IAppState> {
     })
 
     dragAndDropManager.onDragEnded(this.onDragEnd)
-  }
 
-  public componentWillUnmount() {
-    window.clearInterval(this.updateIntervalHandle)
-    window.removeEventListener(
-      'desktop-native-file-drop',
-      this.onNativeFileDrop
-    )
-
-    if (__DARWIN__) {
-      window.removeEventListener('keydown', this.onMacOSWindowKeyDown)
-    }
-  }
-
-  private showAddLocalRepo = () => showAddLocalRepo(this)
-
-  private showCreateRepository = () => showCreateRepository(this)
-
-  private showCloneRepo = (cloneUrl?: string) => showCloneRepo(this, cloneUrl)
-
-  private showCreateTutorialRepositoryPopup = () =>
-    showCreateTutorialRepositoryPopup(this)
-
-  private onResumeTutorialRepository = () => onResumeTutorialRepository(this)
-
-  public componentDidMount() {
     window.addEventListener('desktop-native-file-drop', this.onNativeFileDrop)
     document.ondragover = e => {
       if (e.dataTransfer != null) {
@@ -397,10 +400,17 @@ export class App extends React.Component<IAppProps, IAppState> {
 
     return (
       <>
-        {allPopups.map(popup => {
+        {allPopups.map((popup, index) => {
           const isTopMost = this.state.currentPopup?.id === popup.id
           return (
-            <DialogStackContext.Provider key={popup.id} value={{ isTopMost }}>
+            <DialogStackContext.Provider
+              key={popup.id}
+              value={{
+                isTopMost,
+                registerDialogElement:
+                  index === 0 ? this.onPopupTransitionDialogRef : undefined,
+              }}
+            >
               {this.popupContent(popup, isTopMost)}
             </DialogStackContext.Provider>
           )
@@ -763,13 +773,21 @@ export class App extends React.Component<IAppProps, IAppState> {
 
   private onQuitAndInstall = () => updateStore.quitAndInstallUpdate()
 
+  private onPopupTransitionDialogRef = (dialog: HTMLDialogElement | null) => {
+    this.popupTransitionNodeRef.current = dialog
+  }
+
   private renderPopups() {
     const popupContent = this.allPopupContent()
 
     return (
       <TransitionGroup>
         {popupContent && (
-          <CSSTransition classNames="modal" timeout={dialogTransitionTimeout}>
+          <CSSTransition
+            classNames="modal"
+            timeout={dialogTransitionTimeout}
+            nodeRef={this.popupTransitionNodeRef}
+          >
             {popupContent}
           </CSSTransition>
         )}

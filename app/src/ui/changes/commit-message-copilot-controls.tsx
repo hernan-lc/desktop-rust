@@ -86,6 +86,7 @@ export function renderCopilotCommitPanel(
   props: ICommitMessageProps,
   isCopilotCommitMode: boolean,
   assistedOptionsRef: React.RefObject<HTMLDivElement | null>,
+  panelContainerRef: React.RefObject<HTMLDivElement | null>,
   commitOptionsButton: React.JSX.Element
 ) {
   const { filesSelected, isCreatingCopilotAssistedCommits, allowEmptyCommit } =
@@ -98,9 +99,11 @@ export function renderCopilotCommitPanel(
       classNames="copilot-commit-panel-transition"
       mountOnEnter={true}
       unmountOnExit={true}
+      nodeRef={panelContainerRef}
     >
       <div
         className="copilot-commit-panel-container"
+        ref={panelContainerRef}
         aria-hidden={isCopilotCommitMode ? undefined : true}
         inert={!isCopilotCommitMode || undefined}
       >

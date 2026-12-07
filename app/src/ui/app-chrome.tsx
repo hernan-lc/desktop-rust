@@ -1,7 +1,7 @@
 import * as React from 'react'
 import {
   TransitionGroup,
-  CSSTransition,
+  CSSTransitionWithWrapper,
 } from './lib/react-transition-group-compat'
 import { FoldoutType } from '../lib/app-state'
 import { assertNever } from '../lib/fatal-error'
@@ -163,9 +163,12 @@ export function renderAppBanner(app: AppRenderHost): React.JSX.Element | null {
     <div role="alert" aria-atomic="false">
       <TransitionGroup>
         {banner && (
-          <CSSTransition classNames="banner" timeout={bannerTransitionTimeout}>
+          <CSSTransitionWithWrapper
+            classNames="banner"
+            timeout={bannerTransitionTimeout}
+          >
             {banner}
-          </CSSTransition>
+          </CSSTransitionWithWrapper>
         )}
       </TransitionGroup>
     </div>
