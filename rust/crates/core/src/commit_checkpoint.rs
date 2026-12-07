@@ -842,6 +842,7 @@ impl Repository {
         no_verify: bool,
         sign_off: bool,
         allow_large_files: bool,
+        interactive_hook_decision: bool,
     ) -> Result<Value> {
         anyhow::ensure!(
             !message.trim().is_empty() && !message.contains('\0') && message.len() <= 1024 * 1024,
@@ -942,7 +943,28 @@ impl Repository {
         private_index_cleanup.retain = true;
         guard.retain_for_recovery();
         write_checkpoint(&base, &record)?;
+        #[cfg(unix)]
+        let proxy = if interactive_hook_decision && !no_verify {
+            let environment = std::collections::BTreeMap::new();
+            let hooks = self.resolve_hooks_path(&environment).await?;
+            let shell = self
+                .run_with_environment(&args(&["var", "GIT_SHELL_PATH"]), &environment)
+                .await?;
+            anyhow::ensure!(shell.code == 0, "Cannot resolve Git shell");
+            let shell = shell.stdout.strip_suffix(b"\n").unwrap_or(&shell.stdout);
+            crate::hook_proxy::HookProxy::create_for(
+                &hooks,
+                shell,
+                &["pre-commit", "prepare-commit-msg", "commit-msg"],
+            )?
+        } else {
+            None
+        };
         let mut command = guard.configuration().to_vec();
+        #[cfg(unix)]
+        if let Some(proxy) = &proxy {
+            command.extend(proxy.configuration());
+        }
         command.extend(args(&["commit", "-F", "-"]));
         if request.amend_head.is_some() {
             command.push("--amend".into());
@@ -962,6 +984,8 @@ impl Repository {
             message.into_bytes(),
             &private_index,
             Some(id),
+            #[cfg(unix)]
+            proxy,
         )
         .await
         .with_context(|| format!("Commit checkpoint {id} requires inspection"))?;

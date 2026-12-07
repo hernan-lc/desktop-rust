@@ -91,6 +91,7 @@ impl Repository {
                 no_verify,
                 sign_off,
                 allow_large_files,
+                interactive_hook_decision,
             } => {
                 return self
                     .publish_selected_checkpoint(
@@ -99,6 +100,7 @@ impl Repository {
                         no_verify,
                         sign_off,
                         allow_large_files,
+                        interactive_hook_decision,
                     )
                     .await;
             }

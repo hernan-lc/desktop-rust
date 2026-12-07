@@ -1120,6 +1120,8 @@ pub enum Operation {
         sign_off: bool,
         #[serde(default)]
         allow_large_files: bool,
+        #[serde(default)]
+        interactive_hook_decision: bool,
     },
     ListCommitCheckpoints,
     InspectCommitCheckpoint {

@@ -312,7 +312,7 @@ index 9c2e060..5323042 100644
    play() {
      if (this.media.paused) {
 diff --git a/js/src/renderer.js b/js/src/renderer.js
-index 3634664..a1941e5 100644
+index 3634664..7be118b 100644
 --- a/js/src/renderer.js
 +++ b/js/src/renderer.js
 @@ -243,9 +243,9 @@ const escapeText = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace
@@ -410,7 +410,19 @@ index 3634664..a1941e5 100644
    },
    // Real listeners: libraries dispatch their own events on nodes (Radix "pointer down outside").
    addEventListener(type, listener, options) {
-@@ -464,7 +487,7 @@ const HostNode = {
+@@ -376,6 +399,11 @@ const HostNode = {
+     if (list) this.listeners[type] = list.filter((l) => l.listener !== listener || l.capture !== capture);
+   },
+   dispatchEvent(event) {
++    // react-dom libraries sometimes synthesize a form submit directly as a
++    // non-bubbling compatibility event. Browser delegation still reaches the
++    // form's React submit handler for that pattern, so mirror it before the
++    // DOM propagation shortcut below.
++    if (event?.type === "submit" && this.tag === "form") this.fireSubmit?.(event.defaultPrevented);
+     propagate(event, this);
+     return !event.defaultPrevented;
+   },
+@@ -464,7 +492,7 @@ const HostNode = {
      return this.children.at(-1) ?? null;
    },
    get localName() {
@@ -419,7 +431,7 @@ index 3634664..a1941e5 100644
    },
    // Reflected attributes, as the DOM's IDL properties are.
    get id() {
-@@ -493,7 +516,7 @@ const HostNode = {
+@@ -493,7 +521,7 @@ const HostNode = {
    },
    get tabIndex() {
      const v = parseInt(this.getAttribute("tabindex"));
@@ -428,7 +440,7 @@ index 3634664..a1941e5 100644
    },
    set tabIndex(v) {
      this.setAttribute("tabindex", v);
-@@ -505,7 +528,7 @@ const HostNode = {
+@@ -505,7 +533,7 @@ const HostNode = {
      this.textContent = text;
    },
    get children() {
@@ -437,7 +449,7 @@ index 3634664..a1941e5 100644
    },
    get firstChild() {
      return this.kids?.[0] ?? null;
-@@ -530,7 +553,7 @@ const HostNode = {
+@@ -530,7 +558,7 @@ const HostNode = {
      if (text != null && text !== "") this.appendChild(this.dom.createText(String(text)));
    },
    get innerHTML() {
@@ -446,7 +458,7 @@ index 3634664..a1941e5 100644
    },
    get outerHTML() {
      return serialize(this);
-@@ -544,7 +567,7 @@ const HostNode = {
+@@ -544,7 +572,7 @@ const HostNode = {
      const t = this.dom.createElement(this.svg ? "g" : "template", this.svg);
      t.innerHTML = markup;
      const frag = this.dom.createFragment();
@@ -455,7 +467,7 @@ index 3634664..a1941e5 100644
      this.insertAdjacentElement(where, frag);
    },
    insertAdjacentText(where, text) {
-@@ -552,7 +575,7 @@ const HostNode = {
+@@ -552,7 +580,7 @@ const HostNode = {
    },
    set innerHTML(markup) {
      // A <template>'s markup goes to its `content`, exactly: Solid and Vue clone from it and walk it.
@@ -464,7 +476,7 @@ index 3634664..a1941e5 100644
      const into = template ? this.content : this;
      // On a React node this only clears what libraries added (jsVectorMap empties its container
      // before drawing again); React's own children stay.
-@@ -570,7 +593,7 @@ const HostNode = {
+@@ -570,7 +598,7 @@ const HostNode = {
      for (const n of parseMarkup(String(markup ?? ""), template)) into.appendChild(build(n, this.svg));
    },
    get content() {
@@ -473,7 +485,7 @@ index 3634664..a1941e5 100644
    },
    get className() {
      return this.getAttribute("class") ?? "";
-@@ -605,12 +628,16 @@ const HostNode = {
+@@ -605,12 +633,16 @@ const HostNode = {
      return this.insertBefore(el, null);
    },
    insertBefore(el, before) {
@@ -492,7 +504,7 @@ index 3634664..a1941e5 100644
      return el;
    },
    replaceChild(next, old) {
-@@ -636,7 +663,7 @@ const HostNode = {
+@@ -636,7 +668,7 @@ const HostNode = {
    ...CHILD_NODE,
    cloneNode(deep = false) {
      if (!this.imperative) return this;
@@ -501,7 +513,7 @@ index 3634664..a1941e5 100644
      for (const [k, v] of Object.entries(this.props)) if (typeof v === "string") copy.setAttribute(k === "className" ? "class" : k, v);
      copy.style.cssText = this.style.cssText;
      if (deep) for (const k of this.kids ?? []) copy.appendChild(k.cloneNode(true));
-@@ -646,7 +673,7 @@ const HostNode = {
+@@ -646,7 +678,7 @@ const HostNode = {
      return parseSelector(selector).some((complex) => matchComplex(this, complex));
    },
    closest(selector) {
@@ -510,7 +522,7 @@ index 3634664..a1941e5 100644
      return null;
    },
    querySelector(selector) {
-@@ -657,7 +684,7 @@ const HostNode = {
+@@ -657,7 +689,7 @@ const HostNode = {
      const out = [];
      const walk = (n) => {
        for (const k of n.kids ?? []) {
@@ -519,7 +531,7 @@ index 3634664..a1941e5 100644
          if (list.some((complex) => matchComplex(k, complex))) out.push(k);
          walk(k);
        }
-@@ -717,7 +744,7 @@ const HostNode = {
+@@ -717,7 +749,7 @@ const HostNode = {
      this.dom.touch(this);
    },
    get namespaceURI() {
@@ -528,7 +540,7 @@ index 3634664..a1941e5 100644
    },
    // SVG geometry from attributes (ApexCharts sizes labels with a hidden <text>'s box).
    getBBox() {
-@@ -737,7 +764,7 @@ const HostNode = {
+@@ -737,7 +769,7 @@ const HostNode = {
    },
    getBoundingClientRect() {
      // Inside an <svg> (drawn as one image) a box comes from its attributes, placed in the svg's.
@@ -537,7 +549,7 @@ index 3634664..a1941e5 100644
      if (svg) {
        const at = svg.getBoundingClientRect();
        const [k, ox, oy] = viewBoxScale(svg, at);
-@@ -747,11 +774,14 @@ const HostNode = {
+@@ -747,11 +779,14 @@ const HostNode = {
      return domRect(this.rect && !this.dom?.stylesPending() ? this.rect : this.laidOut());
    },
    closestSvg() {
@@ -554,7 +566,7 @@ index 3634664..a1941e5 100644
    },
    get offsetWidth() {
      return this.laidOut().width ?? 0;
-@@ -946,7 +976,7 @@ function parseCompound(text) {
+@@ -946,7 +981,7 @@ function parseCompound(text) {
    const re = new RegExp(COMPOUND);
    for (let m; re.lastIndex < text.length && (m = re.exec(text)); ) {
      const [, tag, id, cls, attr, v1, v2, v3, not, child] = m.map((v, i) => (i >= 2 && i <= 4 ? unescape(v) : v));
@@ -563,7 +575,7 @@ index 3634664..a1941e5 100644
      else if (id) tests.push((n) => n.getAttribute("id") === id);
      else if (cls) tests.push((n) => String(n.props.className ?? "").split(/\s+/).includes(cls));
      else if (attr) {
-@@ -974,7 +1004,7 @@ function parseCompound(text) {
+@@ -974,7 +1009,7 @@ function parseCompound(text) {
  function matchComplex(node, steps, i = steps.length - 1) {
    if (!steps[i]?.test(node)) return false;
    if (i === 0) return true;
@@ -572,7 +584,7 @@ index 3634664..a1941e5 100644
    const before = (n) => {
      const kin = n.parent?.children ?? [];
      return kin.slice(0, kin.indexOf(n)).reverse();
-@@ -998,18 +1028,18 @@ const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSett
+@@ -998,18 +1033,18 @@ const NOT_INPUT = new Set(["frame", "resize", "scroll", "benchQuery", "benchSett
  // Host-drawn text fields, which report their own keys.
  const FIELDS = new Set(["input", "textarea", "select"]);
  const INTERACTIVE = new Set(["a", "button", "input", "select", "textarea"]);
@@ -596,7 +608,7 @@ index 3634664..a1941e5 100644
  const BOOLEAN = new Set(["checked", "disabled"]);
  // A boolean prop or attribute is on: React's `true`, or a script's `disabled=""`.
  const on = (v) => v === "" || Boolean(v);
-@@ -1037,6 +1067,9 @@ const TextNode = {
+@@ -1037,6 +1072,9 @@ const TextNode = {
    set nodeValue(text) {
      this.data = text;
    },
@@ -606,7 +618,20 @@ index 3634664..a1941e5 100644
    get parentNode() {
      return this.parent;
    },
-@@ -1247,14 +1280,14 @@ export function createRenderer(send, sheets) {
+@@ -1206,6 +1244,12 @@ export function createRenderer(send, sheets) {
+   // The node holding pointer capture (`setPointerCapture`), until the release.
+   let captured = null;
+   const instances = new Map();
++  const ownerForm = (source) => {
++    const id = source.props?.form;
++    if (id) return [...instances.values()].find((i) => i.tag === "form" && i.props?.id === id) ?? null;
++    for (let n = source.parent; n; n = n.parent) if (n.tag === "form") return n;
++    return null;
++  };
+   // Nodes whose `style` JS wrote since the last flush.
+   const restyled = new Set();
+   // Canvases drawn on in this task.
+@@ -1247,14 +1291,14 @@ export function createRenderer(send, sheets) {
          });
        }
        const name = n.getAttribute("name");
@@ -623,7 +648,7 @@ index 3634664..a1941e5 100644
        (inside.find((k) => k.props.autoFocus || k.hasAttribute("autofocus")) ?? inside.find(focusable) ?? n).focus();
      },
      dialogClosed(n) {
-@@ -1326,9 +1359,9 @@ export function createRenderer(send, sheets) {
+@@ -1326,9 +1370,9 @@ export function createRenderer(send, sheets) {
      insert(parent, child, before) {
        before?.parent === parent ? insert(parent, child, before) : append(parent, child);
        // A drawing JS hit-tests needs its place on screen; and its listeners may come along.
@@ -635,7 +660,7 @@ index 3634664..a1941e5 100644
            n.drawing = true;
            restyled.add(n);
          }
-@@ -1363,12 +1396,12 @@ export function createRenderer(send, sheets) {
+@@ -1363,15 +1407,17 @@ export function createRenderer(send, sheets) {
      },
      createElement(tag, svg = false) {
        const type = svg ? tag : tag.toLowerCase();
@@ -651,7 +676,12 @@ index 3634664..a1941e5 100644
            set: (v) => (typeof v === "boolean" ? (v ? inst.setAttribute(prop, "") : inst.removeAttribute(prop)) : inst.setAttribute(prop, v)),
          });
        }
-@@ -1479,7 +1512,7 @@ export function createRenderer(send, sheets) {
++      if (["button", "input", "select", "textarea"].includes(type)) Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
++      if (type === "form") inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
+       instances.set(inst.hid, inst);
+       inst.wired = wire(inst);
+       ops.push({ el: [inst.hid, type, inst.wired] });
+@@ -1479,7 +1525,7 @@ export function createRenderer(send, sheets) {
    }
    const kinds = { canvas: CanvasNode, video: MediaNode, audio: MediaNode, details: DetailsNode, dialog: DialogNode, img: ImageNode };
    for (const [type, api] of Object.entries(kinds)) kinds[type] = Object.create(Shared, Object.getOwnPropertyDescriptors(api));
@@ -660,7 +690,7 @@ index 3634664..a1941e5 100644
    // `el.classList.add("vaul-dragging")`: imperative class edits apply over React's `className`
    // until React sets a new one, as in a browser.
    function writableClassList(n) {
-@@ -1496,12 +1529,20 @@ export function createRenderer(send, sheets) {
+@@ -1496,12 +1542,20 @@ export function createRenderer(send, sheets) {
        if (!restyled.size) queueMicrotask(flushStyleWrites);
        restyled.add(n);
      };
@@ -681,7 +711,7 @@ index 3634664..a1941e5 100644
      };
    }
    function className(inst) {
-@@ -1559,8 +1600,8 @@ export function createRenderer(send, sheets) {
+@@ -1559,8 +1613,8 @@ export function createRenderer(send, sheets) {
      const { rects } = waitForHost();
      for (const [id, rect] of Object.entries(rects)) dispatch({ type: "resize", id: Number(id), rect, sync: true });
    }
@@ -692,7 +722,7 @@ index 3634664..a1941e5 100644
    instances.set(0, html).set(1, body);
    // `<body class>` from the app's index.html, which `gpuijs dev` passes on.
    for (const c of (process.env.GPUIJS_BODY_CLASS ?? "").split(/\s+/).filter(Boolean)) body.classList.add(c);
-@@ -1578,7 +1619,7 @@ export function createRenderer(send, sheets) {
+@@ -1578,7 +1632,7 @@ export function createRenderer(send, sheets) {
      }
      // An <svg> is one image to the host: it reports what its elements listen for, and JS finds
      // the element under the pointer (see `svgTarget`).
@@ -701,7 +731,7 @@ index 3634664..a1941e5 100644
      for (const n of listening) {
        if (!n.listeners && !n.delegated) continue;
        const handled = Object.entries(n.listeners ?? {}).filter(([, list]) => list.length);
-@@ -1586,14 +1627,19 @@ export function createRenderer(send, sheets) {
+@@ -1586,14 +1640,19 @@ export function createRenderer(send, sheets) {
        for (const [domType] of handled) {
          // Crossing into a drawing's elements fires over/out, which the host can't see: it
          // reports the moves over the drawing instead.
@@ -724,7 +754,7 @@ index 3634664..a1941e5 100644
      for (const [k, v] of Object.entries(props)) {
        if (v == null || typeof v === "function" || typeof v === "object") continue;
        // A false boolean attribute (`required={false}`) is absent, as react-dom leaves it.
-@@ -1618,9 +1664,9 @@ export function createRenderer(send, sheets) {
+@@ -1618,9 +1677,9 @@ export function createRenderer(send, sheets) {
      const editable = props.contentEditable ?? props.contenteditable;
      if (editable != null) out.attrs.contenteditable = String(editable);
      // The host matches `:checked` on it (`.radio:checked ~ .box`).
@@ -736,7 +766,7 @@ index 3634664..a1941e5 100644
        inst.wiredSrc = props.src;
        inst._image = inst._size = undefined;
        const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
-@@ -1629,11 +1675,11 @@ export function createRenderer(send, sheets) {
+@@ -1629,11 +1688,11 @@ export function createRenderer(send, sheets) {
      if (props.src != null) {
        out.src = assetPath(String(props.src));
        // Not downloaded yet: show it once it is. Media streams from the URL instead.
@@ -751,7 +781,7 @@ index 3634664..a1941e5 100644
      if (inst.isModal) out.modal = true;
      // Pointer-tracking code reads the element's rect on every move (Recharts' tooltip).
      if (inst.observers?.size || inst.measured || out.events.includes("mousemove")) out.measure = true;
-@@ -1648,7 +1694,7 @@ export function createRenderer(send, sheets) {
+@@ -1648,7 +1707,7 @@ export function createRenderer(send, sheets) {
    // A React-rendered <style> (shadcn's ChartStyle) styles the window like one in document.head,
    // while it is mounted.
    function syncStyle(inst) {
@@ -760,7 +790,7 @@ index 3634664..a1941e5 100644
      const { dangerouslySetInnerHTML: html, children } = inst.props;
      inst.sheet ??= sheets.createStyle();
      inst.sheet.textContent = html?.__html ?? (typeof children === "string" ? children : "");
-@@ -1752,10 +1798,10 @@ export function createRenderer(send, sheets) {
+@@ -1752,10 +1811,12 @@ export function createRenderer(send, sheets) {
      preparePortalMount() {},
  
      createInstance(type, props, _root, _context, fiber) {
@@ -771,10 +801,12 @@ index 3634664..a1941e5 100644
        // Only elements with a DOM `type` get the read-only accessor; it slows every other node.
 -      if (TYPED.has(type)) Object.defineProperty(inst, "type", { get: () => type, set() {}, enumerable: true });
 +      if (TYPED.has(type)) Object.defineProperty(inst, "type", { get: () => inst.props.type ?? (type === "input" ? "text" : type === "button" ? "submit" : undefined), set() {}, enumerable: true });
++      if (["button", "input", "select", "textarea"].includes(type)) Object.defineProperty(inst, "form", { get: () => ownerForm(inst), enumerable: true });
++      if (type === "form") inst.fireSubmit = (prevented) => fire(inst, "submit", {}, prevented);
        instances.set(inst.hid, inst);
        inst.wired = wire(inst);
        ops.push({ el: [inst.hid, type, inst.wired] });
-@@ -2066,7 +2112,7 @@ export function createRenderer(send, sheets) {
+@@ -2066,7 +2127,7 @@ export function createRenderer(send, sheets) {
          // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
          const { t, id, type, ...init } = msg;
          const dom = Object.assign(new Event(type, { bubbles: true, cancelable: true }), init);
@@ -783,7 +815,7 @@ index 3634664..a1941e5 100644
          if (!el) {
            propagate(dom, body);
            return void keyDefault(msg, dom.defaultPrevented);
-@@ -2087,7 +2133,7 @@ export function createRenderer(send, sheets) {
+@@ -2087,7 +2148,7 @@ export function createRenderer(send, sheets) {
        // up to `document`, all before any effect React runs for it (Radix registers outside-press
        // listeners after opening). Cancelling in capture cancels for React too: Radix Select ignores
        // the release of the press that opened it that way.
@@ -792,7 +824,7 @@ index 3634664..a1941e5 100644
        const dom = (types ?? []).map(([type, bubbles]) => newDomEvent(type, target, msg, bubbles));
        for (const e of dom) captureOutside(e);
        const event = fire(target, msg.type, msg, dom.some((e) => e.defaultPrevented));
-@@ -2104,7 +2150,7 @@ export function createRenderer(send, sheets) {
+@@ -2104,7 +2165,7 @@ export function createRenderer(send, sheets) {
    // The element under the pointer inside an <svg> at or below `node`: the host draws the svg as
    // one image and only knows its box, so the element is found by geometry. Null off any drawing.
    function svgTarget(node, x, y) {
@@ -801,7 +833,7 @@ index 3634664..a1941e5 100644
      for (const svg of svgs.reverse()) {
        // The pointer can reach a drawing that nothing measured yet (the listener is its container):
        // its box is asked for and reported by the next frame. Laying out on the spot would block
-@@ -2129,16 +2175,16 @@ export function createRenderer(send, sheets) {
+@@ -2129,16 +2190,16 @@ export function createRenderer(send, sheets) {
      flush();
      const chain = (n) => {
        const out = [];
@@ -821,7 +853,7 @@ index 3634664..a1941e5 100644
      if (prev) for (const type of ["pointerout", "mouseout"]) domEvent(type, prev, msg, true);
      for (const n of from.filter((n) => !to.includes(n))) {
        for (const type of ["pointerleave", "mouseleave"]) domEvent(type, n, msg, false);
-@@ -2247,14 +2293,14 @@ export function createRenderer(send, sheets) {
+@@ -2247,14 +2308,14 @@ export function createRenderer(send, sheets) {
    // A click's default actions for checkable inputs: one toggles itself, and a label clicks its
    // control (a radio hidden `sr-only` behind a styled dot) or focuses a text field.
    function activate(target) {
@@ -839,7 +871,7 @@ index 3634664..a1941e5 100644
          const id = n.props.htmlFor;
          const control = id != null ? [...instances.values()].find((i) => i.props?.id === id) : subtree(n).find(LABELABLE);
          if (control && checkable(control)) {
-@@ -2264,7 +2310,7 @@ export function createRenderer(send, sheets) {
+@@ -2264,7 +2325,7 @@ export function createRenderer(send, sheets) {
          return;
        }
        // A button or link inside a label is what was clicked.
@@ -848,7 +880,7 @@ index 3634664..a1941e5 100644
      }
    }
    function toggle(input) {
-@@ -2290,30 +2336,33 @@ export function createRenderer(send, sheets) {
+@@ -2290,30 +2351,33 @@ export function createRenderer(send, sheets) {
    // A key's default action once its listeners let it: Escape closes the topmost modal dialog.
    function keyDefault(msg, prevented) {
      if (prevented || editing.keydown(msg) || msg.key !== "Escape") return;
@@ -891,7 +923,7 @@ index 3634664..a1941e5 100644
  
    return {
 diff --git a/js/src/renderer.test.js b/js/src/renderer.test.js
-index 4783290..a850778 100644
+index 4783290..0aef73d 100644
 --- a/js/src/renderer.test.js
 +++ b/js/src/renderer.test.js
 @@ -103,10 +103,10 @@ test("a re-render with equal props sends nothing; a changed prop is sent", async
@@ -907,7 +939,19 @@ index 4783290..a850778 100644
  });
  
  test("click bubbles to ancestors until stopPropagation", async () => {
-@@ -275,10 +275,10 @@ test("host nodes answer querySelectorAll, matches and closest", async () => {
+@@ -223,6 +223,11 @@ test("submit buttons and Enter submit their form", async () => {
+   r.dispatch({ t: "event", type: "keydown", key: "a", id: input.hid });
+   r.dispatch({ t: "event", type: "click", id: button.parent.kids[2].hid });
+   expect(submits).toEqual(["form", "form", "form", "plain"]);
++  expect(button.form).toBe(button.parent);
++  expect(input.form).toBe(button.parent);
++  expect(outside.form).toBe(button.parent);
++  button.parent.dispatchEvent(new Event("submit"));
++  expect(submits).toEqual(["form", "form", "form", "plain", "form"]);
+ });
+ 
+ test("submit buttons without handlers still ask the host for clicks", async () => {
+@@ -275,10 +280,10 @@ test("host nodes answer querySelectorAll, matches and closest", async () => {
    expect(root.querySelector("div.g.x > div")).toBe(item);
    expect(root.querySelector("[cmdk-root] > [cmdk-item]")).toBe(root.children[1]); // not the nested one
    expect(root.querySelector("[cmdk-group] + [cmdk-item]")).toBe(root.children[1]);
@@ -920,7 +964,7 @@ index 4783290..a850778 100644
    expect(item.matches("#one")).toBe(true);
    expect(item.closest("[cmdk-root]")).toBe(root);
  });
-@@ -383,7 +383,7 @@ test("DOM listeners on elements get pointer events with coordinates, and make th
+@@ -383,7 +388,7 @@ test("DOM listeners on elements get pointer events with coordinates, and make th
    inner.addEventListener("pointerleave", (e) => seen.push(`leave ${e.clientX},${e.clientY} ${e.currentTarget === inner}`));
    outer.addEventListener("pointerout", (e) => seen.push(`out@outer target=${e.target === inner}`));
    outer.addEventListener("pointerleave", () => seen.push("leave@outer (must not bubble)"));
@@ -929,7 +973,7 @@ index 4783290..a850778 100644
    expect(wired(inner.hid)).toEqual(["mouseleave"]);
    expect(wired(outer.hid)).toEqual(["mouseleave"]);
    r.dispatch({ t: "event", type: "mouseleave", id: inner.hid, clientX: 12, clientY: 34 });
-@@ -613,6 +613,24 @@ test("svg elements keep their tag's case in nodeName, html ones are uppercased",
+@@ -613,6 +618,24 @@ test("svg elements keep their tag's case in nodeName, html ones are uppercased",
    expect(r.createElement("div").nodeName).toBe("DIV");
  });
  
@@ -954,7 +998,7 @@ index 4783290..a850778 100644
  test("library-built DOM reaches the host once attached, and detaches without being freed", async () => {
    let box;
    const { r, sent } = setup(h("div", { ref: (n) => (box = n) }));
-@@ -663,9 +681,9 @@ test("pointer events over a library-built <svg> reach the element under the poin
+@@ -663,9 +686,9 @@ test("pointer events over a library-built <svg> reach the element under the poin
    // jsVectorMap delegates from its container: `e.target.matches(".jvm-element")`.
    box.addEventListener("mouseover", (e) => seen.push(`over ${e.target.getAttribute("class")}`));
    box.addEventListener("mouseout", (e) => seen.push(`out ${e.target.getAttribute("class")}`));
@@ -966,7 +1010,7 @@ index 4783290..a850778 100644
    expect(wired(box.hid).events).toContain("mousemove");
    expect(wired(svg.hid).measure).toBe(true);
    r.dispatch({ t: "event", type: "resize", id: svg.hid, rect: { x: 100, y: 100, width: 50, height: 20 } });
-@@ -688,7 +706,7 @@ test("the pointer over a container measures an <svg> nothing measured yet", asyn
+@@ -688,7 +711,7 @@ test("the pointer over a container measures an <svg> nothing measured yet", asyn
      h("div", { ref: (n) => (box = n), onMouseMove() {} }, h("svg", { ref: (n) => (svg = n), viewBox: "0 0 50 20" }, h("rect", { width: 10, height: 10, onPointerEnter: () => entered.push("slice") }))),
    );
    await tick();

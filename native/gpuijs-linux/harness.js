@@ -211,6 +211,31 @@ if (process.env.GPUIJS_AUTOPILOT_REPO) {
           textLength: text.length,
         })
       )
+      if (process.env.GPUIJS_HOOK_IGNORE) {
+        const dialog = await waitFor(
+          () => document.querySelector('#hook-failed-dialog'),
+          'interactive hook failure dialog'
+        )
+        const ignore = await waitFor(
+          () =>
+            [...dialog.querySelectorAll('button')].find(button =>
+              button.textContent?.includes('Ignore and Continue')
+            ),
+          'ignore hook button'
+        )
+        ignore.click()
+        await sleep(5000)
+        console.log(
+          '[harness] hook ignore validation',
+          JSON.stringify({
+            clicked: true,
+            hookDialogOpen: Boolean(document.querySelector('#hook-failed-dialog')),
+            genericError: document.body.textContent?.includes(
+              'Commit outcome may be uncertain'
+            ),
+          })
+        )
+      }
     }
     if (process.env.GPUIJS_DEBUG_MENU) {
       await sleep(1000)

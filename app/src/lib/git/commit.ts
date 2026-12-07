@@ -92,6 +92,11 @@ export async function createCommit(
             )
           )
         },
+        onHookFailure:
+          options?.onHookFailure === undefined
+            ? undefined
+            : (hookName, output) =>
+                options.onHookFailure!(hookName, Buffer.from(output)),
         onOutput: output => {
           const chunk = Buffer.from(output.bytes)
           if (bufferedBytes + chunk.length <= 256 * 1024) {
@@ -106,7 +111,7 @@ export async function createCommit(
   } catch (error) {
     if (failedHook !== undefined) {
       throw new Error(
-        `The ${failedHook} hook failed. Inspect commit checkpoint ${checkpoint} before retrying. Ignoring an individual failed hook is not supported by the native backend.`,
+        `The ${failedHook} hook failed. Inspect commit checkpoint ${checkpoint} before retrying.`,
         { cause: error }
       )
     }

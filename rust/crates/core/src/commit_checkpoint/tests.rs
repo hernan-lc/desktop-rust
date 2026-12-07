@@ -110,7 +110,7 @@ async fn publication_requires_explicit_consent_for_oversized_blob() {
         .unwrap();
     let id = checkpoint["id"].as_str().unwrap();
     let error = repo
-        .publish_selected_checkpoint(id, "message\n".into(), false, false, false)
+        .publish_selected_checkpoint(id, "message\n".into(), false, false, false, false)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("explicit confirmation"));
@@ -120,7 +120,7 @@ async fn publication_requires_explicit_consent_for_oversized_blob() {
         "prepared"
     );
     let result = repo
-        .publish_selected_checkpoint(id, "message\n".into(), false, false, true)
+        .publish_selected_checkpoint(id, "message\n".into(), false, false, true, false)
         .await;
     match result {
         Ok(result) => assert_eq!(result["state"], "complete"),
@@ -186,7 +186,7 @@ async fn publication_does_not_install_index_when_head_is_locked_after_commit() {
     fs::write(&hook, "#!/bin/sh\n: > .git/HEAD.lock\n").unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
     let failure = repo
-        .publish_selected_checkpoint(id, "message\n".into(), false, false, false)
+        .publish_selected_checkpoint(id, "message\n".into(), false, false, false, false)
         .await
         .unwrap_err();
     if failure.to_string().contains("does not support") {
@@ -308,7 +308,7 @@ async fn private_publication_journals_failures_and_installs_reviewed_index() {
     .unwrap();
     fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
     let failure = repo
-        .publish_selected_checkpoint(first_id, "message\n".into(), false, false, false)
+        .publish_selected_checkpoint(first_id, "message\n".into(), false, false, false, false)
         .await
         .unwrap_err();
     if failure.to_string().contains("does not support") {
@@ -393,7 +393,7 @@ async fn private_publication_journals_failures_and_installs_reviewed_index() {
         .unwrap();
     let id = second["id"].as_str().unwrap();
     let result = repo
-        .publish_selected_checkpoint(id, "message\n".into(), false, false, false)
+        .publish_selected_checkpoint(id, "message\n".into(), false, false, false, false)
         .await
         .unwrap();
     assert_eq!(result["state"], "complete");

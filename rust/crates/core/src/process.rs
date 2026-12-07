@@ -634,6 +634,7 @@ pub(crate) async fn run_commit_with_index(
     input: Vec<u8>,
     index: &Path,
     checkpoint: Option<&str>,
+    #[cfg(unix)] mut proxy: Option<crate::hook_proxy::HookProxy>,
 ) -> Result<RawOutput> {
     #[cfg(unix)]
     let mut command = git_native_paths(Some(index));
@@ -673,7 +674,15 @@ pub(crate) async fn run_commit_with_index(
                 emit_clone_progress: false,
                 extra_redactions: Vec::new(),
             });
-    let result = Box::pin(run_command_inner(
+    #[cfg(unix)]
+    let proxy_args = proxy.as_ref().map(|proxy| {
+        let mut proxied = proxy.configuration();
+        proxied.extend_from_slice(args);
+        proxied
+    });
+    #[cfg(unix)]
+    let args = proxy_args.as_deref().unwrap_or(args);
+    let work = Box::pin(run_command_inner(
         path,
         command,
         args,
@@ -683,8 +692,23 @@ pub(crate) async fn run_commit_with_index(
         None,
         None,
         live,
-    ))
-    .await;
+    ));
+    #[cfg(unix)]
+    let result = if let Some(proxy) = proxy.as_mut() {
+        let decisions = async {
+            loop {
+                proxy.decide().await?;
+            }
+        };
+        tokio::select! {
+            result = work => result,
+            error = decisions => error,
+        }
+    } else {
+        work.await
+    };
+    #[cfg(not(unix))]
+    let result = work.await;
     #[cfg(unix)]
     if let Some(trace) = trace {
         trace.finish().await;

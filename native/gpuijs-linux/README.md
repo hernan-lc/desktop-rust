@@ -15,6 +15,7 @@ The experiment now reaches a working Linux-native prototype of the core local re
 - the loopback application-menu shim renders File/Edit/View/Repository/Branch/Help in-app, menu items execute renderer menu events, and keyboard accelerators including Ctrl+N, Ctrl+2 and Ctrl+Shift+N execute their menu actions;
 - Create Repository loads bundled gitignore templates and licenses, accepts native path defaults, opens a real KDialog/Zenity directory picker, and successfully creates and opens a real initialized repository;
 - xterm loads, writes and renders readable terminal text with correct Linux monospace measurement; multiline hook output including an ANSI-colored failure line reaches the xterm DOM renderer;
+- interactive hook failure recovery works end-to-end: the backend proxies pre-commit/commit-msg decisions, the Hook Failed dialog renders terminal output, Ignore and Continue resumes the hook, and the commit is created;
 - complex mixed diffs render with syntax highlighting, collapsed hunks and mouse-wheel scrolling (`complex-diff.png`, `complex-diff-scrolled.png`);
 - native window state/control integration covers minimize/maximize/restore/close/focus and F11 fullscreen through gpuijs's Electron-like window API;
 - the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket.
@@ -45,6 +46,7 @@ This demonstrates that Linux-only migration is much further along than a visual 
 - local public asset resolution for worker scripts, enabling the diff syntax highlighter;
 - runtime-injected `<style>` elements, selection APIs, native checkbox/radio styling and Linux monospace font resolution;
 - native input undo/redo stacks with Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y;
+- form-control `.form` ownership and React handling for library-synthesized non-bubbling submit events, fixing destructive dialog buttons;
 - inherited `accent-color` for checkbox/radio/range/progress controls;
 - enough `direction` support for the app's RTL line-number ellipsis pattern: single-line ellipsis truncation can start at the left. Full bidirectional text layout remains outside gpui's current text engine.
 
@@ -53,7 +55,7 @@ The gpuijs JavaScript suite passes locally after these changes: 93 passed, 2 ski
 ## Remaining blockers and risks
 
 - **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
-- **xterm output rendering is validated in a real hook flow.** A slow failing `pre-commit` hook streams multiline/ANSI output through the native backend and the xterm DOM renderer displays it. Interactive terminal input and WebGL rendering remain unvalidated. Ignoring an individual failed hook is still unsupported by the native selected-commit backend; this is the largest remaining backend workflow gap.
+- **xterm output rendering is validated in a real hook flow.** A slow failing `pre-commit` hook streams multiline/ANSI output through the native backend and the xterm DOM renderer displays it. Interactive hook decisions are now validated end-to-end, including Ignore and Continue creating the commit. Interactive terminal input and WebGL rendering remain unvalidated.
 - **Editor validation is partial.** Native input typing, selection, clipboard and undo/redo are validated in commit fields; complex diff scrolling/rendering is validated. Side-by-side diff mode, partial line selection and full CodeMirror editor behavior remain unvalidated.
 - **Native shell APIs remain incomplete**: window state/control and F11 fullscreen now work, but external-editor integration, page zoom, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.
 - **CSS gaps remain small but real**: ordinary desktop-rust CSS now parses without gpuijs unsupported-property warnings, but `direction` is not full bidirectional layout support.
