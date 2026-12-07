@@ -113,6 +113,16 @@ document.body.appendChild(container)
 if (process.env.GPUIJS_SIDE_BY_SIDE) {
   localStorage.setItem('show-side-by-side-diff', 'true')
 }
+if (process.env.GPUIJS_CUSTOM_EDITOR) {
+  localStorage.setItem('use-custom-editor', '1')
+  localStorage.setItem(
+    'custom-editor',
+    JSON.stringify({
+      path: process.env.GPUIJS_CUSTOM_EDITOR,
+      arguments: '%TARGET_PATH%',
+    })
+  )
+}
 
 await import(moduleAt(dist, entry))
 
