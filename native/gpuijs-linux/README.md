@@ -22,7 +22,8 @@ The experiment now reaches a working Linux-native prototype of the core local re
 - local remote workflows work end-to-end against a bare file remote: initial branch publication/push, fetch with behind-count UI, pull, and cloning through the Clone Repository URL flow all completed;
 - custom external-editor integration works: the Open in External Editor accelerator launched a configured executable with the repository path;
 - side-by-side diffs render and line-level inclusion checkboxes toggle correctly in a real complex TypeScript diff;
-- the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket.
+- the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket;
+- IndexedDB is persistent SQLite-backed storage in gpuijs, not an in-memory shim; desktop-rust created its real `Database` and `StatsDatabase` schemas and repository/stat records survived process boundaries in validation.
 
 Evidence:
 
@@ -63,7 +64,7 @@ The gpuijs JavaScript suite passes locally after these changes: 93 passed, 2 ski
 
 ## Remaining blockers and risks
 
-- **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
+- **IndexedDB is implemented through SQLite-backed persistent storage.** The implementation uses fake-indexeddb's specification behavior with committed transactions written through to SQLite. The whole database is hydrated into memory when opened, so very large stores still have startup/memory cost.
 - **xterm output rendering is validated in a real hook flow.** A slow failing `pre-commit` hook streams multiline/ANSI output through the native backend and the xterm DOM renderer displays it. Interactive hook decisions are now validated end-to-end, including Ignore and Continue creating the commit. Interactive terminal input and WebGL rendering remain unvalidated.
 - **Editor validation is partial.** Native input typing, selection, clipboard and undo/redo are validated in commit fields; complex diff scrolling/rendering, side-by-side mode and partial line inclusion toggles are validated. Full CodeMirror editor behavior remains unvalidated.
 - **Native shell APIs remain incomplete**: window state/control and F11 fullscreen now work, and repository changes are detected through backend polling snapshots rather than inotify-level file watching; page zoom, native confirmation/error dialogs, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.

@@ -18,6 +18,10 @@ if (css) process.env.GPUIJS_CSS ??= path.join(dist, css)
 process.env.GPUIJS_PUBLIC ??= dist
 process.env.GPUIJS_APP_NAME ??= 'GitHub Desktop'
 
+process.env.GPUIJS_DATA_DIR ??= path.join(
+  process.env.HOME ?? '/tmp',
+  '.local/share/gpuijs-desktop'
+)
 await import(moduleAt(gpuijsRepo, 'js/src/env.js'))
 if (process.env.GPUIJS_DEBUG_LISTENERS) {
   const add = document.addEventListener.bind(document)
@@ -26,7 +30,6 @@ if (process.env.GPUIJS_DEBUG_LISTENERS) {
     return add(type, listener, options)
   }
 }
-await import('fake-indexeddb/auto')
 const { Window } = await import(moduleAt(gpuijsRepo, 'js/src/index.js'))
 
 location.href = `http://127.0.0.1:9418/#token=${process.env.GPUIJS_DESKTOP_TOKEN ?? ''}`
