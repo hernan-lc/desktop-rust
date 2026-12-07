@@ -40,6 +40,8 @@ export async function pull(
     ) => Promise<'abort' | 'ignore'>
     onTerminalOutputAvailable?: TerminalOutputCallback
     noVerify?: boolean
+    /** Move initialized submodules aside when upstream replaces them with files. */
+    moveSubmodulesAside?: boolean
   }
 ): Promise<void> {
   // Git pull forwards the remote name to its child git fetch without a `--`
@@ -141,6 +143,9 @@ export async function pull(
             no_verify: options?.noVerify ?? false,
             report_progress: needsStreaming,
             require_hook_callbacks: false,
+            ...(options?.moveSubmodulesAside === true
+              ? { move_submodules_aside: true }
+              : {}),
             ...(repository.gitHubRepository?.owner.login === undefined
               ? {}
               : {
@@ -236,6 +241,9 @@ export async function pull(
                 kind === null
                   ? description
                   : (getDescriptionForError(kind, '') ?? description),
+              ...(failure.submoduleTransitions === undefined
+                ? {}
+                : { submoduleTransitions: failure.submoduleTransitions }),
             },
             ['pull', '--', remote.name],
             ''

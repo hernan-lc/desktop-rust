@@ -456,6 +456,7 @@ export class BackendClient {
       readonly require_hook_callbacks: boolean
       readonly expected_saml_owner?: string
       readonly proxy?: RemoteProxy
+      readonly move_submodules_aside?: boolean
     },
     onProgress?: (chunk: FetchProgressChunk) => void,
     onReviewed?: () => void

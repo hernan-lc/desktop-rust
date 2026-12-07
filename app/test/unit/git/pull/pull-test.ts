@@ -1,9 +1,12 @@
 import { describe, it, type TestContext } from 'vitest'
 import assert from 'node:assert'
 import * as Path from 'path'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { setupEmptyRepository } from '../../../helpers/repositories'
 import { pull } from '../../../helpers/pull'
 import { IRemote } from '../../../../src/models/remote'
+import { GitError } from '../../../../src/lib/git/core'
+import { GitErrorKind } from '../../../../src/lib/git/error-kind'
 import { exec } from '../../../helpers/host-git-exec'
 import { Repository } from '../../../../src/models/repository'
 import {
@@ -103,6 +106,76 @@ describe('git/pull', () => {
         finalCommitCount,
         3,
         'Submodule should now have 3 commits after update'
+      )
+    })
+
+    it('moves an initialized submodule aside when upstream replaces it with files', async t => {
+      const { parent } = await setupRepositoryWithSubmodule(t)
+      const cloned = await cloneRepository(t, parent)
+
+      await exec(
+        ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init'],
+        cloned.path
+      )
+      await writeFile(
+        Path.join(cloned.path, 'test-submodule', 'untracked.txt'),
+        'preserve me\n'
+      )
+
+      await exec(['rm', '-q', 'test-submodule'], parent.path)
+      await exec(['rm', '-q', '-f', '.gitmodules'], parent.path)
+      await mkdir(Path.join(parent.path, 'test-submodule'))
+      await writeFile(
+        Path.join(parent.path, 'test-submodule', 'submodule-file.txt'),
+        'vendored replacement\n'
+      )
+      await exec(['add', 'test-submodule/submodule-file.txt'], parent.path)
+      await exec(
+        ['commit', '-m', 'Replace submodule with vendored files'],
+        parent.path
+      )
+
+      const remote: IRemote = {
+        name: 'origin',
+        url: parent.path,
+      }
+
+      let failure: GitError | undefined
+      try {
+        await pull(cloned, remote, undefined)
+      } catch (error) {
+        failure = error as GitError
+      }
+      if (!(failure instanceof GitError)) {
+        assert.fail(
+          `expected GitError, got ${Object.prototype.toString.call(failure)}: ${String(failure)}`
+        )
+      }
+      assert.equal(
+        failure.result.gitError,
+        GitErrorKind.LocalChangesOverwritten
+      )
+      assert.deepEqual(failure.result.submoduleTransitions, ['test-submodule'])
+
+      await pull(cloned, remote, { moveSubmodulesAside: true })
+
+      assert.equal(
+        await readFile(
+          Path.join(cloned.path, 'test-submodule', 'submodule-file.txt'),
+          'utf8'
+        ),
+        'vendored replacement\n'
+      )
+      assert.equal(
+        await readFile(
+          Path.join(
+            cloned.path,
+            'test-submodule.pre-pull-backup',
+            'untracked.txt'
+          ),
+          'utf8'
+        ),
+        'preserve me\n'
       )
     })
 

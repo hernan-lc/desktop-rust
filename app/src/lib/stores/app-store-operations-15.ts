@@ -385,15 +385,21 @@ export class AppStoreOperations15 extends AppStoreOperations14 {
     return { kind: 'pushed', refreshError }
   }
 
-  public async _pull(repository: Repository): Promise<void> {
+  public async _pull(
+    repository: Repository,
+    options?: { readonly moveSubmodulesAside?: boolean }
+  ): Promise<void> {
     return this.withRefreshedGitHubRepository(repository, repository => {
-      return this.performPull(repository)
+      return this.performPull(repository, options)
     })
   }
 
   /** This shouldn't be called directly. See `Dispatcher`. */
 
-  protected async performPull(repository: Repository): Promise<void> {
+  protected async performPull(
+    repository: Repository,
+    options?: { readonly moveSubmodulesAside?: boolean }
+  ): Promise<void> {
     return this.withPushPullFetch(repository, async () => {
       const gitStore = this.gitStoreCache.get(repository)
       const remote = gitStore.currentRemote
@@ -478,6 +484,7 @@ export class AppStoreOperations15 extends AppStoreOperations14 {
                     })
                   },
                   onHookFailure: this.onHookFailure(() => (aborted = true)),
+                  moveSubmodulesAside: options?.moveSubmodulesAside === true,
                 })
                 return true
               },

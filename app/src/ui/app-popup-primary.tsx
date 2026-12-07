@@ -897,6 +897,7 @@ export function renderPrimaryPopup(
           retryAction={popup.retryAction}
           onDismissed={onPopupDismissedFn}
           files={popup.files}
+          submoduleTransitions={popup.submoduleTransitions}
         />
       )
     case PopupType.MoveToApplicationsFolder: {

@@ -87,6 +87,11 @@ pub struct RendererPullRequest {
     pub expected_saml_owner: Option<String>,
     #[serde(default)]
     pub proxy: Option<crate::RendererProxy>,
+    /// Move initialized submodules aside when the upstream commit replaces
+    /// their gitlinks with ordinary files. This is only enabled by an explicit
+    /// user-approved recovery retry; failed pulls are never retried implicitly.
+    #[serde(default)]
+    pub move_submodules_aside: bool,
 }
 
 impl std::fmt::Debug for RendererPullRequest {
@@ -98,6 +103,7 @@ impl std::fmt::Debug for RendererPullRequest {
             .field("report_progress", &self.report_progress)
             .field("require_hook_callbacks", &self.require_hook_callbacks)
             .field("proxy", &self.proxy)
+            .field("move_submodules_aside", &self.move_submodules_aside)
             .finish()
     }
 }
@@ -210,6 +216,10 @@ impl Repository {
             command.push("--no-verify".into());
         }
         command.extend(args(&["--", &request.remote]));
+        if request.move_submodules_aside {
+            self.move_submodule_transitions_aside(&request.remote)
+                .await?;
+        }
         let output = process::run_bound_remote_pull(
             &self.path,
             &command,
@@ -239,7 +249,20 @@ impl Repository {
                 )
             }
         };
-        Ok(json!({"code": output.code, "error_kind": error_kind}))
+        let mut result = json!({"code": output.code, "error_kind": error_kind});
+        if output.code != 0
+            && error_kind == Some("local_changes_overwritten")
+            && let Ok(paths) = self.submodule_transition_paths(&request.remote).await
+            && !paths.is_empty()
+        {
+            result["submodule_transitions"] = json!(
+                paths
+                    .iter()
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+            );
+        }
+        Ok(result)
     }
 }
 
@@ -369,6 +392,7 @@ mod tests {
                 require_hook_callbacks: false,
                 expected_saml_owner: None,
                 proxy: None,
+                move_submodules_aside: false,
             }
         }
         fn commit(&self, directory: &Path, name: &str, contents: &str) {
@@ -761,6 +785,112 @@ mod tests {
         assert_eq!(
             classify_pull_failure(&output.stderr, &output.stdout, None),
             Some("config_lock_exists")
+        );
+    }
+
+    #[tokio::test]
+    async fn submodule_replaced_by_files_can_be_moved_aside_and_pulled() {
+        if isolated("submodule_replaced_by_files_can_be_moved_aside_and_pulled") {
+            return;
+        }
+        let f = Fixture::new();
+        let nested = f.0.join("nested-source");
+        fs::create_dir(&nested).unwrap();
+        git(&nested, &["init", "-q", "-b", "main", "--template="]);
+        git(&nested, &["config", "user.name", "Test"]);
+        git(&nested, &["config", "user.email", "test@example.invalid"]);
+        f.commit(&nested, "file", "submodule original\n");
+        git(
+            &f.source(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                nested.to_str().unwrap(),
+                "child",
+            ],
+        );
+        git(&f.source(), &["commit", "-qm", "add child"]);
+        git(
+            &f.target(),
+            &[
+                "pull",
+                "-q",
+                "--ff-only",
+                "--no-recurse-submodules",
+                "--",
+                "origin",
+            ],
+        );
+        git(
+            &f.target(),
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+                "-q",
+            ],
+        );
+        fs::write(f.target().join("child/untracked"), "preserve me\n").unwrap();
+
+        git(&f.source(), &["rm", "-q", "child"]);
+        if f.source().join(".gitmodules").exists() {
+            git(&f.source(), &["rm", "-q", "-f", ".gitmodules"]);
+        }
+        fs::create_dir(f.source().join("child")).unwrap();
+        fs::write(f.source().join("child/file"), "vendored replacement\n").unwrap();
+        git(&f.source(), &["add", "child/file"]);
+        git(&f.source(), &["commit", "-qm", "replace child with files"]);
+
+        let repo = Repository::open(&f.target()).await.unwrap();
+        let request = f.request();
+        let preview = repo.renderer_pull_preview(&request).await.unwrap();
+        let first = repo
+            .renderer_pull(&request, preview["basis"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_ne!(first["code"], 0);
+        assert_eq!(first["error_kind"], "local_changes_overwritten");
+        assert_eq!(first["submodule_transitions"], json!(["child"]));
+        assert!(f.target().join("child/.git").exists());
+
+        let mut recovery = request.clone();
+        recovery.move_submodules_aside = true;
+        let preview = repo.renderer_pull_preview(&recovery).await.unwrap();
+        let second = repo
+            .renderer_pull(&recovery, preview["basis"].as_str().unwrap())
+            .await
+            .unwrap();
+        assert_eq!(second["code"], 0);
+        assert_eq!(
+            fs::read_to_string(f.target().join("child/file")).unwrap(),
+            "vendored replacement\n"
+        );
+        assert!(!f.target().join("child/.git").exists());
+        assert_eq!(
+            fs::read_to_string(f.target().join("child.pre-pull-backup/file")).unwrap(),
+            "submodule original\n"
+        );
+        assert_eq!(
+            fs::read_to_string(f.target().join("child.pre-pull-backup/untracked")).unwrap(),
+            "preserve me\n"
+        );
+        let reported = git(
+            &f.target().join("child.pre-pull-backup"),
+            &["rev-parse", "--show-toplevel"],
+        );
+        assert_eq!(
+            crate::display_canonical(Path::new(&reported).canonicalize().unwrap()),
+            crate::display_canonical(
+                f.target()
+                    .join("child.pre-pull-backup")
+                    .canonicalize()
+                    .unwrap(),
+            )
         );
     }
 
