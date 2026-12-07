@@ -437,6 +437,12 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
   }
 
   const executeShellMenuItem = (id: string) => {
+    if (id === 'quit' && Reflect.get(window, '__GPUIJS_NATIVE__')) {
+      const process = (
+        globalThis as { process?: { exit?: (code: number) => never } }
+      ).process
+      process?.exit?.(0)
+    }
     const event =
       menuEvents[id] ?? (sameNameMenuEvents.has(id) ? id : undefined)
     if (event !== undefined) emitLocal('menu-event', event)
