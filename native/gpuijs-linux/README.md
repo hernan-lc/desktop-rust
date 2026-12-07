@@ -19,6 +19,7 @@ The experiment now reaches a working Linux-native prototype of the core local re
 - complex mixed diffs render with syntax highlighting, collapsed hunks and mouse-wheel scrolling (`complex-diff.png`, `complex-diff-scrolled.png`);
 - native window state/control integration covers minimize/maximize/restore/close/focus and F11 fullscreen through gpuijs's Electron-like window API;
 - backend-polled repository change events reach the renderer and refresh the repository automatically; creating a new file externally updated Changes and the open diff without restarting;
+- local remote workflows work end-to-end against a bare file remote: initial branch publication/push, fetch with behind-count UI, and pull all completed through keyboard accelerators;
 - side-by-side diffs render and line-level inclusion checkboxes toggle correctly in a real complex TypeScript diff;
 - the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket.
 
@@ -34,6 +35,7 @@ Evidence:
 - `repository-refresh-side-by-side.png` — side-by-side diff mode after automatic refresh picked up an externally created file.
 - `hook-output-ansi.png` — real hook output in xterm, including a visually red ANSI failure line.
 - `branch-switch-dialog.png` — existing-branch checkout prompt for uncommitted changes.
+- `fetch-pull-state.png` — fetch result showing one remote commit ready to pull.
 
 This demonstrates that Linux-only migration is much further along than a visual shell prototype. It is still not a complete migration.
 
