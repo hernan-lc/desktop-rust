@@ -100,9 +100,21 @@ source.write_text(''.join(changed))
 (repo / 'zzzz-guided-notes.md').write_text('# gpuijs guided demo fixture\n\nThis untracked file is intentionally present in Changes.\n')
 PY
 
-backend_log=${GPUIJS_GUIDED_BACKEND_LOG:-/tmp/gpuijs-guided-backend.log}
-harness_log=${GPUIJS_GUIDED_HARNESS_LOG:-/tmp/gpuijs-guided-harness.log}
-rm -f "$bench_sock" "$backend_log" "$harness_log"
+if [[ -n ${GPUIJS_GUIDED_BACKEND_LOG:-} ]]; then
+  backend_log=$GPUIJS_GUIDED_BACKEND_LOG
+  rm -f -- "$backend_log"
+  (umask 077; : >"$backend_log")
+else
+  backend_log=$(mktemp /tmp/gpuijs-guided-backend-XXXXXX.log)
+fi
+if [[ -n ${GPUIJS_GUIDED_HARNESS_LOG:-} ]]; then
+  harness_log=$GPUIJS_GUIDED_HARNESS_LOG
+  rm -f -- "$harness_log"
+  (umask 077; : >"$harness_log")
+else
+  harness_log=$(mktemp /tmp/gpuijs-guided-harness-XXXXXX.log)
+fi
+rm -f "$bench_sock"
 
 backend_pid=
 harness_pid=

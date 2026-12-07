@@ -328,6 +328,31 @@ describe('loopback bridge event shim', () => {
     expect(lastZoom()).toBe('2')
   })
 
+  it('rejects move-to-trash when the native trash command fails', async () => {
+    Reflect.set(window, '__GPUIJS_NATIVE__', true)
+    const execFile = vi.fn(
+      (
+        _file: string,
+        _args: string[],
+        callback: (error: Error | null, stdout: string) => void
+      ) => callback(new Error('gio failed'), '')
+    )
+    vi.spyOn(process, 'getBuiltinModule').mockImplementation((() => ({
+      execFile,
+    })) as never)
+    await import('../../src/web/host-bridge-loader')
+    const shim = Reflect.get(window, '__desktop') as IShim
+
+    await expect(
+      shim.invoke('move-to-trash', '/tmp/repository')
+    ).rejects.toThrow('Unable to move the repository to trash')
+    expect(execFile).toHaveBeenCalledWith(
+      'gio',
+      ['trash', '/tmp/repository'],
+      expect.any(Function)
+    )
+  })
+
   it('reports updates unavailable and ignores install requests in the native Linux prototype', async () => {
     Reflect.set(window, '__GPUIJS_NATIVE__', true)
     await import('../../src/web/host-bridge-loader')

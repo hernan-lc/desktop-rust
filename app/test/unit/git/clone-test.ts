@@ -6,6 +6,7 @@ import { existsSync } from 'fs'
 import { pathToFileURL } from 'url'
 
 import { clone, getLocalCloneSourcePath } from '../../../src/lib/git/clone'
+import { backend } from '../../../src/backend/client'
 import { setupEmptyRepository } from '../../helpers/repositories'
 import { makeCommit } from '../../helpers/repository-scaffolding'
 import {
@@ -154,12 +155,17 @@ describe('git/clone', () => {
     }
 
     for (const [url, platform, sourceCwd, expected] of [
-      ['../project%20#raw', 'posix', '/desktop/app', '/desktop/project%20#raw'],
+      [
+        '../project%20#raw',
+        'posix',
+        '/desktop/app',
+        '/desktop/app/../project%20#raw',
+      ],
       [
         '..\\project%20#raw',
         'win32',
         'C:\\desktop\\app',
-        'C:\\desktop\\project%20#raw',
+        'C:\\desktop\\app\\..\\project%20#raw',
       ],
       ['D:\\project%20#raw', 'win32', cwd, 'D:\\project%20#raw'],
       [
@@ -169,7 +175,7 @@ describe('git/clone', () => {
         '\\\\clone-local\\share\\project',
       ],
     ] as const) {
-      it(`preserves native non-URL path bytes for ${url} on ${platform}`, () => {
+      it(`preserves native non-URL path bytes and parent segments for ${url} on ${platform}`, () => {
         assert.strictEqual(
           getLocalCloneSourcePath(url, platform, sourceCwd),
           expected
@@ -458,10 +464,8 @@ describe('git/clone', () => {
           url = alias
         }
         if (kind === 'relative-path') {
-          url = path.relative(
-            path.resolve(__dirname, '../../../src/lib/git'),
-            source.path
-          )
+          // The host runs clone from the destination parent.
+          url = path.relative(parent, source.path)
         } else if (kind === 'git-directory') {
           url = path.join(source.path, '.git')
         } else if (kind === 'git-suffix') {
@@ -632,6 +636,37 @@ describe('git/clone', () => {
       assert.strictEqual(existsSync(path.join(destination, '.git')), true)
       const destinationLease = await acquireAssistedCommitGitLease(destination)
       destinationLease.release()
+    })
+
+    it('preserves symlinked parent segments in local clone sources', async t => {
+      const root = await createTempDirectory(t)
+      const physicalGit = path.join(root, 'mnt', 'git')
+      const team = path.join(physicalGit, 'team')
+      const sourcePath = path.join(physicalGit, 'repo')
+      await mkdir(team, { recursive: true })
+      await mkdir(sourcePath, { recursive: true })
+      await backend().initializeDesktopRepository(sourcePath, 'master')
+      const sourceRepository = new Repository(sourcePath, -1, null, false)
+      await makeCommit(sourceRepository, {
+        entries: [{ path: 'file.txt', contents: 'symlink parent\n' }],
+      })
+
+      const linkHome = path.join(root, 'home', 'ana')
+      await mkdir(linkHome, { recursive: true })
+      await symlink(
+        team,
+        path.join(linkHome, 'link'),
+        __WIN32__ ? 'junction' : 'dir'
+      )
+      const url = `${linkHome}${path.sep}link${path.sep}..${path.sep}repo`
+      const destination = path.join(root, 'destination')
+
+      await clone(url, destination, {})
+      assert.strictEqual(
+        existsSync(path.join(destination, 'file.txt')),
+        true,
+        'clone must preserve the host resolution of link/../repo'
+      )
     })
   })
 

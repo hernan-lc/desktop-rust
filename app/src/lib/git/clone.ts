@@ -7,7 +7,7 @@ import { backend } from '../../backend/client'
 import { getDefaultBranch } from '../helpers/default-branch'
 import { getHTMLURL } from '../api'
 import { backendRemoteProxy, envForProxy } from './environment'
-import { normalizePosixPath } from '../path-basename'
+import { hostPathParentDirectory } from '../path-basename'
 import { Repository } from '../../models/repository'
 import { getRepositoryType } from './rev-parse'
 import { listWorktrees } from './worktree'
@@ -92,53 +92,39 @@ function win32Root(
   }
 }
 
-function normalizeResolvedWin32Path(path: string): string {
-  const parsed = win32Root(path)
-  if (parsed === null) {
-    return path
-  }
-  const parts: string[] = []
-  for (const part of parsed.rest.split(/[\\/]/)) {
-    if (part.length === 0 || part === '.') {
-      continue
-    }
-    if (part === '..') {
-      parts.pop()
-    } else {
-      parts.push(part)
-    }
-  }
-  return `${parsed.root}${parts.join(windowsSeparator)}`
+function normalizeWin32Separators(path: string): string {
+  return path.replaceAll('/', windowsSeparator)
 }
 
-function resolveWin32ClonePath(cwd: string, path: string): string {
+function resolveWin32ClonePath(cwd: string, input: string): string {
+  const path = normalizeWin32Separators(input)
   if (/^[a-zA-Z]:/.test(path) && isWindowsSeparator(path[2])) {
-    return normalizeResolvedWin32Path(path)
+    return path
   }
   if (win32Root(path) !== null) {
-    return normalizeResolvedWin32Path(path)
+    return path
   }
   if (/^[a-zA-Z]:/.test(path)) {
     const drive = path.slice(0, 2)
     const remainder = path.slice(2)
-    const combined =
-      cwd.slice(0, 2).toLowerCase() === drive.toLowerCase()
-        ? `${cwd}${windowsSeparator}${remainder}`
-        : `${drive}${windowsSeparator}${remainder}`
-    return normalizeResolvedWin32Path(combined)
+    return cwd.slice(0, 2).toLowerCase() === drive.toLowerCase()
+      ? `${cwd}${windowsSeparator}${remainder}`
+      : `${drive}${windowsSeparator}${remainder}`
   }
   if (isWindowsSeparator(path[0])) {
     const cwdRoot =
       win32Root(cwd)?.root ?? `${cwd.slice(0, 2)}${windowsSeparator}`
-    return normalizeResolvedWin32Path(
-      `${cwdRoot}${path.replace(/^[\\/]+/, '')}`
-    )
+    return `${cwdRoot}${path.replace(/^[\\]+/, '')}`
   }
-  return normalizeResolvedWin32Path(`${cwd}${windowsSeparator}${path}`)
+  return `${cwd}${windowsSeparator}${path}`
 }
 
-function resolvePosixClonePath(cwd: string, path: string): string {
-  return normalizePosixPath(path.startsWith('/') ? path : `${cwd}/${path}`)
+function resolvePosixClonePath(cwd: string, input: string): string {
+  // Keep `.`/`..` and symlink components intact until the host canonicalizes
+  // the path. Lexically folding `..` here is not equivalent when an earlier
+  // component is a symlink. Redundant separators carry no such meaning.
+  const path = input.replace(/\/{2,}/g, '/')
+  return path.startsWith('/') ? path : `${cwd}/${path}`
 }
 
 function resolveCloneHostPath(cwd: string, path: string): string {
@@ -266,17 +252,15 @@ export async function clone(
   return withRepositoryGitResourceMutation([operationPath], async () => {
     const destination = await canonicalMutationPath(operationPath)
     return withRepositoryGitResourceMutation([destination], () => {
-      const source = getLocalCloneSourcePath(url)
-      // The native backend intentionally runs clone from the destination
-      // parent, so a renderer-relative local path has no meaningful working
-      // directory there. Preserve the legacy renderer-cwd interpretation by
-      // resolving plain local paths before crossing the host boundary. File
-      // URLs already carry absolute path semantics and must retain their
-      // transport form.
-      const backendUrl =
-        source !== null && !url.startsWith('file://') ? source : url
-      const operation = () =>
-        cloneCore(backendUrl, path, options, progressCallback)
+      const source = getLocalCloneSourcePath(
+        url,
+        __WIN32__ ? 'win32' : 'posix',
+        hostPathParentDirectory(destination)
+      )
+      // The host runs Git from the canonical destination parent. Keep the
+      // user's local source spelling for the transport and use that same
+      // destination-parent interpretation only for cooperative read protection.
+      const operation = () => cloneCore(url, path, options, progressCallback)
       return source === null
         ? operation()
         : withLocalCloneSourceRead(source, operation)

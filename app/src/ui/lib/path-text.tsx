@@ -279,6 +279,7 @@ export class PathText extends React.PureComponent<
   public componentDidUpdate(prevProps: IPathTextProps) {
     if (this.props.path !== prevProps.path) {
       this.setState(createState(this.props.path))
+      return
     }
     this.resizeIfNecessary()
   }

@@ -617,9 +617,14 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
           }
           case 'move-to-trash': {
             const [value] = args
-            if (typeof value !== 'string') return false
+            if (typeof value !== 'string') {
+              throw new TypeError('Invalid path for trash')
+            }
             const result = await execFile('gio', ['trash', value])
-            return result !== null && result !== undefined
+            if (result === null || result === undefined) {
+              throw new Error('Unable to move the repository to trash')
+            }
+            return undefined
           }
           case 'open-external': {
             const [value] = args
