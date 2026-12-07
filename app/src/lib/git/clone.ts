@@ -127,6 +127,23 @@ function resolvePosixClonePath(cwd: string, input: string): string {
   return path.startsWith('/') ? path : `${cwd}/${path}`
 }
 
+/**
+ * Match Rust `Path::parent` closely enough for clone coordination: current-
+ * directory components carry no filesystem meaning, while parent components
+ * must remain intact because symlinks can make lexical `..` resolution wrong.
+ */
+function cloneHostParentDirectory(
+  path: string,
+  platform: 'win32' | 'posix'
+): string {
+  const separator = platform === 'win32' ? windowsSeparator : '/'
+  const withoutCurrent = path
+    .split(platform === 'win32' ? /[\\/]/ : '/')
+    .filter(part => part !== '.')
+    .join(separator)
+  return hostPathParentDirectory(withoutCurrent, platform)
+}
+
 function resolveCloneHostPath(cwd: string, path: string): string {
   return __WIN32__
     ? resolveWin32ClonePath(cwd, path)
@@ -257,7 +274,7 @@ export async function clone(
       // that parent, rather than the fully resolved destination, as the local
       // source base. Keep the fully canonical destination for mutation protection.
       const commandDirectory = await canonicalMutationPath(
-        hostPathParentDirectory(operationPath)
+        cloneHostParentDirectory(operationPath, __WIN32__ ? 'win32' : 'posix')
       )
       const source = getLocalCloneSourcePath(
         url,

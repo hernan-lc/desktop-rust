@@ -705,6 +705,36 @@ describe('git/clone', () => {
         'after recovery the relative source must clone through the link parent'
       )
     })
+
+    it('coordinates relative sources when the destination ends in a dot', async t => {
+      const root = await createTempDirectory(t)
+      const work = path.join(root, 'work')
+      const sourcePath = path.join(work, 'source')
+      await mkdir(sourcePath, { recursive: true })
+      await backend().initializeDesktopRepository(sourcePath, 'master')
+      const sourceRepository = new Repository(sourcePath, -1, null, false)
+      await makeCommit(sourceRepository, {
+        entries: [{ path: 'file.txt', contents: 'dot destination\n' }],
+      })
+
+      const destination = path.join(work, 'copy')
+      await mkdir(destination, { recursive: true })
+      const lease = await acquireAssistedCommitGitLease(sourcePath)
+      t.onTestFinished(() => lease.release())
+      await assert.rejects(
+        clone('./source', `${destination}${path.sep}.`, {}),
+        (error: unknown) =>
+          error instanceof AssistedCommitError && error.code === 'busy'
+      )
+      lease.release()
+
+      await clone('./source', `${destination}${path.sep}.`, {})
+      assert.strictEqual(
+        existsSync(path.join(destination, 'file.txt')),
+        true,
+        'after recovery the relative source must clone through the dot parent'
+      )
+    })
   })
 
   it('clones with a specific branch', async t => {
