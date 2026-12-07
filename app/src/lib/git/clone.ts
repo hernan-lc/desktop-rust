@@ -132,15 +132,58 @@ function resolvePosixClonePath(cwd: string, input: string): string {
  * directory components carry no filesystem meaning, while parent components
  * must remain intact because symlinks can make lexical `..` resolution wrong.
  */
-function cloneHostParentDirectory(
+function win32ComponentStart(path: string): number {
+  const devicePrefix =
+    path.startsWith(
+      `${windowsSeparator}${windowsSeparator}.${windowsSeparator}`
+    ) ||
+    path.startsWith(
+      `${windowsSeparator}${windowsSeparator}?${windowsSeparator}`
+    )
+  if (devicePrefix) {
+    const prefixLength = 4
+    const rest = path.slice(prefixLength)
+    if (/^UNC/i.test(rest) && isWindowsSeparator(rest[3])) {
+      const uncStart = prefixLength + 4
+      let index = uncStart
+      while (index < path.length && !isWindowsSeparator(path[index])) index++
+      while (index < path.length && isWindowsSeparator(path[index])) index++
+      while (index < path.length && !isWindowsSeparator(path[index])) index++
+      return index < path.length ? index + 1 : index
+    }
+    return (
+      prefixLength +
+      (/^[a-zA-Z]:/.test(rest) && isWindowsSeparator(rest[2]) ? 3 : 0)
+    )
+  }
+  if (/^[a-zA-Z]:/.test(path) && isWindowsSeparator(path[2])) {
+    return 3
+  }
+  const root = win32Root(path)
+  return root === null ? 0 : root.root.length
+}
+
+export function cloneHostParentDirectory(
   path: string,
   platform: 'win32' | 'posix'
 ): string {
-  const separator = platform === 'win32' ? windowsSeparator : '/'
-  const withoutCurrent = path
-    .split(platform === 'win32' ? /[\\/]/ : '/')
-    .filter(part => part !== '.')
-    .join(separator)
+  if (platform === 'posix') {
+    const withoutCurrent = path
+      .split('/')
+      .filter(part => part !== '.')
+      .join('/')
+    return hostPathParentDirectory(withoutCurrent, platform)
+  }
+
+  const normalized = normalizeWin32Separators(path)
+  const start = win32ComponentStart(normalized)
+  const withoutCurrent =
+    normalized.slice(0, start) +
+    normalized
+      .slice(start)
+      .split(windowsSeparator)
+      .filter(part => part !== '.')
+      .join(windowsSeparator)
   return hostPathParentDirectory(withoutCurrent, platform)
 }
 

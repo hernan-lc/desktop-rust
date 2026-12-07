@@ -5,7 +5,11 @@ import * as path from 'path'
 import { existsSync } from 'fs'
 import { pathToFileURL } from 'url'
 
-import { clone, getLocalCloneSourcePath } from '../../../src/lib/git/clone'
+import {
+  clone,
+  cloneHostParentDirectory,
+  getLocalCloneSourcePath,
+} from '../../../src/lib/git/clone'
 import { backend } from '../../../src/backend/client'
 import { setupEmptyRepository } from '../../helpers/repositories'
 import { makeCommit } from '../../helpers/repository-scaffolding'
@@ -80,6 +84,31 @@ beforeEach(() => installNodeHostBridge())
 afterEach(() => uninstallNodeHostBridge())
 
 describe('git/clone', () => {
+  describe('clone command parent paths', () => {
+    for (const [value, expected] of [
+      ['C:\\Projects\\copy\\.', 'C:\\Projects'],
+      ['C:\\Projects\\.\\copy', 'C:\\Projects'],
+      ['\\\\.\\C:\\Projects\\copy', '\\\\.\\C:\\Projects'],
+      ['\\\\?\\C:\\Projects\\copy\\.', '\\\\?\\C:\\Projects'],
+      ['\\\\?\\UNC\\server\\share\\copy\\.', '\\\\?\\UNC\\server\\share'],
+    ] as const) {
+      it(`preserves the Windows root while removing current components for ${value}`, () => {
+        assert.strictEqual(cloneHostParentDirectory(value, 'win32'), expected)
+      })
+    }
+
+    it('removes POSIX current components without folding parent components', () => {
+      assert.strictEqual(
+        cloneHostParentDirectory('/work/copy/.', 'posix'),
+        '/work'
+      )
+      assert.strictEqual(
+        cloneHostParentDirectory('/work/link/../copy', 'posix'),
+        '/work/link/..'
+      )
+    })
+  })
+
   describe('local source path mapping', () => {
     const cwd = 'C:\\desktop\\app\\src\\lib\\git'
     for (const [url, expected] of [
