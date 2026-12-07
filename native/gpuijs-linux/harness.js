@@ -52,7 +52,7 @@ if (process.env.GPUIJS_HOOK_TEST && process.env.GPUIJS_AUTOPILOT_REPO) {
   const hook = path.join(hooks, 'pre-commit')
   writeFileSync(
     hook,
-    '#!/bin/sh\necho "gpuijs hook output line one"\nprintf "\\033[31mgpuijs red hook failure\\033[0m\\n"\necho "gpuijs hook output line three"\nexit 1\n'
+    '#!/bin/sh\necho "gpuijs hook output line one"\nsleep 2\nprintf "\\033[31mgpuijs red hook failure\\033[0m\\n"\nsleep 2\necho "gpuijs hook output line three"\nexit 1\n'
   )
   chmodSync(hook, 0o755)
   writeFileSync(path.join(repo, 'hook-output.txt'), `xterm hook validation ${Date.now()}\n`)
