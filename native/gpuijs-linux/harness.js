@@ -33,6 +33,7 @@ location.href = `http://127.0.0.1:9418/#token=${process.env.GPUIJS_DESKTOP_TOKEN
 const home = process.env.HOME ?? '/tmp'
 const documents = path.join(home, 'Documents')
 globalThis.__GPUIJS_NATIVE__ = true
+globalThis.__GPUIJS_DEBUG_MENU__ = Boolean(process.env.GPUIJS_DEBUG_MENU)
 globalThis.__GPUIJS_PATHS__ = {
   home,
   documents: existsSync(documents) ? documents : home,
@@ -56,6 +57,24 @@ process.on('uncaughtException', error =>
 process.on('unhandledRejection', error =>
   console.error('[harness] unhandled', error)
 )
+if (process.env.GPUIJS_DEBUG_KEYS) {
+  document.addEventListener(
+    'keydown',
+    event =>
+      console.log(
+        '[harness] keydown',
+        JSON.stringify({
+          key: event.key,
+          ctrl: event.ctrlKey,
+          shift: event.shiftKey,
+          alt: event.altKey,
+          meta: event.metaKey,
+          target: event.target?.tag ?? event.target?.tagName,
+        })
+      ),
+    true
+  )
+}
 if (process.env.GPUIJS_DEBUG_EVENTS) {
   for (const type of ['input', 'change']) {
     document.addEventListener(

@@ -286,11 +286,12 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
     if (!key) return false
     const modifiers = new Set(parts.map(part => part.toLowerCase()))
     const command = modifiers.has('cmdorctrl') || modifiers.has('ctrl')
-    if (command !== (event.ctrlKey || event.metaKey)) return false
-    if (modifiers.has('shift') !== event.shiftKey) return false
-    if (modifiers.has('alt') !== event.altKey) return false
+    const commandPressed = event.ctrlKey === true || event.metaKey === true
+    if (command !== commandPressed) return false
+    if (modifiers.has('shift') !== (event.shiftKey === true)) return false
+    if (modifiers.has('alt') !== (event.altKey === true)) return false
     const eventKey = event.key.toLowerCase()
-    return eventKey === key || event.code.toLowerCase() === `key${key}`
+    return eventKey === key || (event.code ?? '').toLowerCase() === `key${key}`
   }
 
   const findMenuItem = (
@@ -456,6 +457,9 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
           }
           return acceleratorMatches(item.accelerator, event)
         })
+        if (Reflect.get(window, '__GPUIJS_DEBUG_MENU__')) {
+          console.log('[bridge] accelerator', event.key, item?.id ?? 'no-match')
+        }
         if (item) {
           event.preventDefault()
           executeShellMenuItem(item.id)

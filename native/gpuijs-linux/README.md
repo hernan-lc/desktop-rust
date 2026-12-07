@@ -10,8 +10,8 @@ The experiment now reaches a working Linux-native prototype of the core local re
 - onboarding, controlled text inputs, form submission, repository addition, Changes/History tabs, file lists, commit form, working-tree diffs and commit diffs render;
 - typing in the summary and description fields works, virtualized changed-file lists scroll, and a real commit was created successfully in a temporary repository (`commit-success.png`);
 - history selection renders the commit file list and diff (`history-commit-diff.png`);
-- branch dropdown, focus-trapped dialogs and New Branch flow render; branch creation reaches the switch-branch confirmation (`branch-dropdown.png`, `branch-create-switch.png`);
-- the loopback application-menu shim renders File/Edit/View/Repository/Branch/Help in-app, menu items execute renderer menu events, and keyboard accelerators such as Ctrl+N open their dialogs;
+- branch dropdown, focus-trapped dialogs and New Branch flow render; branch creation through Ctrl+Shift+N completes and switches to the new branch;
+- the loopback application-menu shim renders File/Edit/View/Repository/Branch/Help in-app, menu items execute renderer menu events, and keyboard accelerators including Ctrl+N, Ctrl+2 and Ctrl+Shift+N execute their menu actions;
 - Create Repository loads bundled gitignore templates and licenses, accepts native path defaults, opens a real KDialog/Zenity directory picker, and successfully creates and opens a real initialized repository;
 - xterm loads, writes and renders readable terminal text with correct Linux monospace measurement;
 - the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket.
