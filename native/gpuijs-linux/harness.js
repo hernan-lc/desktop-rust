@@ -214,22 +214,24 @@ if (process.env.GPUIJS_AUTOPILOT_REPO) {
           textLength: text.length,
         })
       )
-      if (process.env.GPUIJS_HOOK_IGNORE) {
+      if (process.env.GPUIJS_HOOK_IGNORE || process.env.GPUIJS_HOOK_ABORT) {
+        const aborting = Boolean(process.env.GPUIJS_HOOK_ABORT)
         const dialog = await waitFor(
           () => document.querySelector('#hook-failed-dialog'),
           'interactive hook failure dialog'
         )
-        const ignore = await waitFor(
+        const buttonText = aborting ? 'Abort' : 'Ignore and Continue'
+        const decision = await waitFor(
           () =>
             [...dialog.querySelectorAll('button')].find(button =>
-              button.textContent?.includes('Ignore and Continue')
+              button.textContent?.includes(buttonText)
             ),
-          'ignore hook button'
+          `${buttonText} hook button`
         )
-        ignore.click()
+        decision.click()
         await sleep(5000)
         console.log(
-          '[harness] hook ignore validation',
+          `[harness] hook ${aborting ? 'abort' : 'ignore'} validation`,
           JSON.stringify({
             clicked: true,
             hookDialogOpen: Boolean(document.querySelector('#hook-failed-dialog')),

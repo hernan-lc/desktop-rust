@@ -15,7 +15,7 @@ The experiment now reaches a working Linux-native prototype of the core local re
 - the loopback application-menu shim renders File/Edit/View/Repository/Branch/Help in-app, menu items execute renderer menu events, and keyboard accelerators including Ctrl+N, Ctrl+2 and Ctrl+Shift+N execute their menu actions;
 - Create Repository loads bundled gitignore templates and licenses, accepts native path defaults, opens a real KDialog/Zenity directory picker, and successfully creates and opens a real initialized repository;
 - xterm loads, writes and renders readable terminal text with correct Linux monospace measurement; multiline hook output renders in the xterm DOM renderer and the ANSI red failure line is visually red (`hook-output-ansi.png`);
-- interactive hook failure recovery works end-to-end: the backend proxies pre-commit/commit-msg decisions, the Hook Failed dialog renders terminal output, Ignore and Continue resumes the hook, and the commit is created;
+- interactive hook failure recovery works end-to-end: the backend proxies pre-commit/commit-msg decisions, the Hook Failed dialog renders terminal output, Ignore and Continue resumes the hook and creates the commit, while Abort closes the dialog without creating it;
 - complex mixed diffs render with syntax highlighting, collapsed hunks and mouse-wheel scrolling (`complex-diff.png`, `complex-diff-scrolled.png`);
 - native window state/control integration covers minimize/maximize/restore/close/focus and F11 fullscreen through gpuijs's Electron-like window API;
 - backend-polled repository change events reach the renderer and refresh the repository automatically; creating a new file externally updated Changes and the open diff without restarting;
