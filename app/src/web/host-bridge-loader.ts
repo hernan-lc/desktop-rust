@@ -436,7 +436,26 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
     return null
   }
 
+  const nativeWindow = () =>
+    Reflect.get(window, '__GPUIJS_WINDOW__') as
+      | {
+          minimize?: () => void
+          maximize?: () => void
+          unmaximize?: () => void
+          close?: () => void
+          focus?: () => void
+          setFullScreen?: (flag: boolean) => void
+          isMaximized?: () => boolean
+          isFullScreen?: () => boolean
+        }
+      | undefined
+
   const executeShellMenuItem = (id: string) => {
+    const win = nativeWindow()
+    if (id === 'toggle-full-screen' && win?.setFullScreen) {
+      win.setFullScreen(!(win.isFullScreen?.() ?? false))
+      return
+    }
     if (id === 'quit' && Reflect.get(window, '__GPUIJS_NATIVE__')) {
       const process = (
         globalThis as { process?: { exit?: (code: number) => never } }
@@ -487,9 +506,15 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
         // Browsers own their window and zoom state; these queries
         // must not be sent as repository RPCs to the Rust bridge.
         switch (channel) {
-          case 'get-current-window-state':
+          case 'get-current-window-state': {
+            const win = nativeWindow()
+            if (!win) return undefined
+            if (win.isFullScreen?.()) return 'full-screen'
+            if (win.isMaximized?.()) return 'maximized'
+            return 'normal'
+          }
           case 'get-current-window-zoom-factor':
-            return undefined
+            return nativeWindow() ? 1 : undefined
           case 'get-app-path':
             return BundleRoot
           case 'is-window-focused':
@@ -568,7 +593,30 @@ if (typeof window !== 'undefined' && !Reflect.get(window, '__desktop')) {
     send: (channel: string, ...args: unknown[]) => {
       if (client.transportKind === 'ws') {
         if (channel === 'focus-window') {
-          window.focus()
+          const win = nativeWindow()
+          if (win?.focus) win.focus()
+          else window.focus()
+          return
+        }
+        if (channel === 'minimize-window') {
+          nativeWindow()?.minimize?.()
+          return
+        }
+        if (channel === 'maximize-window') {
+          nativeWindow()?.maximize?.()
+          return
+        }
+        if (channel === 'unmaximize-window') {
+          nativeWindow()?.unmaximize?.()
+          return
+        }
+        if (channel === 'close-window') {
+          nativeWindow()?.close?.()
+          return
+        }
+        if (channel === 'set-window-zoom-factor') {
+          // gpuijs has no page zoom primitive yet; keep the accepted no-op
+          // aligned with the loopback browser transport.
           return
         }
         if (channel === 'select-all-window-contents') {

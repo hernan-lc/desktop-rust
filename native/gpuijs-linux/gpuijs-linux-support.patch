@@ -37,7 +37,7 @@ index 0395845..1d049b1 100644
 @@ -8,7 +8,7 @@
  // The renderer's node primitives and events (see `createEditing`).
  let dom = null;
-
+ 
 -const isText = (n) => n != null && typeof n.text === "string" && n.type === undefined && n.nodeType !== 8;
 +const isText = (n) => n != null && typeof n.text === "string" && n.tag === undefined && n.nodeType !== 8;
  const kidsOf = (n) => n?.kids ?? [];
@@ -67,7 +67,7 @@ index 0395845..1d049b1 100644
  }
 -const hasContent = (block) => leaves(block).some((n) => n.type === "br" || n.text.length);
 +const hasContent = (block) => leaves(block).some((n) => n.tag === "br" || n.text.length);
-
+ 
  const segmenters = {};
  const segmenter = (granularity) => (segmenters[granularity] ??= new Intl.Segmenter(undefined, { granularity }));
 @@ -589,15 +589,15 @@ function leafPoint(node, offset) {
@@ -86,7 +86,7 @@ index 0395845..1d049b1 100644
  // A (text node | <br>, offset) as a DOM point.
 -const domPoint = (leaf, offset) => (leaf.type === "br" ? [leaf.parent, indexOf(leaf) + offset] : [leaf, offset]);
 +const domPoint = (leaf, offset) => (leaf.tag === "br" ? [leaf.parent, indexOf(leaf) + offset] : [leaf, offset]);
-
+ 
  /** Where the caret goes from `point`, one `granularity` step on: null at the host's end. */
  function moved([node, offset], forward, granularity, host) {
 @@ -617,7 +617,7 @@ function moved([node, offset], forward, granularity, host) {
@@ -136,7 +136,7 @@ index d8d9a84..e2f210d 100644
 -  expect(records.some((r) => r.type === "childList" && r.target === root && r.addedNodes[0]?.type === "p")).toBe(true);
 +  expect(records.some((r) => r.type === "childList" && r.target === root && r.addedNodes[0]?.tag === "p")).toBe(true);
  });
-
+ 
  test("Range: text across nodes, deleting, comparing, and the selection kept live", async () => {
 diff --git a/js/src/env.js b/js/src/env.js
 index 430fb02..aab8c1d 100644
@@ -225,7 +225,7 @@ index 430fb02..aab8c1d 100644
    querySelector: (selector) => queryAll(selector)[0] ?? null,
 @@ -524,6 +551,25 @@ g.document = target({
  });
-
+ 
  phased(g.document);
 +// react-dom delegates most events at the document instead of putting props on host nodes. gpuijs
 +// only asks the host for events something in the tree listens for, so mirror document listener
@@ -252,7 +252,7 @@ index 430fb02..aab8c1d 100644
 @@ -549,6 +595,48 @@ setTimeout(() => {
    g.dispatchEvent(new Event("load"));
  });
-
+ 
 +// A dev server would serve public/ at the page origin. Resolve relative URLs like a browser and
 +// answer root-relative files that exist there; API paths still go to the real origin.
 +{
@@ -338,7 +338,7 @@ index 3634664..a1941e5 100644
 +  const kids = n.tag === "template" ? n.content.childNodes : n.childNodes;
 +  return out + kids.map(serialize).join("") + `</${n.tag}>`;
  }
-
+ 
  // Bun clears an event's stop flags when a native dispatch ends, and gpuijs dispatches one event
 @@ -298,7 +298,7 @@ function propagate(event, target, outerCaptured = false) {
    trackStops(event);
@@ -590,7 +590,7 @@ index 3634664..a1941e5 100644
 +  for (let e = n; e?.tag; e = e.parent) if (e.tag === "svg") svg = e;
    return svg;
  }
-
+ 
 -const REFLECTED = ["type", "value", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
 +const REFLECTED = ["type", "placeholder", "title", "name", "href", "src", "checked", "disabled"];
  const BOOLEAN = new Set(["checked", "disabled"]);
@@ -762,7 +762,7 @@ index 3634664..a1941e5 100644
      inst.sheet.textContent = html?.__html ?? (typeof children === "string" ? children : "");
 @@ -1752,10 +1798,10 @@ export function createRenderer(send, sheets) {
      preparePortalMount() {},
-
+ 
      createInstance(type, props, _root, _context, fiber) {
 -      const inst = node({ hid: nextId++, type, props, fiber, parent: null, seq: 0, _value: props.value ?? props.defaultValue });
 -      // `type` is the tag; `input.type = "text"` (flatpickr) writes an attribute React owns.
@@ -855,7 +855,7 @@ index 3634664..a1941e5 100644
 -    [...instances.values()].findLast((n) => n.type === "dialog" && n.isModal)?.requestClose();
 +    [...instances.values()].findLast((n) => n.tag === "dialog" && n.isModal)?.requestClose();
    }
-
+ 
    // The browser's default actions that submit a form: clicking a submit button, or Enter in a text field.
    function submitFrom(target, msg) {
      let source = null;
@@ -888,7 +888,7 @@ index 3634664..a1941e5 100644
 +    while (dialog && dialog.tag !== "dialog") dialog = dialog.parent;
 +    dialog?.close(source.tag === "button" ? (source.getAttribute("value") ?? undefined) : undefined);
    }
-
+ 
    return {
 diff --git a/js/src/renderer.test.js b/js/src/renderer.test.js
 index 4783290..a850778 100644
@@ -905,7 +905,7 @@ index 4783290..a850778 100644
 -  expect(sent.flatMap((m) => m.ops).filter((op) => op.set)).toHaveLength(1);
 +  expect(sent.flatMap((m) => m.ops ?? []).filter((op) => op.set)).toHaveLength(1);
  });
-
+ 
  test("click bubbles to ancestors until stopPropagation", async () => {
 @@ -275,10 +275,10 @@ test("host nodes answer querySelectorAll, matches and closest", async () => {
    expect(root.querySelector("div.g.x > div")).toBe(item);
@@ -932,7 +932,7 @@ index 4783290..a850778 100644
 @@ -613,6 +613,24 @@ test("svg elements keep their tag's case in nodeName, html ones are uppercased",
    expect(r.createElement("div").nodeName).toBe("DIV");
  });
-
+ 
 +test("a runtime style inserted into library DOM styles the whole document", async () => {
 +  let box;
 +  const sent = [];
@@ -981,12 +981,12 @@ index 61f514d..b1ab920 100644
 +++ b/js/src/svg-geometry.js
 @@ -156,7 +156,7 @@ function arc(x1, y1, rx, ry, deg, large, sweep, x2, y2) {
  }
-
+ 
  const attr = (n, k) => parseFloat(n.props?.[k]) || 0;
 -const elements = (n) => (n.kids ?? []).filter((k) => k.type);
 +const elements = (n) => (n.kids ?? []).filter((k) => k.tag);
  const ownTransform = (n) => parseTransform(n.props?.transform);
-
+ 
  function boundsOf(points) {
 @@ -176,7 +176,7 @@ const corners = ({ x, y, width, height }) => [[x, y], [x + width, y], [x, y + he
   * shortcut: tspan offsets (dx/dy) and text on a path are left out.
@@ -1005,10 +1005,10 @@ index 61f514d..b1ab920 100644
 +  for (let e = n; e?.tag && e.tag !== "svg"; e = e.parent) m = multiply(ownTransform(e), m);
    return m;
  }
-
+ 
 @@ -241,14 +241,14 @@ function insidePolylines(lines, x, y) {
  }
-
+ 
  function contains(n, x, y) {
 -  switch (n.type) {
 +  switch (n.tag) {
@@ -1030,7 +1030,7 @@ index 2e11c64..99731e4 100644
 @@ -1,9 +1,9 @@
  import { expect, test } from "bun:test";
  import { apply, bbox, hitTest, parseTransform, pathPolylines, rootBox } from "./svg-geometry.js";
-
+ 
 -// Host-node-like elements: type, props, kids, parent.
 -const el = (type, props = {}, kids = []) => {
 -  const n = { type, props, kids };
@@ -1065,12 +1065,12 @@ index 195d82a..8fe9f49 100644
 +// The software WebGL context is a macOS OpenGL/CGL bridge for now.
 +const glTest = process.platform === "darwin" ? test : test.skip;
  import { createWebGLContext, translateShader } from "./webgl.js";
-
+ 
  // A stand-in <canvas>: what a context reads of its element.
 @@ -29,7 +32,7 @@ function leftHalf(gl, p) {
  }
  const pixel = ({ width, data }, x, y) => [...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 4)];
-
+ 
 -test("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first", () => {
 +glTest("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first", () => {
    const el = canvas(4, 2);
@@ -1079,7 +1079,7 @@ index 195d82a..8fe9f49 100644
 @@ -57,7 +60,7 @@ test("WebGL2 draws ESSL 3.00 into the canvas's buffer, read back top row first",
    expect(gl.getParameter(gl.FRAMEBUFFER_BINDING)).toBeNull();
  });
-
+ 
 -test("WebGL1: ESSL 1.00, a vertex array object from its extension, and a flipped luminance texture", () => {
 +glTest("WebGL1: ESSL 1.00, a vertex array object from its extension, and a flipped luminance texture", () => {
    const el = canvas(2, 2);
@@ -1215,7 +1215,7 @@ index 249c4e3..f4958f4 100644
      pub dark: bool,
 @@ -783,6 +787,14 @@ impl<'f> Builder<'f> {
      }
-
+ 
      /// `font-size` and `color` must be known before anything resolves `em` or `currentColor`.
 +    fn truncation(&self, suffix: &'static str) -> TextOverflow {
 +        let suffix = SharedString::new_static(suffix);
@@ -1291,16 +1291,16 @@ index bdb8ed3..465bd1d 100644
 +++ b/src/css/tests.rs
 @@ -1,6 +1,6 @@
  use std::collections::HashMap;
-
+ 
 -use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, px};
 +use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, TextOverflow, px};
-
+ 
  use super::cascade::{Changes, Computed, StyleCache, compute, restyle};
  use super::props::{AppRegion, Disp, Paint};
 @@ -212,6 +212,27 @@ fn vars_inherit_fallback_and_calc() {
      assert_eq!(c.base.margin.top, pxl(3.0));
  }
-
+ 
 +#[test]
 +fn accent_color_inherits_and_resolves_current_color() {
 +    let css = ".outer { accent-color: #f00 } .c { color: #00f; accent-color: currentColor }";
@@ -1326,10 +1326,19 @@ index bdb8ed3..465bd1d 100644
  fn calc_mixing_percentages_and_lengths_keeps_both() {
      // TailAdmin's language submenu: `md:inset-e-[calc(100%+14px)]` beside its menu.
 diff --git a/src/input.rs b/src/input.rs
-index dc6fc4e..9cf3c3d 100644
+index dc6fc4e..f4818cb 100644
 --- a/src/input.rs
 +++ b/src/input.rs
-@@ -53,9 +53,13 @@ pub fn bindings() -> Vec<KeyBinding> {
+@@ -38,6 +38,8 @@ actions!(
+         Paste,
+         Cut,
+         Copy,
++        Undo,
++        Redo,
+     ]
+ );
+ 
+@@ -53,15 +55,31 @@ pub fn bindings() -> Vec<KeyBinding> {
          KeyBinding::new("shift-left", SelectLeft, ctx),
          KeyBinding::new("shift-right", SelectRight, ctx),
          KeyBinding::new("cmd-a", SelectAll, ctx),
@@ -1340,9 +1349,128 @@ index dc6fc4e..9cf3c3d 100644
 +        KeyBinding::new("ctrl-c", Copy, ctx),
          KeyBinding::new("cmd-x", Cut, ctx),
 +        KeyBinding::new("ctrl-x", Cut, ctx),
++        KeyBinding::new("cmd-z", Undo, ctx),
++        KeyBinding::new("ctrl-z", Undo, ctx),
++        KeyBinding::new("cmd-shift-z", Redo, ctx),
++        KeyBinding::new("ctrl-shift-z", Redo, ctx),
++        KeyBinding::new("ctrl-y", Redo, ctx),
          KeyBinding::new("home", Home, ctx),
          KeyBinding::new("end", End, ctx),
          KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, ctx),
+     ]
+ }
+ 
++#[derive(Clone)]
++struct EditSnapshot {
++    content: SharedString,
++    selected_range: Range<usize>,
++    selection_reversed: bool,
++}
++
+ pub struct TextInput {
+     id: u64,
+     bridge: Bridge,
+@@ -78,6 +96,8 @@ pub struct TextInput {
+     last_layout: Option<Layout>,
+     last_bounds: Option<Bounds<Pixels>>,
+     is_selecting: bool,
++    undo_stack: Vec<EditSnapshot>,
++    redo_stack: Vec<EditSnapshot>,
+     /// `pointer-events: none`, set by the root as it builds the field's box: presses pass through.
+     pub inert: Rc<Cell<bool>>,
+     /// The `::placeholder` color, set by the root as it builds the field's box.
+@@ -102,6 +122,8 @@ impl TextInput {
+             last_layout: None,
+             last_bounds: None,
+             is_selecting: false,
++            undo_stack: Vec::new(),
++            redo_stack: Vec::new(),
+             inert: Rc::default(),
+             placeholder_color: Rc::default(),
+             grows: Rc::default(),
+@@ -115,11 +137,57 @@ impl TextInput {
+             self.selected_range =
+                 self.selected_range.start.min(end)..self.selected_range.end.min(end);
+             self.marked_range = None;
++            self.undo_stack.clear();
++            self.redo_stack.clear();
+             cx.notify();
+         }
+         self.props = props;
+     }
+ 
++    fn snapshot(&self) -> EditSnapshot {
++        EditSnapshot {
++            content: self.content.clone(),
++            selected_range: self.selected_range.clone(),
++            selection_reversed: self.selection_reversed,
++        }
++    }
++
++    fn push_undo(&mut self) {
++        let snapshot = self.snapshot();
++        if self.undo_stack.last().is_none_or(|last| last.content != snapshot.content) {
++            self.undo_stack.push(snapshot);
++            if self.undo_stack.len() > 100 {
++                self.undo_stack.remove(0);
++            }
++        }
++        self.redo_stack.clear();
++    }
++
++    fn apply_snapshot(&mut self, snapshot: EditSnapshot, cx: &mut Context<Self>) {
++        self.content = snapshot.content;
++        self.selected_range = snapshot.selected_range;
++        self.selection_reversed = snapshot.selection_reversed;
++        self.marked_range = None;
++        self.edited();
++        cx.notify();
++    }
++
++    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
++        let current = self.snapshot();
++        if let Some(previous) = self.undo_stack.pop() {
++            self.redo_stack.push(current);
++            self.apply_snapshot(previous, cx);
++        }
++    }
++
++    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
++        let current = self.snapshot();
++        if let Some(next) = self.redo_stack.pop() {
++            self.undo_stack.push(current);
++            self.apply_snapshot(next, cx);
++        }
++    }
++
+     fn edited(&mut self) {
+         self.seq += 1;
+         self.bridge.event(
+@@ -425,6 +493,7 @@ impl EntityInputHandler for TextInput {
+             .or(self.marked_range.clone())
+             .unwrap_or(self.selected_range.clone());
+ 
++        self.push_undo();
+         self.content =
+             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+                 .into();
+@@ -451,6 +520,7 @@ impl EntityInputHandler for TextInput {
+             .or(self.marked_range.clone())
+             .unwrap_or(self.selected_range.clone());
+ 
++        self.push_undo();
+         self.content =
+             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
+                 .into();
+@@ -781,6 +851,8 @@ impl Render for TextInput {
+             .on_action(cx.listener(Self::paste))
+             .on_action(cx.listener(Self::cut))
+             .on_action(cx.listener(Self::copy))
++            .on_action(cx.listener(Self::undo))
++            .on_action(cx.listener(Self::redo))
+             .on_key_down(cx.listener(Self::on_key_down));
+         if self.inert.get() {
+             return el.child(TextElement { input: cx.entity() });
 diff --git a/src/main.rs b/src/main.rs
 index d14c9ac..e5bc366 100644
 --- a/src/main.rs
@@ -1432,7 +1560,7 @@ index 90a88a7..fe35042 100644
 +        let bar = div().h_full().w(gpui::relative((value - min) / (max - min))).bg(color);
          el.child(gauge_track(if meter { 0.3 } else { 0.4 }).child(bar)).into_any_element()
      }
-
+ 
 @@ -1370,6 +1371,7 @@ impl Root {
          };
          let mut el = self.boxed(id, c);
@@ -1524,7 +1652,7 @@ index d00fbdc..f59ccbf 100644
 --- a/vendor/gpui/src/platform/blade/blade_renderer.rs
 +++ b/vendor/gpui/src/platform/blade/blade_renderer.rs
 @@ -3,8 +3,9 @@
-
+ 
  use super::{BladeAtlas, BladeContext};
  use crate::{
 -    Background, Bounds, DevicePixels, GpuSpecs, MonochromeSprite, Path, Point, PolychromeSprite,
@@ -1538,7 +1666,7 @@ index d00fbdc..f59ccbf 100644
 @@ -98,6 +99,15 @@ struct ShaderPolySpritesData {
      b_poly_sprites: gpu::BufferPiece,
  }
-
+ 
 +fn check_shader_struct_size<T>(shader: &gpu::Shader, name: &str) {
 +    let host = std::mem::size_of::<T>();
 +    let shader_size = shader.get_struct_size(name) as usize;
@@ -1554,7 +1682,7 @@ index d00fbdc..f59ccbf 100644
 @@ -113,13 +123,84 @@ struct PathSprite {
      bounds: Bounds<ScaledPixels>,
  }
-
+ 
 +// gpuijs patch: WGSL aligns geometric vector types to 8 bytes, while these scene structs
 +// are scalar-aligned in Rust. Upload explicit GPU layouts instead of relying on the scene
 +// structs' sizes and padding.
@@ -1635,7 +1763,7 @@ index d00fbdc..f59ccbf 100644
 +        }
 +    }
  }
-
+ 
  struct BladePipelines {
 @@ -144,15 +225,19 @@ impl BladePipelines {
          let shader = gpu.create_shader(gpu::ShaderDesc {
@@ -1663,11 +1791,11 @@ index d00fbdc..f59ccbf 100644
 +        check_shader_struct_size::<Underline>(&shader, "Underline");
 +        check_shader_struct_size::<MonochromeSprite>(&shader, "MonochromeSprite");
 +        check_shader_struct_size::<BladePolychromeSprite>(&shader, "PolychromeSprite");
-
+ 
          // See https://apoorvaj.io/alpha-compositing-opengl-blending-and-premultiplied-alpha/
          let blend_mode = match surface_info.alpha {
 @@ -602,10 +687,11 @@ impl BladeRenderer {
-
+ 
              let mut vertices = Vec::new();
              for path in paths {
 -                vertices.extend(path.vertices.iter().map(|v| PathRasterizationVertex {
@@ -1726,7 +1854,7 @@ index c98511b..7bb5c3c 100644
 @@ -84,6 +84,11 @@ struct Corners {
      bottom_left: f32,
  }
-
+ 
 +struct ContentMask {
 +    bounds: Bounds,
 +    corner_radii: Corners,
@@ -1745,7 +1873,7 @@ index c98511b..7bb5c3c 100644
 +    stop_count: u32,
 +    repeat: f32,
  }
-
+ 
  struct AtlasTextureId {
 @@ -479,7 +485,7 @@ struct Quad {
      order: u32,
@@ -1772,7 +1900,7 @@ index c98511b..7bb5c3c 100644
 +    out.clip_distances = distance_from_clip_rect(unit_vertex, quad.bounds, quad.content_mask.bounds);
      return out;
  }
-
+ 
 @@ -912,7 +918,7 @@ struct Shadow {
      blur_radius: f32,
      bounds: Bounds,
@@ -1790,7 +1918,7 @@ index c98511b..7bb5c3c 100644
 +    out.clip_distances = distance_from_clip_rect(unit_vertex, shadow.bounds, shadow.content_mask.bounds);
      return out;
  }
-
+ 
 @@ -1038,7 +1044,7 @@ fn fs_path_rasterization(input: PathRasterizationVarying) -> @location(0) vec4<f
          background.tag,
          background.color_space,
@@ -1817,7 +1945,7 @@ index c98511b..7bb5c3c 100644
 +    out.clip_distances = distance_from_clip_rect(unit_vertex, underline.bounds, underline.content_mask.bounds);
      return out;
  }
-
+ 
 @@ -1152,7 +1158,7 @@ struct MonochromeSprite {
      order: u32,
      pad: u32,
@@ -1828,14 +1956,14 @@ index c98511b..7bb5c3c 100644
      tile: AtlasTile,
      transformation: TransformationMatrix,
 @@ -1176,7 +1182,7 @@ fn vs_mono_sprite(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index
-
+ 
      out.tile_position = to_tile_position(unit_vertex, sprite.tile);
      out.color = hsla_to_rgba(sprite.color);
 -    out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask, sprite.transformation);
 +    out.clip_distances = distance_from_clip_rect_transformed(unit_vertex, sprite.bounds, sprite.content_mask.bounds, sprite.transformation);
      return out;
  }
-
+ 
 @@ -1202,7 +1208,7 @@ struct PolychromeSprite {
      grayscale: u32,
      opacity: f32,
@@ -1853,15 +1981,15 @@ index c98511b..7bb5c3c 100644
 +    out.clip_distances = distance_from_clip_rect(unit_vertex, sprite.bounds, sprite.content_mask.bounds);
      return out;
  }
-
+ 
 diff --git a/vendor/gpui/src/platform/linux/x11/window.rs b/vendor/gpui/src/platform/linux/x11/window.rs
 index fe197a6..b248b78 100644
 --- a/vendor/gpui/src/platform/linux/x11/window.rs
 +++ b/vendor/gpui/src/platform/linux/x11/window.rs
 @@ -402,13 +402,9 @@ impl X11WindowState {
-
+ 
          let visual_set = find_visuals(xcb, x_screen_index);
-
+ 
 -        let visual = match visual_set.transparent {
 -            Some(visual) => visual,
 -            None => {
@@ -1873,7 +2001,7 @@ index fe197a6..b248b78 100644
 +        // Vulkan compositing depend on alpha support the X11 compositor may not provide.
 +        let visual = visual_set.opaque.unwrap_or(visual_set.inherit);
          log::info!("Using {:?}", visual);
-
+ 
          let colormap = if visual.colormap != 0 {
 diff --git a/vendor/gpui/src/style.rs b/vendor/gpui/src/style.rs
 index e8eca3b..09ff60f 100644
@@ -1890,7 +2018,7 @@ index e8eca3b..09ff60f 100644
 +    /// Truncate the start of text that doesn't fit, representing the omission with this string.
 +    TruncateStart(SharedString),
  }
-
+ 
  /// How to align text within the element
 diff --git a/vendor/gpui/src/text_system/line_wrapper.rs b/vendor/gpui/src/text_system/line_wrapper.rs
 index 7c7f246..f4f1971 100644
@@ -1899,7 +2027,7 @@ index 7c7f246..f4f1971 100644
 @@ -169,6 +169,64 @@ impl LineWrapper {
          line
      }
-
+ 
 +    /// Truncate the start of a line of text to the given width with this wrapper's font and size.
 +    pub fn truncate_line_start(
 +        &mut self,

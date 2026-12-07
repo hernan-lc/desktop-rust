@@ -58,7 +58,7 @@ if (process.env.GPUIJS_HOOK_TEST && process.env.GPUIJS_AUTOPILOT_REPO) {
   writeFileSync(path.join(repo, 'hook-output.txt'), `xterm hook validation ${Date.now()}\n`)
 }
 
-new Window({
+globalThis.__GPUIJS_WINDOW__ = new Window({
   width: 1180,
   height: 760,
   title: 'GitHub Desktop (gpuijs native)',
