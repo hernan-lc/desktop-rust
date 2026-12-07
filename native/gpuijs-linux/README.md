@@ -39,7 +39,9 @@ This demonstrates that Linux-only migration is much further along than a visual 
 - `select.options`, `DOMRect`, default string `value`, and basic selection properties for form controls;
 - document-delegated event wiring so ReactDOM-style document listeners are visible to the host and reach the innermost hit target; this makes wheel scrolling work in virtualized lists;
 - local public asset resolution for worker scripts, enabling the diff syntax highlighter;
-- runtime-injected `<style>` elements, selection APIs, native checkbox/radio styling and Linux monospace font resolution.
+- runtime-injected `<style>` elements, selection APIs, native checkbox/radio styling and Linux monospace font resolution;
+- inherited `accent-color` for checkbox/radio/range/progress controls;
+- enough `direction` support for the app's RTL line-number ellipsis pattern: single-line ellipsis truncation can start at the left. Full bidirectional text layout remains outside gpui's current text engine.
 
 The gpuijs JavaScript suite passes locally after these changes: 93 passed, 2 skipped, 0 failed.
 
@@ -49,7 +51,7 @@ The gpuijs JavaScript suite passes locally after these changes: 93 passed, 2 ski
 - **xterm is partially validated.** Basic DOM rendering and measurement now work; WebGL tests are currently skipped on Linux and interactive terminal behavior remains unvalidated.
 - **CodeMirror/deep editor behavior is unvalidated.** The read-only diff path works, but full editor integration is separate.
 - **Native shell APIs are incomplete**: external-editor integration, window controls, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.
-- **CSS gaps remain**: `direction` and `accent-color` are unsupported.
+- **CSS gaps remain small but real**: ordinary desktop-rust CSS now parses without gpuijs unsupported-property warnings, but `direction` is not full bidirectional layout support.
 - React 16 through real ReactDOM remains an unsupported gpuijs configuration even though it now gets surprisingly far.
 - Advanced GPUI shader features (multi-stop gradients, group compositing, backdrop blur, filters) are incomplete on Linux.
 

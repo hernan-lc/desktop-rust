@@ -1085,11 +1085,192 @@ index 195d82a..8fe9f49 100644
    const el = canvas(2, 2);
    const gl = createWebGLContext(el, "webgl", { antialias: true });
    expect(gl.getContextAttributes().antialias).toBe(true);
+diff --git a/src/css/cascade.rs b/src/css/cascade.rs
+index 8776014..8444d2d 100644
+--- a/src/css/cascade.rs
++++ b/src/css/cascade.rs
+@@ -27,6 +27,10 @@ pub struct Computed {
+     pub base: StyleRefinement,
+     /// The element's `color`, inherited or set; what `currentColor` means inside it.
+     pub color: Hsla,
++    /// Inherited `accent-color`; `None` is `auto`.
++    pub accent: Option<Hsla>,
++    /// Inherited inline base direction.
++    pub rtl: bool,
+     /// `text-transform` for the text directly inside it.
+     pub case: TextCase,
+     /// `white-space` for the text directly inside it.
+@@ -160,6 +164,8 @@ struct Inherited {
+     /// Ancestor query containers, innermost last, with their names.
+     containers: Rc<Vec<(u64, Vec<String>)>>,
+     color: Hsla,
++    accent: Option<Hsla>,
++    rtl: bool,
+     case: TextCase,
+     ws: Ws,
+     no_pointer: bool,
+@@ -217,6 +223,8 @@ impl Inherited {
+         Rc::ptr_eq(&self.vars, &other.vars)
+             && self.containers == other.containers
+             && self.color == other.color
++            && self.accent == other.accent
++            && self.rtl == other.rtl
+             && self.case == other.case
+             && self.ws == other.ws
+             && self.no_pointer == other.no_pointer
+@@ -238,6 +246,8 @@ struct MemoKey {
+     inline: usize,
+     vars: usize,
+     color: [u32; 4],
++    accent: Option<[u32; 4]>,
++    rtl: bool,
+     case: TextCase,
+     ws: Ws,
+     no_pointer: bool,
+@@ -364,6 +374,8 @@ pub fn restyle_in_place(
+         vars: cache.root_vars.clone(),
+         containers: Rc::default(),
+         color: black(),
++        accent: None,
++        rtl: false,
+         case: TextCase::None,
+         ws: Ws::Collapse,
+         no_pointer: false,
+@@ -762,6 +774,8 @@ impl Walk<'_> {
+         };
+         let computed = Computed {
+             color: inherited.color,
++            accent: inherited.accent,
++            rtl: inherited.rtl,
+             case: inherited.case,
+             ws: inherited.ws,
+             no_pointer: inherited.no_pointer,
+@@ -869,6 +883,8 @@ impl Walk<'_> {
+             inline: inline.as_ref().map_or(0, |b| Rc::as_ptr(b) as usize),
+             vars: Rc::as_ptr(&parent.vars) as usize,
+             color: hsla_bits(parent.color),
++            accent: parent.accent.map(hsla_bits),
++            rtl: parent.rtl,
+             case: parent.case,
+             ws: parent.ws,
+             no_pointer: parent.no_pointer,
+@@ -967,6 +983,8 @@ impl Walk<'_> {
+             parent_font_px: parent.font_px,
+             color: parent.color,
+             parent_color: parent.color,
++            accent: parent.accent,
++            rtl: parent.rtl,
+             vw: self.env.width,
+             vh: self.env.height,
+             dark: self.env.dark,
+@@ -1059,6 +1077,8 @@ impl Walk<'_> {
+                 // Set per node after the (shared) cascade: it names the node itself.
+                 containers: Rc::default(),
+                 color: ctx.color,
++                accent: ctx.accent,
++                rtl: ctx.rtl,
+                 case: ctx.case,
+                 ws: ctx.ws,
+                 no_pointer: ctx.no_pointer,
+@@ -1090,6 +1110,8 @@ impl Walk<'_> {
+ fn generated(c: Cascaded) -> Computed {
+     Computed {
+         color: c.inherited.color,
++        accent: c.inherited.accent,
++        rtl: c.inherited.rtl,
+         case: c.inherited.case,
+         ws: c.inherited.ws,
+         no_pointer: c.inherited.no_pointer,
 diff --git a/src/css/props.rs b/src/css/props.rs
-index 249c4e3..93d6bfc 100644
+index 249c4e3..f4958f4 100644
 --- a/src/css/props.rs
 +++ b/src/css/props.rs
-@@ -2003,7 +2003,13 @@ impl<'f> Builder<'f> {
+@@ -42,14 +42,14 @@ use lightningcss::properties::position::ZIndex;
+ use lightningcss::properties::size::{MaxSize, Size};
+ use lightningcss::properties::svg::SVGPaint;
+ use lightningcss::properties::text::{
+-    OverflowWrap, Spacing, TextTransformCase, WordBreak as CssWordBreak,
++    Direction as CssDirection, OverflowWrap, Spacing, TextTransformCase, WordBreak as CssWordBreak,
+ };
+ use lightningcss::properties::text::{
+     TextAlign as CssTextAlign, TextDecorationLine, TextDecorationStyle, TextDecorationThickness,
+     WhiteSpace as CssWhiteSpace,
+ };
+ use lightningcss::properties::transform::{Rotate, Scale, Transform, Translate};
+-use lightningcss::properties::ui::CursorKeyword;
++use lightningcss::properties::ui::{ColorOrAuto, CursorKeyword};
+ use lightningcss::stylesheet::PrinterOptions;
+ use lightningcss::traits::{Parse, ToCss};
+ use lightningcss::values::calc::{Calc, MathFunction};
+@@ -112,6 +112,10 @@ pub struct Ctx {
+     pub parent_font_px: f32,
+     pub color: Hsla,
+     pub parent_color: Hsla,
++    /// Inherited `accent-color`; `None` is `auto`.
++    pub accent: Option<Hsla>,
++    /// Inherited inline base direction.
++    pub rtl: bool,
+     pub vw: f32,
+     pub vh: f32,
+     pub dark: bool,
+@@ -783,6 +787,14 @@ impl<'f> Builder<'f> {
+     }
+
+     /// `font-size` and `color` must be known before anything resolves `em` or `currentColor`.
++    fn truncation(&self, suffix: &'static str) -> TextOverflow {
++        let suffix = SharedString::new_static(suffix);
++        match self.ctx.rtl {
++            true => TextOverflow::TruncateStart(suffix),
++            false => TextOverflow::Truncate(suffix),
++        }
++    }
++
+     pub fn apply_early(&mut self, p: &Property) -> bool {
+         match p {
+             Property::FontSize(size) => {
+@@ -804,6 +816,9 @@ impl<'f> Builder<'f> {
+                     self.text().color = Some(c);
+                 }
+             }
++            Property::Direction(direction) => {
++                self.ctx.rtl = matches!(direction, CssDirection::Rtl);
++            }
+             _ => return false,
+         }
+         true
+@@ -813,6 +828,12 @@ impl<'f> Builder<'f> {
+         use Property as P;
+         match p {
+             P::Display(d) => self.display(d),
++            P::AccentColor(value) => {
++                self.ctx.accent = match value {
++                    ColorOrAuto::Auto => None,
++                    ColorOrAuto::Color(color) => self.color(color),
++                };
++            }
+             P::Visibility(v) => {
+                 self.s.visibility = Some(match v {
+                     CssVisibility::Visible => Visibility::Visible,
+@@ -1077,7 +1098,7 @@ impl<'f> Builder<'f> {
+             }
+             P::TextOverflow(o, _) => {
+                 self.text().text_overflow = match o {
+-                    CssTextOverflow::Ellipsis => Some(TextOverflow::Truncate(SharedString::new_static("…"))),
++                    CssTextOverflow::Ellipsis => Some(self.truncation("…")),
+                     CssTextOverflow::Clip => None,
+                 }
+             }
+@@ -1273,7 +1294,8 @@ impl<'f> Builder<'f> {
+                 self.text().line_clamp = n;
+                 // A clamped block ends in an ellipsis, as browsers draw it.
+                 if n.is_some() {
+-                    self.text().text_overflow.get_or_insert(TextOverflow::Truncate("…".into()));
++                    let truncation = self.truncation("…");
++                    self.text().text_overflow.get_or_insert(truncation);
+                 }
+             }
+             P::ZIndex(z) => {
+@@ -2003,7 +2025,13 @@ impl<'f> Builder<'f> {
                      | GenericFontFamily::SystemUI
                      | GenericFontFamily::UISansSerif
                      | GenericFontFamily::UIRounded => ".SystemUIFont".into(),
@@ -1104,6 +1285,46 @@ index 249c4e3..93d6bfc 100644
                      GenericFontFamily::Serif | GenericFontFamily::UISerif => {
                          "Times New Roman".into()
                      }
+diff --git a/src/css/tests.rs b/src/css/tests.rs
+index bdb8ed3..465bd1d 100644
+--- a/src/css/tests.rs
++++ b/src/css/tests.rs
+@@ -1,6 +1,6 @@
+ use std::collections::HashMap;
+
+-use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, px};
++use gpui::{AbsoluteLength, CursorStyle, DefiniteLength, Display, Hsla, Length, Rgba, TextOverflow, px};
+
+ use super::cascade::{Changes, Computed, StyleCache, compute, restyle};
+ use super::props::{AppRegion, Disp, Paint};
+@@ -212,6 +212,27 @@ fn vars_inherit_fallback_and_calc() {
+     assert_eq!(c.base.margin.top, pxl(3.0));
+ }
+
++#[test]
++fn accent_color_inherits_and_resolves_current_color() {
++    let css = ".outer { accent-color: #f00 } .c { color: #00f; accent-color: currentColor }";
++    let s = styles(css, "outer", "c", None, WIDE);
++    assert_eq!(s[&2].accent, rgb(1.0, 0.0, 0.0));
++    assert_eq!(s[&3].accent, rgb(0.0, 0.0, 1.0));
++}
++
++#[test]
++fn rtl_direction_makes_ellipsis_truncate_from_the_start() {
++    let css = ".outer { direction: rtl } .c { text-overflow: ellipsis }";
++    let s = styles(css, "outer", "c", None, WIDE);
++    let overflow = s[&3]
++        .base
++        .text
++        .as_ref()
++        .and_then(|text| text.text_overflow.clone());
++    assert_eq!(overflow, Some(TextOverflow::TruncateStart("…".into())));
++    assert!(s[&3].rtl);
++}
++
+ #[test]
+ fn calc_mixing_percentages_and_lengths_keeps_both() {
+     // TailAdmin's language submenu: `md:inset-e-[calc(100%+14px)]` beside its menu.
 diff --git a/src/input.rs b/src/input.rs
 index dc6fc4e..9cf3c3d 100644
 --- a/src/input.rs
@@ -1180,10 +1401,39 @@ index 0000000..80679bb
 +    format!("{}:{:02}", s / 60, s % 60)
 +}
 diff --git a/src/render.rs b/src/render.rs
-index 90a88a7..c2dc837 100644
+index 90a88a7..fe35042 100644
 --- a/src/render.rs
 +++ b/src/render.rs
-@@ -1370,6 +1370,7 @@ impl Root {
+@@ -1314,22 +1314,23 @@ impl Root {
+         let Some(value) = value else {
+             return el.child(gauge_track(if meter { 0.3 } else { 0.4 })).into_any_element();
+         };
+-        let color = match meter {
+-            false => 0x0075ff,
++        let color: gpui::Hsla = match meter {
++            false => c.accent.unwrap_or_else(|| gpui::rgb(0x0075ff).into()),
+             // The spec's regions: optimum, suboptimum, and even less good.
+             true => {
+                 let low = attr("low").map_or(min, |l| l.clamp(min, max));
+                 let high = attr("high").map_or(max, |h| h.clamp(low, max));
+                 let optimum = attr("optimum").map_or((min + max) / 2.0, |o| o.clamp(min, max));
+                 let region = |v: f32| if v < low { 0u8 } else if v > high { 2 } else { 1 };
+-                match region(optimum).abs_diff(region(value)) {
++                let rgb = match region(optimum).abs_diff(region(value)) {
+                     0 => 0x107c10,
+                     1 => 0xffb900,
+                     _ => 0xd83b01,
+-                }
++                };
++                gpui::rgb(rgb).into()
+             }
+         };
+-        let bar = div().h_full().w(gpui::relative((value - min) / (max - min))).bg(gpui::rgb(color));
++        let bar = div().h_full().w(gpui::relative((value - min) / (max - min))).bg(color);
+         el.child(gauge_track(if meter { 0.3 } else { 0.4 }).child(bar)).into_any_element()
+     }
+
+@@ -1370,6 +1371,7 @@ impl Root {
          };
          let mut el = self.boxed(id, c);
          natural_size(el.style(), size);
@@ -1191,6 +1441,84 @@ index 90a88a7..c2dc837 100644
          if let Some(frame) = player.and_then(|p| p.frame.clone()) {
              // CSS's initial `fill` would stretch it; a video keeps its shape unless styled to.
              let fit = match c.image.fit {
+@@ -1429,7 +1431,7 @@ impl Root {
+         let step = num("step").filter(|s| *s > 0.0).unwrap_or(1.0);
+         let value = node.props.value.as_deref().and_then(|v| v.trim().parse::<f32>().ok()).unwrap_or((min + max) / 2.0);
+         let at = ((value - min) / (max - min)).clamp(0.0, 1.0);
+-        let blue = gpui::rgb(0x0075ff);
++        let blue = c.accent.unwrap_or_else(|| gpui::rgb(0x0075ff).into());
+         let thumb = px(14.5);
+         let track = gauge_track(0.47).child(div().h_full().w(gpui::relative(at)).bg(blue));
+         // The thumb's center travels the track less its own width.
+@@ -2257,6 +2259,19 @@ impl Root {
+         let props = &self.tree.get(id).props;
+         let mut el = div().id(("n", id));
+         *el.style() = visible_shadows(self.shown(id, c));
++        if matches!(props.attrs.get("type").map(String::as_str), Some("checkbox" | "radio"))
++            && props.attrs.contains_key("checked")
++            && let Some(accent) = c.accent
++        {
++            let ua_fill: gpui::Fill = gpui::rgb(0x0075ff).into();
++            let ua_color: gpui::Hsla = gpui::rgb(0x0075ff).into();
++            if el.style().background == Some(ua_fill) {
++                el.style().background = Some(accent.into());
++            }
++            if el.style().border_color == Some(ua_color) {
++                el.style().border_color = Some(accent);
++            }
++        }
+         // A `display: contents` parent has no box to pass its text style down through.
+         // shortcut: text directly inside one doesn't get it; only its elements do.
+         let contents = std::iter::successors(self.tree.get(id).parent, |&p| self.tree.get(p).parent)
+diff --git a/vendor/gpui/src/elements/text.rs b/vendor/gpui/src/elements/text.rs
+index 1b93086..e869514 100644
+--- a/vendor/gpui/src/elements/text.rs
++++ b/vendor/gpui/src/elements/text.rs
+@@ -330,6 +330,7 @@ struct Truncation {
+     font: crate::Font,
+     font_size: Pixels,
+     suffix: SharedString,
++    at_start: bool,
+     line_clamp: Option<usize>,
+     /// The whole text's width as measured, which decides whether it fits.
+     whole: Pixels,
+@@ -383,13 +384,17 @@ impl TextLayout {
+                 // gpuijs patch: measured whole, as CSS sizes text with an ellipsis; layout measures
+                 // at widths that aren't the final one, so the cut happens at prepaint.
+                 let truncation = text_style.text_overflow.clone().map(|overflow| {
+-                    let TextOverflow::Truncate(suffix) = overflow;
++                    let (suffix, at_start) = match overflow {
++                        TextOverflow::Truncate(suffix) => (suffix, false),
++                        TextOverflow::TruncateStart(suffix) => (suffix, true),
++                    };
+                     Truncation {
+                         text: text.clone(),
+                         runs: runs.clone(),
+                         font: text_style.font(),
+                         font_size,
+                         suffix,
++                        at_start,
+                         line_clamp: text_style.line_clamp,
+                         whole: Pixels::ZERO,
+                         at: None,
+@@ -549,10 +554,13 @@ impl TextLayout {
+                 runs.extend(tail_runs);
+                 format!("{}{}", &t.text[..start], tail).into()
+             }
+-            (Some(width), None) => cx
+-                .text_system()
+-                .line_wrapper(t.font.clone(), t.font_size)
+-                .truncate_line(t.text.clone(), width, &t.suffix, &mut runs),
++            (Some(width), None) => {
++                let mut wrapper = cx.text_system().line_wrapper(t.font.clone(), t.font_size);
++                match t.at_start {
++                    true => wrapper.truncate_line_start(t.text.clone(), width, &t.suffix, &mut runs),
++                    false => wrapper.truncate_line(t.text.clone(), width, &t.suffix, &mut runs),
++                }
++            }
+             (None, None) => t.text.clone(),
+         };
+         let lines = window.text_system().shape_text(
 diff --git a/vendor/gpui/src/platform/blade/blade_renderer.rs b/vendor/gpui/src/platform/blade/blade_renderer.rs
 index d00fbdc..f59ccbf 100644
 --- a/vendor/gpui/src/platform/blade/blade_renderer.rs
@@ -1547,6 +1875,92 @@ index fe197a6..b248b78 100644
          log::info!("Using {:?}", visual);
 
          let colormap = if visual.colormap != 0 {
+diff --git a/vendor/gpui/src/style.rs b/vendor/gpui/src/style.rs
+index e8eca3b..09ff60f 100644
+--- a/vendor/gpui/src/style.rs
++++ b/vendor/gpui/src/style.rs
+@@ -433,9 +433,10 @@ pub enum WhiteSpace {
+ /// How to truncate text that overflows the width of the element
+ #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+ pub enum TextOverflow {
+-    /// Truncate the text when it doesn't fit, and represent this truncation by displaying the
+-    /// provided string.
++    /// Truncate the end of text that doesn't fit, representing the omission with this string.
+     Truncate(SharedString),
++    /// Truncate the start of text that doesn't fit, representing the omission with this string.
++    TruncateStart(SharedString),
+ }
+
+ /// How to align text within the element
+diff --git a/vendor/gpui/src/text_system/line_wrapper.rs b/vendor/gpui/src/text_system/line_wrapper.rs
+index 7c7f246..f4f1971 100644
+--- a/vendor/gpui/src/text_system/line_wrapper.rs
++++ b/vendor/gpui/src/text_system/line_wrapper.rs
+@@ -169,6 +169,64 @@ impl LineWrapper {
+         line
+     }
+
++    /// Truncate the start of a line of text to the given width with this wrapper's font and size.
++    pub fn truncate_line_start(
++        &mut self,
++        line: SharedString,
++        truncate_width: Pixels,
++        truncation_prefix: &str,
++        runs: &mut Vec<TextRun>,
++    ) -> SharedString {
++        let prefix_width = truncation_prefix
++            .chars()
++            .map(|c| self.width_for_char(c))
++            .fold(px(0.0), |a, x| a + x);
++        let chars: Vec<(usize, char, Pixels)> = line
++            .char_indices()
++            .map(|(ix, c)| (ix, c, self.width_for_char(c)))
++            .collect();
++        let whole = chars.iter().map(|(_, _, w)| *w).fold(px(0.0), |a, x| a + x);
++        if whole.floor() <= truncate_width {
++            return line;
++        }
++        let mut kept_width = px(0.);
++        let mut start_ix = line.len();
++        for (ix, _, char_width) in chars.iter().rev() {
++            if kept_width + *char_width + prefix_width > truncate_width {
++                break;
++            }
++            kept_width += *char_width;
++            start_ix = *ix;
++        }
++        let result = SharedString::from(format!(
++            "{}{}",
++            truncation_prefix,
++            &line[start_ix..]
++        ));
++
++        // The ellipsis takes the style of the first retained run, as end truncation does with the
++        // last retained one; retained runs keep their order but drop the omitted prefix.
++        let mut skip = start_ix;
++        let mut first = true;
++        *runs = runs
++            .iter()
++            .filter_map(|run| {
++                let cut = skip.min(run.len);
++                skip -= cut;
++                if run.len <= cut {
++                    return None;
++                }
++                let mut len = run.len - cut;
++                if first {
++                    len += truncation_prefix.len();
++                    first = false;
++                }
++                Some(TextRun { len, ..run.clone() })
++            })
++            .collect();
++        result
++    }
++
+     /// Any character in this list should be treated as a word character,
+     /// meaning it can be part of a word that should not be wrapped.
+     pub(crate) fn is_word_char(c: char) -> bool {
 diff --git a/vendor/xattr/.cargo-ok b/vendor/xattr/.cargo-ok
 new file mode 100644
 index 0000000..5f8b795
