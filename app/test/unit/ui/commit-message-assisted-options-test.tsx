@@ -209,7 +209,6 @@ describe('CommitMessage', () => {
         assert.strictEqual(menu.mock.calls.length, gearDisabled ? 0 : 1)
         const runAction = screen.getByRole('button', {
           name: action,
-          exact: true,
         })
         assert.ok(panel.contains(runAction))
         assert.strictEqual(
@@ -770,7 +769,6 @@ describe('CommitMessage', () => {
       fireEvent.click(
         screen.getByRole('button', {
           name: 'Commit 1 file to main',
-          exact: true,
         })
       )
       await waitFor(() =>

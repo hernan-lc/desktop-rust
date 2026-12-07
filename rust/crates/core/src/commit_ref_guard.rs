@@ -549,6 +549,8 @@ mod tests {
             b"private commit\n".to_vec(),
             &private_index,
             None,
+            #[cfg(unix)]
+            None,
         )
         .await
         .unwrap();
@@ -571,6 +573,8 @@ mod tests {
             &command,
             b"private commit\n".to_vec(),
             &private_index,
+            None,
+            #[cfg(unix)]
             None,
         )
         .await

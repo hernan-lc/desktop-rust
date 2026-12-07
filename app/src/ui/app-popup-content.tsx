@@ -9,7 +9,7 @@ export function renderAppPopupContent(
   host: AppPopupHost,
   popup: Popup,
   isTopMost: boolean
-): JSX.Element | null {
+): React.JSX.Element | null {
   if (popup.id === undefined) {
     // Should not be possible... but if it does we want to know about it.
     sendNonFatalException(

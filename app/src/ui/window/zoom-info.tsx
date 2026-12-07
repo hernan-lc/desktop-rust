@@ -1,5 +1,8 @@
 import * as React from 'react'
-import { TransitionGroup, CSSTransition } from 'react-transition-group'
+import {
+  TransitionGroup,
+  CSSTransition,
+} from '../lib/react-transition-group-compat'
 
 interface IZoomInfoProps {
   readonly windowZoomFactor: number
@@ -23,6 +26,7 @@ const holdDuration = 750
  */
 export class ZoomInfo extends React.Component<IZoomInfoProps, IZoomInfoState> {
   private infoDisappearTimeoutId: number | null = null
+  private zoomInfoRef = React.createRef<HTMLDivElement>()
   private transitionGroupDisappearTimeoutId: number | null = null
 
   public constructor(props: IZoomInfoProps) {
@@ -36,9 +40,9 @@ export class ZoomInfo extends React.Component<IZoomInfoProps, IZoomInfoState> {
     }
   }
 
-  public componentWillReceiveProps(nextProps: IZoomInfoProps) {
+  public componentDidUpdate() {
     const hasChanged =
-      this.state.windowZoomFactor !== nextProps.windowZoomFactor
+      this.state.windowZoomFactor !== this.props.windowZoomFactor
 
     if (!hasChanged) {
       return
@@ -63,12 +67,12 @@ export class ZoomInfo extends React.Component<IZoomInfoProps, IZoomInfoState> {
     )
 
     const transitionName =
-      nextProps.windowZoomFactor > this.state.windowZoomFactor
+      this.props.windowZoomFactor > this.state.windowZoomFactor
         ? 'zoom-in'
         : 'zoom-out'
 
     this.setState({
-      windowZoomFactor: nextProps.windowZoomFactor,
+      windowZoomFactor: this.props.windowZoomFactor,
       renderTransitionGroup: hasChanged,
       renderInfo: hasChanged,
       transitionName,
@@ -97,8 +101,9 @@ export class ZoomInfo extends React.Component<IZoomInfoProps, IZoomInfoState> {
         enter={false}
         exit={true}
         timeout={transitionDuration}
+        nodeRef={this.zoomInfoRef}
       >
-        <div>
+        <div ref={this.zoomInfoRef}>
           <span>{zoomPercent}</span>
         </div>
       </CSSTransition>

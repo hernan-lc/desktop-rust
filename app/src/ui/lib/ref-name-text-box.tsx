@@ -18,7 +18,7 @@ interface IRefNameProps {
   /**
    * The label of the text box.
    */
-  readonly label?: string | JSX.Element
+  readonly label?: string | React.JSX.Element
 
   /**
    * The aria-labelledBy attribute for the text box.
@@ -100,12 +100,12 @@ export class RefNameTextBox extends React.Component<
     }
   }
 
-  public componentWillReceiveProps(nextProps: IRefNameProps): void {
+  public componentDidUpdate(prevProps: IRefNameProps): void {
     if (
-      nextProps.initialValue !== this.props.initialValue &&
+      this.props.initialValue !== prevProps.initialValue &&
       this.state.sanitizedValue === ''
     ) {
-      this.setState(this.getStateForInitialValue(nextProps.initialValue))
+      this.setState(this.getStateForInitialValue(this.props.initialValue))
     }
   }
 

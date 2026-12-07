@@ -55,8 +55,6 @@ import {
 } from './text-diff-expansion'
 import { IMenuItem } from '../../lib/menu-item'
 import { DiffContentsWarning } from './diff-contents-warning'
-import { findDOMNode } from 'react-dom'
-import ReactDOM from 'react-dom'
 import { AriaLiveContainer } from '../accessibility/aria-live-container'
 import {
   calcSearchTokens,
@@ -65,6 +63,7 @@ import {
   SearchResults,
 } from './side-by-side-diff-utils'
 
+import { getGridElement } from '../lib/list/list-support'
 import {
   closestRow,
   ISideBySideDiffProps,
@@ -131,6 +130,7 @@ export class SideBySideDiff extends React.Component<
   private unmounted = false
 
   public componentDidMount() {
+    this.unmounted = false
     this.initDiffSyntaxMode()
 
     window.addEventListener('keydown', this.onWindowKeyDown)
@@ -148,13 +148,13 @@ export class SideBySideDiff extends React.Component<
   }
 
   private addContextMenuListenerToDiff = () => {
-    const diffNode = findDOMNode(this.virtualListRef.current)
+    const diffNode = getGridElement(this.virtualListRef.current)
     const diff = diffNode instanceof HTMLElement ? diffNode : null
     diff?.addEventListener('contextmenu', this.onContextMenuText)
   }
 
   private removeContextMenuListenerFromDiff = () => {
-    const diffNode = findDOMNode(this.virtualListRef.current)
+    const diffNode = getGridElement(this.virtualListRef.current)
     const diff = diffNode instanceof HTMLElement ? diffNode : null
     diff?.removeEventListener('contextmenu', this.onContextMenuText)
   }
@@ -330,7 +330,7 @@ export class SideBySideDiff extends React.Component<
   }
 
   private focusListElement = () => {
-    const diffNode = findDOMNode(this.virtualListRef.current)
+    const diffNode = getGridElement(this.virtualListRef.current)
     const diff = diffNode instanceof HTMLElement ? diffNode : null
     diff?.focus()
   }
@@ -1128,7 +1128,7 @@ export class SideBySideDiff extends React.Component<
       return
     }
 
-    const listNode = ReactDOM.findDOMNode(list)
+    const listNode = getGridElement(list)
     if (!(listNode instanceof Element)) {
       return
     }

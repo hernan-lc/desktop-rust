@@ -187,7 +187,10 @@ function isElementWithCopilotButtonProps(
 ): node is React.ReactElement<
   CopilotButtonProps & { readonly className?: string }
 > {
-  return React.isValidElement(node) && node.props.className === 'copilot-button'
+  return (
+    React.isValidElement(node) &&
+    (node.props as { className?: unknown }).className === 'copilot-button'
+  )
 }
 
 export function getCopilotButtonProps(
@@ -198,9 +201,9 @@ export function getCopilotButtonProps(
     throw new Error('Expected Copilot button to render')
   }
 
-  const buttonElement = React.Children.toArray(button.props.children).find(
-    isElementWithCopilotButtonProps
-  )
+  const buttonElement = React.Children.toArray(
+    (button.props as { children?: React.ReactNode }).children
+  ).find(isElementWithCopilotButtonProps)
   if (buttonElement === undefined) {
     throw new Error('Expected Copilot button element to render')
   }

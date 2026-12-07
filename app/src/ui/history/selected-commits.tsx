@@ -127,15 +127,13 @@ export class SelectedCommits extends React.Component<
     this.props.onOpenInExternalEditor(file.path)
   }
 
-  public componentWillUpdate(nextProps: ISelectedCommitsProps) {
+  public componentDidUpdate(prevProps: ISelectedCommitsProps) {
     // reset isExpanded if we're switching commits.
+    const previousValue = prevProps.selectedCommits.map(c => c.sha).join('')
     const currentValue = this.props.selectedCommits.map(c => c.sha).join('')
-    const nextValue = nextProps.selectedCommits.map(c => c.sha).join('')
 
-    if (currentValue !== nextValue) {
-      if (this.state.isExpanded) {
-        this.setState({ isExpanded: false })
-      }
+    if (currentValue !== previousValue && this.state.isExpanded) {
+      this.setState({ isExpanded: false })
     }
   }
 
@@ -333,7 +331,7 @@ export class SelectedCommits extends React.Component<
     )
   }
 
-  private renderDragOverlay(): JSX.Element | null {
+  private renderDragOverlay(): React.JSX.Element | null {
     if (!this.props.showDragOverlay) {
       return null
     }
@@ -341,7 +339,7 @@ export class SelectedCommits extends React.Component<
     return <div id="drag-overlay-background"></div>
   }
 
-  private renderMultipleCommitsBlankSlate(): JSX.Element {
+  private renderMultipleCommitsBlankSlate(): React.JSX.Element {
     const BlankSlateImage = encodePathAsUrl(
       __dirname,
       'static/empty-no-commit.svg'

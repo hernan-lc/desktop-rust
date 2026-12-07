@@ -14,6 +14,7 @@ import { createStatus } from '../../helpers/changes-state-helper'
 import { RepositorySectionTab } from '../../../src/lib/app-state'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'
+import { installNoopWindowTimeout } from '../../helpers/noop-window-timeout'
 
 describe('AppStore repository indicators', () => {
   let appStore: AppStore
@@ -50,7 +51,7 @@ describe('AppStore repository indicators', () => {
       '../../helpers/test-activity-monitor'
     )
     const { fakePost } = await import('../../fake-stats-post')
-    window.setTimeout = (() => 0) as unknown as typeof window.setTimeout
+    installNoopWindowTimeout()
     window.addEventListener = (() => {}) as typeof window.addEventListener
 
     const stores = createTestStores()

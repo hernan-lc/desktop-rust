@@ -103,6 +103,7 @@ export class CommitMessage extends React.Component<
   private wrapperRef = React.createRef<HTMLDivElement>()
   private manualFieldsRef = React.createRef<HTMLDivElement>()
   private assistedOptionsRef = React.createRef<HTMLDivElement>()
+  private copilotPanelContainerRef = React.createRef<HTMLDivElement>()
   private commitModeButtonRef = React.createRef<DropdownSelectButton>()
   private summaryGroupRef = React.createRef<HTMLDivElement>()
   private summaryTextInput: HTMLInputElement | null = null
@@ -156,40 +157,25 @@ export class CommitMessage extends React.Component<
   }
 
   /**
-   * Special case for the summary/description being reset (empty) after a commit
-   * and the commit state changing thereafter, needing a sync with incoming props.
-   * We prefer the current UI state values if the user updated them manually.
-   *
-   * NOTE: although using the lifecycle method is generally an anti-pattern, we
-   * (and the React docs) believe it to be the right answer for this situation, see:
-   * https://reactjs.org/docs/react-component.html#unsafe_componentwillreceiveprops
+   * Measure whether focus is inside fields that are about to be hidden before
+   * React mutates the DOM for a commit-mode transition.
    */
-  public componentWillReceiveProps(nextProps: ICommitMessageProps) {
+  public getSnapshotBeforeUpdate(): boolean {
     const wasCopilotMode =
       this.wrapperRef.current?.classList.contains('copilot-commit-mode') ===
       true
     const nextCopilotMode =
-      nextProps.commitMode === 'copilot' &&
-      isCopilotAssistedCommitAvailable(nextProps)
+      this.props.commitMode === 'copilot' &&
+      isCopilotAssistedCommitAvailable(this.props)
     const hiddenFields = nextCopilotMode
       ? this.manualFieldsRef.current
       : this.assistedOptionsRef.current
+
     this.shouldRestoreCommitModeFocus =
       wasCopilotMode !== nextCopilotMode &&
       document.activeElement !== null &&
       hiddenFields?.contains(document.activeElement) === true
-
-    const { commitMessage } = nextProps
-
-    if (!commitMessage || commitMessage === this.props.commitMessage) {
-      return
-    }
-
-    if (commitMessage.timestamp > this.state.commitMessage.timestamp) {
-      this.setState({
-        commitMessage,
-      })
-    }
+    return this.shouldRestoreCommitModeFocus
   }
 
   public async componentDidUpdate(
@@ -198,6 +184,16 @@ export class CommitMessage extends React.Component<
   ) {
     const shouldRestoreFocus = this.shouldRestoreCommitModeFocus
     this.shouldRestoreCommitModeFocus = false
+
+    const { commitMessage } = this.props
+
+    if (
+      commitMessage &&
+      commitMessage !== prevProps.commitMessage &&
+      commitMessage.timestamp > this.state.commitMessage.timestamp
+    ) {
+      this.setState({ commitMessage })
+    }
 
     if (
       this.props.autocompletionProviders !== prevProps.autocompletionProviders
@@ -1413,6 +1409,7 @@ export class CommitMessage extends React.Component<
       this.props,
       isCopilotCommitMode,
       this.assistedOptionsRef,
+      this.copilotPanelContainerRef,
       this.renderCommitOptionsButton()
     )
   }
@@ -1465,7 +1462,7 @@ export class CommitMessage extends React.Component<
             className="manual-commit-fields"
             ref={this.manualFieldsRef}
             aria-hidden={isCopilotCommitMode ? true : undefined}
-            {...{ inert: isCopilotCommitMode ? '' : undefined }}
+            inert={isCopilotCommitMode || undefined}
           >
             <div className={summaryClassName} ref={this.summaryGroupRef}>
               {this.renderAvatar()}

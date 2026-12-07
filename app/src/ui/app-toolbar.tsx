@@ -219,7 +219,7 @@ export function renderPushPullToolbarButton(app: AppRenderHost) {
 
 export function renderBranchToolbarButton(
   app: AppRenderHost
-): JSX.Element | null {
+): React.JSX.Element | null {
   const selection = app.state.selectedState
 
   if (selection == null || selection.type !== SelectionType.Repository) {
@@ -264,7 +264,7 @@ export function renderBranchToolbarButton(
 
 export function renderWorktreeToolbarButton(
   app: AppRenderHost
-): JSX.Element | null {
+): React.JSX.Element | null {
   if (!enableWorktreeSupport()) {
     return null
   }

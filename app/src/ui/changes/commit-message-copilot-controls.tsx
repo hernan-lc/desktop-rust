@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { CSSTransition } from 'react-transition-group'
+import { CSSTransition } from '../lib/react-transition-group-compat'
 import { Button } from '../lib/button'
 import { Octicon } from '../octicons'
 import * as octicons from '../octicons/octicons.generated'
@@ -85,8 +85,9 @@ export function renderCopilotButton(
 export function renderCopilotCommitPanel(
   props: ICommitMessageProps,
   isCopilotCommitMode: boolean,
-  assistedOptionsRef: React.RefObject<HTMLDivElement>,
-  commitOptionsButton: JSX.Element
+  assistedOptionsRef: React.RefObject<HTMLDivElement | null>,
+  panelContainerRef: React.RefObject<HTMLDivElement | null>,
+  commitOptionsButton: React.JSX.Element
 ) {
   const { filesSelected, isCreatingCopilotAssistedCommits, allowEmptyCommit } =
     props
@@ -98,11 +99,13 @@ export function renderCopilotCommitPanel(
       classNames="copilot-commit-panel-transition"
       mountOnEnter={true}
       unmountOnExit={true}
+      nodeRef={panelContainerRef}
     >
       <div
         className="copilot-commit-panel-container"
+        ref={panelContainerRef}
         aria-hidden={isCopilotCommitMode ? undefined : true}
-        {...{ inert: isCopilotCommitMode ? undefined : '' }}
+        inert={!isCopilotCommitMode || undefined}
       >
         <CopilotCommitPanel
           filesSelectedCount={filesSelected.length}

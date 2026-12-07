@@ -21,6 +21,7 @@ import type { ITestStores } from '../../helpers/app-store-test-harness'
 import type { TestStatsDatabase } from '../../helpers/databases/test-stats-database'
 import { exec } from '../../helpers/host-git-exec'
 import { mockMethod } from '../../helpers/mock-method'
+import { installNoopWindowTimeout } from '../../helpers/noop-window-timeout'
 
 describe('AppStore repository accounts', () => {
   let appStore: AppStore
@@ -51,7 +52,7 @@ describe('AppStore repository accounts', () => {
   // recording popups for the whole suite.
   function installMethodMocks() {
     mockMethod(aliveStorePrototype, 'setEnabled', () => {})
-    window.setTimeout = (() => 0) as unknown as typeof window.setTimeout
+    installNoopWindowTimeout()
     window.requestAnimationFrame = () => 0
     window.addEventListener = (() => {}) as typeof window.addEventListener
     mockMethod(appStore, '_showPopup', async (popup: Popup) => {

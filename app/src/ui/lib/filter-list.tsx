@@ -73,15 +73,15 @@ interface IFilterListProps<T extends IFilterListItem, GroupIdentifier> {
   readonly selectedItem: T | null
 
   /** Called to render each visible item. */
-  readonly renderItem: (item: T, matches: IMatches) => JSX.Element | null
+  readonly renderItem: (item: T, matches: IMatches) => React.JSX.Element | null
 
   /** Called to render header for the group with the given identifier. */
   readonly renderGroupHeader?: (
     identifier: GroupIdentifier
-  ) => JSX.Element | null
+  ) => React.JSX.Element | null
 
   /** Called to render content before/above the filter and list. */
-  readonly renderPreList?: () => JSX.Element | null
+  readonly renderPreList?: () => React.JSX.Element | null
 
   /**
    * This function will be called when a pointer device is pressed and then
@@ -141,10 +141,10 @@ interface IFilterListProps<T extends IFilterListItem, GroupIdentifier> {
   readonly invalidationProps: any
 
   /** Called to render content after the filter. */
-  readonly renderPostFilter?: () => JSX.Element | null
+  readonly renderPostFilter?: () => React.JSX.Element | null
 
   /** Called when there are no items to render.  */
-  readonly renderNoItems?: () => JSX.Element | null
+  readonly renderNoItems?: () => React.JSX.Element | null
 
   /**
    * A reference to a TextBox that will be used to control this component.
@@ -183,6 +183,16 @@ interface IFilterListState<T extends IFilterListItem, GroupIdentifier> {
   readonly selectedRow: number
   readonly filterValue: string
   readonly filterValueChanged: boolean
+  readonly lastGroups: IFilterListProps<T, GroupIdentifier>['groups']
+  readonly lastFilterText: IFilterListProps<T, GroupIdentifier>['filterText']
+  readonly lastSelectedItem: IFilterListProps<
+    T,
+    GroupIdentifier
+  >['selectedItem']
+  readonly lastRenderGroupHeader: IFilterListProps<
+    T,
+    GroupIdentifier
+  >['renderGroupHeader']
 }
 
 /**
@@ -216,13 +226,23 @@ export class FilterList<
       this.filterTextBox = props.filterTextBox
     }
 
-    this.state = createStateUpdate(props, null)
+    this.state = createStateUpdateWithProps(props, null)
   }
 
-  public componentWillReceiveProps(
-    nextProps: IFilterListProps<T, GroupIdentifier>
+  public static getDerivedStateFromProps(
+    props: IFilterListProps<any, any>,
+    state: IFilterListState<any, any>
   ) {
-    this.setState(createStateUpdate(nextProps, this.state))
+    if (
+      state.lastGroups !== props.groups ||
+      state.lastFilterText !== props.filterText ||
+      state.lastSelectedItem !== props.selectedItem ||
+      state.lastRenderGroupHeader !== props.renderGroupHeader
+    ) {
+      return createStateUpdateWithProps(props, state)
+    }
+
+    return null
   }
 
   public componentDidUpdate(
@@ -653,6 +673,19 @@ function createStateUpdate<T extends IFilterListItem, GroupIdentifier>(
     selectedRow,
     filterValue: filter,
     filterValueChanged,
+  }
+}
+
+function createStateUpdateWithProps<T extends IFilterListItem, GroupIdentifier>(
+  props: IFilterListProps<T, GroupIdentifier>,
+  state: IFilterListState<T, GroupIdentifier> | null
+): IFilterListState<T, GroupIdentifier> {
+  return {
+    ...createStateUpdate(props, state),
+    lastGroups: props.groups,
+    lastFilterText: props.filterText,
+    lastSelectedItem: props.selectedItem,
+    lastRenderGroupHeader: props.renderGroupHeader,
   }
 }
 

@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config'
 import { readFileSync } from 'node:fs'
 import { parseEnv } from 'node:util'
+import { availableParallelism, totalmem } from 'node:os'
 
 // Do not load the application Vite config: it aliases Node modules for the webview.
 
@@ -16,6 +17,25 @@ if (process.env.DESKTOP_TEST_RUST_BACKEND === undefined && rustBackendDefault) {
   process.env.DESKTOP_TEST_RUST_BACKEND = '1'
 }
 
+// A Vitest worker, its Rust server and the Git children it starts fit
+// comfortably in 2 GiB. Use the smaller of that memory allowance and the
+// available CPUs, capped so very large machines do not overschedule the suite.
+const memoryLimitedWorkers = Math.max(
+  2,
+  Math.floor(totalmem() / (2 * 1024 ** 3))
+)
+const defaultMaxWorkers = Math.max(
+  2,
+  Math.min(8, availableParallelism(), memoryLimitedWorkers)
+)
+const configuredMaxWorkers = process.env.DESKTOP_TEST_MAX_WORKERS
+if (
+  configuredMaxWorkers !== undefined &&
+  (!/^\d+$/.test(configuredMaxWorkers) || Number(configuredMaxWorkers) < 1)
+) {
+  throw new Error('DESKTOP_TEST_MAX_WORKERS must be a positive integer')
+}
+
 export default defineConfig({
   test: {
     include: [
@@ -28,7 +48,10 @@ export default defineConfig({
       'oxlint-rules/tests/**/*-test.{ts,tsx,js,jsx,mts,mjs}',
       'oxlint-rules/tests/**/*.test.{ts,tsx,js,jsx,mts,mjs}',
     ],
-    maxWorkers: 2,
+    maxWorkers:
+      configuredMaxWorkers === undefined
+        ? defaultMaxWorkers
+        : Number(configuredMaxWorkers),
     testTimeout: 15_000,
     hookTimeout: 60_000,
     environment: 'jsdom',

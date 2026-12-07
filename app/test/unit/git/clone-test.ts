@@ -5,7 +5,12 @@ import * as path from 'path'
 import { existsSync } from 'fs'
 import { pathToFileURL } from 'url'
 
-import { clone, getLocalCloneSourcePath } from '../../../src/lib/git/clone'
+import {
+  clone,
+  cloneHostParentDirectory,
+  getLocalCloneSourcePath,
+} from '../../../src/lib/git/clone'
+import { backend } from '../../../src/backend/client'
 import { setupEmptyRepository } from '../../helpers/repositories'
 import { makeCommit } from '../../helpers/repository-scaffolding'
 import {
@@ -79,6 +84,31 @@ beforeEach(() => installNodeHostBridge())
 afterEach(() => uninstallNodeHostBridge())
 
 describe('git/clone', () => {
+  describe('clone command parent paths', () => {
+    for (const [value, expected] of [
+      ['C:\\Projects\\copy\\.', 'C:\\Projects'],
+      ['C:\\Projects\\.\\copy', 'C:\\Projects'],
+      ['\\\\.\\C:\\Projects\\copy', '\\\\.\\C:\\Projects'],
+      ['\\\\?\\C:\\Projects\\copy\\.', '\\\\?\\C:\\Projects'],
+      ['\\\\?\\UNC\\server\\share\\copy\\.', '\\\\?\\UNC\\server\\share'],
+    ] as const) {
+      it(`preserves the Windows root while removing current components for ${value}`, () => {
+        assert.strictEqual(cloneHostParentDirectory(value, 'win32'), expected)
+      })
+    }
+
+    it('removes POSIX current components without folding parent components', () => {
+      assert.strictEqual(
+        cloneHostParentDirectory('/work/copy/.', 'posix'),
+        '/work'
+      )
+      assert.strictEqual(
+        cloneHostParentDirectory('/work/link/../copy', 'posix'),
+        '/work/link/..'
+      )
+    })
+  })
+
   describe('local source path mapping', () => {
     const cwd = 'C:\\desktop\\app\\src\\lib\\git'
     for (const [url, expected] of [
@@ -154,12 +184,17 @@ describe('git/clone', () => {
     }
 
     for (const [url, platform, sourceCwd, expected] of [
-      ['../project%20#raw', 'posix', '/desktop/app', '/desktop/project%20#raw'],
+      [
+        '../project%20#raw',
+        'posix',
+        '/desktop/app',
+        '/desktop/app/../project%20#raw',
+      ],
       [
         '..\\project%20#raw',
         'win32',
         'C:\\desktop\\app',
-        'C:\\desktop\\project%20#raw',
+        'C:\\desktop\\app\\..\\project%20#raw',
       ],
       ['D:\\project%20#raw', 'win32', cwd, 'D:\\project%20#raw'],
       [
@@ -169,7 +204,7 @@ describe('git/clone', () => {
         '\\\\clone-local\\share\\project',
       ],
     ] as const) {
-      it(`preserves native non-URL path bytes for ${url} on ${platform}`, () => {
+      it(`preserves native non-URL path bytes and parent segments for ${url} on ${platform}`, () => {
         assert.strictEqual(
           getLocalCloneSourcePath(url, platform, sourceCwd),
           expected
@@ -458,10 +493,8 @@ describe('git/clone', () => {
           url = alias
         }
         if (kind === 'relative-path') {
-          url = path.relative(
-            path.resolve(__dirname, '../../../src/lib/git'),
-            source.path
-          )
+          // The host runs clone from the destination parent.
+          url = path.relative(parent, source.path)
         } else if (kind === 'git-directory') {
           url = path.join(source.path, '.git')
         } else if (kind === 'git-suffix') {
@@ -632,6 +665,104 @@ describe('git/clone', () => {
       assert.strictEqual(existsSync(path.join(destination, '.git')), true)
       const destinationLease = await acquireAssistedCommitGitLease(destination)
       destinationLease.release()
+    })
+
+    it('preserves symlinked parent segments in local clone sources', async t => {
+      const root = await createTempDirectory(t)
+      const physicalGit = path.join(root, 'mnt', 'git')
+      const team = path.join(physicalGit, 'team')
+      const sourcePath = path.join(physicalGit, 'repo')
+      await mkdir(team, { recursive: true })
+      await mkdir(sourcePath, { recursive: true })
+      await backend().initializeDesktopRepository(sourcePath, 'master')
+      const sourceRepository = new Repository(sourcePath, -1, null, false)
+      await makeCommit(sourceRepository, {
+        entries: [{ path: 'file.txt', contents: 'symlink parent\n' }],
+      })
+
+      const linkHome = path.join(root, 'home', 'ana')
+      await mkdir(linkHome, { recursive: true })
+      await symlink(
+        team,
+        path.join(linkHome, 'link'),
+        __WIN32__ ? 'junction' : 'dir'
+      )
+      const url = `${linkHome}${path.sep}link${path.sep}..${path.sep}repo`
+      const destination = path.join(root, 'destination')
+
+      await clone(url, destination, {})
+      assert.strictEqual(
+        existsSync(path.join(destination, 'file.txt')),
+        true,
+        'clone must preserve the host resolution of link/../repo'
+      )
+    })
+
+    it('coordinates relative sources from a symlinked destination parent', async t => {
+      const root = await createTempDirectory(t)
+      const work = path.join(root, 'work')
+      const sourcePath = path.join(work, 'source')
+      await mkdir(sourcePath, { recursive: true })
+      await backend().initializeDesktopRepository(sourcePath, 'master')
+      const sourceRepository = new Repository(sourcePath, -1, null, false)
+      await makeCommit(sourceRepository, {
+        entries: [{ path: 'file.txt', contents: 'destination parent\n' }],
+      })
+
+      const linkedTarget = path.join(root, 'mnt', 'targets', 'copy')
+      await mkdir(linkedTarget, { recursive: true })
+      const destinationLink = path.join(work, 'copy')
+      await symlink(
+        linkedTarget,
+        destinationLink,
+        __WIN32__ ? 'junction' : 'dir'
+      )
+
+      const lease = await acquireAssistedCommitGitLease(sourcePath)
+      t.onTestFinished(() => lease.release())
+      await assert.rejects(
+        clone('./source', destinationLink, {}),
+        (error: unknown) =>
+          error instanceof AssistedCommitError && error.code === 'busy'
+      )
+      lease.release()
+
+      await clone('./source', destinationLink, {})
+      assert.strictEqual(
+        existsSync(path.join(destinationLink, 'file.txt')),
+        true,
+        'after recovery the relative source must clone through the link parent'
+      )
+    })
+
+    it('coordinates relative sources when the destination ends in a dot', async t => {
+      const root = await createTempDirectory(t)
+      const work = path.join(root, 'work')
+      const sourcePath = path.join(work, 'source')
+      await mkdir(sourcePath, { recursive: true })
+      await backend().initializeDesktopRepository(sourcePath, 'master')
+      const sourceRepository = new Repository(sourcePath, -1, null, false)
+      await makeCommit(sourceRepository, {
+        entries: [{ path: 'file.txt', contents: 'dot destination\n' }],
+      })
+
+      const destination = path.join(work, 'copy')
+      await mkdir(destination, { recursive: true })
+      const lease = await acquireAssistedCommitGitLease(sourcePath)
+      t.onTestFinished(() => lease.release())
+      await assert.rejects(
+        clone('./source', `${destination}${path.sep}.`, {}),
+        (error: unknown) =>
+          error instanceof AssistedCommitError && error.code === 'busy'
+      )
+      lease.release()
+
+      await clone('./source', `${destination}${path.sep}.`, {})
+      assert.strictEqual(
+        existsSync(path.join(destination, 'file.txt')),
+        true,
+        'after recovery the relative source must clone through the dot parent'
+      )
     })
   })
 

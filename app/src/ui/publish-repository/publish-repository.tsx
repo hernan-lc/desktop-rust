@@ -51,14 +51,14 @@ export class PublishRepository extends React.Component<
     this.name = props.settings.name
   }
 
-  public async componentWillMount() {
+  public async componentDidMount() {
     this.fetchOrgs(this.props.account)
   }
 
-  public componentWillReceiveProps(nextProps: IPublishRepositoryProps) {
-    if (this.props.account !== nextProps.account) {
+  public componentDidUpdate(prevProps: IPublishRepositoryProps) {
+    if (this.props.account !== prevProps.account) {
       this.setState({ orgs: [] })
-      this.fetchOrgs(nextProps.account)
+      this.fetchOrgs(this.props.account)
     }
   }
 
@@ -118,12 +118,12 @@ export class PublishRepository extends React.Component<
     this.props.onSettingsChanged(newSettings)
   }
 
-  private renderOrgs(): JSX.Element | null {
+  private renderOrgs(): React.JSX.Element | null {
     if (this.state.orgs.length === 0) {
       return null
     }
 
-    const options = new Array<JSX.Element>()
+    const options = new Array<React.JSX.Element>()
     options.push(
       <option value={-1} key={-1}>
         None

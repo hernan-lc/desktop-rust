@@ -29,6 +29,7 @@ const InteractiveTooltipHideDelay = 250
 export type TooltipTarget = Element & GlobalEventHandlers
 
 export interface ITooltipProps<T> {
+  readonly children?: React.ReactNode
   /**
    * The target element for which to display a tooltip. Use
    * `createObservableRef` to create an `ObservableRef`. Note that
@@ -246,6 +247,7 @@ export class Tooltip<T extends TooltipTarget> extends React.Component<
   }
 
   public componentDidMount() {
+    this.unmounted = false
     const { target } = this.props
     target.subscribe(this.onTargetRef)
 

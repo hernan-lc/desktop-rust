@@ -195,11 +195,15 @@ async function openSession(directory: string): Promise<ISession> {
   }
 }
 
-export async function startRustBackend(): Promise<IRustBackend> {
+export async function startRustBackend(
+  existingDirectory?: string
+): Promise<IRustBackend> {
   if (!rustBackendAvailable) {
     throw new Error(`Build the bridge first: ${rustBackendBinary} is missing`)
   }
-  const directory = await mkdtemp(path.join(tmpdir(), 'desktop-rust-backend-'))
+  const directory =
+    existingDirectory ??
+    (await mkdtemp(path.join(tmpdir(), 'desktop-rust-backend-')))
   let active: ISession
   try {
     active = await openSession(directory)
@@ -285,28 +289,123 @@ export async function startRustBackend(): Promise<IRustBackend> {
   }
 }
 
+interface ILazySubscription {
+  readonly event: string
+  readonly listener: (...args: unknown[]) => void
+  unsubscribe?: () => void
+  disposed: boolean
+}
+
 /**
- * Route `backend()` to a real Rust server for every test in the file.
- *
- * Call it at the top of a test file (inside `describe` or at module level). The
- * server starts once before the file's tests and stops after them; the returned
- * object is filled in when it is ready, so read `rust.client` and
- * `rust.directory` inside tests, not at definition time.
+ * A WebSocket-routed facade that starts the server only when an operation or
+ * subscription needs it. Most suites never call the backend; starting a server
+ * for each of those files costs far more than the tests themselves.
+ */
+function createLazyRustBackendClient(
+  ensureStarted: () => Promise<IRustBackend>,
+  current: () => IRustBackend | undefined
+): BackendClient {
+  const client = new BackendClient()
+  // Domain methods select their Rust branch from this ordinary private field.
+  // Their transport-specific work still funnels through the methods overridden
+  // below, so no socket is created before the first actual backend operation.
+  ;(client as unknown as { transport: string }).transport = 'ws'
+
+  const subscriptions = new Set<ILazySubscription>()
+  const attachSubscriptions = () => {
+    for (const subscription of subscriptions) {
+      if (!subscription.disposed && subscription.unsubscribe === undefined) {
+        subscription.unsubscribe = current()?.client.subscribe(
+          subscription.event,
+          subscription.listener
+        )
+      }
+    }
+  }
+  const ensureAndAttach = async () => {
+    const started = await ensureStarted()
+    attachSubscriptions()
+    return started
+  }
+
+  client.waitReady = async () => (await ensureAndAttach()).client.waitReady()
+  client.request = async <T = unknown>(
+    method: string,
+    params: unknown,
+    opts?: Parameters<BackendClient['request']>[2]
+  ): Promise<T> =>
+    (await ensureAndAttach()).client.request<T>(method, params, opts)
+  client.releaseChangelog = async (channel, limit) =>
+    (await ensureAndAttach()).client.releaseChangelog(channel, limit)
+  client.capabilities = () =>
+    current()?.client.capabilities() ?? { cancel: true, max_pending: 32 }
+  client.cancel = requestId => {
+    current()?.client.cancel(requestId)
+  }
+  client.sendHookDecision = (requestId, decisionId, ignoreFailure) => {
+    current()?.client.sendHookDecision(requestId, decisionId, ignoreFailure)
+  }
+  client.sendAskpassReply = (requestId, promptId, secret) => {
+    current()?.client.sendAskpassReply(requestId, promptId, secret)
+  }
+  client.subscribe = (event, listener) => {
+    const subscription: ILazySubscription = { event, listener, disposed: false }
+    subscriptions.add(subscription)
+    if (current() === undefined) {
+      void ensureAndAttach().catch(() => {})
+    } else {
+      attachSubscriptions()
+    }
+    return () => {
+      subscription.disposed = true
+      subscriptions.delete(subscription)
+      subscription.unsubscribe?.()
+    }
+  }
+  client.close = () => {
+    current()?.client.close()
+  }
+  Object.defineProperty(client, 'isReady', {
+    configurable: true,
+    get: () => current()?.client.isReady ?? false,
+  })
+
+  return client
+}
+
+/**
+ * Route `backend()` to a real Rust server for every test in the file. The
+ * server starts lazily on the first backend use; pure suites only pay for
+ * their temporary directory. Read `rust.client` and `rust.directory` inside
+ * tests, not at definition time.
  */
 export function useRustBackend(): { client: BackendClient; directory: string } {
   const handle = {} as { client: BackendClient; directory: string }
   let started: IRustBackend | undefined
-  beforeAll(async () => {
-    started = await startRustBackend()
-    Object.assign(handle, {
-      client: started.client,
-      directory: started.directory,
+  let starting: Promise<IRustBackend> | undefined
+  const ensureStarted = () => {
+    starting ??= startRustBackend(handle.directory).then(backend => {
+      started = backend
+      return backend
     })
-    overrideBackendForTests(started.client)
+    return starting
+  }
+  const client = createLazyRustBackendClient(ensureStarted, () => started)
+
+  beforeAll(async () => {
+    handle.directory = await mkdtemp(
+      path.join(tmpdir(), 'desktop-rust-backend-')
+    )
+    handle.client = client
+    overrideBackendForTests(client)
   }, 60_000)
   afterAll(async () => {
     overrideBackendForTests(null)
-    await started?.stop()
+    if (starting !== undefined) {
+      await starting.then(backend => backend.stop())
+    } else {
+      await rm(handle.directory, { recursive: true, force: true })
+    }
   }, 60_000)
   return handle
 }

@@ -8,7 +8,7 @@ import { AriaLiveContainer } from '../accessibility/aria-live-container'
 
 export interface ITextBoxProps {
   /** The label for the input field. */
-  readonly label?: string | JSX.Element
+  readonly label?: string | React.JSX.Element
 
   /**
    * An optional className to be applied to the rendered
@@ -132,11 +132,11 @@ interface ITextBoxState {
 export class TextBox extends React.Component<ITextBoxProps, ITextBoxState> {
   private inputElement: HTMLInputElement | null = null
 
-  public componentWillMount() {
-    const friendlyName = this.props.label || this.props.placeholder
+  public constructor(props: ITextBoxProps) {
+    super(props)
+    const friendlyName = props.label || props.placeholder
     const inputId = createUniqueId(`TextBox_${friendlyName}`)
-
-    this.setState({ inputId, value: this.props.value, valueCleared: false })
+    this.state = { inputId, value: props.value, valueCleared: false }
   }
 
   public componentWillUnmount() {
@@ -145,9 +145,12 @@ export class TextBox extends React.Component<ITextBoxProps, ITextBoxState> {
     }
   }
 
-  public componentWillReceiveProps(nextProps: ITextBoxProps) {
-    if (this.state.value !== nextProps.value) {
-      this.setState({ value: nextProps.value })
+  public componentDidUpdate(prevProps: ITextBoxProps) {
+    if (
+      this.props.value !== prevProps.value &&
+      this.state.value !== this.props.value
+    ) {
+      this.setState({ value: this.props.value })
     }
   }
 

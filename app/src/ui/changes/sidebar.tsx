@@ -23,7 +23,10 @@ import {
   AppFileStatusKind,
   WorkingDirectoryFileChange,
 } from '../../models/status'
-import { TransitionGroup, CSSTransition } from 'react-transition-group'
+import {
+  TransitionGroup,
+  CSSTransition,
+} from '../lib/react-transition-group-compat'
 import { openFile } from '../lib/open-file'
 import { joinRepositoryFilePath } from '../../lib/path-basename'
 import { Account } from '../../models/account'
@@ -132,6 +135,8 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
     IAutocompletionProvider<any>
   > | null = null
   private changesListRef = React.createRef<FilterChangesList>()
+  private undoCommitTransitionNodeRef: React.RefObject<HTMLDivElement | null> =
+    { current: null }
 
   public constructor(props: IChangesSidebarProps) {
     super(props)
@@ -139,8 +144,24 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
     this.receiveProps(props)
   }
 
-  public componentWillReceiveProps(nextProps: IChangesSidebarProps) {
-    this.receiveProps(nextProps)
+  public componentDidUpdate(prevProps: IChangesSidebarProps) {
+    if (
+      this.autocompletionProviders === null ||
+      prevProps.emoji.size === 0 ||
+      this.props.repository.hash !== prevProps.repository.hash ||
+      this.props.accounts !== prevProps.accounts ||
+      this.props.issuesStore !== prevProps.issuesStore ||
+      this.props.gitHubUserStore !== prevProps.gitHubUserStore
+    ) {
+      this.autocompletionProviders = buildAutocompletionProviders(
+        this.props.repository,
+        this.props.dispatcher,
+        this.props.emoji,
+        this.props.issuesStore,
+        this.props.gitHubUserStore,
+        this.props.accounts
+      )
+    }
   }
 
   private receiveProps(props: IChangesSidebarProps) {
@@ -361,7 +382,7 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
 
   private renderMostRecentLocalCommit() {
     const commit = this.props.mostRecentLocalCommit
-    let child: JSX.Element | null = null
+    let child: React.JSX.Element | null = null
 
     // We don't allow undoing commits that have tags associated to them, since then
     // the commit won't be completely deleted because the tag will still point to it.
@@ -376,6 +397,7 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
           classNames="undo"
           appear={true}
           timeout={UndoCommitAnimationTimeout}
+          nodeRef={this.undoCommitTransitionNodeRef}
         >
           <UndoCommit
             isPushPullFetchInProgress={this.props.isPushPullFetchInProgress}
@@ -383,6 +405,7 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
             onUndo={this.onUndo}
             emoji={this.props.emoji}
             isCommitting={this.props.isCommitting}
+            rootRef={this.undoCommitTransitionNodeRef}
           />
         </CSSTransition>
       )
@@ -393,7 +416,7 @@ export class ChangesSidebar extends React.Component<IChangesSidebarProps, {}> {
 
   private renderUndoCommit = (
     rebaseConflictState: RebaseConflictState | null
-  ): JSX.Element | null => {
+  ): React.JSX.Element | null => {
     if (rebaseConflictState !== null) {
       return null
     }

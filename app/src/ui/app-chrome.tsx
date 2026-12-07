@@ -1,5 +1,8 @@
 import * as React from 'react'
-import { TransitionGroup, CSSTransition } from 'react-transition-group'
+import {
+  TransitionGroup,
+  CSSTransitionWithWrapper,
+} from './lib/react-transition-group-compat'
 import { FoldoutType } from '../lib/app-state'
 import { assertNever } from '../lib/fatal-error'
 import { updateStore } from './lib/update-store'
@@ -16,8 +19,10 @@ import { bannerTransitionTimeout } from './app-constants'
  * on Windows.
  */
 export function renderAppMenuBar(app: AppRenderHost) {
-  // We only render the app menu bar on Windows
-  if (!__WIN32__) {
+  // Native Windows uses the in-app menu bar. The loopback/gpuijs host has no
+  // native menu either, so expose the same menu there; the Tao/Wry shell keeps
+  // its platform menu outside the renderer.
+  if (!__WIN32__ && (window as any).__desktop?.__transport !== 'ws') {
     return null
   }
 
@@ -58,9 +63,9 @@ export function renderTitlebar(app: AppRenderHost) {
     app.state.currentFoldout &&
     app.state.currentFoldout.type === FoldoutType.AppMenu
 
-  // As Linux still uses the classic menu, we are opting out of the
-  // custom menu that is shown as part of the title bar below
-  if (__LINUX__) {
+  // Linux normally uses the classic native menu. The loopback/gpuijs host has
+  // no native menu, so it uses the same in-app menu bar as Windows instead.
+  if (__LINUX__ && (window as any).__desktop?.__transport !== 'ws') {
     return null
   }
 
@@ -105,7 +110,7 @@ export function renderTitlebar(app: AppRenderHost) {
  */
 export function renderCurrentDragElement(
   app: AppRenderHost
-): JSX.Element | null {
+): React.JSX.Element | null {
   const { currentDragElement, emoji } = app.state
   if (currentDragElement === null) {
     return null
@@ -132,7 +137,7 @@ export function renderCurrentDragElement(
 }
 
 // we currently only render one banner at a time
-export function renderAppBanner(app: AppRenderHost): JSX.Element | null {
+export function renderAppBanner(app: AppRenderHost): React.JSX.Element | null {
   // The inset light title bar style without the toolbar
   // can't support banners at the moment. So for the
   // no-repositories blank slate we'll have to live without
@@ -158,9 +163,12 @@ export function renderAppBanner(app: AppRenderHost): JSX.Element | null {
     <div role="alert" aria-atomic="false">
       <TransitionGroup>
         {banner && (
-          <CSSTransition classNames="banner" timeout={bannerTransitionTimeout}>
+          <CSSTransitionWithWrapper
+            classNames="banner"
+            timeout={bannerTransitionTimeout}
+          >
             {banner}
-          </CSSTransition>
+          </CSSTransitionWithWrapper>
         )}
       </TransitionGroup>
     </div>

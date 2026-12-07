@@ -41,6 +41,7 @@ describe('IPC channel contract', () => {
     'error',
     'zoom-factor-changed',
     'app-menu',
+    'repository_changed',
     'launch-timing-stats',
     'url-action',
     'cli-action',

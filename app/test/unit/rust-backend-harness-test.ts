@@ -16,6 +16,7 @@ describe.skipIf(!rustBackendAvailable)('real Rust backend harness', () => {
   it('routes backend() to a ws transport so the Rust branches are taken', () => {
     expect(backend()).toBe(rust.client)
     expect(backend().transportKind).toBe('ws')
+    expect(backend().isReady).toBe(false)
   })
 
   it('answers path existence from the Rust server', async () => {

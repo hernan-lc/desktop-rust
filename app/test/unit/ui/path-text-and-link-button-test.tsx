@@ -80,6 +80,41 @@ describe('path text and link button surfaces', () => {
     assert.equal(view.container.querySelector('[role="tooltip"]'), null)
   })
 
+  it('renders the updated path after a width recalculation', () => {
+    const originalGetBoundingClientRect =
+      window.Element.prototype.getBoundingClientRect
+
+    onTestFinished(() => {
+      window.Element.prototype.getBoundingClientRect =
+        originalGetBoundingClientRect
+    })
+
+    window.Element.prototype.getBoundingClientRect = function () {
+      if (
+        this instanceof window.HTMLSpanElement &&
+        this.parentElement?.classList.contains('path-text-component')
+      ) {
+        return createDOMRect(this.textContent === '' ? 0 : 101)
+      }
+
+      return originalGetBoundingClientRect.call(this)
+    }
+
+    const view = render(
+      <PathText path={'a'.repeat(1000)} availableWidth={100} />
+    )
+    view.rerender(<PathText path="src/new.ts" availableWidth={500} />)
+
+    assert.equal(
+      view.container.querySelector('.filename')?.textContent,
+      'new.ts'
+    )
+    assert.equal(
+      view.container.querySelector('.dirname')?.textContent,
+      __WIN32__ ? 'src\\' : 'src/'
+    )
+  })
+
   it('does not exceed React update depth while looking for a fitting truncation', () => {
     const originalGetBoundingClientRect =
       window.Element.prototype.getBoundingClientRect

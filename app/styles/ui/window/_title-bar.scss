@@ -8,6 +8,11 @@
 
   display: flex;
   flex-direction: row;
+  // The in-app menu is also used by loopback hosts without a native menu.
+  // Those hosts do not carry the Windows body platform class, but they need
+  // the same dark caption background or the menu's white text is invisible.
+  background: var(--win32-title-bar-background-color);
+  border-bottom: 1px solid #000;
 
   @include darwin {
     height: var(--darwin-title-bar-height);

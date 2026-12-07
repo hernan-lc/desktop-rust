@@ -26,7 +26,12 @@ export class CommitCheckpointBackend {
   public constructor(
     private readonly transportKind: CopilotTransportKind,
     private readonly requestFn: CopilotRequestFn,
-    private readonly repositoryReadFn: RepositoryReadFn
+    private readonly repositoryReadFn: RepositoryReadFn,
+    private readonly respondHookDecisionFn: (
+      requestId: unknown,
+      decisionId: string,
+      ignore: boolean
+    ) => void
   ) {}
 
   private async commitCheckpointRequest(
@@ -128,6 +133,10 @@ export class CommitCheckpointBackend {
       readonly signal?: AbortSignal
       readonly deadlineMs?: number
       readonly onHookProgress?: (progress: ICommitHookProgress) => void
+      readonly onHookFailure?: (
+        hookName: string,
+        output: Uint8Array
+      ) => Promise<'abort' | 'ignore'>
       readonly onOutput?: (output: {
         readonly stream: 'stdout' | 'stderr'
         readonly bytes: Uint8Array
@@ -162,6 +171,9 @@ export class CommitCheckpointBackend {
       no_verify: options.noVerify ?? false,
       sign_off: options.signOff ?? false,
       allow_large_files: options.allowLargeFiles ?? false,
+      ...(options.onHookFailure === undefined
+        ? {}
+        : { interactive_hook_decision: true }),
     }
     const size = new TextEncoder().encode(
       JSON.stringify({
@@ -175,13 +187,70 @@ export class CommitCheckpointBackend {
         'invalid_request',
         'Commit message exceeds the transport limit'
       )
+    const decisions = new Set<string>()
+    let active = true
     const onCommitEvent =
       this.transportKind() !== 'wry' &&
       options.onHookProgress === undefined &&
+      options.onHookFailure === undefined &&
       options.onOutput === undefined
         ? undefined
         : (event: unknown) => {
-            if (!isRecord(event) || event.checkpoint_id !== id) return
+            if (!isRecord(event)) return
+            if (event.event === 'hook_decision') {
+              const decisionId = event.decision_id
+              const requestId = event.request_id
+              if (
+                typeof decisionId !== 'string' ||
+                !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(
+                  decisionId
+                ) ||
+                decisions.has(decisionId)
+              )
+                return
+              const respond = (ignore: boolean) => {
+                if (!active) return
+                this.respondHookDecisionFn(requestId, decisionId, ignore)
+              }
+              if (decisions.size >= 256) {
+                respond(false)
+                return
+              }
+              decisions.add(decisionId)
+              const hookName = event.hook_name
+              const output = event.output
+              if (
+                typeof hookName !== 'string' ||
+                !['pre-commit', 'prepare-commit-msg', 'commit-msg'].includes(
+                  hookName
+                ) ||
+                typeof output !== 'string' ||
+                output.length > 32768 ||
+                !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
+                  output
+                ) ||
+                options.onHookFailure === undefined
+              ) {
+                respond(false)
+                return
+              }
+              const bytes = Uint8Array.from(atob(output), char =>
+                char.charCodeAt(0)
+              )
+              void Promise.resolve()
+                .then(() =>
+                  active ? options.onHookFailure?.(hookName, bytes) : 'abort'
+                )
+                .then(
+                  choice => respond(choice === 'ignore'),
+                  () => respond(false)
+                )
+                .catch(() => {
+                  /* A closed transport cannot receive a decision. */
+                })
+              return
+            }
+            if (event.checkpoint_id !== id) return
             if (
               event.event === 'commit_hook_progress' &&
               typeof event.hook_name === 'string' &&
@@ -225,6 +294,8 @@ export class CommitCheckpointBackend {
         signal: options.signal,
         deadlineMs: options.deadlineMs,
         onCommitEvent,
+      }).finally(() => {
+        active = false
       })
     } catch (error) {
       const cause = toBackendError(error)

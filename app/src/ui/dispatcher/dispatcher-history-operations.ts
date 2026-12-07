@@ -782,7 +782,7 @@ export abstract class DispatcherHistoryOperations extends DispatcherChanges {
   /** Opens conflicts found banner for part of multi commit operation */
   public onConflictsFoundBanner = (
     repository: Repository,
-    operationDescription: string | JSX.Element,
+    operationDescription: string | React.JSX.Element,
     multiCommitOperationConflictState: MultiCommitOperationConflictState
   ) => {
     this.setBanner({

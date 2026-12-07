@@ -18,6 +18,9 @@ export interface IDialogStackContext {
    * interacted with by the user. This will also determine if event listeners
    * will be active or not. */
   isTopMost: boolean
+
+  /** Registers the native dialog used by the popup transition. */
+  readonly registerDialogElement?: (dialog: HTMLDialogElement | null) => void
 }
 
 /**
@@ -57,6 +60,7 @@ const DisableClickDismissalDelay = 500
 const titleBarHeight = getTitleBarHeight()
 
 interface IDialogProps {
+  readonly children?: React.ReactNode
   /**
    * An optional dialog title. Most, if not all dialogs should have
    * this. When present the Dialog renders a DialogHeader element
@@ -66,7 +70,7 @@ interface IDialogProps {
    * By omitting this consumers may use their own custom DialogHeader
    * for when the default component doesn't cut it.
    */
-  readonly title?: string | JSX.Element
+  readonly title?: string | React.JSX.Element
 
   /**
    * Typically, a titleId is automatically generated based on the title
@@ -83,7 +87,7 @@ interface IDialogProps {
    * This can be used to render additional controls that don't belong to the
    * heading element itself, but are still part of the header (visually).
    */
-  readonly renderHeaderAccessory?: () => JSX.Element
+  readonly renderHeaderAccessory?: () => React.JSX.Element
 
   /**
    * Whether or not the dialog should be dismissable by clicking on the
@@ -286,7 +290,12 @@ export class Dialog extends React.Component<DialogProps, IDialogState> {
 
   public constructor(props: DialogProps) {
     super(props)
-    this.state = { isAppearing: true, titleId: this.props.titleId }
+    let titleId = this.props.titleId
+    if (!titleId && this.props.title) {
+      const id = typeof this.props.title === 'string' ? this.props.title : '???'
+      titleId = createUniqueId(`Dialog_${this.props.id}_${id}`)
+    }
+    this.state = { isAppearing: true, titleId }
 
     // Observe size changes and let codemirror know
     // when it needs to refresh.
@@ -383,10 +392,6 @@ export class Dialog extends React.Component<DialogProps, IDialogState> {
         titleId: createUniqueId(`Dialog_${this.props.id}_${id}`),
       })
     }
-  }
-
-  public componentWillMount() {
-    this.updateTitleId()
   }
 
   public componentDidMount() {
@@ -777,6 +782,7 @@ export class Dialog extends React.Component<DialogProps, IDialogState> {
 
     this.dialogElement = e
     this.props.onDialogRef?.(e)
+    this.context.registerDialogElement?.(e)
   }
 
   private onKeyDown = (event: React.KeyboardEvent) => {

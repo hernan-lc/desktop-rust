@@ -1,4 +1,5 @@
 import { describe, it } from 'vitest'
+import { act } from 'react'
 import {
   PreviewFeaturesEnv,
   createAccount,
@@ -547,7 +548,7 @@ describe('CommitMessage', () => {
       rerender({ commitMode: 'copilot' })
 
       const input = screen.getByRole('combobox', { name: /Co-Authors/ })
-      input.focus()
+      act(() => input.focus())
       const container = input.closest('.focus-container')
       assert.ok(container?.classList.contains('focus-within'))
       const pendingFrames = [...frames.values()]

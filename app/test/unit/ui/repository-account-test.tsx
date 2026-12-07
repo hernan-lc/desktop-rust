@@ -13,7 +13,7 @@ import { SignInResult } from '../../../src/lib/stores/sign-in-store'
 import type { Dispatcher } from '../../../src/ui/dispatcher'
 import { fireEvent, render, screen } from '../../helpers/ui/vitest-render'
 import { cleanup } from '@testing-library/react'
-import { act } from 'react-dom/test-utils'
+import { act } from 'react'
 
 const endpoint = 'https://api.github.com'
 const enterpriseEndpoint = 'https://enterprise.example.com/api/v3'
@@ -163,7 +163,7 @@ async function renderAccountDialog(
     closePopup,
     finishSignIn: (result: SignInResult) => {
       assert.ok(callback)
-      callback(result)
+      act(() => callback!(result))
     },
     updateAccounts: (updated: ReadonlyArray<Account>) =>
       view.rerender(<RepositoryAccountDialog {...props} accounts={updated} />),

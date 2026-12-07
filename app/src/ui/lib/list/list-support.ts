@@ -31,6 +31,23 @@ export interface IRowRendererParams {
   readonly style: React.CSSProperties
 }
 
+/**
+ * Return the scrollable DOM element owned by a react-virtualized Grid.
+ *
+ * React 19 removed findDOMNode. Grid does not expose a public DOM ref, but it
+ * stores its scrolling container on `_scrollingContainer`; centralize that
+ * compatibility access here instead of spreading internal-property casts.
+ */
+export function getGridElement(grid: unknown): HTMLElement | null {
+  const host = grid as
+    | { _scrollingContainer?: unknown; Grid?: unknown }
+    | null
+    | undefined
+  const innerGrid = host?.Grid as { _scrollingContainer?: unknown } | undefined
+  const element = host?._scrollingContainer ?? innerGrid?._scrollingContainer
+  return element instanceof HTMLElement ? element : null
+}
+
 export type ClickSource = IMouseClickSource | IKeyboardSource
 
 /**
@@ -49,7 +66,7 @@ export interface IListProps {
    * of the row, only its contents and may return null although
    * that will result in an empty list item.
    */
-  readonly rowRenderer: (row: number) => JSX.Element | null
+  readonly rowRenderer: (row: number) => React.JSX.Element | null
 
   /**
    * The total number of rows in the list. This is used for
@@ -306,7 +323,7 @@ export interface IListProps {
    */
   readonly keyboardInsertionElementRenderer?: (
     data: KeyboardInsertionData
-  ) => JSX.Element | null
+  ) => React.JSX.Element | null
 
   /**
    * Callback to fire when the index path of the position to insert items via
@@ -330,7 +347,7 @@ export interface IListProps {
    */
   readonly renderRowFocusTooltip?: (
     indexPath: RowIndexPath
-  ) => JSX.Element | string | null
+  ) => React.JSX.Element | string | null
 }
 
 export interface IListState {

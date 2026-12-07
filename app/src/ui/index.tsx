@@ -3,7 +3,7 @@ import '../web/install-random-uuid'
 import '../lib/logging/renderer/install'
 
 import * as React from 'react'
-import * as ReactDOM from 'react-dom'
+import { createRoot } from 'react-dom/client'
 import { App } from './app'
 import { API } from '../lib/api'
 import { installAuthenticatedImageTokenHandler } from '../lib/authenticated-image-token-handler'
@@ -380,16 +380,17 @@ ipcRenderer.on('cli-action', (_, action) =>
   })
 })(Grid.defaultProps, Reflect.get(Grid, 'propTypes'))
 
-ReactDOM.render(
-  <App
-    dispatcher={dispatcher}
-    appStore={appStore}
-    repositoryStateManager={repositoryStateManager}
-    issuesStore={issuesStore}
-    gitHubUserStore={gitHubUserStore}
-    aheadBehindStore={aheadBehindStore}
-    notificationsDebugStore={notificationsDebugStore}
-    startTime={startTime}
-  />,
-  document.getElementById('desktop-app-container')!
+createRoot(document.getElementById('desktop-app-container')!).render(
+  <React.StrictMode>
+    <App
+      dispatcher={dispatcher}
+      appStore={appStore}
+      repositoryStateManager={repositoryStateManager}
+      issuesStore={issuesStore}
+      gitHubUserStore={gitHubUserStore}
+      aheadBehindStore={aheadBehindStore}
+      notificationsDebugStore={notificationsDebugStore}
+      startTime={startTime}
+    />
+  </React.StrictMode>
 )

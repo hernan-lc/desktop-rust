@@ -59,7 +59,8 @@ export class CommitBackend {
     this.checkpoints = new CommitCheckpointBackend(
       transportKind,
       requestFn,
-      repositoryReadFn
+      repositoryReadFn,
+      respondHookDecisionFn
     )
     this.commitConfigHost = new CommitConfigHostBackend(
       rendererRequestFn,
@@ -1114,6 +1115,10 @@ export class CommitBackend {
       readonly signal?: AbortSignal
       readonly deadlineMs?: number
       readonly onHookProgress?: (progress: ICommitHookProgress) => void
+      readonly onHookFailure?: (
+        hookName: string,
+        output: Uint8Array
+      ) => Promise<'abort' | 'ignore'>
       readonly onOutput?: (output: {
         readonly stream: 'stdout' | 'stderr'
         readonly bytes: Uint8Array

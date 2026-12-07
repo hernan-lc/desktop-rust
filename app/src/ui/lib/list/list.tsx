@@ -1,5 +1,4 @@
 import * as React from 'react'
-import * as ReactDOM from 'react-dom'
 import { Grid, AutoSizer } from 'react-virtualized'
 import { shallowEquals, arrayEquals } from '../../../lib/equality'
 import { FocusContainer } from '../../lib/focus-container'
@@ -30,6 +29,7 @@ import {
   IListState,
   IRowRendererParams,
   KeyboardInsertionData,
+  getGridElement,
 } from './list-support'
 
 export type { ClickSource, IRowRendererParams, KeyboardInsertionData }
@@ -89,7 +89,10 @@ export class List extends React.Component<IListProps, IListState> {
   public constructor(props: IListProps) {
     super(props)
 
-    this.state = { keyboardInsertionIndexPath: null }
+    this.state = {
+      keyboardInsertionIndexPath: null,
+      rowIdPrefix: createUniqueId('ListRow'),
+    }
 
     const ResizeObserverClass: typeof ResizeObserver = (window as any)
       .ResizeObserver
@@ -727,10 +730,6 @@ export class List extends React.Component<IListProps, IListState> {
     }
   }
 
-  public componentWillMount() {
-    this.setState({ rowIdPrefix: createUniqueId('ListRow') })
-  }
-
   public componentWillUnmount() {
     if (this.updateSizeTimeoutId !== null) {
       cancelImmediate(this.updateSizeTimeoutId)
@@ -760,7 +759,7 @@ export class List extends React.Component<IListProps, IListState> {
       // The currently focused row is going being unmounted so we'll move focus
       // programmatically to the grid so that keyboard navigation still works
       if (element === null) {
-        const grid = ReactDOM.findDOMNode(this.grid)
+        const grid = getGridElement(this.grid)
         if (grid instanceof HTMLElement) {
           grid.focus({ preventScroll: true })
         }
@@ -883,7 +882,7 @@ export class List extends React.Component<IListProps, IListState> {
   }
 
   public render() {
-    let content: JSX.Element[] | JSX.Element | null
+    let content: React.JSX.Element[] | React.JSX.Element | null
     if (this.resizeObserver) {
       content = this.renderContents(
         this.state.width ?? 0,
@@ -1396,6 +1395,11 @@ export class List extends React.Component<IListProps, IListState> {
    *
    * This method is a noop if the list has not yet been mounted.
    */
+  /** Return the scrollable grid element for parent components. */
+  public getGridElement(): HTMLElement | null {
+    return getGridElement(this.grid)
+  }
+
   public focus() {
     const { selectedRows, rowCount } = this.props
     const lastSelectedRow = selectedRows.at(-1)
@@ -1404,7 +1408,7 @@ export class List extends React.Component<IListProps, IListState> {
       this.scrollRowToVisible(lastSelectedRow)
     } else {
       if (this.grid) {
-        const element = ReactDOM.findDOMNode(this.grid) as HTMLDivElement
+        const element = getGridElement(this.grid)
         if (element) {
           element.focus()
         }

@@ -62,13 +62,13 @@ interface IAugmentedSectionFilterListProps<T extends IFilterListItem> {
   readonly selectedItems: ReadonlyArray<T>
 
   /** Called to render each visible item. */
-  readonly renderItem: (item: T, matches: IMatches) => JSX.Element | null
+  readonly renderItem: (item: T, matches: IMatches) => React.JSX.Element | null
 
   /** Called to render header for the group with the given identifier. */
-  readonly renderGroupHeader?: (identifier: string) => JSX.Element | null
+  readonly renderGroupHeader?: (identifier: string) => React.JSX.Element | null
 
   /** Called to render content before/above the filter and list. */
-  readonly renderPreList?: () => JSX.Element | null
+  readonly renderPreList?: () => React.JSX.Element | null
 
   /**
    * This function will be called when a pointer device is pressed and then
@@ -144,15 +144,15 @@ interface IAugmentedSectionFilterListProps<T extends IFilterListItem> {
    * Called to render content after the filter input (in same <Row> element).
    *  - has been used for an inline button after the filter.
    */
-  readonly renderPostFilter?: () => JSX.Element | null
+  readonly renderPostFilter?: () => React.JSX.Element | null
 
   /**
    * Called to to allow providing a custom filter row as opposed to the default one.
    */
-  readonly renderCustomFilterRow?: () => JSX.Element | null
+  readonly renderCustomFilterRow?: () => React.JSX.Element | null
 
   /** Called when there are no items to render.  */
-  readonly renderNoItems?: () => JSX.Element | null
+  readonly renderNoItems?: () => React.JSX.Element | null
 
   /**
    * A reference to a TextBox that will be used to control this component.
@@ -236,6 +236,11 @@ interface IAugmentedSectionFilterListState<T extends IFilterListItem> {
   readonly filterValueChanged: boolean
   // Indices of groups in the filtered list
   readonly groups: ReadonlyArray<number>
+  readonly lastGroups: IAugmentedSectionFilterListProps<T>['groups']
+  readonly lastFilterText: IAugmentedSectionFilterListProps<T>['filterText']
+  readonly lastSelectedItems: IAugmentedSectionFilterListProps<T>['selectedItems']
+  readonly lastFilterMethod: IAugmentedSectionFilterListProps<T>['filterMethod']
+  readonly lastRenderGroupHeader: IAugmentedSectionFilterListProps<T>['renderGroupHeader']
 }
 
 /** A List which includes the ability to filter based on its contents. */
@@ -255,13 +260,24 @@ export class AugmentedSectionFilterList<
       this.filterTextBox = props.filterTextBox
     }
 
-    this.state = createStateUpdate(props, null)
+    this.state = createStateUpdateWithProps(props, null)
   }
 
-  public componentWillReceiveProps(
-    nextProps: IAugmentedSectionFilterListProps<T>
+  public static getDerivedStateFromProps(
+    props: IAugmentedSectionFilterListProps<any>,
+    state: IAugmentedSectionFilterListState<any>
   ) {
-    this.setState(createStateUpdate(nextProps, this.state))
+    if (
+      state.lastGroups !== props.groups ||
+      state.lastFilterText !== props.filterText ||
+      state.lastSelectedItems !== props.selectedItems ||
+      state.lastFilterMethod !== props.filterMethod ||
+      state.lastRenderGroupHeader !== props.renderGroupHeader
+    ) {
+      return createStateUpdateWithProps(props, state)
+    }
+
+    return null
   }
 
   public componentDidUpdate(
@@ -891,6 +907,20 @@ function createStateUpdate<T extends IFilterListItem>(
     filterValue: filter,
     filterValueChanged,
     groups: groupIndices,
+  }
+}
+
+function createStateUpdateWithProps<T extends IFilterListItem>(
+  props: IAugmentedSectionFilterListProps<T>,
+  state: IAugmentedSectionFilterListState<T> | null
+): IAugmentedSectionFilterListState<T> {
+  return {
+    ...createStateUpdate(props, state),
+    lastGroups: props.groups,
+    lastFilterText: props.filterText,
+    lastSelectedItems: props.selectedItems,
+    lastFilterMethod: props.filterMethod,
+    lastRenderGroupHeader: props.renderGroupHeader,
   }
 }
 
