@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -45,6 +45,19 @@ globalThis.__GPUIJS_PATHS__ = {
     : home,
   temp: '/tmp',
 }
+if (process.env.GPUIJS_HOOK_TEST && process.env.GPUIJS_AUTOPILOT_REPO) {
+  const repo = process.env.GPUIJS_AUTOPILOT_REPO
+  const hooks = path.join(repo, '.git/hooks')
+  mkdirSync(hooks, { recursive: true })
+  const hook = path.join(hooks, 'pre-commit')
+  writeFileSync(
+    hook,
+    '#!/bin/sh\necho "gpuijs hook output line one"\nprintf "\\033[31mgpuijs red hook failure\\033[0m\\n"\necho "gpuijs hook output line three"\nexit 1\n'
+  )
+  chmodSync(hook, 0o755)
+  writeFileSync(path.join(repo, 'hook-output.txt'), `xterm hook validation ${Date.now()}\n`)
+}
+
 new Window({
   width: 1180,
   height: 760,
@@ -139,6 +152,61 @@ if (process.env.GPUIJS_AUTOPILOT_REPO) {
     await sleep(250)
     await clickText('button', 'Add repository')
     console.log('[harness] autopilot repository submission complete')
+    if (process.env.GPUIJS_HOOK_TEST) {
+      const summary = await waitFor(
+        () => document.querySelector('.summary-field input, input.summary-field'),
+        'commit summary input'
+      )
+      await waitFor(
+        () => document.querySelector('.commit-button') && summary,
+        'commit form'
+      )
+      summary.value = 'Validate xterm hook output'
+      summary.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }))
+      await sleep(1000)
+      const commit = await waitFor(
+        () =>
+          all('.commit-button, button').find(
+            el => el.className?.includes('commit-button') && !el.disabled
+          ),
+        'enabled commit button'
+      )
+      commit.click()
+      let terminal = null
+      try {
+        terminal = await waitFor(
+          () => document.querySelector('.xterm'),
+          'hook failure xterm'
+        )
+      } catch (error) {
+        const dialog = document.querySelector('#hook-failed-dialog, dialog, [role="dialog"]')
+        const nativeFallback = dialog?.textContent?.includes(
+          'Ignoring an individual failed hook is not supported by the native backend'
+        )
+        console.log(
+          '[harness] xterm hook validation',
+          JSON.stringify({
+            found: false,
+            backendHookDialogMissing: nativeFallback === true,
+            fallback: dialog?.textContent?.slice(0, 300),
+          })
+        )
+        if (nativeFallback) return
+        throw error
+      }
+      await sleep(1000)
+      const text = terminal.textContent ?? ''
+      console.log(
+        '[harness] xterm hook validation',
+        JSON.stringify({
+          found: true,
+          redFailure: text.includes('gpuijs red hook failure'),
+          lineOne: text.includes('gpuijs hook output line one'),
+          lineThree: text.includes('gpuijs hook output line three'),
+          textLength: text.length,
+        })
+      )
+    }
     if (process.env.GPUIJS_DEBUG_MENU) {
       await sleep(1000)
       console.log(
