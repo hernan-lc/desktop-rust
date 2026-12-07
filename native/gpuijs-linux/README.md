@@ -48,7 +48,7 @@ The gpuijs JavaScript suite passes locally after these changes: 93 passed, 2 ski
 ## Remaining blockers and risks
 
 - **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
-- **xterm is partially validated.** Basic DOM rendering and measurement now work; WebGL tests are currently skipped on Linux. A real pre-commit-hook flow currently cannot reach xterm because the native Rust backend reports that ignoring an individual failed hook is unsupported and shows only a generic commit failure dialog instead of terminal output.
+- **xterm output rendering is validated in a real hook flow.** A slow failing `pre-commit` hook streams multiline/ANSI output through the native backend and the xterm DOM renderer displays it. Interactive terminal input and WebGL rendering remain unvalidated, and ignoring an individual failed hook is still unsupported by the native selected-commit backend.
 - **CodeMirror/deep editor behavior is unvalidated.** The read-only diff path works, but full editor integration is separate.
 - **Native shell APIs are incomplete**: external-editor integration, window controls, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.
 - **CSS gaps remain small but real**: ordinary desktop-rust CSS now parses without gpuijs unsupported-property warnings, but `direction` is not full bidirectional layout support.

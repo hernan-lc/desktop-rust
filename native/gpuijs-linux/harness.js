@@ -172,6 +172,11 @@ if (process.env.GPUIJS_AUTOPILOT_REPO) {
         'enabled commit button'
       )
       commit.click()
+      const progressButton = await waitFor(
+        () => document.querySelector('.commit-progress button'),
+        'commit progress terminal button'
+      )
+      progressButton.click()
       let terminal = null
       try {
         terminal = await waitFor(
@@ -194,7 +199,7 @@ if (process.env.GPUIJS_AUTOPILOT_REPO) {
         if (nativeFallback) return
         throw error
       }
-      await sleep(1000)
+      await sleep(5000)
       const text = terminal.textContent ?? ''
       console.log(
         '[harness] xterm hook validation',
