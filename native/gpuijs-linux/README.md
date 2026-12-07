@@ -11,10 +11,10 @@ The experiment now reaches a working Linux-native prototype of the core local re
 - typing in the summary and description fields works; native selection, copy/paste, cut and undo/redo shortcuts work in commit inputs;
 - virtualized changed-file lists scroll, and a real commit was created successfully in a temporary repository (`commit-success.png`);
 - history selection renders the commit file list and diff (`history-commit-diff.png`);
-- branch dropdown, focus-trapped dialogs and New Branch flow render; branch creation through Ctrl+Shift+N completes and switches to the new branch;
+- branch dropdown, focus-trapped dialogs and New Branch flow render; branch creation through Ctrl+Shift+N completes and switches to the new branch, and switching to an existing branch with uncommitted changes opens the stash/keep-changes dialog and completes the checkout (`branch-switch-dialog.png`);
 - the loopback application-menu shim renders File/Edit/View/Repository/Branch/Help in-app, menu items execute renderer menu events, and keyboard accelerators including Ctrl+N, Ctrl+2 and Ctrl+Shift+N execute their menu actions;
 - Create Repository loads bundled gitignore templates and licenses, accepts native path defaults, opens a real KDialog/Zenity directory picker, and successfully creates and opens a real initialized repository;
-- xterm loads, writes and renders readable terminal text with correct Linux monospace measurement; multiline hook output including an ANSI-colored failure line reaches the xterm DOM renderer;
+- xterm loads, writes and renders readable terminal text with correct Linux monospace measurement; multiline hook output renders in the xterm DOM renderer and the ANSI red failure line is visually red (`hook-output-ansi.png`);
 - interactive hook failure recovery works end-to-end: the backend proxies pre-commit/commit-msg decisions, the Hook Failed dialog renders terminal output, Ignore and Continue resumes the hook, and the commit is created;
 - complex mixed diffs render with syntax highlighting, collapsed hunks and mouse-wheel scrolling (`complex-diff.png`, `complex-diff-scrolled.png`);
 - native window state/control integration covers minimize/maximize/restore/close/focus and F11 fullscreen through gpuijs's Electron-like window API;
@@ -32,6 +32,8 @@ Evidence:
 - `syntax-highlighting.png` — worker-backed syntax highlighting in a JavaScript diff.
 - `complex-diff.png` / `complex-diff-scrolled.png` — a large mixed add/delete/modify TypeScript diff before and after wheel scrolling.
 - `repository-refresh-side-by-side.png` — side-by-side diff mode after automatic refresh picked up an externally created file.
+- `hook-output-ansi.png` — real hook output in xterm, including a visually red ANSI failure line.
+- `branch-switch-dialog.png` — existing-branch checkout prompt for uncommitted changes.
 
 This demonstrates that Linux-only migration is much further along than a visual shell prototype. It is still not a complete migration.
 
