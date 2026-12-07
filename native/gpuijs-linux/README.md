@@ -18,6 +18,8 @@ The experiment now reaches a working Linux-native prototype of the core local re
 - interactive hook failure recovery works end-to-end: the backend proxies pre-commit/commit-msg decisions, the Hook Failed dialog renders terminal output, Ignore and Continue resumes the hook, and the commit is created;
 - complex mixed diffs render with syntax highlighting, collapsed hunks and mouse-wheel scrolling (`complex-diff.png`, `complex-diff-scrolled.png`);
 - native window state/control integration covers minimize/maximize/restore/close/focus and F11 fullscreen through gpuijs's Electron-like window API;
+- backend-polled repository change events reach the renderer and refresh the repository automatically; creating a new file externally updated Changes and the open diff without restarting;
+- side-by-side diffs render and line-level inclusion checkboxes toggle correctly in a real complex TypeScript diff;
 - the real Rust backend is used through the authenticated `desktop-rs serve` WebSocket.
 
 Evidence:
@@ -29,6 +31,7 @@ Evidence:
 - `virtualized-scrolling.png` — wheel scrolling through a virtualized list of 81 changed files.
 - `syntax-highlighting.png` — worker-backed syntax highlighting in a JavaScript diff.
 - `complex-diff.png` / `complex-diff-scrolled.png` — a large mixed add/delete/modify TypeScript diff before and after wheel scrolling.
+- `repository-refresh-side-by-side.png` — side-by-side diff mode after automatic refresh picked up an externally created file.
 
 This demonstrates that Linux-only migration is much further along than a visual shell prototype. It is still not a complete migration.
 
@@ -56,8 +59,8 @@ The gpuijs JavaScript suite passes locally after these changes: 93 passed, 2 ski
 
 - **IndexedDB is shimmed** with `fake-indexeddb`, so browser storage is memory-backed in this harness.
 - **xterm output rendering is validated in a real hook flow.** A slow failing `pre-commit` hook streams multiline/ANSI output through the native backend and the xterm DOM renderer displays it. Interactive hook decisions are now validated end-to-end, including Ignore and Continue creating the commit. Interactive terminal input and WebGL rendering remain unvalidated.
-- **Editor validation is partial.** Native input typing, selection, clipboard and undo/redo are validated in commit fields; complex diff scrolling/rendering is validated. Side-by-side diff mode, partial line selection and full CodeMirror editor behavior remain unvalidated.
-- **Native shell APIs remain incomplete**: window state/control and F11 fullscreen now work, but external-editor integration, page zoom, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.
+- **Editor validation is partial.** Native input typing, selection, clipboard and undo/redo are validated in commit fields; complex diff scrolling/rendering, side-by-side mode and partial line inclusion toggles are validated. Full CodeMirror editor behavior remains unvalidated.
+- **Native shell APIs remain incomplete**: window state/control and F11 fullscreen now work, and repository changes are detected through backend polling snapshots rather than inotify-level file watching; external-editor integration, page zoom, native confirmation/error dialogs, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.
 - **CSS gaps remain small but real**: ordinary desktop-rust CSS now parses without gpuijs unsupported-property warnings, but `direction` is not full bidirectional layout support.
 - React 16 through real ReactDOM remains an unsupported gpuijs configuration even though it now gets surprisingly far.
 - Advanced GPUI shader features (multi-stop gradients, group compositing, backdrop blur, filters) are incomplete on Linux.
