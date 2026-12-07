@@ -69,7 +69,7 @@ The gpuijs JavaScript suite passes locally after these changes: 93 passed, 2 ski
 - **Editor validation is partial.** Native input typing, selection, clipboard and undo/redo are validated in commit fields; complex diff scrolling/rendering, side-by-side mode and partial line inclusion toggles are validated. Full CodeMirror editor behavior remains unvalidated.
 - **Native shell APIs remain incomplete**: window state/control and F11 fullscreen now work, and repository changes are detected through backend polling snapshots rather than inotify-level file watching; page zoom, native confirmation/error dialogs, auto-updater and deep links are not wired. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.
 - **CSS gaps remain small but real**: accent-color and the app's RTL ellipsis pattern are covered, but `direction` is not full bidirectional layout support and CSS `mask-*` properties remain unimplemented (currently affecting decorative input-clear/fade visuals).
-- React 16 through real ReactDOM remains an unsupported gpuijs configuration even though it now gets surprisingly far.
+- The React 19 migration removes the previous React 16 peer-version mismatch, but gpuijs still requires the Linux/DOM compatibility patch included here.
 - Advanced GPUI shader features (multi-stop gradients, group compositing, backdrop blur, filters) are incomplete on Linux.
 
 ## Run it

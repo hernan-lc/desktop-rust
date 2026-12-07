@@ -1,4 +1,12 @@
-# React 19 migration proposal
+# React 19 migration
+
+## Current implementation status
+
+This branch implements the initial direct migration to React 19: dependencies and types are upgraded, startup uses `createRoot`, the nested Octicon root and application `findDOMNode` uses are removed, transition compatibility is bridged, all `componentWillMount` implementations are moved to constructors or `componentDidMount`, and the concurrent-rendering regressions found by the suite are fixed in clone initialization, dialog submission, copy announcements, worktree creation and tests.
+
+Remaining lifecycle work is 22 `componentWillReceiveProps` and 3 `componentWillUpdate` implementations. They still run in React 19, but must be migrated before StrictMode can be enabled.
+
+## Original proposal
 
 ## Why now
 
@@ -14,7 +22,7 @@ Current direct React usage in `app/src`:
 |---|---:|---|
 | Legacy mount API | 2 `ReactDOM.render` call sites | Removed; use `createRoot` once at startup and eliminate the nested Octicon render |
 | `findDOMNode` | 10 direct uses | Removed; replace with explicit refs |
-| Legacy lifecycles | 14 `componentWillMount`, 22 `componentWillReceiveProps`, 3 `componentWillUpdate` | Must be migrated before Strict Mode/concurrent validation |
+| Legacy lifecycles | 0 `componentWillMount`, 22 `componentWillReceiveProps`, 3 `componentWillUpdate` | `componentWillReceiveProps`/`componentWillUpdate` must still be migrated before Strict Mode/concurrent validation |
 | Portals | 1 `createPortal` use | Still supported |
 | Legacy context/string refs | none found | No migration needed |
 | Class components | about 327 | Can remain initially |
@@ -104,4 +112,4 @@ A careful direct migration is medium-sized, not a UI rewrite: roughly 1-2 Devin 
 
 ## Decision
 
-Proceed directly to React 19 rather than stopping at React 18. React 18 can still be used as a diagnostic rollback point, but the end state should be React 19 because gpuijs officially targets it and maintaining a React 16/18 compatibility layer has no long-term value for this fork.
+Proceed directly to React 19 rather than stopping at React 18. The implementation confirms this is viable: typecheck, production build, focused runtime tests and the gpuijs Linux smoke all run on React 19. React 18 can still be used as a diagnostic rollback point, but the end state should be React 19 because gpuijs officially targets it and maintaining a React 16/18 compatibility layer has no long-term value for this fork.
