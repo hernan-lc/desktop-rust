@@ -251,14 +251,20 @@ export async function clone(
   const operationPath = resolveCloneHostPath(__dirname, path)
   return withRepositoryGitResourceMutation([operationPath], async () => {
     const destination = await canonicalMutationPath(operationPath)
-    return withRepositoryGitResourceMutation([destination], () => {
+    return withRepositoryGitResourceMutation([destination], async () => {
+      // The host canonicalizes the destination parent before running Git, but
+      // intentionally preserves a final symlinked destination component. Use
+      // that parent, rather than the fully resolved destination, as the local
+      // source base. Keep the fully canonical destination for mutation protection.
+      const commandDirectory = await canonicalMutationPath(
+        hostPathParentDirectory(operationPath)
+      )
       const source = getLocalCloneSourcePath(
         url,
         __WIN32__ ? 'win32' : 'posix',
-        hostPathParentDirectory(destination)
+        commandDirectory
       )
-      // The host runs Git from the canonical destination parent. Keep the
-      // user's local source spelling for the transport and use that same
+      // Keep the user's local source spelling for the transport and use the
       // destination-parent interpretation only for cooperative read protection.
       const operation = () => cloneCore(url, path, options, progressCallback)
       return source === null

@@ -668,6 +668,43 @@ describe('git/clone', () => {
         'clone must preserve the host resolution of link/../repo'
       )
     })
+
+    it('coordinates relative sources from a symlinked destination parent', async t => {
+      const root = await createTempDirectory(t)
+      const work = path.join(root, 'work')
+      const sourcePath = path.join(work, 'source')
+      await mkdir(sourcePath, { recursive: true })
+      await backend().initializeDesktopRepository(sourcePath, 'master')
+      const sourceRepository = new Repository(sourcePath, -1, null, false)
+      await makeCommit(sourceRepository, {
+        entries: [{ path: 'file.txt', contents: 'destination parent\n' }],
+      })
+
+      const linkedTarget = path.join(root, 'mnt', 'targets', 'copy')
+      await mkdir(linkedTarget, { recursive: true })
+      const destinationLink = path.join(work, 'copy')
+      await symlink(
+        linkedTarget,
+        destinationLink,
+        __WIN32__ ? 'junction' : 'dir'
+      )
+
+      const lease = await acquireAssistedCommitGitLease(sourcePath)
+      t.onTestFinished(() => lease.release())
+      await assert.rejects(
+        clone('./source', destinationLink, {}),
+        (error: unknown) =>
+          error instanceof AssistedCommitError && error.code === 'busy'
+      )
+      lease.release()
+
+      await clone('./source', destinationLink, {})
+      assert.strictEqual(
+        existsSync(path.join(destinationLink, 'file.txt')),
+        true,
+        'after recovery the relative source must clone through the link parent'
+      )
+    })
   })
 
   it('clones with a specific branch', async t => {
