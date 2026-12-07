@@ -32,6 +32,7 @@ import {
 import { RepositorySectionTab } from '../app-state'
 import { formatCommitMessage } from '../format-commit-message'
 import { createCommit, renameBranch } from '../git'
+import * as ipcRenderer from '../ipc-renderer'
 import { Default as DefaultShell, parse as parseShell } from '../shells'
 import {
   setNumber,
@@ -114,6 +115,18 @@ import { AppStoreOperations13 } from './app-store-operations-13'
  * the former single-file store modular without changing method behavior.
  */
 export class AppStoreOperations14 extends AppStoreOperations13 {
+  protected override wireupIpcEventHandlers() {
+    super.wireupIpcEventHandlers()
+    ipcRenderer.on('repository_changed', () => {
+      const repository = this.selectedRepository
+      if (repository instanceof Repository) {
+        this._refreshRepository(repository).catch(error =>
+          this.emitError(error)
+        )
+      }
+    })
+  }
+
   public async loadInitialState() {
     const accounts = await this.accountsStore.getAll()
     await this.repositoriesStore.migrateAccountAssignments(

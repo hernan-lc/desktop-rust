@@ -70,6 +70,7 @@ export type RequestChannels = {
   error: (crashDetails: ICrashDetails) => void
   'zoom-factor-changed': (zoomFactor: number) => void
   'app-menu': (menu: IMenu) => void
+  repository_changed: (snapshot: unknown) => void
   'launch-timing-stats': (stats: ILaunchStats) => void
   'url-action': (action: URLActionType) => void
   'cli-action': (action: CLIAction) => void

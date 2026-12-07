@@ -110,6 +110,9 @@ if (process.env.GPUIJS_DEBUG_EVENTS) {
 const container = document.createElement('div')
 container.id = 'desktop-app-container'
 document.body.appendChild(container)
+if (process.env.GPUIJS_SIDE_BY_SIDE) {
+  localStorage.setItem('show-side-by-side-diff', 'true')
+}
 
 await import(moduleAt(dist, entry))
 
