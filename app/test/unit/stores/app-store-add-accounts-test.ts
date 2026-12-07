@@ -27,7 +27,7 @@ import { createMockAPI, createMockAPIRepository } from '../../helpers/mock-api'
 import type { ITestStores } from '../../helpers/app-store-test-harness'
 import type { TestStatsDatabase } from '../../helpers/databases/test-stats-database'
 import { mockMethod } from '../../helpers/mock-method'
-
+import { installNoopWindowTimeout } from '../../helpers/noop-window-timeout'
 describe('AppStore explicitly adding repositories', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -87,7 +87,7 @@ describe('AppStore explicitly adding repositories', () => {
       '../../helpers/test-activity-monitor'
     )
     const { fakePost } = await import('../../fake-stats-post')
-    window.setTimeout = (() => 0) as unknown as typeof window.setTimeout
+    installNoopWindowTimeout()
     window.requestAnimationFrame = () => 0
     window.addEventListener = (() => {}) as typeof window.addEventListener
     statsDb = new TestStatsDatabase()

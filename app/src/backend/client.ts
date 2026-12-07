@@ -108,7 +108,10 @@ export class BackendClient {
   private transport: 'wry' | 'ws' | 'none' = 'none'
 
   constructor() {
-    const w = (window as any).__desktop as WryBridge | undefined
+    const w =
+      typeof window === 'undefined'
+        ? undefined
+        : ((window as any).__desktop as WryBridge | undefined)
     if (
       w &&
       w.__transport === undefined &&
@@ -118,7 +121,7 @@ export class BackendClient {
       this.wry = new WryTransport(w)
       this.transport = 'wry'
     } else {
-      const token = bridgeToken()
+      const token = typeof window === 'undefined' ? null : bridgeToken()
       if (token) {
         this.ws = new WebSocketTransport(token)
         this.transport = 'ws'

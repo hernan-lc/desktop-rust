@@ -6,6 +6,7 @@ import type { StatsStore } from '../../../src/lib/stats'
 import type { TestStatsDatabase } from '../../helpers/databases/test-stats-database'
 import { Account } from '../../../src/models/account'
 import { OAuthRefreshRejectedError } from '../../../src/lib/oauth-token'
+import { installNoopWindowTimeout } from '../../helpers/noop-window-timeout'
 
 describe('AppStore token refresh usage stats wiring', () => {
   let appStore: AppStore
@@ -52,7 +53,7 @@ describe('AppStore token refresh usage stats wiring', () => {
       '../../helpers/test-activity-monitor'
     )
     const { fakePost } = await import('../../fake-stats-post')
-    window.setTimeout = (() => 0) as unknown as typeof window.setTimeout
+    installNoopWindowTimeout()
     window.addEventListener = (() => {}) as typeof window.addEventListener
     window.requestAnimationFrame = () => 0
 
