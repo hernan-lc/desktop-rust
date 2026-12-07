@@ -1,7 +1,10 @@
 import { renderAppPopupContent } from './app-popup-content'
 import type { HostCertificate } from '../lib/host-types'
 import * as React from 'react'
-import { TransitionGroup, CSSTransition } from 'react-transition-group'
+import {
+  TransitionGroup,
+  CSSTransition,
+} from './lib/react-transition-group-compat'
 import {
   IAppState,
   FoldoutType,
@@ -385,7 +388,7 @@ export class App extends React.Component<IAppProps, IAppState> {
   private onUpdateAvailableDismissed = () =>
     this.props.dispatcher.setUpdateBannerVisibility(false)
 
-  private allPopupContent(): JSX.Element | null {
+  private allPopupContent(): React.JSX.Element | null {
     const { allPopups } = this.state
 
     if (allPopups.length === 0) {
@@ -583,7 +586,10 @@ export class App extends React.Component<IAppProps, IAppState> {
     }
   }
 
-  private popupContent(popup: Popup, isTopMost: boolean): JSX.Element | null {
+  private popupContent(
+    popup: Popup,
+    isTopMost: boolean
+  ): React.JSX.Element | null {
     return renderAppPopupContent(this.createPopupHost(), popup, isTopMost)
   }
 
@@ -823,7 +829,7 @@ export class App extends React.Component<IAppProps, IAppState> {
     )
   }
 
-  private renderRepositoryList = (): JSX.Element =>
+  private renderRepositoryList = (): React.JSX.Element =>
     renderRepositoryList(this.createRenderHost())
 
   private changeRepositoryAccount = (repository: Repository, login: string) =>

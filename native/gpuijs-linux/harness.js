@@ -1,4 +1,10 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -58,7 +64,10 @@ if (process.env.GPUIJS_HOOK_TEST && process.env.GPUIJS_AUTOPILOT_REPO) {
     '#!/bin/sh\necho "gpuijs hook output line one"\nsleep 2\nprintf "\\033[31mgpuijs red hook failure\\033[0m\\n"\nsleep 2\necho "gpuijs hook output line three"\nexit 1\n'
   )
   chmodSync(hook, 0o755)
-  writeFileSync(path.join(repo, 'hook-output.txt'), `xterm hook validation ${Date.now()}\n`)
+  writeFileSync(
+    path.join(repo, 'hook-output.txt'),
+    `xterm hook validation ${Date.now()}\n`
+  )
 }
 
 globalThis.__GPUIJS_WINDOW__ = new Window({
@@ -170,7 +179,8 @@ if (process.env.GPUIJS_AUTOPILOT_REPO) {
     console.log('[harness] autopilot repository submission complete')
     if (process.env.GPUIJS_HOOK_TEST) {
       const summary = await waitFor(
-        () => document.querySelector('.summary-field input, input.summary-field'),
+        () =>
+          document.querySelector('.summary-field input, input.summary-field'),
         'commit summary input'
       )
       await waitFor(
@@ -178,7 +188,9 @@ if (process.env.GPUIJS_AUTOPILOT_REPO) {
         'commit form'
       )
       summary.value = 'Validate xterm hook output'
-      summary.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }))
+      summary.dispatchEvent(
+        new Event('input', { bubbles: true, cancelable: true })
+      )
       await sleep(1000)
       const commit = await waitFor(
         () =>
@@ -200,7 +212,9 @@ if (process.env.GPUIJS_AUTOPILOT_REPO) {
           'hook failure xterm'
         )
       } catch (error) {
-        const dialog = document.querySelector('#hook-failed-dialog, dialog, [role="dialog"]')
+        const dialog = document.querySelector(
+          '#hook-failed-dialog, dialog, [role="dialog"]'
+        )
         const nativeFallback = dialog?.textContent?.includes(
           'Ignoring an individual failed hook is not supported by the native backend'
         )
@@ -247,7 +261,9 @@ if (process.env.GPUIJS_AUTOPILOT_REPO) {
           `[harness] hook ${aborting ? 'abort' : 'ignore'} validation`,
           JSON.stringify({
             clicked: true,
-            hookDialogOpen: Boolean(document.querySelector('#hook-failed-dialog')),
+            hookDialogOpen: Boolean(
+              document.querySelector('#hook-failed-dialog')
+            ),
             genericError: document.body.textContent?.includes(
               'Commit outcome may be uncertain'
             ),

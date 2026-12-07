@@ -1,5 +1,8 @@
 import * as React from 'react'
-import { TransitionGroup, CSSTransition } from 'react-transition-group'
+import {
+  TransitionGroup,
+  CSSTransition,
+} from './lib/react-transition-group-compat'
 import { FoldoutType } from '../lib/app-state'
 import { assertNever } from '../lib/fatal-error'
 import { updateStore } from './lib/update-store'
@@ -107,7 +110,7 @@ export function renderTitlebar(app: AppRenderHost) {
  */
 export function renderCurrentDragElement(
   app: AppRenderHost
-): JSX.Element | null {
+): React.JSX.Element | null {
   const { currentDragElement, emoji } = app.state
   if (currentDragElement === null) {
     return null
@@ -134,7 +137,7 @@ export function renderCurrentDragElement(
 }
 
 // we currently only render one banner at a time
-export function renderAppBanner(app: AppRenderHost): JSX.Element | null {
+export function renderAppBanner(app: AppRenderHost): React.JSX.Element | null {
   // The inset light title bar style without the toolbar
   // can't support banners at the moment. So for the
   // no-repositories blank slate we'll have to live without

@@ -8,7 +8,7 @@ import { MissingRepository } from './missing-repository'
 import { NoRepositoriesView } from './no-repositories'
 import type { AppRenderHost } from './app-render-host'
 
-export function renderRepositoryList(app: AppRenderHost): JSX.Element {
+export function renderRepositoryList(app: AppRenderHost): React.JSX.Element {
   const selectedRepository = app.state.selectedState
     ? app.state.selectedState.repository
     : null

@@ -11,7 +11,7 @@ import {
   ICommitMessageState,
 } from './commit-message-types'
 
-export function renderSummaryLengthHint(): JSX.Element | null {
+export function renderSummaryLengthHint(): React.JSX.Element | null {
   return (
     <ToggledtippedContent
       delay={0}
@@ -41,7 +41,7 @@ export function renderSummaryLengthHint(): JSX.Element | null {
 export function renderRepoRuleCommitMessageFailureHint(
   state: ICommitMessageState,
   onToggleRuleFailurePopover: () => void
-): JSX.Element | null {
+): React.JSX.Element | null {
   // enableRepoRules FF is checked before this method
 
   if (state.repoRuleCommitMessageFailures.status === 'pass') {

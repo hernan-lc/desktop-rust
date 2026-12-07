@@ -106,7 +106,7 @@ export function renderSecondaryPopup(
   popupId: number,
   onPopupDismissedFn: PopupDismissed,
   isTopMost: boolean
-): JSX.Element | null {
+): React.JSX.Element | null {
   switch (popup.type) {
     case PopupType.CommitMessage:
       const repositoryState = host.props.repositoryStateManager.get(

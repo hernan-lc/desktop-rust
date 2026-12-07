@@ -110,7 +110,7 @@ export function findText() {
 
 export async function goToCommitMessage(
   app: IAppActionHost,
-  repositoryViewRef: React.RefObject<RepositoryView>
+  repositoryViewRef: React.RefObject<RepositoryView | null>
 ) {
   await showChanges(app, repositoryViewRef, false)
   app.props.dispatcher.setCommitMessageFocus(true)
@@ -261,7 +261,7 @@ export function showAbout(app: IAppActionHost) {
 
 export async function showHistory(
   app: IAppActionHost,
-  repositoryViewRef: React.RefObject<RepositoryView>,
+  repositoryViewRef: React.RefObject<RepositoryView | null>,
   shouldFocusHistory: boolean,
   showBranchList: boolean = false
 ) {
@@ -293,7 +293,7 @@ export async function showHistory(
 
 export async function showChanges(
   app: IAppActionHost,
-  repositoryViewRef: React.RefObject<RepositoryView>,
+  repositoryViewRef: React.RefObject<RepositoryView | null>,
   shouldFocusChanges: boolean
 ) {
   const state = app.state.selectedState
@@ -484,7 +484,7 @@ export function startPullRequest(app: IAppActionHost) {
 
 export function handleMenuEvent(
   app: IAppActionHost,
-  repositoryViewRef: React.RefObject<RepositoryView>,
+  repositoryViewRef: React.RefObject<RepositoryView | null>,
   name: MenuEvent
 ): any {
   // Don't react to menu events when an error dialog is shown.
