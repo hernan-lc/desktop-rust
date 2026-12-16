@@ -15,6 +15,11 @@ on:
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'vite.config.ts'
+      - 'vite.highlighter.config.ts'
+      - 'vite.ipc-shim.config.ts'
+      - 'script/**'
+      - '.cargo/**'
+      - 'tsconfig*.json'
       - '.github/workflows/platform.yml'
   pull_request:
     branches: [development]
@@ -30,6 +35,11 @@ on:
       - 'package.json'
       - 'pnpm-lock.yaml'
       - 'vite.config.ts'
+      - 'vite.highlighter.config.ts'
+      - 'vite.ipc-shim.config.ts'
+      - 'script/**'
+      - '.cargo/**'
+      - 'tsconfig*.json'
       - '.github/workflows/platform.yml'
   workflow_dispatch:
 

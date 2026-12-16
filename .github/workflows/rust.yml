@@ -61,6 +61,11 @@ jobs:
           pnpm lint:security
           pnpm check:types
           pnpm compile:script
+          # Script and oxlint-rule suites are part of the documented gate in
+          # rust/MIGRATION.md; they do not need the Rust backend. The env var
+          # opts out of the backend build this job has no toolchain for.
+          DESKTOP_TEST_RUST_BACKEND=0 pnpm test:script
+          DESKTOP_TEST_RUST_BACKEND=0 pnpm test:oxlint
           pnpm exec tsc -p rust/tests/tsconfig.json
           npm ci --prefix rust/tests/branch-rules-oracle --ignore-scripts --no-audit --no-fund
           npm run typecheck --prefix rust/tests/branch-rules-oracle
@@ -205,6 +210,11 @@ jobs:
           lfs_binary="$(command -v git-lfs)"
           test -n "$lfs_binary"
           DESKTOP_TEST_GIT_LFS="$lfs_binary" node node_modules/vitest/vitest.mjs run --config vitest.config.ts rust/tests/push-lfs.test.ts
+      - name: Run the remaining backend integration suites
+        # Catch-all for rust/tests suites not exercised above (bridge-*,
+        # pull-websocket, transport-destination-guard, …). Env-gated suites
+        # (wry-*, DESKTOP_TEST_*) skip themselves when their flag is unset.
+        run: pnpm test -- rust/tests
 
   native:
     strategy:
