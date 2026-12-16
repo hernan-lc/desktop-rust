@@ -222,7 +222,7 @@ it('accepts the session token and rejects every other authentication shape', asy
   expect(JSON.parse(again.messages[0]).ready).toBe(true)
 }, 60000)
 
-it('forbids websocket upgrades whose Origin is missing or foreign', async () => {
+it('forbids websocket upgrades whose Origin is foreign', async () => {
   const bridge = await startBridge()
 
   const legitimate = await rawUpgrade(bridge, {
@@ -230,15 +230,19 @@ it('forbids websocket upgrades whose Origin is missing or foreign', async () => 
   })
   expect(legitimate).toBe(101)
 
-  // A browser cross-origin page always sends its own Origin; both that and
-  // a missing Origin (non-browser tooling) are rejected before the upgrade.
+  // A browser cross-origin page always sends its own Origin; a present but
+  // foreign Origin is rejected before the upgrade.
   const foreign = await rawUpgrade(bridge, {
     Origin: 'http://attacker.example.invalid',
   })
   expect(foreign).toBe(403)
 
+  // Native shells are not browser origins and often cannot send an Origin
+  // header, so a missing Origin upgrades successfully; the socket is then
+  // authenticated by the per-session token before any operation runs (see
+  // the tokenless-conversation cases above).
   const missing = await rawUpgrade(bridge, {})
-  expect(missing).toBe(403)
+  expect(missing).toBe(101)
 
   // DNS rebinding: the Host header must be exactly the bridge authority.
   const rebound = await rawUpgrade(bridge, {
