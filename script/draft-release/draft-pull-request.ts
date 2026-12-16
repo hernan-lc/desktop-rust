@@ -21,10 +21,6 @@ const getPullRequestBody = (fullVersion: string) =>
 const getPullRequestTitle = (fullVersion: string) =>
   getPullRequestContent('title', fullVersion)
 
-process.on('unhandledRejection', error => {
-  console.error(error.message)
-})
-
 async function run() {
   const version = appPackage.version
   if (version.includes('test')) {
@@ -43,4 +39,7 @@ async function run() {
   console.log(`Done: ${response.url}`)
 }
 
-run()
+run().catch(error => {
+  console.error(error instanceof Error ? error.message : String(error))
+  process.exit(1)
+})

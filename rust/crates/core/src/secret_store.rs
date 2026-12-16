@@ -30,6 +30,7 @@ pub struct StoreInfo {
 
 pub struct SecretStore {
     dir: PathBuf,
+    webview_import: Option<PathBuf>,
     memory: Mutex<HashMap<String, (String, String)>>, // key -> (login, secret)
     info: Mutex<StoreInfo>,
 }
@@ -42,17 +43,21 @@ impl SecretStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).ok();
+            // Fail closed: plaintext secrets must never remain in a
+            // world-readable directory/file just because chmod failed.
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .context("tighten secret directory permissions")?;
             for entry in std::fs::read_dir(dir).ok().into_iter().flatten().flatten() {
                 if entry.file_type().ok().is_some_and(|k| k.is_file()) {
                     std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600))
-                        .ok();
+                        .context("tighten secret file permissions")?;
                 }
             }
         }
         let backend = detect_backend();
         Ok(Self {
             dir: dir.to_owned(),
+            webview_import: None,
             memory: Mutex::new(HashMap::new()),
             info: Mutex::new(StoreInfo {
                 kind: backend.kind,
@@ -66,6 +71,7 @@ impl SecretStore {
     pub fn memory() -> Self {
         Self {
             dir: std::env::temp_dir(),
+            webview_import: None,
             memory: Mutex::new(HashMap::new()),
             info: Mutex::new(StoreInfo {
                 kind: StoreKind::MemoryOnly,
@@ -78,6 +84,10 @@ impl SecretStore {
         self.info.lock().unwrap().clone()
     }
 
+    pub(crate) fn attach_webview_import(&mut self, directory: &Path) {
+        self.webview_import = Some(directory.to_owned());
+    }
+
     /// Store `secret` under `key` (e.g. `github.com:alice`). Never stored in
     /// plaintext when a native backend is available; otherwise file 0600 or
     /// memory.
@@ -85,7 +95,7 @@ impl SecretStore {
         if secret.is_empty() {
             anyhow::bail!("secret must not be empty");
         }
-        if key.contains('\0') || secret.contains('\0') {
+        if key.contains('\0') || login.contains('\0') || secret.contains('\0') {
             anyhow::bail!("secret contained NUL");
         }
         let info = self.info.lock().unwrap().clone();
@@ -93,36 +103,49 @@ impl SecretStore {
             StoreKind::Native => self.set_native(key, login, secret),
             StoreKind::FilePrivate => self.set_file(key, login, secret),
             StoreKind::MemoryOnly => {
-                self.memory
-                    .lock()
-                    .unwrap()
-                    .insert(key.to_string(), (login.to_string(), secret.to_string()));
+                self.memory.lock().unwrap().insert(
+                    Self::entry_key(key, login),
+                    (login.to_string(), secret.to_string()),
+                );
                 Ok(())
             }
-        }
+        }?;
+        // A rotated credential or a new sign-in retires the imported copy.
+        self.remove_webview_secret(key, login)
     }
 
     pub fn get(&self, key: &str, login: &str) -> Result<Option<String>> {
         let info = self.info.lock().unwrap().clone();
-        match info.kind {
-            StoreKind::Native => self.get_native(key, login),
+        let current = match info.kind {
+            StoreKind::Native => match self.get_native(key, login)? {
+                Some(secret) => Ok(Some(secret)),
+                None => self.get_file(key, login),
+            },
             StoreKind::FilePrivate => self.get_file(key, login),
             StoreKind::MemoryOnly => {
                 let mem = self.memory.lock().unwrap();
                 Ok(mem
-                    .get(key)
-                    .and_then(|(l, s)| if l == login { Some(s.clone()) } else { None }))
+                    .get(&Self::entry_key(key, login))
+                    .map(|(_, s)| s.clone()))
             }
+        }?;
+        match current {
+            Some(_) => Ok(current),
+            None => self.get_webview_secret(key, login),
         }
     }
 
-    pub fn delete(&self, key: &str) -> Result<()> {
+    pub fn delete(&self, key: &str, login: &str) -> Result<()> {
+        self.remove_webview_secret(key, login)?;
         let info = self.info.lock().unwrap().clone();
         match info.kind {
-            StoreKind::Native => self.delete_native(key),
+            StoreKind::Native => self.delete_native(key, login),
             StoreKind::FilePrivate | StoreKind::MemoryOnly => {
-                self.memory.lock().unwrap().remove(key);
-                let path = self.file_for(key);
+                self.memory
+                    .lock()
+                    .unwrap()
+                    .remove(&Self::entry_key(key, login));
+                let path = self.file_for(key, login);
                 if path.exists() {
                     std::fs::remove_file(&path)?;
                 }
@@ -131,10 +154,96 @@ impl SecretStore {
         }
     }
 
-    fn file_for(&self, key: &str) -> PathBuf {
+    fn webview_path(&self, key: &str, login: &str) -> Option<PathBuf> {
+        let directory = self.webview_import.as_ref()?;
+        // Wry hashes the service, a newline, and the login with FNV-1a.
+        let hash = format!("{key}\n{login}")
+            .bytes()
+            .fold(0xcbf29ce484222325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+            });
+        Some(directory.join(format!("{hash:016x}.cred")))
+    }
+
+    fn get_webview_secret(&self, key: &str, login: &str) -> Result<Option<String>> {
+        #[cfg(unix)]
+        {
+            use base64::{Engine as _, engine::general_purpose::STANDARD};
+            use std::io::Read as _;
+            use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+            let Some(path) = self.webview_path(key, login) else {
+                return Ok(None);
+            };
+            let file = match std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error).context("open imported WebView credential"),
+            };
+            let metadata = file.metadata()?;
+            // SAFETY: geteuid takes no arguments and returns the process's effective user ID.
+            anyhow::ensure!(
+                metadata.is_file()
+                    && metadata.uid() == unsafe { libc::geteuid() }
+                    && metadata.mode() & 0o077 == 0,
+                "Imported WebView credential is not private"
+            );
+            let mut bytes = Vec::new();
+            file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+            anyhow::ensure!(
+                bytes.len() <= 2 * 1024 * 1024,
+                "Imported WebView credential is too large"
+            );
+            let record: serde_json::Value = serde_json::from_slice(&bytes)
+                .map_err(|_| anyhow::anyhow!("Invalid imported WebView credential"))?;
+            anyhow::ensure!(
+                record.get("login").and_then(|value| value.as_str()) == Some(login),
+                "Imported WebView credential belongs to a different login"
+            );
+            let secret = record
+                .get("secret")
+                .and_then(|value| value.as_str())
+                .context("Imported WebView credential has no secret")?;
+            let decoded = STANDARD
+                .decode(secret)
+                .map_err(|_| anyhow::anyhow!("Invalid imported WebView credential"))?;
+            Ok(Some(String::from_utf8(decoded).map_err(|_| {
+                anyhow::anyhow!("Invalid imported WebView credential")
+            })?))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (key, login);
+            Ok(None)
+        }
+    }
+
+    fn remove_webview_secret(&self, key: &str, login: &str) -> Result<()> {
+        if let Some(path) = self.webview_path(key, login) {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("remove imported WebView credential"),
+            }
+        }
+        Ok(())
+    }
+
+    fn entry_key(key: &str, login: &str) -> String {
+        format!("{key}\0{login}")
+    }
+
+    fn file_for(&self, key: &str, login: &str) -> PathBuf {
         // Hash so arbitrary keys (with / : etc) stay a single filename.
         use sha2::{Digest, Sha256};
-        let hashed = format!("{:x}", Sha256::digest(key.as_bytes()));
+        let hashed = format!(
+            "{:x}",
+            Sha256::digest(Self::entry_key(key, login).as_bytes())
+        );
         self.dir.join(format!("{}.cred", &hashed[..16]))
     }
 
@@ -143,15 +252,13 @@ impl SecretStore {
         // file 0600. Plaintext is acceptable here because the file itself is
         // private to the owner — we still never log it.
         let record = serde_json::json!({ "login": login, "secret": secret });
-        write_private(&self.file_for(key), &serde_json::to_vec(&record)?)
+        write_private(&self.file_for(key, login), &serde_json::to_vec(&record)?)
     }
 
-    fn get_file(&self, key: &str, _login: &str) -> Result<Option<String>> {
-        let path = self.file_for(key);
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).context("read secret file"),
+    fn get_file(&self, key: &str, login: &str) -> Result<Option<String>> {
+        let path = self.file_for(key, login);
+        let Some(bytes) = read_private_file(&path)? else {
+            return Ok(None);
         };
         let record: serde_json::Value =
             serde_json::from_slice(&bytes).context("secret record malformed")?;
@@ -167,9 +274,9 @@ impl SecretStore {
     // to `MemoryOnly` with a visible upgrade — never a silent Base64 fake.
 
     #[cfg(target_os = "windows")]
-    fn windows_target(key: &str) -> String {
+    fn windows_target(key: &str, login: &str) -> String {
         use sha2::{Digest, Sha256};
-        let digest = Sha256::digest(key.as_bytes());
+        let digest = Sha256::digest(Self::entry_key(key, login).as_bytes());
         format!("github-desktop:{:x}", digest)
     }
 
@@ -183,7 +290,7 @@ impl SecretStore {
         use windows_sys::Win32::Security::Credentials::{
             CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredWriteW,
         };
-        let target = Self::windows_target(key);
+        let target = Self::windows_target(key, login);
         let target_wide = Self::wide(&target);
         let login_wide = Self::wide(login);
         let mut blob = secret.as_bytes().to_vec();
@@ -209,7 +316,7 @@ impl SecretStore {
         use windows_sys::Win32::Security::Credentials::{
             CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW,
         };
-        let target = Self::windows_target(key);
+        let target = Self::windows_target(key, login);
         let target_wide = Self::wide(&target);
         let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
         // SAFETY: target is NUL terminated and credential is a valid output pointer.
@@ -243,29 +350,23 @@ impl SecretStore {
     }
 
     #[cfg(target_os = "windows")]
-    fn delete_native(&self, key: &str) -> Result<()> {
+    fn delete_native(&self, key: &str, login: &str) -> Result<()> {
         use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredDeleteW};
-        let target = Self::windows_target(key);
+        let target = Self::windows_target(key, login);
         let target_wide = Self::wide(&target);
         // SAFETY: target is NUL terminated.
         unsafe { CredDeleteW(target_wide.as_ptr(), CRED_TYPE_GENERIC, 0) };
-        self.memory.lock().unwrap().remove(key);
+        self.memory
+            .lock()
+            .unwrap()
+            .remove(&Self::entry_key(key, login));
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
     fn set_native(&self, key: &str, login: &str, secret: &str) -> Result<()> {
-        let service = "github-desktop";
         let output = std::process::Command::new("security")
-            .args([
-                "add-generic-password",
-                "-a",
-                login,
-                "-s",
-                service,
-                "-w",
-                secret,
-            ])
+            .args(["add-generic-password", "-a", login, "-s", key, "-w", secret])
             .output()
             .context("security CLI unavailable")?;
         if output.status.success() {
@@ -280,7 +381,7 @@ impl SecretStore {
                 "-a",
                 login,
                 "-s",
-                service,
+                key,
                 "-w",
                 secret,
             ])
@@ -296,9 +397,8 @@ impl SecretStore {
 
     #[cfg(target_os = "macos")]
     fn get_native(&self, key: &str, login: &str) -> Result<Option<String>> {
-        let service = "github-desktop";
         let output = std::process::Command::new("security")
-            .args(["find-generic-password", "-a", login, "-s", service, "-w"])
+            .args(["find-generic-password", "-a", login, "-s", key, "-w"])
             .output()
             .context("security CLI unavailable")?;
         if output.status.success() {
@@ -311,13 +411,10 @@ impl SecretStore {
     }
 
     #[cfg(target_os = "macos")]
-    fn delete_native(&self, key: &str) -> Result<()> {
-        let service = "github-desktop";
-        let login = ""; // Keyring delete by service alone needs account; fall back to memory clear
+    fn delete_native(&self, key: &str, login: &str) -> Result<()> {
         let _ = std::process::Command::new("security")
-            .args(["delete-generic-password", "-s", service])
+            .args(["delete-generic-password", "-a", login, "-s", key])
             .status();
-        let _ = (key, login);
         Ok(())
     }
 
@@ -325,14 +422,13 @@ impl SecretStore {
     fn set_native(&self, key: &str, login: &str, secret: &str) -> Result<()> {
         // Linux Secret Service via `secret-tool` when the GNOME Keyring/KWallet D-Bus
         // service is running. The operation reads from stdin, never argv.
-        let service = "github-desktop";
         let mut child = std::process::Command::new("secret-tool")
             .args([
                 "store",
                 "--label",
                 "GitHub Desktop",
                 "service",
-                service,
+                key,
                 "account",
                 login,
             ])
@@ -358,9 +454,8 @@ impl SecretStore {
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     fn get_native(&self, key: &str, login: &str) -> Result<Option<String>> {
-        let service = "github-desktop";
         let output = std::process::Command::new("secret-tool")
-            .args(["lookup", "service", service, "account", login])
+            .args(["lookup", "service", key, "account", login])
             .output();
         if let Ok(out) = output
             && out.status.success()
@@ -374,22 +469,74 @@ impl SecretStore {
     }
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    fn delete_native(&self, key: &str) -> Result<()> {
-        let service = "github-desktop";
+    fn delete_native(&self, key: &str, login: &str) -> Result<()> {
         let _ = std::process::Command::new("secret-tool")
-            .args(["clear", "service", service])
+            .args(["clear", "service", key, "account", login])
             .status();
-        let _ = key;
-        self.memory.lock().unwrap().clear();
+        self.memory
+            .lock()
+            .unwrap()
+            .remove(&Self::entry_key(key, login));
+        let path = self.file_for(key, login);
+        if path.exists() {
+            std::fs::remove_file(path)?;
+        }
         Ok(())
+    }
+}
+
+/// Read a plaintext secret file without following symlinks, verifying the
+/// owner and that no group/other access bits are set (mirrors the checks in
+/// `get_webview_secret`). Returns `Ok(None)` when the file does not exist.
+fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context("read secret file"),
+        };
+        let metadata = file.metadata()?;
+        // SAFETY: geteuid takes no arguments and returns the process's effective user ID.
+        anyhow::ensure!(
+            metadata.is_file()
+                && metadata.uid() == unsafe { libc::geteuid() }
+                && metadata.mode() & 0o077 == 0,
+            "Secret file is not private"
+        );
+        let mut bytes = Vec::new();
+        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() <= 2 * 1024 * 1024, "Secret file is too large");
+        Ok(Some(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).context("read secret file"),
+        }
     }
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    // Per-call unique temp name: a predictable pid-only name is shared by
+    // concurrent writers in this process (and pre-plantable by others).
+    let tmp = path.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -436,13 +583,15 @@ fn detect_backend() -> Backend {
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        // Probe whether Secret Service answers; do not block.
+        // `secret-tool` exits nonzero for usage and for a missing item even when
+        // Secret Service is healthy, so only probe whether the executable exists.
+        // Store operations still fall back to the private file if the service itself
+        // is unavailable or locked.
         let available = std::process::Command::new("secret-tool")
-            .args(["--version"])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
+            .output()
+            .is_ok();
         if available {
             return Backend {
                 name: "secret-service",
@@ -471,9 +620,40 @@ mod tests {
             Some("tok_secret")
         );
         assert_eq!(store.get("github.com:alice", "bob").unwrap(), None);
-        store.delete("github.com:alice").unwrap();
+        store.delete("github.com:alice", "alice").unwrap();
         assert_eq!(store.get("github.com:alice", "alice").unwrap(), None);
         assert_eq!(store.info().kind, StoreKind::MemoryOnly);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn imported_webview_credentials_are_scoped_and_retired_on_write() {
+        let directory = std::env::temp_dir().join(format!("webview-sec-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&directory).unwrap();
+        let mut store = SecretStore::memory();
+        store.attach_webview_import(&directory);
+        let imported = store.webview_path("webview-service", "alice").unwrap();
+        let record = br#"{"login":"alice","secret":"b2xkLXNlY3JldA=="}"#;
+        write_private(&imported, record).unwrap();
+
+        assert_eq!(store.get("webview-service", "bob").unwrap(), None);
+        assert_eq!(store.get("other-service", "alice").unwrap(), None);
+        assert_eq!(
+            store.get("webview-service", "alice").unwrap().as_deref(),
+            Some("old-secret")
+        );
+        store.set("webview-service", "alice", "new-secret").unwrap();
+        assert!(!imported.exists());
+        assert_eq!(
+            store.get("webview-service", "alice").unwrap().as_deref(),
+            Some("new-secret")
+        );
+
+        write_private(&imported, record).unwrap();
+        store.delete("webview-service", "alice").unwrap();
+        assert!(!imported.exists());
+        assert_eq!(store.get("webview-service", "alice").unwrap(), None);
+        std::fs::remove_dir(directory).unwrap();
     }
 
     #[test]
@@ -486,8 +666,13 @@ mod tests {
             std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let store = SecretStore::open(&tmp).unwrap();
+        store.info.lock().unwrap().kind = StoreKind::FilePrivate;
         store.set("github.com:alice", "alice", "a-secret").unwrap();
         store.set("github.com:bob", "bob", "b-secret").unwrap();
+        store
+            .set("github.com:shared", "alice", "alice-secret")
+            .unwrap();
+        store.set("github.com:shared", "bob", "bob-secret").unwrap();
         assert_eq!(
             store.get("github.com:alice", "alice").unwrap().as_deref(),
             Some("a-secret")
@@ -495,6 +680,14 @@ mod tests {
         assert_eq!(
             store.get("github.com:bob", "bob").unwrap().as_deref(),
             Some("b-secret")
+        );
+        assert_eq!(
+            store.get("github.com:shared", "alice").unwrap().as_deref(),
+            Some("alice-secret")
+        );
+        assert_eq!(
+            store.get("github.com:shared", "bob").unwrap().as_deref(),
+            Some("bob-secret")
         );
         // Secrets never appear in the record filename.
         for entry in std::fs::read_dir(&tmp).unwrap().flatten() {

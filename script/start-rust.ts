@@ -23,6 +23,8 @@ async function buildHost(
       'dev',
       '-p',
       'desktop-app',
+      '--features',
+      'desktop-app/devtools',
       '--message-format=json-render-diagnostics',
     ],
     {

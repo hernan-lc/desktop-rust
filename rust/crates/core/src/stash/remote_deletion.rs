@@ -303,21 +303,40 @@ fn clean_error(error: &str, endpoints: &[Endpoint]) -> String {
     }
     result.chars().take(4096).collect()
 }
-fn scope(remote: &str, key: &str, value: &str) -> Vec<OsString> {
-    args(&[
+/// Validate a remote name before interpolating it into a
+/// `-c remote.<name>.<key>=…` config key. Unlike the fetch/push path's
+/// `validate_remote`, deletion legitimately supports hierarchical names
+/// (`team/origin`), so `/` is allowed; `=`, quotes, whitespace, and control
+/// characters are not, since they would shift Git's key/value parsing.
+fn validate_scoped_remote(remote: &str) -> Result<()> {
+    anyhow::ensure!(
+        !remote.is_empty()
+            && !remote.starts_with(['-', '.', '/'])
+            && !remote.ends_with('/')
+            && remote
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-/".contains(&b)),
+        "invalid remote name for scoped config"
+    );
+    Ok(())
+}
+
+fn scope(remote: &str, key: &str, value: &str) -> Result<Vec<OsString>> {
+    validate_scoped_remote(remote)?;
+    Ok(args(&[
         "-c",
         &format!("remote.{remote}.{key}="),
         "-c",
         &format!("remote.{remote}.{key}={value}"),
-    ])
+    ]))
 }
-fn push_scope(remote: &str, e: &Endpoint) -> Vec<OsString> {
+fn push_scope(remote: &str, e: &Endpoint) -> Result<Vec<OsString>> {
     if e.explicit {
         scope(remote, "pushurl", &e.raw)
     } else {
-        let mut a = scope(remote, "url", &e.raw);
+        let mut a = scope(remote, "url", &e.raw)?;
         a.extend(args(&["-c", &format!("remote.{remote}.pushurl=")]));
-        a
+        Ok(a)
     }
 }
 fn map_ref(pattern: &str, value: &str, replacement: &str) -> Option<String> {
@@ -499,7 +518,7 @@ impl Repository {
         }
         anyhow::ensure!(candidates.len() <= 128, "too many URL rewrite candidates");
         for candidate in candidates {
-            let mut command = scope(remote, "url", &candidate);
+            let mut command = scope(remote, "url", &candidate)?;
             command.extend(args(&["ls-remote", "--get-url", "--", remote]));
             let output = process::run_checkout(&self.path, &command).await?;
             if output.code == 0
@@ -519,7 +538,7 @@ impl Repository {
         let read = e.read_url.as_deref().context(
             "Cannot resolve the push destination for reading; supply explicit expected IDs instead",
         )?;
-        let mut command = scope(remote, "url", read);
+        let mut command = scope(remote, "url", read)?;
         command.extend(args(&[
             "ls-remote",
             "--heads",
@@ -618,7 +637,7 @@ impl Repository {
                 error: None,
                 restored_as: Vec::new(),
             };
-            let mut command = push_scope(&request.remote, &endpoint);
+            let mut command = push_scope(&request.remote, &endpoint)?;
             command.extend(args(&[
                 "remote",
                 "get-url",
@@ -876,7 +895,7 @@ impl Repository {
                 let present=process::local_commit_available(&self.path,oid).await?;
                 anyhow::ensure!(!e.available_locally||present||request.fetch_backup,"Reviewed local recovery tip is no longer available; enable fetch backup and review again");
                 if request.fetch_backup&&!present {
-                    let mut command=scope(&request.remote,"url",e.read_url.as_deref().context("missing read URL")?);
+                    let mut command=scope(&request.remote,"url",e.read_url.as_deref().context("missing read URL")?)?;
                     command.extend(args(&["fetch","--no-tags","--no-prune","--no-write-fetch-head","--no-recurse-submodules","--no-auto-maintenance","--refmap=","--",&request.remote,&format!("{reference}:{}",e.backup_ref)]));
                     let output=process::run_checkout(&self.path,&command).await?;
                     anyhow::ensure!(output.code==0,"Cannot fetch recovery tip: {}",clean_error(&String::from_utf8_lossy(&output.stderr),&receipt.endpoints));
@@ -930,7 +949,7 @@ impl Repository {
                 if receipt.endpoints[..i].iter().any(|previous|previous.destination==receipt.endpoints[i].destination&&matches!(previous.phase.as_str(),"deleted"|"already_missing"|"duplicate_destination")) {receipt.endpoints[i].phase="duplicate_destination".into();write(&base,&receipt).await?;continue;}
                 if receipt.endpoints[i].expected.is_none()&&request.expected.is_none() {receipt.endpoints[i].phase="already_missing".into();write(&base,&receipt).await?;continue;}
                 receipt.endpoints[i].phase="pushing".into();write(&base,&receipt).await?;
-                let e=&receipt.endpoints[i];let mut command=push_scope(&request.remote,e);
+                let e=&receipt.endpoints[i];let mut command=push_scope(&request.remote,e)?;
                 command.extend(hook_scope.clone());
                 command.extend(args(&["-c",&format!("remote.{}.mirror=false",request.remote)]));
                 command.extend(args(&["push","--porcelain","--no-mirror","--no-follow-tags","--recurse-submodules=no","--no-force-if-includes",&format!("--force-with-lease={reference}:{}",e.expected.as_deref().unwrap_or("")),"--",&request.remote,&format!(":{reference}")]));

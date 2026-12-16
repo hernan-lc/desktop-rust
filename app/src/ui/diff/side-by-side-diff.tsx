@@ -80,11 +80,55 @@ const listRowsHeightCache = new CellMeasurerCache({
   fixedWidth: true,
 })
 
+interface INativeDiffRowProps {
+  readonly index: number
+  readonly style: React.CSSProperties
+  readonly register: (index: number, node: HTMLDivElement | null) => void
+  readonly children: React.ReactNode
+}
+
+function NativeDiffRow({
+  index,
+  style,
+  register,
+  children,
+}: INativeDiffRowProps) {
+  const ref = React.useCallback(
+    (node: HTMLDivElement | null) => register(index, node),
+    [index, register]
+  )
+  return (
+    <div
+      ref={ref}
+      style={{ ...style, height: 'auto' }}
+      role="row"
+      aria-rowindex={index}
+    >
+      {children}
+    </div>
+  )
+}
+
 export class SideBySideDiff extends React.Component<
   ISideBySideDiffProps,
   ISideBySideDiffState
 > {
   private virtualListRef = React.createRef<List>()
+  private readonly nativeRowObserver =
+    Reflect.get(window, '__GPUIJS_NATIVE__') === true
+      ? new ResizeObserver(entries => this.updateNativeRowHeights(entries))
+      : undefined
+  private readonly rowHeights =
+    this.nativeRowObserver === undefined
+      ? listRowsHeightCache
+      : new CellMeasurerCache({
+          defaultHeight: DefaultRowHeight,
+          fixedWidth: true,
+        })
+  private readonly mountedRows = new Map<number, HTMLDivElement>()
+  private readonly nativeRowIndices = new WeakMap<Element, number>()
+  private firstChangedRow = Infinity
+  private rowMeasurementFrame: number | null = null
   private diffContainer: HTMLDivElement | null = null
 
   /** Diff to restore when "Collapse all expanded lines" option is used */
@@ -111,6 +155,11 @@ export class SideBySideDiff extends React.Component<
   private readonly rowSelectableGroupStaticDataCache = new Map<
     number,
     IRowSelectableGroupStaticData
+  >()
+  private groupRows: ReadonlyArray<SimplifiedDiffRow> | undefined
+  private readonly groupSelectionCache = new WeakMap<
+    IRowSelectableGroupStaticData,
+    { selection: DiffSelection; type: DiffSelectionType }
   >()
 
   public constructor(props: ISideBySideDiffProps) {
@@ -271,6 +320,12 @@ export class SideBySideDiff extends React.Component<
 
   public componentWillUnmount() {
     this.unmounted = true
+    this.nativeRowObserver?.disconnect()
+    this.mountedRows.clear()
+    if (this.rowMeasurementFrame !== null) {
+      cancelAnimationFrame(this.rowMeasurementFrame)
+      this.rowMeasurementFrame = null
+    }
     window.removeEventListener('keydown', this.onWindowKeyDown)
     document.removeEventListener('mouseup', this.onEndSelection)
     document.removeEventListener('find-text', this.showSearch)
@@ -286,17 +341,14 @@ export class SideBySideDiff extends React.Component<
     prevProps: ISideBySideDiffProps,
     prevState: ISideBySideDiffState
   ) {
-    if (
+    if (!textDiffEquals(this.props.diff, prevProps.diff)) {
+      this.diffToRestore = null
+      this.setState({ diff: this.props.diff, lastExpandedHunk: null })
+    } else if (
       !highlightParametersEqual(this.props, prevProps, this.state, prevState)
     ) {
       this.initDiffSyntaxMode()
       this.clearListRowsHeightCache()
-    }
-
-    if (!textDiffEquals(this.props.diff, prevProps.diff)) {
-      this.diffToRestore = null
-      this.setState({ diff: this.props.diff, lastExpandedHunk: null })
-      this.rowSelectableGroupStaticDataCache.clear()
     }
 
     // Scroll to top if we switched to a new file
@@ -316,12 +368,10 @@ export class SideBySideDiff extends React.Component<
           selection.empty()
         }
       }
-
-      this.rowSelectableGroupStaticDataCache.clear()
     }
 
     if (prevProps.showSideBySideDiff !== this.props.showSideBySideDiff) {
-      this.rowSelectableGroupStaticDataCache.clear()
+      this.clearListRowsHeightCache()
     }
 
     if (this.state.lastExpandedHunk !== prevState.lastExpandedHunk) {
@@ -489,7 +539,11 @@ export class SideBySideDiff extends React.Component<
           <AutoSizer onResize={this.clearListRowsHeightCache}>
             {({ height, width }) => (
               <List
-                deferredMeasurementCache={listRowsHeightCache}
+                deferredMeasurementCache={
+                  this.nativeRowObserver === undefined
+                    ? this.rowHeights
+                    : undefined
+                }
                 width={width}
                 height={height}
                 rowCount={rows.length}
@@ -550,13 +604,9 @@ export class SideBySideDiff extends React.Component<
   private getRowSelectableGroupDetails(
     rowIndex: number
   ): IRowSelectableGroup | null {
-    const { diff, hoveredHunk } = this.state
+    const { hoveredHunk } = this.state
 
-    const rows = getDiffRows(
-      diff,
-      this.props.showSideBySideDiff,
-      this.canExpandDiff()
-    )
+    const rows = this.getCurrentDiffRows()
     const row = rows[rowIndex]
 
     if (row === undefined || !isRowChanged(row)) {
@@ -578,19 +628,18 @@ export class SideBySideDiff extends React.Component<
       isCheckAllRenderedInRow,
       isHovered: hoveredHunk === hunkStartLine,
       selectionState: this.getSelectableGroupSelectionState(
-        diff.hunks,
+        staticData,
         hunkStartLine
       ),
-      height: this.getRowSelectableGroupHeight(
-        diffRowStartIndex,
-        diffRowStopIndex
-      ),
+      height: isCheckAllRenderedInRow
+        ? this.getRowSelectableGroupHeight(diffRowStartIndex, diffRowStopIndex)
+        : 0,
       staticData,
     }
   }
 
   private getSelectableGroupSelectionState(
-    hunks: ReadonlyArray<DiffHunk>,
+    group: IRowSelectableGroupStaticData,
     hunkStartLine: number
   ): DiffSelectionType {
     const selection = this.getSelection()
@@ -598,7 +647,15 @@ export class SideBySideDiff extends React.Component<
       return DiffSelectionType.None
     }
 
-    const range = findInteractiveOriginalDiffRange(hunks, hunkStartLine)
+    const cached = this.groupSelectionCache.get(group)
+    if (cached?.selection === selection) {
+      return cached.type
+    }
+
+    const range = findInteractiveOriginalDiffRange(
+      this.state.diff.hunks,
+      hunkStartLine
+    )
     if (range === null) {
       //Shouldn't happen, but if it does, we can't do anything with it
       return DiffSelectionType.None
@@ -606,7 +663,9 @@ export class SideBySideDiff extends React.Component<
 
     const { from, to } = range
 
-    return selection.isRangeSelected(from, to - from + 1)
+    const type = selection.isRangeSelected(from, to - from + 1)
+    this.groupSelectionCache.set(group, { selection, type })
+    return type
   }
 
   private getRowSelectableGroupHeight = (from: number, to: number) => {
@@ -653,6 +712,10 @@ export class SideBySideDiff extends React.Component<
     hunkStartLine: number,
     rows: ReadonlyArray<SimplifiedDiffRow>
   ): IRowSelectableGroupStaticData => {
+    if (this.groupRows !== rows) {
+      this.groupRows = rows
+      this.rowSelectableGroupStaticDataCache.clear()
+    }
     const cachedStaticData =
       this.rowSelectableGroupStaticDataCache.get(hunkStartLine)
     if (cachedStaticData !== undefined) {
@@ -706,7 +769,7 @@ export class SideBySideDiff extends React.Component<
       diffRowStartIndex,
       diffRowStopIndex,
       diffType,
-      lineNumbers: Array.from(lineNumbers).sort(),
+      lineNumbers: Array.from(lineNumbers).sort((a, b) => a - b),
       lineNumbersIdentifiers,
     }
 
@@ -751,40 +814,53 @@ export class SideBySideDiff extends React.Component<
 
     const rowSelectableGroupDetails = this.getRowSelectableGroupDetails(index)
 
+    const content = (
+      <SideBySideDiffRow
+        row={rowWithTokens}
+        lineNumberWidth={lineNumberWidth}
+        numRow={index}
+        isDiffSelectable={canSelect(this.props.file)}
+        rowSelectableGroup={rowSelectableGroupDetails}
+        showSideBySideDiff={this.props.showSideBySideDiff}
+        hideWhitespaceInDiff={this.props.hideWhitespaceInDiff}
+        showDiffCheckMarks={this.props.showDiffCheckMarks}
+        onStartSelection={this.onStartSelection}
+        onMouseEnterHunk={this.onMouseEnterHunk}
+        onMouseLeaveHunk={this.onMouseLeaveHunk}
+        onExpandHunk={this.onExpandHunk}
+        onClickHunk={this.onClickHunk}
+        onContextMenuLine={this.onContextMenuLine}
+        onContextMenuHunk={this.onContextMenuHunk}
+        onContextMenuExpandHunk={this.onContextMenuExpandHunk}
+        onHideWhitespaceInDiffChanged={this.props.onHideWhitespaceInDiffChanged}
+        beforeClassNames={beforeClassNames}
+        afterClassNames={afterClassNames}
+        onHunkExpansionRef={this.onHunkExpansionRef}
+        onLineNumberCheckedChanged={this.onLineNumberCheckedChanged}
+      />
+    )
+    if (this.nativeRowObserver !== undefined) {
+      return (
+        <NativeDiffRow
+          key={key}
+          index={index}
+          style={style}
+          register={this.registerNativeRow}
+        >
+          {content}
+        </NativeDiffRow>
+      )
+    }
     return (
       <CellMeasurer
-        cache={listRowsHeightCache}
+        cache={this.rowHeights}
         columnIndex={0}
         key={key}
         parent={parent}
         rowIndex={index}
       >
-        <div key={key} style={style} role="row" aria-rowindex={index}>
-          <SideBySideDiffRow
-            row={rowWithTokens}
-            lineNumberWidth={lineNumberWidth}
-            numRow={index}
-            isDiffSelectable={canSelect(this.props.file)}
-            rowSelectableGroup={rowSelectableGroupDetails}
-            showSideBySideDiff={this.props.showSideBySideDiff}
-            hideWhitespaceInDiff={this.props.hideWhitespaceInDiff}
-            showDiffCheckMarks={this.props.showDiffCheckMarks}
-            onStartSelection={this.onStartSelection}
-            onMouseEnterHunk={this.onMouseEnterHunk}
-            onMouseLeaveHunk={this.onMouseLeaveHunk}
-            onExpandHunk={this.onExpandHunk}
-            onClickHunk={this.onClickHunk}
-            onContextMenuLine={this.onContextMenuLine}
-            onContextMenuHunk={this.onContextMenuHunk}
-            onContextMenuExpandHunk={this.onContextMenuExpandHunk}
-            onHideWhitespaceInDiffChanged={
-              this.props.onHideWhitespaceInDiffChanged
-            }
-            beforeClassNames={beforeClassNames}
-            afterClassNames={afterClassNames}
-            onHunkExpansionRef={this.onHunkExpansionRef}
-            onLineNumberCheckedChanged={this.onLineNumberCheckedChanged}
-          />
+        <div style={style} role="row" aria-rowindex={index}>
+          {content}
         </div>
       </CellMeasurer>
     )
@@ -831,12 +907,68 @@ export class SideBySideDiff extends React.Component<
     }
   }
 
+  private registerNativeRow = (index: number, node: HTMLDivElement | null) => {
+    const previous = this.mountedRows.get(index)
+    if (previous !== undefined) {
+      this.nativeRowObserver?.unobserve(previous)
+      this.nativeRowIndices.delete(previous)
+      this.mountedRows.delete(index)
+    }
+    if (node !== null) {
+      this.mountedRows.set(index, node)
+      this.nativeRowIndices.set(node, index)
+      this.nativeRowObserver?.observe(node)
+    }
+  }
+
+  private updateNativeRowHeights(entries: ReadonlyArray<ResizeObserverEntry>) {
+    for (const entry of entries) {
+      const index = this.nativeRowIndices.get(entry.target)
+      const height = Math.ceil(
+        entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+      )
+      if (index === undefined || height <= 0 || !Number.isFinite(height)) {
+        continue
+      }
+      const previous = this.getRowHeight({ index })
+      this.rowHeights.set(index, 0, 0, height)
+      if (height !== previous) {
+        this.scheduleNativeRowLayout(index)
+      }
+    }
+  }
+
+  private scheduleNativeRowLayout(index: number) {
+    this.firstChangedRow = Math.min(this.firstChangedRow, index)
+    if (this.rowMeasurementFrame === null) {
+      this.rowMeasurementFrame = requestAnimationFrame(() => {
+        this.rowMeasurementFrame = null
+        const firstChanged = this.firstChangedRow
+        this.firstChangedRow = Infinity
+        this.virtualListRef.current?.recomputeRowHeights(firstChanged)
+      })
+    }
+  }
+
   private getRowHeight = (row: { index: number }) => {
-    return listRowsHeightCache.rowHeight(row) ?? DefaultRowHeight
+    return this.rowHeights.rowHeight(row) ?? DefaultRowHeight
   }
 
   private clearListRowsHeightCache = () => {
-    listRowsHeightCache.clearAll()
+    if (this.nativeRowObserver === undefined) {
+      this.rowHeights.clearAll()
+      return
+    }
+    // Mounted rows keep their latest estimate until the observer reports a
+    // size change. A row whose size stays the same sends no new observation.
+    const mountedHeights = [...this.mountedRows.keys()]
+      .filter(index => this.rowHeights.has(index, 0))
+      .map(index => ({ index, height: this.getRowHeight({ index }) }))
+    this.rowHeights.clearAll()
+    for (const { index, height } of mountedHeights) {
+      this.rowHeights.set(index, 0, 0, height)
+    }
+    this.scheduleNativeRowLayout(0)
   }
 
   private async initDiffSyntaxMode() {
@@ -1150,10 +1282,10 @@ export class SideBySideDiff extends React.Component<
     // contains the mouse, we scroll to it and update the temporary selection.
     for (let index = 0; index < totalRows; index++) {
       // Use row height cache in order to do the math faster
-      let height = listRowsHeightCache.getHeight(index, 0)
+      let height = this.rowHeights.getHeight(index, 0)
       if (height === undefined) {
         list.recomputeRowHeights(index)
-        height = listRowsHeightCache.getHeight(index, 0) ?? DefaultRowHeight
+        height = this.rowHeights.getHeight(index, 0) ?? DefaultRowHeight
       }
 
       if (
@@ -1618,10 +1750,8 @@ function highlightParametersEqual(
   prevState: ISideBySideDiffState
 ) {
   return (
-    (newProps === prevProps ||
-      (newProps.file.id === prevProps.file.id &&
-        newProps.showSideBySideDiff === prevProps.showSideBySideDiff)) &&
-    newState.diff.text === prevState.diff.text &&
-    prevProps.fileContents?.file.id === newProps.fileContents?.file.id
+    newProps.file.id === prevProps.file.id &&
+    newProps.fileContents === prevProps.fileContents &&
+    newState.diff.hunks === prevState.diff.hunks
   )
 }

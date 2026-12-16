@@ -91,7 +91,14 @@ export class RepositoryIndicatorUpdater {
     let pausedTime = 0
 
     while (this.running && (repository = getNextRepository()) !== undefined) {
-      await this.refreshRepositoryIndicators(repository)
+      try {
+        await this.refreshRepositoryIndicators(repository)
+      } catch (e) {
+        log.error(
+          `[RepositoryIndicatorUpdater] Failed to refresh indicators for repository ${repository.id}`,
+          e
+        )
+      }
 
       if (this.paused) {
         log.debug(
@@ -135,6 +142,13 @@ export class RepositoryIndicatorUpdater {
       log.debug('[RepositoryIndicatorUpdater] Stopping')
       this.running = false
       this.clearRefreshTimeout()
+      // Wake a refresh loop suspended in pause() so it can observe
+      // `running === false` and exit instead of leaking forever.
+      if (this.resolvePausePromise !== null) {
+        this.resolvePausePromise()
+        this.resolvePausePromise = null
+        this.paused = false
+      }
     }
   }
 

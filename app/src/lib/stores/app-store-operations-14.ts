@@ -25,12 +25,14 @@ import { withRepositoryGitOperation } from '../git/repository-operation'
 import { PopupType } from '../../models/popup'
 import { themeChangeMonitor } from '../../ui/lib/theme-change-monitor'
 import {
+  ApplicationTheme,
   getCurrentlyAppliedTheme,
   getPersistedThemeName,
   setPersistedTheme,
 } from '../../ui/lib/application-theme'
 import { RepositorySectionTab } from '../app-state'
 import { formatCommitMessage } from '../format-commit-message'
+import { getAvailableEditors } from '../editors'
 import { createCommit, renameBranch } from '../git'
 import * as ipcRenderer from '../ipc-renderer'
 import { Default as DefaultShell, parse as parseShell } from '../shells'
@@ -91,6 +93,7 @@ import {
   shellKey,
   pullRequestSuggestedNextActionKey,
   useCustomEditorKey,
+  externalEditorKey,
   customEditorKey,
   copilotAppPathKey,
   useCustomShellKey,
@@ -128,10 +131,11 @@ export class AppStoreOperations14 extends AppStoreOperations13 {
   }
 
   public async loadInitialState() {
-    const accounts = await this.accountsStore.getAll()
-    await this.repositoriesStore.migrateAccountAssignments(
-      await this.accountsStore.getPersistedIdentities()
-    )
+    const [accounts, persistedIdentities] = await Promise.all([
+      this.accountsStore.getAll(),
+      this.accountsStore.getPersistedIdentities(),
+    ])
+    await this.repositoriesStore.migrateAccountAssignments(persistedIdentities)
     const repositories = await this.repositoriesStore.getAll()
 
     log.info(
@@ -230,10 +234,6 @@ export class AppStoreOperations14 extends AppStoreOperations13 {
       getEnum(uncommittedChangesStrategyKey, UncommittedChangesStrategy) ??
       defaultUncommittedChangesStrategy
 
-    this.updateSelectedExternalEditor(
-      await this.lookupSelectedExternalEditor()
-    ).catch(e => log.error('Failed resolving current editor at startup', e))
-
     const shellValue = localStorage.getItem(shellKey)
     this.selectedShell = shellValue ? parseShell(shellValue) : DefaultShell
 
@@ -267,7 +267,12 @@ export class AppStoreOperations14 extends AppStoreOperations13 {
     // Make sure the persisted theme is applied
     setPersistedTheme(this.selectedTheme)
 
-    this.currentTheme = await getCurrentlyAppliedTheme()
+    // An explicit persisted Light/Dark theme is the applied one; only System needs
+    // resolving against the OS preference.
+    this.currentTheme =
+      this.selectedTheme !== ApplicationTheme.System
+        ? this.selectedTheme
+        : await getCurrentlyAppliedTheme()
 
     this.selectedTabSize = getNumber(tabSizeKey, tabSizeDefault)
 
@@ -353,6 +358,31 @@ export class AppStoreOperations14 extends AppStoreOperations13 {
     this.copilotByok.initialize()
 
     this.emitUpdateNow()
+
+    // Editor discovery can require filesystem and desktop-entry inspection.
+    // It is not needed to paint the first frame, so resolve it after the
+    // initial state has been emitted. If the user changes the setting before
+    // discovery completes, keep their explicit choice.
+    const startupExternalEditor = localStorage.getItem(externalEditorKey)
+    void getAvailableEditors()
+      .then(editors => {
+        if (localStorage.getItem(externalEditorKey) !== startupExternalEditor) {
+          return
+        }
+
+        const editor =
+          (
+            editors.find(found => found.editor === startupExternalEditor) ??
+            editors[0]
+          )?.editor ?? null
+        if (editor !== null && editor !== startupExternalEditor) {
+          localStorage.setItem(externalEditorKey, editor)
+        }
+
+        this.selectedExternalEditor = editor
+        this.setResolvedExternalEditor(editor)
+      })
+      .catch(e => log.error('Failed resolving current editor at startup', e))
 
     this.accountsStore.refresh()
 
