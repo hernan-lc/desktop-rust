@@ -145,16 +145,23 @@ impl Updater {
     /// Verify the downloaded file against the manifest (size, SHA-256 and
     /// signature descriptor present). Signature verification itself is
     /// delegated to the platform verifier for the installer type; here we
-    /// enforce presence and hash equality.
+    /// enforce presence and hash equality. NOTE: `Ok(())` from this function
+    /// is NOT signature verification — the platform verifier must still
+    /// cryptographically verify `signature` before install.
     pub fn verify(&self, manifest: &UpdateManifest, staged: &Path) -> anyhow::Result<()> {
-        let bytes = std::fs::read(staged).context("read staged update")?;
-        if bytes.len() as u64 != manifest.artifact.size {
+        // Check the size from metadata before loading the artifact into
+        // memory, so an oversized staged file cannot exhaust RAM here.
+        let staged_size = std::fs::metadata(staged)
+            .context("stat staged update")?
+            .len();
+        if staged_size != manifest.artifact.size {
             anyhow::bail!(
                 "size mismatch: expected {} got {}",
                 manifest.artifact.size,
-                bytes.len()
+                staged_size
             );
         }
+        let bytes = std::fs::read(staged).context("read staged update")?;
         use sha2::{Digest, Sha256};
         let digest = format!("{:x}", Sha256::digest(&bytes));
         if digest != manifest.artifact.sha256 {

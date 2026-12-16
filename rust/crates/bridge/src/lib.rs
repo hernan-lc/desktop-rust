@@ -179,6 +179,12 @@ pub async fn start(
                 });
             }
 
+            // With no subscribed clients there is nobody to notify; skip the
+            // snapshot work instead of polling the repository forever.
+            if publisher_state.changes.receiver_count() == 0 {
+                continue;
+            }
+
             let current = publisher_state.repo.lock().await;
             if let Some(repo) = current.as_ref()
                 && let Ok(snapshot) = repo.execute(Operation::Snapshot).await

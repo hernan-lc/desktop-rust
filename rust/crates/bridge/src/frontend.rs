@@ -84,8 +84,8 @@ pub async fn entry(Query(query): Query<BundleQuery>) -> Json<Value> {
     let Some(directory) = directory else {
         return Json(Value::Null);
     };
-    let mut entries: Vec<Value> = directory.dirs().map(|entry| json!({"name": entry.path().file_name().unwrap().to_string_lossy(), "isDirectory":true}))
-        .chain(directory.files().map(|entry| json!({"name": entry.path().file_name().unwrap().to_string_lossy(), "isDirectory":false})))
+    let mut entries: Vec<Value> = directory.dirs().map(|entry| json!({"name": entry.path().file_name().map(|name| name.to_string_lossy()).unwrap_or_default(), "isDirectory":true}))
+        .chain(directory.files().map(|entry| json!({"name": entry.path().file_name().map(|name| name.to_string_lossy()).unwrap_or_default(), "isDirectory":false})))
         .collect();
     entries.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
     Json(json!({"kind":"directory","entries":entries}))

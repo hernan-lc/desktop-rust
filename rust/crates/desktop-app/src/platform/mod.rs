@@ -337,7 +337,7 @@ fn resolve_proxy_with(url: &str, present: impl Fn(&str) -> bool) -> String {
 
 #[cfg(test)]
 mod theme_tests {
-    use super::{should_use_dark_colors_for, ThemeSource};
+    use super::{ThemeSource, should_use_dark_colors_for};
 
     #[test]
     fn explicit_theme_source_wins_over_os_preference() {

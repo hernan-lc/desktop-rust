@@ -1313,6 +1313,11 @@ async fn run_operation(
         print!("{}", output["stdout"].as_str().unwrap_or(""));
         eprint!("{}", output["stderr"].as_str().unwrap_or(""));
     }
+    // `process::exit` skips destructors, so flush buffered output first or
+    // a final line without a trailing newline can be truncated when piped.
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
     let code = output.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
     std::process::exit(i32::try_from(code).unwrap_or(1));
 }

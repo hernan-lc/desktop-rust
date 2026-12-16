@@ -14,6 +14,10 @@ path = "src/main.rs"
 [features]
 # Packaged binaries must never read assets from the build checkout.
 packaged-ui = ["desktop_backend/packaged-runtime"]
+# WebView developer tools. Development builds only (`pnpm start`/`build:dev`
+# enable this); packaged/production binaries must never enable it, so the
+# inspector cannot be opened against a shipped build.
+devtools = ["wry/devtools"]
 
 [dependencies]
 desktop_backend = { package = "desktop-core", path = "../core" }

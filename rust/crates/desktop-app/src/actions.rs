@@ -89,11 +89,18 @@ fn apply_inner(
             Value::Null
         }
         WindowAction::DevTools => {
-            if webview.is_devtools_open() {
-                webview.close_devtools();
-            } else {
-                webview.open_devtools();
+            // DevTools are compiled out of packaged/production builds; the
+            // action is a no-op there even if requested over IPC or menu.
+            #[cfg(feature = "devtools")]
+            {
+                if webview.is_devtools_open() {
+                    webview.close_devtools();
+                } else {
+                    webview.open_devtools();
+                }
             }
+            #[cfg(not(feature = "devtools"))]
+            {}
             Value::Null
         }
         WindowAction::Reload => {

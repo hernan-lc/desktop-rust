@@ -43,7 +43,7 @@ impl Fixture {
     }
 
     fn bridge(&self, selected: Option<Repository>) -> Bridge {
-        let (changes, _) = watch::channel(serde_json::Value::Null);
+        let (changes, _) = watch::channel(RepositoryChange::from(serde_json::Value::Null));
         let (preferences, _) = watch::channel(desktop_core::Preferences::default());
         let (_, shutdown) = watch::channel(false);
         Bridge {
@@ -195,7 +195,7 @@ async fn explicit_repository_operations_repeat_the_root_only_policy() {
         })
     };
 
-    execute(&state, description(&root), None, None)
+    execute(&state, uuid::Uuid::new_v4(), description(&root), None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -203,9 +203,15 @@ async fn explicit_repository_operations_repeat_the_root_only_policy() {
         "repository open audit"
     );
 
-    let error = execute(&state, description(&fixture.nested()), None, None)
-        .await
-        .unwrap_err();
+    let error = execute(
+        &state,
+        uuid::Uuid::new_v4(),
+        description(&fixture.nested()),
+        None,
+        None,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
         error.to_string(),
         "select a repository root, not a nested path"
@@ -264,6 +270,7 @@ async fn registry_bound_explicit_remote_mutations_read_the_registry_before_git()
 
     execute(
         &state,
+        uuid::Uuid::new_v4(),
         set_url("https://example.invalid/two.git"),
         None,
         None,
@@ -278,6 +285,7 @@ async fn registry_bound_explicit_remote_mutations_read_the_registry_before_git()
     fs::write(fixture.registry_path(), "not json").unwrap();
     let error = execute(
         &state,
+        uuid::Uuid::new_v4(),
         set_url("https://example.invalid/three.git"),
         None,
         None,

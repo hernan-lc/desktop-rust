@@ -54,15 +54,23 @@ fn validate(
 }
 
 async fn read_bounded(
-    reader: impl tokio::io::AsyncRead + Unpin,
+    mut reader: impl tokio::io::AsyncRead + Unpin,
     limit: u64,
 ) -> std::io::Result<Vec<u8>> {
+    // Drain to EOF even past the limit, retaining only the first `limit`
+    // bytes: stopping early would leave the child blocked writing to a
+    // full pipe while the transaction waits for its decision.
     let mut bytes = Vec::new();
-    reader.take(limit + 1).read_to_end(&mut bytes).await?;
-    if bytes.len() as u64 > limit {
-        return Err(std::io::Error::other(
-            "ref transaction output exceeded its limit",
-        ));
+    let mut chunk = [0u8; 8192];
+    loop {
+        let count = reader.read(&mut chunk).await?;
+        if count == 0 {
+            break;
+        }
+        if (bytes.len() as u64) < limit {
+            let keep = ((limit - bytes.len() as u64) as usize).min(count);
+            bytes.extend_from_slice(&chunk[..keep]);
+        }
     }
     Ok(bytes)
 }
@@ -190,10 +198,11 @@ impl Repository {
                     .context("close ref transaction input")?;
                 drop(stdin);
                 let status = child.wait().await.context("wait for ref transaction")?;
-                let _stderr = (&mut stderr_task)
-                    .await
-                    .context("join ref transaction diagnostics")?
-                    .context("read ref transaction diagnostics")?;
+                // Diagnostics are best-effort: by this point the commit
+                // decision has been sent, so a failure to drain/collect
+                // stderr must not report an already-committed transaction
+                // as failed.
+                let _stderr = (&mut stderr_task).await.ok().and_then(Result::ok);
                 ensure!(approved, "Ref transaction verification was rejected");
                 ensure!(status.success(), "Git ref transaction failed");
                 Ok::<(), anyhow::Error>(())

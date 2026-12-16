@@ -769,7 +769,7 @@ export class SideBySideDiff extends React.Component<
       diffRowStartIndex,
       diffRowStopIndex,
       diffType,
-      lineNumbers: Array.from(lineNumbers).sort(),
+      lineNumbers: Array.from(lineNumbers).sort((a, b) => a - b),
       lineNumbersIdentifiers,
     }
 

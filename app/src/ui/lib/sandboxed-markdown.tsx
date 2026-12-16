@@ -93,6 +93,10 @@ export class SandboxedMarkdown extends React.PureComponent<
 > {
   private frameRef: HTMLIFrameElement | null = null
   private currentDocument: Document | null = null
+  private linkInterceptor: {
+    readonly doc: Document
+    readonly handler: (ev: MouseEvent) => void
+  } | null = null
   private renderGeneration = 0
   private readonly webKitSandbox = useWebKitSandbox()
   private frameContainingDivRef = React.createRef<HTMLDivElement>()
@@ -200,13 +204,22 @@ export class SandboxedMarkdown extends React.PureComponent<
         src,
         'utf8'
       ).toString('base64')}`
-      const waitForNewDocument = () => {
+      const waitForNewDocument = (attempts = 0) => {
         if (this.frameRef !== frame || generation !== this.renderGeneration) {
           return
         }
         const doc = frame.contentDocument
         if (doc === oldDocument) {
-          requestAnimationFrame(waitForNewDocument)
+          // Bound the poll (~120 frames ≈ 2s at 60fps): if the host rejects
+          // the data: navigation the document never changes, and an
+          // unbounded loop would spin at refresh rate forever.
+          if (attempts < 120) {
+            requestAnimationFrame(() => waitForNewDocument(attempts + 1))
+          } else {
+            log.error(
+              '[SandboxedMarkdown] Timed out waiting for iframe document to update'
+            )
+          }
         } else if (doc !== null) {
           this.currentDocument = doc
           if (doc.readyState === 'loading') {
@@ -263,6 +276,13 @@ export class SandboxedMarkdown extends React.PureComponent<
   public componentWillUnmount() {
     this.renderGeneration++
     this.currentDocument = null
+    if (this.linkInterceptor !== null) {
+      this.linkInterceptor.doc.removeEventListener(
+        'click',
+        this.linkInterceptor.handler
+      )
+      this.linkInterceptor = null
+    }
     this.onDocumentScroll.cancel()
     document.removeEventListener('scroll', this.onDocumentScroll, true)
   }
@@ -277,14 +297,21 @@ export class SandboxedMarkdown extends React.PureComponent<
    * document body and provide them aswell.
    */
   private async getInlineStyleSheet(): Promise<string> {
-    const response = await fetch(
-      new URL('static/markdown.css', document.baseURI),
-      { redirect: 'error' }
-    )
-    if (!response.ok) {
-      throw new Error('Could not load bundled markdown stylesheet')
+    let css = ''
+    try {
+      const response = await fetch(
+        new URL('static/markdown.css', document.baseURI),
+        { redirect: 'error' }
+      )
+      if (!response.ok) {
+        throw new Error('Could not load bundled markdown stylesheet')
+      }
+      css = await response.text()
+    } catch (e) {
+      // A stylesheet failure must not blank the markdown body: fall back to
+      // the theme-variable and layout rules below without the bundled CSS.
+      log.error('[SandboxedMarkdown] Failed to load markdown stylesheet', e)
     }
-    const css = await response.text()
 
     // scrape theme variables so iframe theme will match app
     const docStyle = getComputedStyle(document.body)
@@ -350,7 +377,7 @@ export class SandboxedMarkdown extends React.PureComponent<
    */
   private setupLinkInterceptor(doc: Document): void {
     const hasBaseHref = this.props.baseHref !== undefined
-    doc.addEventListener('click', ev => {
+    const handler = (ev: MouseEvent) => {
       if (doc.defaultView && ev.target instanceof doc.defaultView.Element) {
         const a = ev.target.closest('a')
         if (a !== null) {
@@ -370,7 +397,18 @@ export class SandboxedMarkdown extends React.PureComponent<
           }
         }
       }
-    })
+    }
+
+    // The WebKit path reuses the same Document across renders (doc.open()),
+    // so remove the previous handler first or clicks would fire repeatedly.
+    if (this.linkInterceptor !== null) {
+      this.linkInterceptor.doc.removeEventListener(
+        'click',
+        this.linkInterceptor.handler
+      )
+    }
+    this.linkInterceptor = { doc, handler }
+    doc.addEventListener('click', handler)
   }
 
   /**
