@@ -43,11 +43,14 @@ impl SecretStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).ok();
+            // Fail closed: plaintext secrets must never remain in a
+            // world-readable directory/file just because chmod failed.
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+                .context("tighten secret directory permissions")?;
             for entry in std::fs::read_dir(dir).ok().into_iter().flatten().flatten() {
                 if entry.file_type().ok().is_some_and(|k| k.is_file()) {
                     std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o600))
-                        .ok();
+                        .context("tighten secret file permissions")?;
                 }
             }
         }
@@ -254,10 +257,8 @@ impl SecretStore {
 
     fn get_file(&self, key: &str, login: &str) -> Result<Option<String>> {
         let path = self.file_for(key, login);
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).context("read secret file"),
+        let Some(bytes) = read_private_file(&path)? else {
+            return Ok(None);
         };
         let record: serde_json::Value =
             serde_json::from_slice(&bytes).context("secret record malformed")?;
@@ -484,11 +485,58 @@ impl SecretStore {
     }
 }
 
+/// Read a plaintext secret file without following symlinks, verifying the
+/// owner and that no group/other access bits are set (mirrors the checks in
+/// `get_webview_secret`). Returns `Ok(None)` when the file does not exist.
+fn read_private_file(path: &Path) -> Result<Option<Vec<u8>>> {
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+
+        let file = match std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error).context("read secret file"),
+        };
+        let metadata = file.metadata()?;
+        // SAFETY: geteuid takes no arguments and returns the process's effective user ID.
+        anyhow::ensure!(
+            metadata.is_file()
+                && metadata.uid() == unsafe { libc::geteuid() }
+                && metadata.mode() & 0o077 == 0,
+            "Secret file is not private"
+        );
+        let mut bytes = Vec::new();
+        file.take(2 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        anyhow::ensure!(bytes.len() <= 2 * 1024 * 1024, "Secret file is too large");
+        Ok(Some(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error).context("read secret file"),
+        }
+    }
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    // Per-call unique temp name: a predictable pid-only name is shared by
+    // concurrent writers in this process (and pre-plantable by others).
+    let tmp = path.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
