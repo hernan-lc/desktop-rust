@@ -17,8 +17,9 @@ export function registerAskpassPromptHandler(
 
 /**
  * Route one askpass prompt event to the registered interactive handler.
- * Invalid events are dropped; without a handler — or when it throws — the
- * prompt is refused immediately so ssh children never hang on a dead end.
+ * Invalid events are refused immediately; without a handler — or when it
+ * throws — the prompt is refused immediately so ssh children never hang on
+ * a dead end.
  */
 export function routeAskpassPrompt(
   reply: (secret: string | null) => void,
@@ -33,6 +34,7 @@ export function routeAskpassPrompt(
     prompt.length === 0 ||
     prompt.length > 4096
   ) {
+    reply(null)
     return
   }
   if (!askpassPromptHandler) {
