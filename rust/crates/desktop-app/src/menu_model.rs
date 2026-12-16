@@ -351,11 +351,15 @@ pub fn build(labels: &MenuLabels) -> Vec<SerializableMenuItem> {
     if cfg!(debug_assertions) {
         view.push(item("reload-window", "&Reload", Some("CmdOrCtrl+Alt+R")));
     }
-    view.push(item(
-        "show-devtools",
-        "&Toggle developer tools",
-        Some("Ctrl+Shift+I"),
-    ));
+    // Developer tools are only compiled into development builds; packaged
+    // builds get neither the menu item nor the accelerator.
+    if cfg!(feature = "devtools") {
+        view.push(item(
+            "show-devtools",
+            "&Toggle developer tools",
+            Some("Ctrl+Shift+I"),
+        ));
+    }
     let view = submenu("view", "&View", view);
 
     let push_label = match (

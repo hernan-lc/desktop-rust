@@ -397,7 +397,7 @@ fn run() -> std::result::Result<(), Box<dyn std::error::Error>> {
             wry::NewWindowResponse::Deny
         })
         .with_download_started_handler(|_, _| false)
-        .with_devtools(true)
+        .with_devtools(cfg!(feature = "devtools"))
         .with_url(APP_URL);
 
     // Wry replaces WebView2's HTML drag-and-drop handler on Windows, which
