@@ -125,6 +125,19 @@ pub(super) enum ManagementOperation {
     UpdatePreferences {
         preferences: desktop_core::PreferencesPatch,
     },
+    KeychainGet {
+        service: String,
+        account: String,
+    },
+    KeychainSet {
+        service: String,
+        account: String,
+        password: String,
+    },
+    KeychainDelete {
+        service: String,
+        account: String,
+    },
     ListRepositories,
     ListCloneRecoveries {
         #[serde(default)]
@@ -224,6 +237,9 @@ pub(super) enum ManagementOperation {
     },
     OpenRepository {
         path: desktop_core::GitPath,
+        // The initiator will refresh after the reply, so only other sessions need this event.
+        #[serde(default)]
+        requester_refreshes: bool,
     },
     SelectRepository {
         path: desktop_core::GitPath,

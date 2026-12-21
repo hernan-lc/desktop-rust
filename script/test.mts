@@ -80,6 +80,7 @@ if (files.length > 0 && process.env.DESKTOP_TEST_RUST_BACKEND !== '0') {
   if (process.platform === 'linux') {
     const built = await run('cargo', [
       'build',
+      '--locked',
       '--manifest-path',
       join(projectRoot, 'Cargo.toml'),
       '-p',
@@ -87,6 +88,12 @@ if (files.length > 0 && process.env.DESKTOP_TEST_RUST_BACKEND !== '0') {
     ]).catch(() => 1)
     if (built === 0) {
       process.env.DESKTOP_TEST_RUST_BACKEND = '1'
+    } else if (process.env.CI) {
+      // In CI a failed backend build must fail the run: silently falling
+      // back to the Node host would hide exactly the coverage CI exists for.
+      throw new Error(
+        'Could not build the Rust backend (desktop-cli) in CI; refusing to run Vitest against the fallback host'
+      )
     } else {
       console.warn(
         'Could not build the Rust backend (desktop-cli); running Vitest without it. Set DESKTOP_TEST_RUST_BACKEND=0 to silence this.'
@@ -95,14 +102,20 @@ if (files.length > 0 && process.env.DESKTOP_TEST_RUST_BACKEND !== '0') {
   }
 }
 
-process.exitCode =
-  files.length > 0
-    ? await run(process.execPath, [
-        'node_modules/vitest/vitest.mjs',
-        'run',
-        '--config',
-        'vitest.config.ts',
-        ...vitestArgs,
-        ...files,
-      ])
-    : 0
+if (files.length > 0) {
+  process.exitCode = await run(process.execPath, [
+    'node_modules/vitest/vitest.mjs',
+    'run',
+    '--config',
+    'vitest.config.ts',
+    ...vitestArgs,
+    ...files,
+  ])
+} else if (fileArgs.length > 0) {
+  // The caller asked for specific files/directories and nothing runnable
+  // matched: that is a failure, not a vacuous pass.
+  console.error(`No test files matched: ${fileArgs.join(' ')}`)
+  process.exitCode = 1
+} else {
+  process.exitCode = 0
+}

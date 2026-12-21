@@ -27,16 +27,12 @@ const changelogPath = join(
 )
 
 async function createReleaseBranch(version: string): Promise<void> {
-  try {
-    const versionBranch = `releases/${version}`
-    const currentBranch = (
-      await sh('git', 'rev-parse', '--abbrev-ref', 'HEAD')
-    ).trim()
-    if (currentBranch !== versionBranch) {
-      await sh('git', 'checkout', '-b', versionBranch)
-    }
-  } catch (error) {
-    console.log(`Failed to create release branch: ${error}`)
+  const versionBranch = `releases/${version}`
+  const currentBranch = (
+    await sh('git', 'rev-parse', '--abbrev-ref', 'HEAD')
+  ).trim()
+  if (currentBranch !== versionBranch) {
+    await sh('git', 'checkout', '-b', versionBranch)
   }
 }
 
@@ -99,7 +95,7 @@ export async function run(args: ReadonlyArray<string>): Promise<void> {
   const nextVersion = getNextVersionNumber(previousVersion, channel)
 
   console.log(`Creating release branch for "${nextVersion}"...`)
-  createReleaseBranch(nextVersion)
+  await createReleaseBranch(nextVersion)
   console.log(`Done!`)
 
   console.log(`Setting app version to "${nextVersion}" in app/package.json...`)

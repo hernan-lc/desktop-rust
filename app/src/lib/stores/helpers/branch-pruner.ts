@@ -61,6 +61,7 @@ const DefaultPruneOptions: PruneRuntimeOptions = {
 
 export class BranchPruner {
   private timer: number | null = null
+  private starting = false
 
   public constructor(
     private readonly repository: Repository,
@@ -75,17 +76,32 @@ export class BranchPruner {
   }
 
   public async start() {
-    if (this.timer !== null) {
+    if (this.timer !== null || this.starting) {
       fatalError(
         `A background prune task is already active and cannot begin pruning on ${this.repository.name}`
       )
     }
 
-    await this.pruneLocalBranches(DefaultPruneOptions)
-    this.timer = window.setInterval(
-      () => this.pruneLocalBranches(DefaultPruneOptions),
-      BackgroundPruneMinimumInterval
-    )
+    this.starting = true
+    try {
+      await this.pruneLocalBranches(DefaultPruneOptions)
+    } catch (e) {
+      log.error(
+        `[BranchPruner] Initial prune failed for ${this.repository.name}`,
+        e
+      )
+    } finally {
+      this.starting = false
+    }
+
+    this.timer = window.setInterval(() => {
+      this.pruneLocalBranches(DefaultPruneOptions).catch(e => {
+        log.error(
+          `[BranchPruner] Background prune failed for ${this.repository.name}`,
+          e
+        )
+      })
+    }, BackgroundPruneMinimumInterval)
   }
 
   public stop() {

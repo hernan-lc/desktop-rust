@@ -1,6 +1,6 @@
 # Experimental gpuijs Linux evaluation
 
-This directory contains a throwaway harness for evaluating whether the existing web renderer can run under [gpuijs](https://github.com/Gpuijs/gpuijs) without a WebView. It is not production packaging and does not change the Tao/Wry shell.
+This directory contains a throwaway harness for evaluating whether the existing web renderer can run under [gpuijs](https://github.com/Gpuijs/gpuijs) without a WebView, using the Linux-support fork at [nglmercer/gpuijs](https://github.com/nglmercer/gpuijs). It is not production packaging and does not change the Tao/Wry shell.
 
 ## Current result
 
@@ -43,9 +43,9 @@ Evidence:
 
 This demonstrates that Linux-only migration is much further along than a visual shell prototype. It is still not a complete migration.
 
-## gpuijs fixes included in the patch
+## gpuijs fixes included in the Linux fork
 
-`gpuijs-linux-support.patch` contains local upstream-candidate work on gpuijs, including:
+The [Linux-support fork](https://github.com/nglmercer/gpuijs) contains local upstream-candidate work on gpuijs, including:
 
 - Linux/X11 host support and WGSL/Rust layout fixes;
 - Ctrl+A/C/V/X bindings;
@@ -65,59 +65,92 @@ This demonstrates that Linux-only migration is much further along than a visual 
 - browser-compatible modal-dialog treatment in the fixed top layer, including viewport centering when app classes such as `tooltip-host` provide their own `position` value;
 - benchmark hooks used only by the validation harness: selector queries, platform-level clicks/drag/wheel input, modified key events and scroll/focus/text/checked/disabled reporting.
 
-The gpuijs JavaScript suite passes locally after these changes: 94 passed, 2 skipped, 0 failed. The Rust suite also passes: 138 passed, 0 failed.
+The gpuijs JavaScript suite passes locally after these changes: 94 passed, 2 skipped, 0 failed. The Rust suite also passes: 159 passed, 0 failed.
 
 ## Remaining blockers and risks
 
 - **IndexedDB is implemented through SQLite-backed persistent storage.** The implementation uses fake-indexeddb's specification behavior with committed transactions written through to SQLite. The whole database is hydrated into memory when opened, so very large stores still have startup/memory cost.
 - **xterm output rendering is validated in a real hook flow.** A slow failing `pre-commit` hook streams multiline/ANSI output through the native backend and the xterm DOM renderer displays it. Interactive hook decisions are now validated end-to-end, including Ignore and Continue creating the commit. desktop-rust uses xterm here as output display rather than an interactive embedded terminal, and does not enable xterm's WebGL addon, so those browser-addon paths are outside this migration's required scope.
 - **Editor validation is sufficient for the app's use.** Native input typing, selection, clipboard and undo/redo are validated in commit fields; complex diff scrolling/rendering, syntax highlighting, side-by-side mode and partial line inclusion toggles are validated. desktop-rust uses CodeMirror only as a worker-side runmode highlighter, not as an embedded editor.
-- **Native shell APIs remain incomplete**: window state/control, F11 fullscreen, page zoom and deep-link forwarding are wired in the harness; repository changes are detected through backend polling snapshots rather than inotify-level file watching. The updater is intentionally a Linux-evaluation no-op that reports `update-not-available`, not a production installer. Native confirmation/error dialogs remain incomplete. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.
+- **Native shell APIs remain incomplete**: window state/control, F11 fullscreen, page zoom, deep-link forwarding and user-local OAuth callback forwarding are wired in the harness; repository changes are detected through backend polling snapshots rather than inotify-level file watching. The updater is intentionally a Linux-evaluation no-op that reports `update-not-available`, not a production installer. Native confirmation/error dialogs remain incomplete. The application menu is an in-app compatibility layer rather than a native menu; file open/save pickers, folder reveal, external URLs and trash use host-native KDialog/Zenity/xdg-open/gio bridges.
 - **CSS gaps remain small but real**: accent-color, page zoom, the app's RTL ellipsis pattern and simple tinted SVG icon masks are covered, but `direction` is not full bidirectional layout support and mask support is not general alpha compositing or gradient masking.
-- React 16 through real ReactDOM remains an unsupported gpuijs configuration even though it now gets surprisingly far; the stacked React 19 migration removes that peer-version mismatch but still requires this Linux/DOM compatibility patch.
+- React 16 through real ReactDOM remains an unsupported gpuijs configuration even though it now gets surprisingly far; the stacked React 19 migration removes that peer-version mismatch but still requires the Linux/DOM compatibility changes in the fork.
 - Advanced GPUI shader features (multi-stop gradients, group compositing, backdrop blur, filters) are incomplete on Linux.
+- The self-contained embedded host keeps the heavyweight `@napi-rs/canvas` native dependency external. Core desktop workflows do not use 2D canvas; use `GPUIJS_BIN` and `GPUIJS_REPO` with a full gpuijs checkout while developing canvas-specific gpuijs support.
 
 ## Run it
 
-Build desktop-rust so `out/vite-dist` exists, then build the Rust CLI. The CLI binary is `desktop-rs`; stale CLI artifacts can reject newer typed commit operations, so rebuild it after changing Rust sources:
+From the repository root:
 
 ```sh
-pnpm vite:build
-cargo build --locked -p desktop-cli
+pnpm start:gpui
 ```
 
-Clone gpuijs beside this repository and apply the included patch:
+That is the complete normal workflow. The launcher:
+
+1. builds the renderer and Rust backend when needed;
+2. installs the pinned Linux gpuijs host on first use using the revision in `ensure-host.sh`;
+3. registers a user-local desktop-file handler for the OAuth callback scheme used by the current renderer build;
+4. starts the backend on a free local port;
+5. opens the native gpuijs window.
+
+No gpuijs clone, patch application, manual token extraction, backend command, or Vulkan variable is required. The pinned host embeds the gpuijs JavaScript runtime, so Cargo is the only host installation step. It uses Cargo's faster debug profile and strips the installed binary, keeping the cached host small without a long release compile. Bun must still be installed because the host runs the TypeScript harness through Bun.
+
+### Open an existing GPUiJS profile
 
 ```sh
-git clone https://github.com/Gpuijs/gpuijs ../gpuijs
-cd ../gpuijs
-git apply ../desktop-rust/native/gpuijs-linux/gpuijs-linux-support.patch
-bun install
-cargo build
-cd ../desktop-rust
+GPUIJS_DATA_DIR=/path/to/gpuijs-profile pnpm start:gpui
 ```
 
-Start the backend bridge:
+Quit any running GPUiJS instance before switching profiles. A second launch
+forwards to the running instance. If the profile includes a private copy of
+WebView credentials, the backend reads it and uses its normal store for new or
+rotated credentials.
+
+To open a repository directly:
 
 ```sh
-nohup ./rust/target/debug/desktop-rs serve --empty --port 9418 >/tmp/desktop-rs-serve.log 2>&1 &
-token=$(sed -n 's/.*token=//p' /tmp/desktop-rs-serve.log | head -1)
+pnpm start:gpui /path/to/repository
 ```
 
-Run the native harness on X11 with a Vulkan driver (lavapipe works for smoke testing):
+Useful overrides:
 
 ```sh
-DISPLAY=${DISPLAY:-:0} \
-XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp/xdg-runtime} \
-VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
-GPUIJS_BUN=$(command -v bun) \
-GPUIJS_DESKTOP_TOKEN="$token" \
-../gpuijs/target/debug/gpuijs native/gpuijs-linux/harness.js
+# Reuse the existing renderer/backend artifacts without rebuilding them.
+GPUIJS_SKIP_BUILD=1 pnpm start:gpui
+
+# Use a locally built gpuijs host while developing gpuijs itself.
+GPUIJS_BIN=../gpuijs/target/debug/gpuijs \
+GPUIJS_REPO=../gpuijs \
+  pnpm start:gpui
+
+# Override Vulkan or the backend port only when necessary.
+VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/radeon_icd.json \
+GPUIJS_DESKTOP_PORT=9418 \
+  pnpm start:gpui
+
+# Opt out of user-local OAuth callback handler registration. Browser sign-in
+# cannot return to gpuijs unless another handler forwards the callback URL.
+GPUIJS_REGISTER_OAUTH=0 pnpm start:gpui
 ```
 
-For repeatable evaluation, `GPUIJS_AUTOPILOT_REPO=/path/to/repo` skips onboarding and adds that repository automatically.
+For a local checkout, the harness resolves `@gpuijs/core/env` and
+`@gpuijs/core` from the checkout's package exports. This supports the modular
+TypeScript runtime and checkouts that still export JavaScript. Without
+`GPUIJS_REPO`, the launcher uses the embedded runtime supplied by the pinned host
+when available. `pnpm check:types` includes the harness.
 
-For real-input validation, set `GPUIJS_BENCH_SOCKET=/tmp/gpuijs-bench.sock` when starting the harness, then run:
+## Browser sign-in callbacks
+
+GitHub completes OAuth by opening a custom URL such as `x-github-desktop-dev-auth://oauth?...`. The desktop environment, not gpuijs itself, decides which application receives that URL. `pnpm start:gpui` therefore installs/updates `github-desktop-gpuijs.desktop` under the user-local applications directory and makes it the handler for the callback scheme used by the current build.
+
+The handler is only a small forwarder. While gpuijs is running it sends the callback URL to the harness through its user-runtime Unix socket, where the existing `url-action` flow completes sign-in. If gpuijs is not running, the forwarder delegates to the handler that was registered before gpuijs (for example the Tao/Wry shell), so installing the forwarder does not orphan callbacks for the other shell.
+
+This is user-local registration, not system-wide installation. The Tao/Wry shell may reclaim the callback scheme when it starts; starting gpuijs again registers the gpuijs forwarder again. `GPUIJS_REGISTER_OAUTH=0` disables this behavior for constrained environments, but then browser sign-in will not return to gpuijs unless another equivalent forwarder is configured.
+
+The Linux host currently uses X11. On a Wayland session it runs through Xwayland when `DISPLAY` is available, as it is on a normal desktop session.
+
+For lower-level validation, set `GPUIJS_BENCH_SOCKET=/tmp/gpuijs-bench.sock` when starting the harness, then run:
 
 ```sh
 python3 native/gpuijs-linux/bench-validate.py /tmp/gpuijs-bench.sock
@@ -125,9 +158,63 @@ python3 native/gpuijs-linux/bench-validate.py /tmp/gpuijs-bench.sock
 
 The validator expects the repository to contain a large TypeScript working-tree diff. It reports JSON for complex-diff rendering/scrolling, dialog focus/Escape behavior, pointer-drag resizing and native-input copy/cut/paste.
 
+## Capture native performance on a running window
+
+Enable profiling for one launch. Reuse the renderer build when measuring app
+startup so Vite and Cargo time stays out of the run.
+
+```sh
+GPUIJS_SKIP_BUILD=1 GPUIJS_PROFILE_DIR=/tmp/desktop-gpui \
+  GPUIJS_BIN=../gpuijs/target/debug/gpuijs GPUIJS_REPO=../gpuijs \
+  pnpm start:gpui
+```
+
+The launcher prints a private session directory. In a second terminal, use that
+path while the app is still running.
+
+```sh
+session=/tmp/desktop-gpui/session.REPLACE_ME
+pnpm gpui:diagnostics --session "$session" screenshot
+pnpm gpui:diagnostics --session "$session" scroll --samples 30 > "$session/scroll.json"
+pnpm gpui:diagnostics --session "$session" screenshot "$session/after.png"
+```
+
+Open a large text diff before running the scroll probe. The `query` command
+shows the selected surface geometry and scroll offsets. The probe targets the first
+virtualized grid inside the diff and scrolls back and forth around its current
+position. Use `--selector` and `--index` for a different scroll surface.
+`movedSamples` shows how many measured inputs changed the surface's scroll
+offset. An interrupted run still prints the collected samples with
+`complete: false`.
+
+- `frame.png` captures the native frame on demand through the host's offscreen
+  renderer. Its dimensions are in device pixels.
+- `scroll.json` measures the time from injecting a native wheel event to
+  observing the scroll offset change over the benchmark socket. It includes
+  the layout round trip. `--gpu` requests GPU completion timing on hosts
+  that implement it. Compare the median and p95 with the same diff, viewport,
+  and build across runs.
+- Set `GPUIJS_PROFILE=1` for a short run to include the native host's own frame
+  build, layout, paint, and present timings in `harness.log`. With a local
+  GPUiJS checkout, `GPUIJS_PROFILE_LAYOUT_CALLERS=1` adds caller stacks for slow
+  synchronous layout reads. Leave caller stacks off for timing comparisons.
+- `frames.jsonl` records startup milestones and summarizes JavaScript
+  animation callback spacing once per second. This measures callback cadence.
+  The probe requests frames for ten seconds by default. Use
+  `GPUIJS_FRAME_TRACE_MS=0` to benchmark without continuous callbacks, or
+  increase it up to 120000 for a longer run.
+- `harness.log` and `backend.log` preserve the app logs. Profiling also enables
+  a Rust backtrace for native panics. The backend log includes the local access
+  token, and screenshots can contain repository data. Redact these artifacts
+  before sharing them.
+
+The diagnostics command can also connect to an existing native benchmark
+socket with `--socket`. A crash closes the socket, so take a screenshot before
+the operation that triggers it.
+
 ## Guided video validation demo
 
-For a slower, human-visible validation suitable for screen recording, use the guided demo after building desktop-rust and gpuijs:
+For a slower, human-visible validation suitable for screen recording, use the guided demo:
 
 ```sh
 native/gpuijs-linux/run-guided-demo.sh
